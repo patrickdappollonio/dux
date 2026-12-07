@@ -3737,9 +3737,9 @@ impl Engine {
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        if !self
+        if self
             .session_by_id(session_id)
-            .is_some_and(|session| session.workspace.folder_path().is_some())
+            .is_none_or(|session| session.workspace.folder_path().is_none())
         {
             return false;
         }
@@ -3753,9 +3753,9 @@ impl Engine {
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        if !self
+        if self
             .session_by_id(session_id)
-            .is_some_and(|session| session.workspace.managed_worktree().is_some())
+            .is_none_or(|session| session.workspace.managed_worktree().is_none())
         {
             return false;
         }
@@ -7779,9 +7779,7 @@ mod tests {
         engine.branch_sync_sessions.lock().expect("lock").clear();
         engine.pr_sync_sessions.lock().expect("lock").clear();
 
-        assert!(
-            engine.record_folder_repo_status("sa1", crate::git::FolderRepoStatus::WorkingRepo)
-        );
+        assert!(engine.record_folder_repo_status("sa1", crate::git::FolderRepoStatus::WorkingRepo));
         assert_eq!(
             engine.branch_sync_sessions.lock().expect("lock").len(),
             1,
@@ -7794,9 +7792,7 @@ mod tests {
         );
 
         // Moving the managed session to Missing through the same shared recorder withdraws it.
-        assert!(
-            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing)
-        );
+        assert!(engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing));
         assert!(
             engine.branch_sync_sessions.lock().expect("lock").is_empty(),
             "missing managed worktree must leave branch sync"

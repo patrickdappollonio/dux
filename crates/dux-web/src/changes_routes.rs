@@ -235,6 +235,54 @@ async fn get_children(
     }
 }
 
+async fn claim_plain_folder_delete(
+    state: &AppState,
+    folder: std::path::PathBuf,
+    target: std::path::PathBuf,
+) -> Result<
+    (
+        dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::worktree_ops::DestructiveClaim,
+    ),
+    Box<Response>,
+> {
+    let ops = state.engine.worktree_ops().clone();
+    let claimed = tokio::task::spawn_blocking(move || {
+        let root_hold = ops
+            .hold(&folder, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+            .map_err(|refused| {
+                let (message, segments) = refused.sentence("delete the entry").into_parts();
+                match segments {
+                    Some(segments) => Prose::from_segments(segments),
+                    None => Prose::new().text(message),
+                }
+            })?;
+        let claim = ops
+            .claim_for_destructive_as(
+                &target,
+                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
+                "a changes-pane delete",
+            )
+            .map_err(|reason| {
+                Prose::new()
+                    .text("dux did not delete ")
+                    .name(dux_core::home_path::shorten_home(&target))
+                    .text(format!(": {reason}."))
+            })?;
+        Ok::<_, Prose>((root_hold, claim))
+    })
+    .await;
+    match claimed {
+        Ok(Ok(guards)) => Ok(guards),
+        Ok(Err(prose)) => Err(Box::new(
+            Answer::prose(Reason::InTheWay, prose).into_response(),
+        )),
+        Err(e) => Err(Box::new(
+            crate::answer::task_failed("delete the file", &e).into_response(),
+        )),
+    }
+}
+
 /// `POST /api/v1/sessions/:id/changes/discard`: permanently delete a file or
 /// folder inside a dux-created standalone folder that has no git repository.
 async fn discard_plain_folder_entry(
@@ -289,44 +337,11 @@ async fn discard_plain_folder_entry(
     }
 
     // Hold the folder root and claim the target path before checking occupancy and deleting.
-    let ops = state.engine.worktree_ops().clone();
-    let root_for_claim = folder.clone();
-    let target_for_claim = target.clone();
-    let claimed = tokio::task::spawn_blocking(move || {
-        let root_hold = ops
-            .hold(
-                &root_for_claim,
-                dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
-            )
-            .map_err(|refused| {
-                let (message, segments) = refused.sentence("delete the entry").into_parts();
-                match segments {
-                    Some(segments) => Prose::from_segments(segments),
-                    None => Prose::new().text(message),
-                }
-            })?;
-        let claim = ops
-            .claim_for_destructive_as(
-                &target_for_claim,
-                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
-                "a changes-pane delete",
-            )
-            .map_err(|reason| {
-                Prose::new()
-                    .text("dux did not delete ")
-                    .name(dux_core::home_path::shorten_home(&target_for_claim))
-                    .text(format!(": {reason}."))
-            })?;
-        Ok::<_, Prose>((root_hold, claim))
-    })
-    .await;
-    let (root_hold, claim) = match claimed {
-        Ok(Ok(guards)) => guards,
-        Ok(Err(prose)) => {
-            return Answer::prose(Reason::InTheWay, prose).into_response();
-        }
-        Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
-    };
+    let (root_hold, claim) =
+        match claim_plain_folder_delete(&state, folder.clone(), target.clone()).await {
+            Ok(guards) => guards,
+            Err(resp) => return *resp,
+        };
 
     let check = match state.engine.destructive_check(target).await {
         Ok(check) => check,
@@ -398,12 +413,14 @@ fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
         )
         .field("dir")
         .into_response(),
-        PlainFolderListError::ProtectedMarker => Answer::prose(
-            Reason::Invalid,
-            Prose::new().name(dir).text(" is not a folder."),
-        )
-        .field("dir")
-        .into_response(),
+        PlainFolderListError::ProtectedMarker | PlainFolderListError::NotADirectory => {
+            Answer::prose(
+                Reason::Invalid,
+                Prose::new().name(dir).text(" is not a folder."),
+            )
+            .field("dir")
+            .into_response()
+        }
         PlainFolderListError::Symlink => Answer::prose(
             Reason::Refused,
             Prose::new()
@@ -435,12 +452,6 @@ fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
                 .text(" is not in this folder anymore; it may have been removed."),
         )
         .subject(Subject::Folder)
-        .into_response(),
-        PlainFolderListError::NotADirectory => Answer::prose(
-            Reason::Invalid,
-            Prose::new().name(dir).text(" is not a folder."),
-        )
-        .field("dir")
         .into_response(),
         PlainFolderListError::NonUtf8Name => Answer::prose(
             Reason::Refused,

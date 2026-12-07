@@ -382,11 +382,7 @@ async fn discard_never_deletes_marker_through_in_folder_link_or_linked_folder() 
     std::os::unix::fs::symlink(".", fx.made.join("self")).unwrap();
     std::fs::create_dir(fx.made.join("sub")).unwrap();
     std::os::unix::fs::symlink("..", fx.made.join("sub/up")).unwrap();
-    std::os::unix::fs::symlink(
-        format!("../{MARKER_FILE_NAME}"),
-        fx.made.join("sub/mark"),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(format!("../{MARKER_FILE_NAME}"), fx.made.join("sub/mark")).unwrap();
 
     for spelling in [
         format!("self/{MARKER_FILE_NAME}"),
@@ -681,16 +677,41 @@ async fn wait_driving_count(addr: SocketAddr, events_id: &str, want: usize) {
     }
 }
 
-#[tokio::test]
-async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver() {
-    let tmp = dux_core::test_scratch::ScratchDir::new();
-    let root = tmp.path().to_path_buf();
-    let paths = paths_in(&root);
+async fn take_over_session(
+    addr: SocketAddr,
+    session_id: &str,
+    events_id: &str,
+    page: &str,
+    ua: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let (mut pty, _) = open_ws_with_ua(
+        addr,
+        &format!("/ws/sessions/{session_id}/pty?events={events_id}&page={page}"),
+        ua,
+    )
+    .await;
+    pty.send(Message::Text(
+        r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
+    ))
+    .await
+    .expect("take over");
+    pty
+}
+
+async fn boot_two_live_plain_folders(
+    root: &std::path::Path,
+) -> (
+    SocketAddr,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::thread::JoinHandle<()>,
+) {
+    let paths = paths_in(root);
     let agents_dir = root.join("agents");
     let made = dux_core::agent_folders::create_agent_folder(&agents_dir, "made").expect("made");
     let other = dux_core::agent_folders::create_agent_folder(&agents_dir, "other").expect("other");
-    std::fs::write(made.path.join("notes.md"), "hello\n").unwrap();
-    std::fs::write(other.path.join("x"), "other\n").unwrap();
+    std::fs::write(made.path.join("notes.md"), "hello\n").expect("write made");
+    std::fs::write(other.path.join("x"), "other\n").expect("write other");
 
     let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
     for (id, folder) in [("made", &made), ("other", &other)] {
@@ -715,7 +736,7 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -735,6 +756,13 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
         assert!(Instant::now() < deadline, "probes never settled");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    (addr, made.path, other.path, join)
+}
+
+#[tokio::test]
+async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let (addr, made_path, other_path, _join) = boot_two_live_plain_folders(tmp.path()).await;
 
     // Drive `other` from a phone page while `made` is undriven.
     let phone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
@@ -742,83 +770,48 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
     let (_events_other, hello_other) = open_ws_with_ua(addr, "/ws/events", phone_ua).await;
     let events_other_id = hello_other["id"].as_str().unwrap().to_string();
     let page_other = "00000000000000000000000000000001";
-    let (mut pty_other, _) = open_ws_with_ua(
-        addr,
-        &format!("/ws/sessions/other/pty?events={events_other_id}&page={page_other}"),
-        phone_ua,
-    )
-    .await;
-    pty_other
-        .send(Message::Text(
-            r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
-        ))
-        .await
-        .expect("take over other");
+    let _pty_other = take_over_session(addr, "other", &events_other_id, page_other, phone_ua).await;
     wait_driving_count(addr, &events_other_id, 1).await;
 
     // Invalid paths (including `/` and `../<other>/x`) must answer 400 invalid,
     // never 423 driven about `other`.
-    let other_name = other.path.file_name().unwrap().to_str().unwrap();
+    let other_name = other_path.file_name().unwrap().to_str().unwrap();
     let into_other = format!("../{other_name}/x");
     for bad in ["/", "/x", "../other/x", into_other.as_str()] {
-        let resp = reqwest::Client::new()
-            .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
-            .json(&json!({ "path": bad }))
-            .send()
-            .await
-            .expect("POST discard");
-        let status = resp.status().as_u16();
-        let reason = resp
-            .headers()
-            .get("x-dux-reason")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let text = resp.text().await.unwrap_or_default();
-        assert_eq!(status, 400, "bad path {bad:?} got {status}: {text}");
-        assert_eq!(reason.as_deref(), Some("invalid"), "{bad:?}: {text}");
-        let body: serde_json::Value = serde_json::from_str(&text).expect("json body");
-        assert!(
-            body["segments"]
-                .as_array()
-                .is_some_and(|segs| segs.iter().any(|s| s["name"] == bad)),
-            "expected chip for {bad:?}: {body}"
-        );
+        let (status, reason, _, body) = post_answer(
+            addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": bad }),
+        )
+        .await;
+        assert_eq!(status, 400, "bad path {bad:?} got {status}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{bad:?}: {body}");
+        assert_answer_sentence(&body, "invalid", Some(bad));
     }
 
     // Now drive `made` from the same phone page.
-    let (mut pty_made, _) = open_ws_with_ua(
-        addr,
-        &format!("/ws/sessions/made/pty?events={events_other_id}&page={page_other}"),
-        phone_ua,
-    )
-    .await;
-    pty_made
-        .send(Message::Text(
-            r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
-        ))
-        .await
-        .expect("take over made");
+    let _pty_made = take_over_session(addr, "made", &events_other_id, page_other, phone_ua).await;
     wait_driving_count(addr, &events_other_id, 2).await;
 
     // A non-driver asking to discard a valid file gets 423 driven, and the file stays on disk.
     let resp = reqwest::Client::new()
-        .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
+        .post(format!(
+            "http://{addr}/api/v1/sessions/made/changes/discard"
+        ))
         .header("x-dux-page", "00000000000000000000000000000002")
         .json(&json!({ "path": "notes.md" }))
         .send()
         .await
         .expect("POST discard as non-driver");
-    let status = resp.status().as_u16();
-    let reason = resp
-        .headers()
-        .get("x-dux-reason")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let body_text = resp.text().await.unwrap_or_default();
-    assert_eq!(status, 423, "non-driver must get 423: {body_text}");
-    assert_eq!(reason.as_deref(), Some("driven"), "{body_text}");
+    assert_eq!(resp.status().as_u16(), 423);
+    assert_eq!(
+        resp.headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok()),
+        Some("driven")
+    );
     assert!(
-        made.path.join("notes.md").exists(),
+        made_path.join("notes.md").exists(),
         "file must survive non-driver discard"
     );
 
@@ -836,14 +829,16 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
 
     // The driving page itself can discard `notes.md`.
     let resp = reqwest::Client::new()
-        .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
+        .post(format!(
+            "http://{addr}/api/v1/sessions/made/changes/discard"
+        ))
         .header("x-dux-page", page_other)
         .json(&json!({ "path": "notes.md" }))
         .send()
         .await
         .expect("POST discard as driver");
     assert_eq!(resp.status().as_u16(), 200);
-    assert!(!made.path.join("notes.md").exists());
+    assert!(!made_path.join("notes.md").exists());
 }
 
 async fn get_answer(
@@ -893,6 +888,89 @@ fn assert_answer_sentence(
     }
 }
 
+async fn assert_get_answer(
+    addr: SocketAddr,
+    path: &str,
+    expected_status: u16,
+    expected_reason: &str,
+    expected_subject: Option<&str>,
+    expected_chip: Option<&str>,
+) {
+    let (status, reason, subject, body) = get_answer(addr, path).await;
+    assert_eq!(status, expected_status, "{path}: {body}");
+    assert_eq!(reason.as_deref(), Some(expected_reason), "{path}: {body}");
+    if let Some(expected_subject) = expected_subject {
+        assert_eq!(subject.as_deref(), Some(expected_subject), "{path}: {body}");
+    }
+    assert_answer_sentence(&body, expected_reason, expected_chip);
+}
+
+async fn assert_post_answer(
+    addr: SocketAddr,
+    path: &str,
+    payload: serde_json::Value,
+    expected_status: u16,
+    expected_reason: &str,
+    expected_subject: Option<&str>,
+    expected_chip: Option<&str>,
+) -> serde_json::Value {
+    let (status, reason, subject, body) = post_answer(addr, path, payload).await;
+    assert_eq!(status, expected_status, "{path}: {body}");
+    assert_eq!(reason.as_deref(), Some(expected_reason), "{path}: {body}");
+    if let Some(expected_subject) = expected_subject {
+        assert_eq!(subject.as_deref(), Some(expected_subject), "{path}: {body}");
+    }
+    assert_answer_sentence(&body, expected_reason, expected_chip);
+    body
+}
+
+async fn check_plain_folder_list_answers(addr: SocketAddr) {
+    let base = "/api/v1/sessions/made/changes/children";
+    let list_cases = [
+        ("?dir=data&side=staged", 400, "invalid", None, None),
+        ("?dir=&side=unstaged", 400, "invalid", None, None),
+        (
+            "?dir=../outside&side=unstaged",
+            400,
+            "invalid",
+            None,
+            Some("../outside"),
+        ),
+        (
+            "?dir=escape-dir&side=unstaged",
+            422,
+            "refused",
+            None,
+            Some("escape-dir"),
+        ),
+        (
+            "?dir=notes.md&side=unstaged",
+            400,
+            "invalid",
+            None,
+            Some("notes.md"),
+        ),
+        (
+            "?dir=missing&side=unstaged",
+            404,
+            "unknown",
+            Some("folder"),
+            Some("missing/"),
+        ),
+    ];
+    for (query, status, reason, subject, chip) in list_cases {
+        assert_get_answer(
+            addr,
+            &format!("{base}{query}"),
+            status,
+            reason,
+            subject,
+            chip,
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_chips() {
     let fx = boot_with_timings(None).await;
@@ -902,133 +980,74 @@ async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_
     std::os::unix::fs::symlink(fx.outside.join("victim.txt"), fx.made.join("escape-file")).unwrap();
 
     // Listing a folder: staged side, empty dir, traversal, symlink, non-dir, missing.
-    let (status, reason, _, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=data&side=staged",
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", None);
-
-    let (status, reason, _, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", None);
-
-    let (status, reason, _, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=../outside&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", Some("../outside"));
-
-    let (status, reason, _, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=escape-dir&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(reason.as_deref(), Some("refused"));
-    assert_answer_sentence(&body, "refused", Some("escape-dir"));
-
-    let (status, reason, _, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=notes.md&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", Some("notes.md"));
-
-    let (status, reason, subject, body) = get_answer(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=missing&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 404, "{body}");
-    assert_eq!(reason.as_deref(), Some("unknown"));
-    assert_eq!(subject.as_deref(), Some("folder"));
-    assert_answer_sentence(&body, "unknown", Some("missing/"));
+    check_plain_folder_list_answers(fx.addr).await;
 
     // Diff route: traversal, missing, directory, symlink, marker, bad encoding.
-    let (status, reason, _, body) = post_answer(
+    let diff_url = "/api/v1/sessions/made/files/diff";
+    let diff_cases = [
+        (
+            json!({ "path": "../outside/victim.txt" }),
+            400,
+            "invalid",
+            None,
+            Some("../outside/victim.txt"),
+        ),
+        (
+            json!({ "path": "missing.md" }),
+            404,
+            "unknown",
+            Some("file"),
+            Some("missing.md"),
+        ),
+        (
+            json!({ "path": "data" }),
+            422,
+            "refused",
+            None,
+            Some("data/"),
+        ),
+        (
+            json!({ "path": MARKER_FILE_NAME }),
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        ),
+        (
+            json!({ "path": "notes.md", "encoding": "bogus-enc" }),
+            400,
+            "invalid",
+            None,
+            Some("bogus-enc"),
+        ),
+    ];
+    for (payload, status, reason, subject, chip) in diff_cases {
+        assert_post_answer(fx.addr, diff_url, payload, status, reason, subject, chip).await;
+    }
+    let link_body = assert_post_answer(
         fx.addr,
-        "/api/v1/sessions/made/files/diff",
-        json!({ "path": "../outside/victim.txt" }),
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", Some("../outside/victim.txt"));
-
-    let (status, reason, subject, body) = post_answer(
-        fx.addr,
-        "/api/v1/sessions/made/files/diff",
-        json!({ "path": "missing.md" }),
-    )
-    .await;
-    assert_eq!(status, 404, "{body}");
-    assert_eq!(reason.as_deref(), Some("unknown"));
-    assert_eq!(subject.as_deref(), Some("file"));
-    assert_answer_sentence(&body, "unknown", Some("missing.md"));
-
-    let (status, reason, _, body) = post_answer(
-        fx.addr,
-        "/api/v1/sessions/made/files/diff",
-        json!({ "path": "data" }),
-    )
-    .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(reason.as_deref(), Some("refused"));
-    assert_answer_sentence(&body, "refused", Some("data/"));
-
-    let (status, reason, _, body) = post_answer(
-        fx.addr,
-        "/api/v1/sessions/made/files/diff",
+        diff_url,
         json!({ "path": "escape-file" }),
+        422,
+        "refused",
+        None,
+        Some("escape-file"),
     )
     .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(reason.as_deref(), Some("refused"));
-    assert_answer_sentence(&body, "refused", Some("escape-file"));
     assert!(
-        body["message"]
+        link_body["message"]
             .as_str()
             .unwrap()
             .contains("does not follow links"),
-        "{body}"
+        "{link_body}"
     );
-
-    let (status, reason, _, body) = post_answer(
-        fx.addr,
-        "/api/v1/sessions/made/files/diff",
-        json!({ "path": MARKER_FILE_NAME }),
-    )
-    .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(reason.as_deref(), Some("refused"));
-    assert_answer_sentence(&body, "refused", Some(MARKER_FILE_NAME));
-
-    let (status, reason, _, body) = post_answer(
-        fx.addr,
-        "/api/v1/sessions/made/files/diff",
-        json!({ "path": "notes.md", "encoding": "bogus-enc" }),
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(reason.as_deref(), Some("invalid"));
-    assert_answer_sentence(&body, "invalid", Some("bogus-enc"));
 
     // Discard route with unreadable JSON body answers through DuxJson (`x-dux-reason: invalid`).
     let resp = reqwest::Client::new()
-        .post(format!("http://{}/api/v1/sessions/made/changes/discard", fx.addr))
+        .post(format!(
+            "http://{}/api/v1/sessions/made/changes/discard",
+            fx.addr
+        ))
         .header("content-type", "application/json")
         .body("{not json")
         .send()
@@ -1199,6 +1218,28 @@ async fn symlinks_are_listed_without_line_counts_refused_on_open_and_unlinked_on
     );
 }
 
+async fn wait_for_tick(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "poller never emitted a tick for an unchanged top-level plain folder"
+        );
+        if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+            && frame["id"] == "made"
+            && frame["event"] == "session.changes.tick"
+        {
+            return;
+        }
+    }
+}
+
 #[tokio::test]
 async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
     let fx = boot_with_timings(Some(PollTimings {
@@ -1228,29 +1269,6 @@ async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
     )
     .await;
     assert_eq!(initial["children"].as_array().unwrap().len(), 1);
-
-    async fn wait_for_tick(
-        ws: &mut tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-    ) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "poller never emitted a tick for an unchanged top-level plain folder"
-            );
-            if let Ok(Some(Ok(Message::Text(text)))) =
-                tokio::time::timeout(remaining, ws.next()).await
-                && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
-                && frame["id"] == "made"
-                && frame["event"] == "session.changes.tick"
-            {
-                return;
-            }
-        }
-    }
 
     // Add a file two levels deep (top-level `data` dir stat does not change).
     std::fs::write(fx.made.join("data/nested/added.txt"), "a\nb\nc\n").unwrap();

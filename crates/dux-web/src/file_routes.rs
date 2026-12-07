@@ -541,19 +541,16 @@ async fn diff_contents(
         Ok(crate::git_routes::ChangesDirectory::Git(w)) => w,
         Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
             let path = op.path;
-            let requested = match requested_encoding(op.encoding.as_deref()) {
-                Ok(requested) => requested,
-                Err(_) => {
-                    let bad = op.encoding.as_deref().unwrap_or_default();
-                    return crate::answer::Answer::prose(
-                        dux_core::answer::Reason::Invalid,
-                        dux_core::prose::Prose::new()
-                            .name(bad)
-                            .text(" is not a text encoding dux recognises."),
-                    )
-                    .field("encoding")
-                    .into_response();
-                }
+            let Ok(requested) = requested_encoding(op.encoding.as_deref()) else {
+                let bad = op.encoding.as_deref().unwrap_or_default();
+                return crate::answer::Answer::prose(
+                    dux_core::answer::Reason::Invalid,
+                    dux_core::prose::Prose::new()
+                        .name(bad)
+                        .text(" is not a text encoding dux recognises."),
+                )
+                .field("encoding")
+                .into_response();
             };
             let path_for_read = path.clone();
             return match tokio::task::spawn_blocking(move || {
@@ -614,14 +611,11 @@ async fn diff_contents(
     }
 }
 
-fn plain_file_diff_error_response(
-    path: &str,
-    err: dux_core::diff::PlainFileDiffError,
-) -> Response {
+fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiffError) -> Response {
+    use crate::answer::Answer;
     use dux_core::answer::{Reason, Subject};
     use dux_core::diff::PlainFileDiffError;
     use dux_core::prose::Prose;
-    use crate::answer::Answer;
     match err {
         PlainFileDiffError::InvalidPath => Answer::prose(
             Reason::Invalid,
@@ -700,9 +694,9 @@ fn plain_file_diff_error_response(
         .into_response(),
         PlainFileDiffError::TooLarge { bytes, limit } => Answer::prose(
             Reason::TooLarge,
-            Prose::new()
-                .name(path)
-                .text(format!(" is too large to display ({bytes} bytes; limit {limit} bytes).")),
+            Prose::new().name(path).text(format!(
+                " is too large to display ({bytes} bytes; limit {limit} bytes)."
+            )),
         )
         .into_response(),
         PlainFileDiffError::Io(err) => {

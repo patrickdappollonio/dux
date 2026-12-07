@@ -677,7 +677,10 @@ impl std::fmt::Display for PlainFileDiffError {
             Self::IsADirectory => f.write_str("entry is a folder, not a file"),
             Self::NotARegularFile => f.write_str("entry is not a regular file"),
             Self::TooLarge { bytes, limit } => {
-                write!(f, "file too large to display ({bytes} bytes; limit {limit})")
+                write!(
+                    f,
+                    "file too large to display ({bytes} bytes; limit {limit})"
+                )
             }
             Self::Io(err) => err.fmt(f),
         }
@@ -755,7 +758,9 @@ pub fn plain_file_diff_contents_as(
     if meta.file_type().is_symlink() {
         return Err(PlainFileDiffError::Symlink);
     }
-    let canon = working_path.canonicalize().map_err(PlainFileDiffError::Io)?;
+    let canon = working_path
+        .canonicalize()
+        .map_err(PlainFileDiffError::Io)?;
     if !canon.starts_with(&canon_root) {
         return Err(PlainFileDiffError::EscapesFolder);
     }

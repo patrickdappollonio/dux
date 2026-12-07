@@ -2324,6 +2324,35 @@ mod tests {
         assert_eq!(event, "session.changes");
     }
 
+    fn seed_plain_folder_session(
+        store: &SessionStore,
+        id: &str,
+        created: &dux_core::agent_folders::CreatedAgentFolder,
+    ) {
+        let now = now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: id.to_string(),
+                slot_tab_id: format!("{id}-slot"),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: Some(id.to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace {
+                        folder_path: created.path.to_string_lossy().into_owned(),
+                        origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+                    },
+                ),
+            })
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn unwatched_plain_folder_is_never_read_by_poller() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -2338,42 +2367,18 @@ mod tests {
         std::fs::write(unwatched_folder.path.join("secret.md"), "quiet\n").unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
-            let now = now();
-            for (id, created) in [
-                ("watched", &watched_folder),
-                ("unwatched", &unwatched_folder),
-            ] {
-                store
-                    .create_session(&dux_core::model::AgentSession {
-                        id: id.to_string(),
-                        slot_tab_id: format!("{id}-slot"),
-                        provider: dux_core::model::ProviderKind::new("claude"),
-                        title: Some(id.to_string()),
-                        started_providers: Vec::new(),
-                        desired_running: false,
-                        auto_reopen_enabled: false,
-                        status: dux_core::model::SessionStatus::Detached,
-                        created_at: now,
-                        updated_at: now,
-                        last_focused_tab: None,
-                        workspace: dux_core::model::AgentWorkspace::Folder(
-                            dux_core::model::FolderWorkspace {
-                                folder_path: created.path.to_string_lossy().into_owned(),
-                                origin: dux_core::model::FolderOrigin::CreatedByDux(
-                                    created.identity.clone(),
-                                ),
-                            },
-                        ),
-                    })
-                    .unwrap();
-            }
+            seed_plain_folder_session(&store, "watched", &watched_folder);
+            seed_plain_folder_session(&store, "unwatched", &unwatched_folder);
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if folder_repo_status_wire(&handle, "watched").await.as_deref() == Some("no_repo")
-                && folder_repo_status_wire(&handle, "unwatched").await.as_deref() == Some("no_repo")
+                && folder_repo_status_wire(&handle, "unwatched")
+                    .await
+                    .as_deref()
+                    == Some("no_repo")
             {
                 break;
             }
@@ -2427,11 +2432,11 @@ mod tests {
         let wait_resumed = Instant::now() + Duration::from_secs(2);
         let mut saw_new_file = false;
         while Instant::now() < wait_resumed {
-            if let Some((_, unstaged)) = svc.cached_listing("watched") {
-                if unstaged.iter().any(|f| f.path == "while-hidden.md") {
-                    saw_new_file = true;
-                    break;
-                }
+            if let Some((_, unstaged)) = svc.cached_listing("watched")
+                && unstaged.iter().any(|f| f.path == "while-hidden.md")
+            {
+                saw_new_file = true;
+                break;
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }

@@ -290,7 +290,10 @@ fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
 ///
 /// Fails with [`PlainFolderDeleteError`] when the path is invalid, protected,
 /// traverses a symlink, escapes the folder, is non-UTF-8, or is missing.
-pub fn validate_delete_target(folder: &Path, rel_path: &str) -> Result<bool, PlainFolderDeleteError> {
+pub fn validate_delete_target(
+    folder: &Path,
+    rel_path: &str,
+) -> Result<bool, PlainFolderDeleteError> {
     inspect_delete_target(folder, rel_path).map(|(_, meta)| meta.file_type().is_symlink())
 }
 
