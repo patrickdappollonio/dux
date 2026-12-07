@@ -194,17 +194,11 @@ impl ReviewCopyConsent {
     }
 }
 
-/// Why a PR lookup ran: to create a new agent from the PR, or to manually
-/// attach it to an existing session.
+/// Why a PR lookup ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrLookupPurpose {
     /// Resolving to create a new agent from the pull request.
     CreateAgent,
-    /// Resolving for a manual attach; carries the target session.
-    Attach {
-        /// The agent the pull request is attached to.
-        session_id: String,
-    },
 }
 
 /// A parsed PR-lookup target: the `host/owner_repo` the PR belongs to and its
@@ -885,7 +879,7 @@ pub enum WorkerEvent {
         /// a name in it reaches the web as a chip.
         result: Result<ResolvedPullRequest, crate::status_text::StatusText>,
         /// Why the lookup ran: a create-flow resolution opens the name prompt (TUI)
-        /// or hands off to the create dispatch (web), while an attach is applied here.
+        /// or hands off to the create dispatch (web).
         purpose: PrLookupPurpose,
         /// Correlation id for a web `HandlerStatusOp` resolved in the completion
         /// handler; `None` for the TUI, which keeps its prompt-after-resolution flow.

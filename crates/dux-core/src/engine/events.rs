@@ -4925,36 +4925,22 @@ impl Engine {
     fn process_pull_request_resolved(
         &mut self,
         result: Result<ResolvedPullRequest, StatusText>,
-        purpose: crate::worker::PrLookupPurpose,
         status_op_id: Option<String>,
     ) -> EventReaction {
-        match purpose {
-            crate::worker::PrLookupPurpose::CreateAgent => match result {
-                Ok(pr) => EventReaction::OpenNewAgentPromptForPr {
-                    pr: Box::new(pr),
-                    status_op_id,
-                },
-                Err(message) => {
-                    if let Some(id) = status_op_id
-                        && let Some(op) = self.pending_web_pr_lookup_ops.remove(&id)
-                    {
-                        op.resolve(&crate::engine::WebPrLookupOutcome::Failed { message })
-                            .into_reaction()
-                    } else {
-                        EventReaction::Status(StatusUpdate::error(message))
-                    }
-                }
+        match result {
+            Ok(pr) => EventReaction::OpenNewAgentPromptForPr {
+                pr: Box::new(pr),
+                status_op_id,
             },
-            crate::worker::PrLookupPurpose::Attach { session_id } => {
-                let result = result.map(|pr| crate::worker::ResolvedAttachPullRequest {
-                    host: pr.host,
-                    owner_repo: pr.owner_repo,
-                    number: pr.number,
-                    title: pr.title,
-                    state: pr.state,
-                    project_remote: pr.project_remote,
-                });
-                self.process_pull_request_attach_resolved(&session_id, result, status_op_id)
+            Err(message) => {
+                if let Some(id) = status_op_id
+                    && let Some(op) = self.pending_web_pr_lookup_ops.remove(&id)
+                {
+                    op.resolve(&crate::engine::WebPrLookupOutcome::Failed { message })
+                        .into_reaction()
+                } else {
+                    EventReaction::Status(StatusUpdate::error(message))
+                }
             }
         }
     }
@@ -5357,8 +5343,8 @@ impl Engine {
             WorkerEvent::PullRequestResolved {
                 result,
                 status_op_id,
-                purpose,
-            } => self.process_pull_request_resolved(result, purpose, status_op_id),
+                ..
+            } => self.process_pull_request_resolved(result, status_op_id),
             WorkerEvent::PullRequestAttachResolved {
                 session_id,
                 result,
@@ -8528,23 +8514,16 @@ mod tests {
         engine.pending_pr_attach_ops.insert(op_id.clone(), op);
         engine.open_operation(&op_id, crate::operations::OperationKind::PrAttach);
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
-            result: Ok(ResolvedPullRequest {
-                project: sample_project("p1", "/tmp/p1"),
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".into(),
+            result: Ok(crate::worker::ResolvedAttachPullRequest {
                 host: "github.com".into(),
                 owner_repo: "o/r".into(),
                 number: 12,
                 title: "Pinned".into(),
                 state: "OPEN".into(),
-                head_ref_name: "feat".into(),
-                custom_name: None,
-                review_copy: crate::worker::ReviewCopyConsent::default(),
-                ask_id: None,
                 project_remote: None,
             }),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".into(),
-            },
             status_op_id: Some(op_id.clone()),
         });
 
@@ -8662,23 +8641,16 @@ mod tests {
     fn pull_request_attach_resolution_for_deleted_session_clears_guard() {
         let (mut engine, _tmp) = test_engine();
         engine.mark_in_flight(InFlightKey::PrAttach("deleted".into()));
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
-            result: Ok(ResolvedPullRequest {
-                project: sample_project("p1", "/tmp/p1"),
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
+            result: Ok(crate::worker::ResolvedAttachPullRequest {
                 host: "github.com".into(),
                 owner_repo: "o/r".into(),
                 number: 12,
                 title: "Gone".into(),
                 state: "OPEN".into(),
-                head_ref_name: "feat".into(),
-                custom_name: None,
-                review_copy: crate::worker::ReviewCopyConsent::default(),
-                ask_id: None,
                 project_remote: None,
             }),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: None,
         });
 
@@ -8697,11 +8669,9 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         engine.mark_in_flight(InFlightKey::PrAttach("deleted".into()));
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: None,
         });
 
@@ -8722,11 +8692,9 @@ mod tests {
         engine.sessions.push(sample_session("s1", "p1", "feat/x"));
         engine.mark_in_flight(InFlightKey::PrAttach("s1".into()));
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".into(),
-            },
             status_op_id: None,
         });
 
@@ -8751,11 +8719,9 @@ mod tests {
         let op_id = op.id().to_string();
         engine.pending_pr_attach_ops.insert(op_id.clone(), op);
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: Some(op_id.clone()),
         });
 

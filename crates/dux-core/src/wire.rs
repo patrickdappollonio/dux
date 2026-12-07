@@ -10398,23 +10398,16 @@ mod tests {
         let (op_id, _) = engine
             .dispatch_attach_pull_request("s1", "#12")
             .expect("dispatch");
-        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
-            result: Ok(crate::worker::ResolvedPullRequest {
-                project: sample_project("p1", "/tmp/p1"),
+        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".to_string(),
+            result: Ok(crate::worker::ResolvedAttachPullRequest {
                 host: "github.com".to_string(),
                 owner_repo: "o/r".to_string(),
                 number: 12,
                 title: "Pinned".to_string(),
                 state: "OPEN".to_string(),
-                head_ref_name: "feat".to_string(),
-                custom_name: None,
-                review_copy: crate::worker::ReviewCopyConsent::default(),
-                ask_id: None,
                 project_remote: None,
             }),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".to_string(),
-            },
             status_op_id: Some(op_id),
         });
         assert!(
@@ -10431,11 +10424,9 @@ mod tests {
         let (op_id, _) = engine
             .dispatch_attach_pull_request("s1", "#99")
             .expect("dispatch");
-        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
+        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".to_string(),
             result: Err("no such pull request".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".to_string(),
-            },
             status_op_id: Some(op_id),
         });
         assert!(
@@ -10463,11 +10454,9 @@ mod tests {
             .dispatch_attach_pull_request("s1", "#12")
             .expect("dispatch");
         engine.pending_pr_attach_ops.remove(&op_id);
-        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
+        engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".to_string(),
             result: Err("no such pull request".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".to_string(),
-            },
             status_op_id: None,
         });
         assert!(
@@ -10491,28 +10480,21 @@ mod tests {
             .dispatch_attach_pull_request("s1", "#12")
             .expect("dispatch");
 
-        let resolved = crate::worker::ResolvedPullRequest {
-            project: sample_project("p1", "/tmp/p1"),
+        let resolved = crate::worker::ResolvedAttachPullRequest {
             host: "github.com".to_string(),
             owner_repo: "forker/Hello-World".to_string(),
             number: 12,
             title: "Pinned".to_string(),
             state: "OPEN".to_string(),
-            head_ref_name: "feat".to_string(),
-            custom_name: None,
-            review_copy: crate::worker::ReviewCopyConsent::default(),
-            ask_id: None,
             project_remote: Some(crate::git::GitHubRemote {
                 host: "GitHub.com".to_string(),
                 owner_repo: "Forker/hello-world".to_string(),
             }),
         };
         let reaction =
-            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
+            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                session_id: "s1".to_string(),
                 result: Ok(resolved.clone()),
-                purpose: crate::worker::PrLookupPurpose::Attach {
-                    session_id: "s1".to_string(),
-                },
                 status_op_id: Some(op_id.clone()),
             });
         let statuses = wire_statuses_from_reaction(&reaction);
@@ -10552,11 +10534,9 @@ mod tests {
             .expect("dispatch");
         engine.sessions.clear();
         let reaction =
-            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
+            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                session_id: "s1".to_string(),
                 result: Ok(resolved),
-                purpose: crate::worker::PrLookupPurpose::Attach {
-                    session_id: "s1".to_string(),
-                },
                 status_op_id: Some(op_id.clone()),
             });
         assert!(
