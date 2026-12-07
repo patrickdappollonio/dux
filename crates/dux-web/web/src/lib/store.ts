@@ -6994,13 +6994,24 @@ export function deleteProjectWorktree(
       return { kind: "went" }
     },
     (e: unknown): ConfirmAnswer => {
-      refreshWorktreeManager(projectId)
       if (e instanceof ReplyError && e.kind === "partly-done") {
+        if (
+          e.stopped?.done.includes("worktree") &&
+          state.attachWorktreeTarget === projectId
+        ) {
+          setState({
+            attachWorktreeEntries: state.attachWorktreeEntries.filter(
+              (entry) => entry.worktree_path !== worktreePath,
+            ),
+          })
+        }
+        refreshWorktreeManager(projectId)
         notifyWarning(errorNotice(e, "The worktree was only partly removed."), {
           sticky: true,
         })
         return { kind: "went" }
       }
+      refreshWorktreeManager(projectId)
       return refusedChange(e, "remove the worktree", {})
     },
   )

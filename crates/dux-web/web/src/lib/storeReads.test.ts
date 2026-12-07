@@ -374,6 +374,115 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/keep-stuck"])
   })
 
+  it("drops a worktree row on a partly-done delete whose done list names worktree even when refresh fails, and keeps rows without it", async () => {
+    const unavailable = ["dux's engine could not be reached. Try again."]
+    const branchRefused = [
+      "Removed the worktree at ",
+      chip("/wt/feat"),
+      ", but git refused to delete its branch ",
+      chip("feat"),
+      ".",
+    ]
+    const registrationOnly = [
+      "Removed the worktree registration, but the folder at ",
+      chip("/wt/other"),
+      " could not be deleted.",
+    ]
+    const partialFolder = [
+      "Tried to delete ",
+      chip("/wt/stuck"),
+      ", but ",
+      chip("lock"),
+      " is still there.",
+    ]
+    let listCalls = 0
+    let worktreeDeleteReply: () => Response = () =>
+      duxAnswer(
+        422,
+        {
+          "x-dux-reason": "refused",
+          "x-dux-done": "worktree",
+          "x-dux-field": "delete_branch",
+        },
+        branchRefused,
+      )
+    handler = (url, init) => {
+      if (url.includes("/api/v1/projects/p1/worktrees") && init?.method === "DELETE") {
+        return worktreeDeleteReply()
+      }
+      if (url.includes("/api/v1/projects/p1/leftover-folders/delete") && init?.method === "POST") {
+        return duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder" }, partialFolder)
+      }
+      if (url.includes("/api/v1/projects/p1/worktrees")) {
+        listCalls += 1
+        if (listCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              entries: [
+                {
+                  branch_name: "feat",
+                  worktree_path: "/wt/feat",
+                  branch: "feat",
+                  adoptable: true,
+                  reason: null,
+                  dirty: false,
+                  agent_id: null,
+                  being_removed: false,
+                  in_use: null,
+                },
+                {
+                  branch_name: "other",
+                  worktree_path: "/wt/other",
+                  branch: "other",
+                  adoptable: true,
+                  reason: null,
+                  dirty: false,
+                  agent_id: null,
+                  being_removed: false,
+                  in_use: null,
+                },
+              ],
+              leftovers: [
+                {
+                  path: "/wt/stuck",
+                  branches: ["stuck"],
+                  undeletable: [],
+                  branch_provenance: "created",
+                  left_by: "agent",
+                  offers_delete: true,
+                  in_use: null,
+                  folder_present: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )
+        }
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, unavailable)
+      }
+      return null
+    }
+
+    const mod = await loadStore()
+    mod.openAttachWorktree("p1")
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(2))
+
+    await mod.deleteProjectWorktree("p1", "/wt/feat", true)
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeError).toEqual(unavailable))
+    expect(mod.getSnapshot().attachWorktreeEntries.map((e) => e.worktree_path)).toEqual(["/wt/other"])
+    expect(notices).toEqual([{ tone: "warning", message: branchRefused }])
+
+    worktreeDeleteReply = () =>
+      duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "registration" }, registrationOnly)
+    await mod.deleteProjectWorktree("p1", "/wt/other", false)
+    await vi.waitFor(() => expect(listCalls).toBe(3))
+    expect(mod.getSnapshot().attachWorktreeEntries.map((e) => e.worktree_path)).toEqual(["/wt/other"])
+
+    await mod.deleteLeftoverFolder("p1", "/wt/stuck", [])
+    await vi.waitFor(() => expect(listCalls).toBe(4))
+    expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"])
+  })
+
   it("openChangeBaseBranch preserves project chips on 500 failed and 422 refused", async () => {
     const failed = ["dux could not list the branches of ", chip("alpha"), ": git broke."]
     handler = (url) =>
