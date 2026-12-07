@@ -639,6 +639,65 @@ async fn poller_refreshes_watched_plain_folder_on_create_and_delete() {
     }
 }
 
+#[tokio::test]
+async fn poller_emits_changes_tick_to_subscriber_when_top_level_is_unchanged() {
+    let fx = boot_with_timings(Some(PollTimings {
+        active: Duration::from_millis(30),
+        idle: Duration::from_millis(40),
+        existence: Duration::from_millis(100),
+    }))
+    .await;
+    std::fs::create_dir_all(fx.made.join("data/sub")).unwrap();
+    std::fs::write(fx.made.join("data/sub/deep.txt"), "before\n").unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws/events", fx.addr))
+        .await
+        .expect("connect ws");
+    ws.send(Message::Text(
+        json!({ "subscribe": ["session:made:changes"] })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("subscribe");
+
+    let (status, first) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{first}");
+    let rev_before = first["rev"].as_u64().expect("initial rev");
+
+    // Change a file two levels deep: top-level rows and `data`'s own stat stay unchanged,
+    // so the poller must deliver `session.changes.tick` without bumping `rev`.
+    std::fs::write(fx.made.join("data/sub/deep.txt"), "after\nmore\n").unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "never saw session.changes.tick for unchanged plain folder"
+        );
+        if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+            && frame["event"] == "session.changes.tick"
+            && frame["id"] == "made"
+        {
+            assert!(
+                frame.get("rev").is_none() || frame["rev"].is_null(),
+                "tick frame should carry no rev: {frame}"
+            );
+            break;
+        }
+    }
+
+    let (status_after, after) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status_after, 200, "{after}");
+    assert_eq!(
+        after["rev"].as_u64(),
+        Some(rev_before),
+        "unchanged top-level poll must leave list rev unchanged: {after}"
+    );
+}
+
 async fn open_ws_with_ua(
     addr: SocketAddr,
     path: &str,
