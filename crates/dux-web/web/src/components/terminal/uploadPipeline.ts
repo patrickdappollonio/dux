@@ -17,7 +17,7 @@ import {
   tooLongToAttachReason,
   NOT_SENT_SAME_REASON,
 } from "@/lib/fileDrop"
-import { FileDropApiError, isPerFileDropRefusal, uploadDroppedFile } from "@/lib/fileDropApi"
+import { FileDropApiError, stopsDropBatch, uploadDroppedFile } from "@/lib/fileDropApi"
 import { rowBlockFor } from "@/lib/paneCover"
 import {
   TAKEOVER_WAIT_MS,
@@ -196,7 +196,7 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
               ? dropRefusalReason(e)
               : "the upload failed",
         })
-        if (!isPerFileDropRefusal(e)) {
+        if (stopsDropBatch(e)) {
           for (const unsent of files.slice(i + 1)) {
             outcomes.push({
               kind: "refused",

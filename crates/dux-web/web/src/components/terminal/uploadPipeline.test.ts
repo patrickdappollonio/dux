@@ -17,7 +17,7 @@ import { useUploadPipeline } from "./uploadPipeline"
 // always ends in exactly one report.
 const { uploads, toasts, attachers, refusals } = vi.hoisted(() => ({
   uploads: [] as { name: string; opts: { pty: string; conn: string | null } }[],
-  toasts: [] as { kind: string; id: string | undefined; text: string }[],
+  toasts: [] as { kind: string; id: string | undefined; text: string; prose: unknown }[],
   attachers: new Set<string>(),
   refusals: new Map<string, Error>(),
 }))
@@ -43,11 +43,11 @@ vi.mock("@/lib/fileDropApi", async (importOriginal) => {
 })
 vi.mock("@/lib/notify", () => ({
   notify: (_tone: string, m: unknown, o?: { id?: string }) =>
-    toasts.push({ kind: "final", id: o?.id, text: JSON.stringify(m) }),
+    toasts.push({ kind: "final", id: o?.id, text: JSON.stringify(m), prose: m }),
   notifyBusy: (m: unknown, o?: { id?: string }) =>
-    toasts.push({ kind: "busy", id: o?.id, text: JSON.stringify(m) }),
+    toasts.push({ kind: "busy", id: o?.id, text: JSON.stringify(m), prose: m }),
   notifyError: (m: unknown, o?: { id?: string }) =>
-    toasts.push({ kind: "error", id: o?.id, text: JSON.stringify(m) }),
+    toasts.push({ kind: "error", id: o?.id, text: JSON.stringify(m), prose: m }),
 }))
 vi.mock("@/lib/attachRegistry", () => ({
   registerAttachCapability: (id: string) => {
@@ -211,6 +211,143 @@ describe("the sequential batch", () => {
     expect(final.text).toContain("big.png")
     expect(final.text).toContain("over the 1 MiB limit")
     expect(term.pasted[0]).toContain("/tmp/uploads/b.txt")
+  })
+
+  it("stops the batch when dux says the terminal is unknown, naming the skipped files together", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { proseText } = await import("@/lib/prose")
+    const unknown = "nothing on this server answers to p1, so there was nowhere to put the file."
+    refusals.set(
+      "a.png",
+      new FileDropApiError(unknown, 404, "unknown", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "terminal",
+        said: unknown,
+      }),
+    )
+    const { view, term } = setup()
+    await act(async () => {
+      await view.result.current.runUpload(
+        [file("a.png"), file("b.png"), file("c.png")],
+        view.result.current.activeUploadSink(),
+      )
+    })
+    expect(uploads.map((u) => u.name)).toEqual(["a.png"])
+    expect(term.pasted).toEqual([])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message.split(unknown.slice(0, -1))).toHaveLength(2)
+    expect(message).toContain("b.png, c.png (not sent, for the same reason)")
+  })
+
+  it("stops the batch when another device holds the terminal, naming the skipped files together", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { proseText } = await import("@/lib/prose")
+    const held =
+      "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again."
+    refusals.set(
+      "a.png",
+      new FileDropApiError(held, 423, "driven", {
+        ...answerRead(null),
+        kind: "driven",
+        reason: "driven",
+        said: held,
+      }),
+    )
+    const { view, term } = setup()
+    await act(async () => {
+      await view.result.current.runUpload(
+        [file("a.png"), file("b.png"), file("c.png")],
+        view.result.current.activeUploadSink(),
+      )
+    })
+    expect(uploads.map((u) => u.name)).toEqual(["a.png"])
+    expect(term.pasted).toEqual([])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message.split(held.slice(0, -1))).toHaveLength(2)
+    expect(message).toContain("b.png, c.png (not sent, for the same reason)")
+  })
+
+  it("keeps going through all five files when the middle one cannot get a free name", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { proseText } = await import("@/lib/prose")
+    const noName =
+      "dux could not find a free name for this file in that folder, so nothing was saved."
+    refusals.set(
+      "f3.png",
+      new FileDropApiError(noName, 422, "refused", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "refused",
+        said: noName,
+      }),
+    )
+    const { view, term } = setup()
+    await act(async () => {
+      await view.result.current.runUpload(
+        ["f1.png", "f2.png", "f3.png", "f4.png", "f5.png"].map(file),
+        view.result.current.activeUploadSink(),
+      )
+    })
+    expect(uploads.map((u) => u.name)).toEqual([
+      "f1.png",
+      "f2.png",
+      "f3.png",
+      "f4.png",
+      "f5.png",
+    ])
+    expect(term.pasted.map((p) => p.trim())).toEqual([
+      "/tmp/uploads/f1.png",
+      "/tmp/uploads/f2.png",
+      "/tmp/uploads/f4.png",
+      "/tmp/uploads/f5.png",
+    ])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message).toContain("Saved 4 of 5 files")
+    expect(message).toContain(`Refused: f3.png (${noName.slice(0, -1)})`)
+  })
+
+  it("tries all five files when file drop is switched off and reports the sentence once", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip, proseText } = await import("@/lib/prose")
+    const switchedOff = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    const err = new FileDropApiError(proseText(switchedOff), 422, "refused", {
+      ...answerRead(null),
+      kind: "wrong",
+      reason: "refused",
+      said: switchedOff,
+    })
+    const names = ["f1.png", "f2.png", "f3.png", "f4.png", "f5.png"]
+    for (const name of names) refusals.set(name, err)
+    const { view, term } = setup()
+    await act(async () => {
+      await view.result.current.runUpload(
+        names.map(file),
+        view.result.current.activeUploadSink(),
+      )
+    })
+    expect(uploads.map((u) => u.name)).toEqual(names)
+    expect(term.pasted).toEqual([])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message.split("File drop is switched off on this server")).toHaveLength(2)
+    expect(message).toContain(
+      "f1.png, f2.png, f3.png, f4.png, f5.png (File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on)",
+    )
   })
 
   it("puts the spinner and the report on ONE id, so the final replaces it", async () => {

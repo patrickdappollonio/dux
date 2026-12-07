@@ -103,6 +103,7 @@ describe("editorDropToast", () => {
     const toast = editorDropToast(many, "assets")
     expect(toast.message).toContain("and 4 more")
     expect(toast.message).not.toContain("f8.png")
+    expect(toast.message.split("nope")).toHaveLength(2)
   })
 
   it("never claims a path was pasted anywhere", () => {
@@ -281,10 +282,19 @@ describe("performTreeDrop", () => {
   })
 
   it("stops the batch when dux refuses because the terminal is unknown, telling the rest once", async () => {
+    const { answerRead } = await import("./jsonRequest")
     const unknown = "That terminal is not there any more."
     const { deps, calls, finals } = harness((file) =>
       file.name === "a.png"
-        ? Promise.reject(new FileDropApiError(unknown, 404, "unknown"))
+        ? Promise.reject(
+            new FileDropApiError(unknown, 404, "unknown", {
+              ...answerRead(null),
+              kind: "wrong",
+              reason: "unknown",
+              subject: "terminal",
+              said: unknown,
+            }),
+          )
         : ok(file.name),
     )
     await performTreeDrop("docs", justFiles(f("a.png"), f("b.png"), f("c.png")), deps)
@@ -294,8 +304,66 @@ describe("performTreeDrop", () => {
     ])
     expect(finals).toHaveLength(1)
     expect(finals[0].message.split(unknown.slice(0, -1))).toHaveLength(2)
-    expect(finals[0].message).toContain("b.png (not sent, for the same reason)")
-    expect(finals[0].message).toContain("c.png (not sent, for the same reason)")
+    expect(finals[0].message).toContain("b.png, c.png (not sent, for the same reason)")
+  })
+
+  it("keeps going through all five files when the middle one cannot get a free name", async () => {
+    const { answerRead } = await import("./jsonRequest")
+    const noName =
+      "dux could not find a free name for this file in that folder, so nothing was saved."
+    const { deps, calls, finals } = harness((file) =>
+      file.name === "f3.png"
+        ? Promise.reject(
+            new FileDropApiError(noName, 422, "refused", {
+              ...answerRead(null),
+              kind: "wrong",
+              reason: "refused",
+              said: noName,
+            }),
+          )
+        : ok(file.name),
+    )
+    const names = ["f1.png", "f2.png", "f3.png", "f4.png", "f5.png"]
+    await performTreeDrop("docs", justFiles(...names.map(f)), deps)
+
+    expect(calls.filter((call) => call.startsWith("upload:"))).toEqual(
+      names.map((name) => `upload:${name}->docs`),
+    )
+    expect(finals).toHaveLength(1)
+    expect(finals[0].tone).toBe("warning")
+    expect(finals[0].message).toContain("Saved 4 of 5 files to docs")
+    expect(finals[0].message).toContain(`Refused: f3.png (${noName.slice(0, -1)})`)
+  })
+
+  it("tries all five files when file drop is switched off and reports the sentence once", async () => {
+    const { answerRead } = await import("./jsonRequest")
+    const { chip } = await import("./prose")
+    const switchedOff = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    const err = new FileDropApiError(proseText(switchedOff), 422, "refused", {
+      ...answerRead(null),
+      kind: "wrong",
+      reason: "refused",
+      said: switchedOff,
+    })
+    const { deps, calls, finals } = harness(() => Promise.reject(err))
+    const names = ["f1.png", "f2.png", "f3.png", "f4.png", "f5.png"]
+    await performTreeDrop("docs", justFiles(...names.map(f)), deps)
+
+    expect(calls.filter((call) => call.startsWith("upload:"))).toEqual(
+      names.map((name) => `upload:${name}->docs`),
+    )
+    expect(finals).toHaveLength(1)
+    expect(finals[0].tone).toBe("error")
+    expect(finals[0].message.split("File drop is switched off on this server")).toHaveLength(2)
+    expect(finals[0].message).toContain(
+      "f1.png, f2.png, f3.png, f4.png, f5.png (File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on)",
+    )
   })
 
   it("does not refresh anything when nothing was saved", async () => {

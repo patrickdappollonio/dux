@@ -4,12 +4,12 @@
 import {
   MAX_NAMED_FILES,
   NOT_SENT_SAME_REASON,
-  asClauseProse,
   dragCarriesFiles,
   dropRefusalReason,
+  refusedReasonList,
 } from "./fileDrop"
 import type { DropToast } from "./fileDrop"
-import { FileDropApiError, isPerFileDropRefusal } from "./fileDropApi"
+import { FileDropApiError, stopsDropBatch } from "./fileDropApi"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
 
 export type EditorDropOutcome =
@@ -27,19 +27,6 @@ function dirProse(dir: string): Prose {
 
 function toast(tone: DropToast["tone"], sentence: Prose): DropToast {
   return { tone, sticky: false, prose: sentence, message: proseText(sentence) }
-}
-
-function reasonList(
-  refused: { requestedName: string; reason: string | Prose }[],
-): Prose {
-  const named = joinProse(
-    refused
-      .slice(0, MAX_NAMED_FILES)
-      .map((r) => prose`${chip(r.requestedName)} (${asClauseProse(r.reason)})`),
-    ", ",
-  )
-  const rest = refused.length - MAX_NAMED_FILES
-  return rest > 0 ? prose`${named} and ${rest} more` : named
 }
 
 function renameNote(
@@ -80,7 +67,7 @@ export function editorDropToast(
     return toast(
       "error",
       endProse(
-        prose`Could not save any of the ${refused.length} dropped files. ${reasonList(refused)}`,
+        prose`Could not save any of the ${refused.length} dropped files. ${refusedReasonList(refused)}`,
       ),
     )
   }
@@ -88,7 +75,7 @@ export function editorDropToast(
   if (refused.length > 0) {
     return toast(
       "warning",
-      prose`Saved ${saved.length} of ${outcomes.length} files to ${where}. ${endProse(prose`Refused: ${reasonList(refused)}`)}${renameNote(saved)}`,
+      prose`Saved ${saved.length} of ${outcomes.length} files to ${where}. ${endProse(prose`Refused: ${refusedReasonList(refused)}`)}${renameNote(saved)}`,
     )
   }
 
@@ -169,9 +156,8 @@ export interface TreeDropDeps {
   reportFinal: (toast: DropToast) => void
 }
 
-// Uploads sequentially (respecting server concurrency permits and drop order),
-// stopping early when a refusal would answer the rest of the batch the same way;
-// refreshes tree/search if any file saved.
+// Uploads sequentially to preserve drop order and server permits, stopping early
+// only when a refusal is about the terminal itself.
 export async function performTreeDrop(
   dir: string,
   dropped: DroppedItems,
@@ -223,7 +209,7 @@ export async function performTreeDrop(
               ? e.message
               : "the upload failed",
       })
-      if (!isPerFileDropRefusal(e)) {
+      if (stopsDropBatch(e)) {
         for (const unsent of files.slice(i + 1)) {
           outcomes.push({
             kind: "refused",

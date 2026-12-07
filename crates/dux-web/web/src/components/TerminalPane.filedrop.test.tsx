@@ -1160,8 +1160,7 @@ describe("when a file cannot be pasted", () => {
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1)
     const message = toastText(vi.mocked(toast.error).mock.calls[0][0])
     expect(message.split(held.slice(0, -1))).toHaveLength(2)
-    expect(message).toContain("b.png (not sent, for the same reason)")
-    expect(message).toContain("c.png (not sent, for the same reason)")
+    expect(message).toContain("b.png, c.png (not sent, for the same reason)")
   })
 
   it("keeps chips on 422 refused when file drop is switched off and reports 500 failed without retry advice", async () => {

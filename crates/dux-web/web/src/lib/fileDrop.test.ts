@@ -990,6 +990,69 @@ describe("dropToastFor", () => {
       expect(t.message).toBe("Could not save x.png: too big.")
     })
   })
+
+  describe("grouping files that share the same refusal sentence", () => {
+    const switchedOff = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+
+    it("prints a shared refusal sentence once with its files named beside it, keeping chips", () => {
+      const t = dropToastFor(
+        ["a.png", "b.png", "c.png", "d.png", "e.png"].map((requestedName) => ({
+          kind: "refused" as const,
+          requestedName,
+          reason: switchedOff,
+        })),
+        terminal,
+      )
+      expect(t.tone).toBe("error")
+      expect(t.message.split("File drop is switched off on this server")).toHaveLength(2)
+      expect(t.message).toBe(
+        "Could not save any of the 5 dropped files. a.png, b.png, c.png, d.png, e.png " +
+          "(File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on).",
+      )
+      const chips = t.prose.flatMap((s) => (typeof s === "string" ? [] : [s.name]))
+      expect(chips).toEqual([
+        "a.png",
+        "b.png",
+        "c.png",
+        "d.png",
+        "e.png",
+        "[server] file_drop_max_bytes",
+        "config.toml",
+      ])
+    })
+
+    it("caps named files for a shared refusal at MAX_NAMED_FILES and counts the rest", () => {
+      const many = Array.from({ length: MAX_NAMED_FILES + 2 }, (_, i) => ({
+        kind: "refused" as const,
+        requestedName: `f${i}.png`,
+        reason: switchedOff,
+      }))
+      const t = dropToastFor(many, terminal)
+      expect(t.message.split("File drop is switched off on this server")).toHaveLength(2)
+      expect(t.message).toContain("f0.png, f1.png, f2.png, f3.png, f4.png and 2 more (File drop is switched off")
+      expect(t.message).not.toContain("f5.png")
+    })
+
+    it("keeps distinct refusal sentences separate while grouping the ones that match", () => {
+      const t = dropToastFor(
+        [
+          sent("ok.png"),
+          { kind: "refused", requestedName: "a.png", reason: "too large." },
+          { kind: "refused", requestedName: "b.png", reason: "an unusable name." },
+          { kind: "refused", requestedName: "c.png", reason: "too large." },
+        ],
+        terminal,
+      )
+      expect(t.tone).toBe("warning")
+      expect(t.message).toContain("Refused: a.png, c.png (too large); b.png (an unusable name).")
+    })
+  })
 })
 
 describe("a drop whose files did not all end the same way", () => {

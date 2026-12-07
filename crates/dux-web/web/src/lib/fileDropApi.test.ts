@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { FileDropApiError, uploadDroppedFile } from "./fileDropApi"
-import { ReplyError } from "./jsonRequest"
+import { FileDropApiError, stopsDropBatch, uploadDroppedFile } from "./fileDropApi"
+import { ReplyError, answerRead } from "./jsonRequest"
 import { chip } from "./prose"
 import { duxAnswer } from "@/test/duxAnswer"
 
@@ -122,5 +122,60 @@ describe("uploadDroppedFile", () => {
       reason: "driven",
       said: "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again.",
     })
+  })
+})
+
+describe("stopsDropBatch", () => {
+  it("stops only for another device driving the terminal or an unknown terminal", () => {
+    expect(
+      stopsDropBatch(
+        new FileDropApiError("held", 423, "driven", {
+          ...answerRead(null),
+          kind: "driven",
+          reason: "driven",
+          said: "held",
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      stopsDropBatch(
+        new FileDropApiError("gone", 404, "unknown", {
+          ...answerRead(null),
+          kind: "wrong",
+          reason: "unknown",
+          subject: "terminal",
+          said: "gone",
+        }),
+      ),
+    ).toBe(true)
+
+    const perFileCases: unknown[] = [
+      new FileDropApiError("missing folder", 404, "unknown", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "folder",
+        said: "missing folder",
+      }),
+      new FileDropApiError("unknown with no subject", 404, "unknown"),
+      new FileDropApiError("no free name", 422, "refused"),
+      new FileDropApiError("switched off", 422, "refused"),
+      new FileDropApiError("cut short", 400, "invalid"),
+      new FileDropApiError("bad name", 422, "invalid", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "invalid",
+        field: "filename",
+      }),
+      new FileDropApiError("busy", 503, "at-capacity"),
+      new FileDropApiError("could not reach the server", 0, "network"),
+      new FileDropApiError("timed out", 0, "timeout"),
+      new FileDropApiError("disk full", 500, "failed"),
+      new FileDropApiError("too large", 413, "too-large"),
+      new Error("unexpected"),
+    ]
+    for (const err of perFileCases) {
+      expect(stopsDropBatch(err)).toBe(false)
+    }
   })
 })

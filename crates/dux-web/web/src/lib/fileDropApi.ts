@@ -31,14 +31,12 @@ export class FileDropApiError extends ReplyError {
   }
 }
 
-/** True when dux refused this one file for something about the file itself.
- * Every other refusal (the drop off, an unknown terminal, another device
- * driving the row) would answer the rest of the batch the same way. */
-export function isPerFileDropRefusal(error: unknown): boolean {
-  return (
-    error instanceof FileDropApiError &&
-    (error.reason === "too-large" || error.field === "filename")
-  )
+/** True when dux's refusal is about the terminal rather than one file:
+ * another device drives it, or the terminal is no longer known. */
+export function stopsDropBatch(error: unknown): boolean {
+  if (!(error instanceof FileDropApiError)) return false
+  if (error.reason === "driven") return true
+  return error.reason === "unknown" && error.subject === "terminal"
 }
 
 // `dir !== undefined` targets the editor tree (`""` = root) instead of a pane. `conn`

@@ -37,8 +37,7 @@ export type DropOutcome =
   // Not saved; `reason` is dux's own words, keeping any name chips.
   | { kind: "refused"; requestedName: string; reason: string | Prose }
 
-/// Why the files after one refused because another device drives the row were
-/// not sent: each would get the same answer, which the first already carries.
+// Used for remaining files skipped after a refusal about the terminal itself.
 export const NOT_SENT_SAME_REASON = "not sent, for the same reason"
 
 export interface DropRefusal {
@@ -346,16 +345,36 @@ export function asClauseProse(text: string | Prose): Prose {
   return out
 }
 
-/// The refused files, named with their reasons. Deliberately does not end in a
-/// period: one caller continues the sentence afterwards.
-function reasonList(items: { requestedName: string; reason: string | Prose }[]): Prose {
-  if (items.length > MAX_NAMED_FILES) {
-    return prose`${items.length} files were refused; the first was ${chip(items[0].requestedName)} (${asClauseProse(items[0].reason)})`
-  }
-  return joinProse(
-    items.map((r) => prose`${chip(r.requestedName)} (${asClauseProse(r.reason)})`),
+function namedFiles(names: readonly string[]): Prose {
+  const listed = joinProse(
+    names.slice(0, MAX_NAMED_FILES).map((name) => [chip(name)]),
     ", ",
   )
+  const rest = names.length - MAX_NAMED_FILES
+  return rest > 0 ? prose`${listed} and ${rest} more` : listed
+}
+
+/** Refused files grouped by sentence so a shared refusal is read once.
+ * Deliberately omits a trailing period because one caller continues the sentence. */
+export function refusedReasonList(
+  items: { requestedName: string; reason: string | Prose }[],
+): Prose {
+  const groups: { key: string; reason: Prose; files: string[] }[] = []
+  for (const item of items) {
+    const reason = asClauseProse(item.reason)
+    const key = proseText(reason)
+    const group = groups.find((g) => g.key === key)
+    if (group) group.files.push(item.requestedName)
+    else groups.push({ key, reason, files: [item.requestedName] })
+  }
+  const shown = groups.slice(0, MAX_NAMED_FILES)
+  const sep = shown.some((g) => g.files.length > 1) ? "; " : ", "
+  const listed = joinProse(
+    shown.map((g) => prose`${namedFiles(g.files)} (${g.reason})`),
+    sep,
+  )
+  const skipped = groups.slice(MAX_NAMED_FILES).reduce((n, g) => n + g.files.length, 0)
+  return skipped > 0 ? prose`${listed} and ${skipped} more` : listed
 }
 
 function renameNote(saved: SavedFile[], ctx: DropContext): Prose {
@@ -440,7 +459,7 @@ function savedFilesToast(
       "error",
       false,
       endProse(
-        prose`Could not save any of the ${refused.length} dropped files. ${reasonList(refused)}`,
+        prose`Could not save any of the ${refused.length} dropped files. ${refusedReasonList(refused)}`,
       ),
     )
   }
@@ -448,7 +467,7 @@ function savedFilesToast(
   if (notSent.length > 0) {
     const groups = strandedByReason(notSent)
     const alsoRefused: Prose =
-      refused.length > 0 ? prose` ${reasonList(refused)} was not saved at all.` : []
+      refused.length > 0 ? prose` ${refusedReasonList(refused)} was not saved at all.` : []
     const head =
       groups.length === 1
         ? prose`Saved${toPhrase(savedFiles, ctx)}, but the path was ${notDelivered(ctx)}: ${endSentence(groups[0].reason)} The file is at ${strandedList(groups[0].files)}.`
@@ -472,7 +491,7 @@ function savedFilesToast(
       "warning",
       // Not sticky: the originals are still wherever they were dragged from.
       false,
-      prose`Saved ${savedFiles.length} of ${total} files${toPhrase(savedFiles, ctx)} and ${deliveredMany(ctx)}. Refused: ${endProse(reasonList(refused))}${renameNote(savedFiles, ctx)}${folderBreakdown(savedFiles, ctx)}`,
+      prose`Saved ${savedFiles.length} of ${total} files${toPhrase(savedFiles, ctx)} and ${deliveredMany(ctx)}. Refused: ${endProse(refusedReasonList(refused))}${renameNote(savedFiles, ctx)}${folderBreakdown(savedFiles, ctx)}`,
     )
   }
 
