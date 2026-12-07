@@ -45,7 +45,7 @@ import {
   resourcesApi,
   type ResourceStatsView,
 } from "@/lib/resourcesApi"
-import { errorNotice } from "@/lib/jsonRequest"
+import { errorNotice, isServerNoAnswer } from "@/lib/jsonRequest"
 import type { Notice } from "@/lib/notify"
 import {
   providerMarkForSession,
@@ -160,15 +160,12 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
           setPollError(null)
         }
       } catch (e) {
-        // Structured server refusals surface right away so stale or empty stats
-        // never read as live; plain transport drops stay on the staleness timer.
+        // Server no-answer and failed replies surface right away so stale or empty
+        // stats never read as live; transport drops stay on the staleness timer.
         if (
           !cancelled &&
           e instanceof ResourcesFetchError &&
-          (e.reason === "not-sent" ||
-            e.reason === "no-answer" ||
-            e.reason === "unavailable" ||
-            e.kind === "failed")
+          (isServerNoAnswer(e) || e.kind === "failed")
         ) {
           setPollError(errorNotice(e, "dux could not read the live resource stats."))
         }

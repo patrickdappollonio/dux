@@ -886,6 +886,35 @@ describe("TaskManagerDialog", () => {
     vi.useRealTimers()
   })
 
+  it("treats any server no-answer reply (including 503 at-capacity) as an immediate poll error, but not a transport drop", async () => {
+    const atCapacity = new ResourcesFetchError("dux is busy right now. Try again in a moment.", 503, {
+      ...answerRead(null),
+      kind: "no-answer",
+      reason: "at-capacity",
+      said: "dux is busy right now. Try again in a moment.",
+    })
+    getResources.mockRejectedValueOnce(atCapacity)
+    seed({ spine: { sessions: [] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    expect(await screen.findByText(/dux is busy right now\. Try again in a moment\./)).toBeTruthy()
+    expect(screen.queryByText(/Updating every/)).toBeNull()
+    expect(screen.queryByText("Nothing is running.")).toBeNull()
+    cleanup()
+
+    const networkDrop = new ResourcesFetchError("Could not reach the server.", 0, {
+      ...answerRead(null),
+      kind: "no-answer",
+      reason: "network",
+      said: null,
+    })
+    getResources.mockRejectedValueOnce(networkDrop)
+    seed({ spine: { sessions: [] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    await vi.waitFor(() => expect(getResources).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText(/Could not reach the server\./)).toBeNull()
+    expect(screen.getByText(/Updating every/)).toBeTruthy()
+  })
+
   it("does_not_clamp_cpu_above_one_hundred_percent", async () => {
     // A busy tree across cores legitimately exceeds 100%; the Task Manager must
     // show the runaway, not hide it behind a clamp.
