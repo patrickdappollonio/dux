@@ -458,11 +458,8 @@ pub fn send(
 /// Whether `reply` states that the set changed after it was read; its sentence
 /// is the browser dialog's.
 fn answered_changed(reply: &super::transport::Response) -> bool {
-    #[derive(Deserialize)]
-    struct Refusal {
-        error: String,
-    }
-    serde_json::from_slice::<Refusal>(&reply.body).is_ok_and(|refusal| refusal.error == "changed")
+    crate::client::stated::Answered::read(reply)
+        .is_some_and(|answered| answered.reason == crate::answer::Reason::Changed)
 }
 
 /// Save `planned` in the file while no dux runs, under the running dux's rules.
@@ -490,7 +487,6 @@ pub fn write(stopped: &StoppedDux<'_>, planned: &Planned) -> Result<String, CliE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::stated::{FAILURE_HEADER, Failure};
     use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
 
     const SETTINGS: &str = r#"{"command":"x","args":[],"resume_args":[],
@@ -629,7 +625,7 @@ mod tests {
         let (_fake, _lock, client) = running(dir.path(), |_| {
             Reply::with_headers(
                 409,
-                &[(FAILURE_HEADER, Failure::InTheWay.token().to_string())],
+                &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
                 "Another change is still running here: an earlier change to the same thing is \
                  still being written to config.toml (operation op-7), so dux did not make this \
                  one. Try again once dux says that write has ended.",
@@ -648,19 +644,20 @@ mod tests {
     }
 
     /// Every answer a provider save can get is read by its reason: a half-saved
-    /// or failed write is a failure, a busy or driven save is refused, and a
-    /// list that changed underneath is the stale refusal.
+    /// or failed write is a failure, a busy or driven save is refused, a list
+    /// that changed underneath is the stale refusal, and a request dux never
+    /// took or never answered is said by what it stated.
     #[test]
     fn every_provider_save_answer_is_read_by_its_reason() {
         use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
-        use crate::client::stated::OPERATION_HEADER;
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER, OPERATION_HEADER};
 
         struct Case {
             status: u16,
             headers: Vec<(&'static str, String)>,
             body: &'static str,
             exit: Exit,
-            needle: &'static str,
+            sentence: &'static str,
         }
         let cases = [
             Case {
@@ -671,14 +668,25 @@ mod tests {
                 ],
                 body: r#"{"error":"half-saved","message":"Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts."}"#,
                 exit: Exit::Failed,
-                needle: "It holds until dux restarts.",
+                sentence: "Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts.",
+            },
+            Case {
+                status: 500,
+                headers: vec![
+                    (REASON_HEADER, "half-saved".to_string()),
+                    (FIELD_HEADER, "provider".to_string()),
+                    (DONE_HEADER, "providers".to_string()),
+                ],
+                body: r#"{"error":"half-saved","message":"Saved the provider list to config.toml, but the session database could not take it."}"#,
+                exit: Exit::Failed,
+                sentence: "Saved the provider list to config.toml, but the session database could not take it. Already saved before that: providers.",
             },
             Case {
                 status: 500,
                 headers: vec![(REASON_HEADER, "failed".to_string())],
                 body: r#"{"error":"failed","message":"Could not write the provider settings to config.toml."}"#,
                 exit: Exit::Failed,
-                needle: "Could not write the provider settings",
+                sentence: "Could not write the provider settings to config.toml.",
             },
             Case {
                 status: 409,
@@ -688,7 +696,7 @@ mod tests {
                 ],
                 body: r#"{"error":"in-the-way","message":"An earlier write holds config.toml."}"#,
                 exit: Exit::Refused,
-                needle: "earlier write",
+                sentence: "An earlier write holds config.toml.",
             },
             Case {
                 status: 409,
@@ -698,21 +706,48 @@ mod tests {
                 ],
                 body: r#"{"error":"changed","message":"The provider list changed while you were editing it."}"#,
                 exit: Exit::Refused,
-                needle: "changed after this command read it",
+                sentence: "The provider list changed after this command read it, so nothing was saved.\nRun the command again to make the change on the list as it is now.",
             },
             Case {
                 status: 423,
                 headers: vec![(REASON_HEADER, "driven".to_string())],
                 body: "Another device is driving this workspace.",
                 exit: Exit::Refused,
-                needle: "Another device",
+                sentence: "Another device is driving this workspace.\nThe command line cannot take over. Add --dangerously-ignore-connected to make the change anyway.",
             },
             Case {
                 status: 422,
                 headers: vec![(REASON_HEADER, "refused".to_string())],
                 body: r#"{"error":"refused","message":"A custom provider cannot take a built-in provider's name."}"#,
                 exit: Exit::Failed,
-                needle: "built-in provider",
+                sentence: "A custom provider cannot take a built-in provider's name.",
+            },
+            Case {
+                status: 400,
+                headers: vec![(REASON_HEADER, "invalid".to_string())],
+                body: r#"{"error":"invalid","message":"A provider name cannot be empty."}"#,
+                exit: Exit::Failed,
+                sentence: "A provider name cannot be empty.",
+            },
+            Case {
+                status: 503,
+                headers: vec![
+                    (REASON_HEADER, "not-sent".to_string()),
+                    (FIELD_HEADER, "provider".to_string()),
+                ],
+                body: r#"{"error":"not-sent","message":"Gone."}"#,
+                exit: Exit::NotRunning,
+                sentence: "This machine's dux could not hand the request to its engine, so the provider was not changed.\nRestart it, then try again.",
+            },
+            Case {
+                status: 503,
+                headers: vec![
+                    (REASON_HEADER, "no-answer".to_string()),
+                    (FIELD_HEADER, "provider".to_string()),
+                ],
+                body: r#"{"error":"no-answer","message":"Gone."}"#,
+                exit: Exit::Unknown,
+                sentence: "This machine's dux stopped answering before it said whether the provider was changed, so it may or may not have been.\nCheck what is set now before running the command again.",
             },
         ];
         for Case {
@@ -720,9 +755,10 @@ mod tests {
             headers,
             body,
             exit,
-            needle,
+            sentence,
         } in cases
         {
+            let described = format!("{status} {headers:?} {body}");
             let dir = private_dir();
             let (_fake, _lock, client) = running(dir.path(), move |_| {
                 Reply::with_headers(status, &headers, body)
@@ -736,13 +772,39 @@ mod tests {
             .unwrap();
             let failed = send(&client, &planned, IfAttached::Refuse, WAIT)
                 .expect_err("every answer here is a failure or refusal");
-            assert_eq!(failed.exit, exit, "{status}: {}", failed.message);
-            assert!(
-                failed.message.contains(needle),
-                "{status}: {}",
-                failed.message
+            assert_eq!(
+                (failed.exit, failed.message.as_str()),
+                (exit, sentence),
+                "{described}"
             );
         }
+    }
+
+    /// The stale refusal is read from the reason, not from the JSON body: a body
+    /// that says `changed` under another reason is that reason's answer.
+    #[test]
+    fn a_stale_provider_list_is_decided_by_the_reason_not_the_body() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = running(dir.path(), |_| {
+            Reply::with_headers(
+                409,
+                &[(
+                    crate::answer::REASON_HEADER,
+                    "in-the-way".to_string(),
+                )],
+                r#"{"error":"changed","message":"Another write holds it."}"#,
+            )
+        });
+        let planned = planned(
+            &client,
+            &Change::SetDefault {
+                name: "claude".into(),
+            },
+        )
+        .unwrap();
+        let refused = send(&client, &planned, IfAttached::Refuse, WAIT).unwrap_err();
+        assert_eq!(refused.exit, Exit::Refused);
+        assert_eq!(refused.message, "Another write holds it.");
     }
 
     fn planned(client: &Client, change: &Change) -> Result<Planned, CliError> {
@@ -1009,15 +1071,22 @@ mod tests {
         let changed = r#"{"error":"changed","message":"The provider list changed after this dialog read it, so nothing was saved. Reload to see the change, then make your edit again."}"#;
         for (reply, exit, said) in [
             (
-                Reply::json(409, changed),
+                Reply::with_headers(
+                    409,
+                    &[
+                        (crate::answer::REASON_HEADER, "changed".to_string()),
+                        (crate::answer::SUBJECT_HEADER, "set".to_string()),
+                    ],
+                    changed,
+                ),
                 Exit::Refused,
                 "The provider list changed after this command read it, so nothing was saved.\n\
                  Run the command again to make the change on the list as it is now.",
             ),
             (
                 Reply::with_headers(
-                    400,
-                    &[(FAILURE_HEADER, Failure::InTheWay.token().to_string())],
+                    409,
+                    &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
                     "dux is in the middle of another change.",
                 ),
                 Exit::Refused,
@@ -1035,8 +1104,8 @@ mod tests {
             ),
             (
                 Reply::with_headers(
-                    400,
-                    &[(FAILURE_HEADER, Failure::NoAnswer.token().to_string())],
+                    503,
+                    &[(crate::answer::REASON_HEADER, "no-answer".to_string())],
                     "engine reply dropped",
                 ),
                 Exit::Unknown,

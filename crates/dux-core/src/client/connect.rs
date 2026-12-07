@@ -433,10 +433,12 @@ impl Client {
         // applied and not saved, which the dux's sentence already says.
         let held_unsaved = answered.reason == Reason::HalfSaved && answered.field.is_none();
         let sentence = || {
+            let body = reply_sentence(reply);
             if held_unsaved {
-                reply_sentence(reply)
+                body
             } else {
-                reply_sentence(reply) + &answered.others_sentence()
+                let others = answered.others_sentence_not_in(&body);
+                body + &others
             }
         };
         let exit = match answered.reason {
@@ -1154,7 +1156,7 @@ mod tests {
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
-        use crate::client::stated::{DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER};
+        use crate::client::stated::{DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER};
         let blocker = serde_json::json!({
             "surface": "browser",
             "device": null,
@@ -1203,6 +1205,7 @@ mod tests {
             (remote, 409, vec![(REASON, "existing-branch")], envelope("existing-branch", "Exists."), Exit::Refused, "Exists.".into()),
             (remote, 413, vec![(REASON, "too-large")], envelope("too-large", "Too big."), Exit::Failed, "Too big.".into()),
             (remote, 422, vec![(REASON, "refused")], envelope("refused", "No."), Exit::Failed, "No.".into()),
+            (remote, 422, vec![(REASON, "refused"), (DONE_HEADER, "provider"), (NOT_TRIED_HEADER, "startup_command")], envelope("refused", "No. Already saved before that: the default provider. Not attempted: the startup command."), Exit::Failed, "No. Already saved before that: the default provider. Not attempted: the startup command.".into()),
             (remote, 422, vec![(REASON, "unmappable")], envelope("unmappable", "No ✓."), Exit::Failed, "No ✓.".into()),
             (remote, 423, vec![(REASON, "driven")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
             (remote, 423, vec![(REASON, "driven"), (DONE_HEADER, "title")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone. Already saved before that: the name.{take_over}")),

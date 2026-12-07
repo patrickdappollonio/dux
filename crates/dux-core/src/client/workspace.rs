@@ -1546,7 +1546,7 @@ fn still_writing(
     wait: Duration,
 ) -> Result<String, CliError> {
     let (stated, record) = wait_for_the_write(client, reply, wait)?;
-    let others = stated.others_sentence();
+    let others = stated.others_sentence_not_in(&record.message);
     if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
         return Ok(format!("{}\n", change.success));
     }
@@ -8004,7 +8004,7 @@ mod settings_tests {
         );
     }
 
-    use crate::client::stated::{Failure, OPERATION_HEADER, Stated, project_no_answer_sentence};
+    use crate::client::stated::{OPERATION_HEADER, project_no_answer_sentence};
 
     /// [`super::perform_answered`] with a wait long enough for any answer here.
     fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<String, CliError> {
@@ -8014,11 +8014,7 @@ mod settings_tests {
     /// The reply of a project PATCH still writing `field`: accepted with its
     /// running record `op-9`, naming the field it stopped at and the others.
     fn still_writing_reply(field: &str, done: &[&str], not_tried: &[&str]) -> Reply {
-        let mut headers: Vec<(&'static str, String)> =
-            stated(Failure::StillWriting, field, done, not_tried)
-                .into_iter()
-                .filter(|(name, _)| *name != crate::client::stated::FAILURE_HEADER)
-                .collect();
+        let mut headers = stated("still-writing", field, done, not_tried);
         headers.push((OPERATION_HEADER, "op-9".to_string()));
         headers.push(("location", "/api/v1/operations/op-9".to_string()));
         Reply::with_headers(
@@ -8128,20 +8124,94 @@ mod settings_tests {
         );
     }
 
+    /// A sentence that already names what was saved and what was never tried is
+    /// printed once: the command adds nothing to it.
+    #[test]
+    fn a_change_whose_sentence_already_names_the_others_is_printed_once() {
+        const SAID: &str = "The auto-reopen setting for project \"app\" was not saved: the session \
+                            database could not be written: disk full. Already saved before that: \
+                            the default provider. Not attempted: the startup command.";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                422,
+                &[
+                    (crate::answer::REASON_HEADER, "refused".to_string()),
+                    (
+                        crate::client::stated::DONE_HEADER,
+                        "provider".to_string(),
+                    ),
+                    (
+                        crate::client::stated::NOT_TRIED_HEADER,
+                        "startup_command".to_string(),
+                    ),
+                ],
+                SAID,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                auto_reopen: Some(false),
+                startup_command: Some(Some("make setup".to_string())),
+            },
+        )
+        .unwrap();
+        let refused = perform_answered(&dux.client, &planned).expect_err("refused");
+        assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(refused.message, SAID);
+    }
+
+    /// A record whose message already names what was saved and what was never
+    /// tried is printed once: the command adds nothing to it.
+    #[test]
+    fn a_record_whose_message_already_names_the_others_is_printed_once() {
+        const SAID: &str = "dux finished writing the auto-reopen setting for project app to \
+                            config.toml. Already saved before that: the provider. Not attempted: \
+                            the startup command.";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => {
+                still_writing_reply("auto_reopen_agents", &["provider"], &["startup_command"])
+            }
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => {
+                record("succeeded", SAID)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                auto_reopen: Some(false),
+                startup_command: Some(Some("make setup".to_string())),
+            },
+        )
+        .unwrap();
+        let partly = perform_answered(&dux.client, &planned).expect_err("partly applied");
+        assert_eq!(partly.exit, Exit::Failed);
+        assert_eq!(partly.message, SAID);
+    }
+
+
     /// What a route states for a change that stopped at `field`.
     fn stated(
-        failure: Failure,
+        reason: &str,
         field: &str,
         done: &[&str],
         not_tried: &[&str],
     ) -> Vec<(&'static str, String)> {
-        Stated {
-            failure,
-            field: Some(field.to_string()),
-            done: done.iter().map(|field| (*field).to_string()).collect(),
-            not_tried: not_tried.iter().map(|field| (*field).to_string()).collect(),
+        let mut headers = vec![(crate::answer::REASON_HEADER, reason.to_string())];
+        if !done.is_empty() {
+            headers.push((crate::client::stated::DONE_HEADER, done.join(",")));
         }
-        .headers()
+        if !not_tried.is_empty() {
+            headers.push((crate::client::stated::NOT_TRIED_HEADER, not_tried.join(",")));
+        }
+        headers.push((crate::client::stated::FIELD_HEADER, field.to_string()));
+        headers
     }
 
     fn startup_command(command: &str) -> ProjectChanges {
@@ -8159,13 +8229,13 @@ mod settings_tests {
                                        session database could not be written: disk full";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
-                400,
-                &stated(Failure::Refused, "provider", &[], &[]),
+                422,
+                &stated("refused", "provider", &[], &[]),
                 AGENT_REFUSAL,
             ),
             ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
-                400,
-                &stated(Failure::Refused, "startup_command", &[], &[]),
+                422,
+                &stated("refused", "startup_command", &[], &[]),
                 PROJECT_REFUSAL,
             ),
             _ => Reply::json(404, "{}"),
@@ -8192,9 +8262,9 @@ mod settings_tests {
                               command.";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
-                400,
+                422,
                 &stated(
-                    Failure::Refused,
+                    "refused",
                     "auto_reopen_agents",
                     &["provider"],
                     &["startup_command"],
@@ -8228,7 +8298,7 @@ mod settings_tests {
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
                 500,
-                &stated(Failure::HalfSaved, "startup_command", &[], &[]),
+                &stated("half-saved", "startup_command", &[], &[]),
                 HALF,
             ),
             _ => Reply::json(404, "{}"),
@@ -8293,7 +8363,7 @@ mod settings_tests {
             move |seen| match (seen.method.as_str(), seen.path.as_str()) {
                 ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
                     503,
-                    &stated(Failure::NoAnswer, "startup_command", &["provider"], &[]),
+                    &stated("no-answer", "startup_command", &["provider"], &[]),
                     &browser,
                 ),
                 _ => Reply::json(404, "{}"),
@@ -8319,21 +8389,21 @@ mod settings_tests {
         );
     }
 
-    /// The agent and tab routes answer a dropped engine reply with a 400 whose
-    /// body is the engine's own words; what the dux states makes it unknown.
+    /// The agent and tab routes answer a dropped engine reply with a 503 that
+    /// says the outcome may be unknown; what the dux states makes it unknown.
     #[test]
     fn an_agent_or_tab_change_the_engine_never_answered_is_unknown() {
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
-                400,
-                &stated(Failure::NoAnswer, "provider", &["auto_reopen"], &[]),
+                503,
+                &stated("no-answer", "provider", &["auto_reopen"], &[]),
                 "Only part of this request was applied. dux changed whether it reopens when dux \
                  starts and that stays changed; it did not change the provider. What stopped \
                  it: engine reply dropped",
             ),
             ("PATCH", "/api/v1/sessions/a1/tabs/a1-b") => Reply::with_headers(
-                400,
-                &stated(Failure::NoAnswer, "provider", &[], &[]),
+                503,
+                &stated("no-answer", "provider", &[], &[]),
                 "engine reply dropped",
             ),
             _ => Reply::json(404, "{}"),
@@ -8375,14 +8445,14 @@ mod settings_tests {
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
                 503,
-                &stated(Failure::NotSent, "startup_command", &[], &[]),
+                &stated("not-sent", "startup_command", &[], &[]),
                 &project_no_answer_sentence("startup command"),
             ),
             _ => Reply::json(404, "{}"),
         });
         let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
         let failed = perform_answered(&dux.client, &planned).expect_err("not sent");
-        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(failed.exit, Exit::NotRunning);
         assert_eq!(
             failed.message,
             "This machine's dux could not hand the request to its engine, so the startup command \
@@ -8395,10 +8465,10 @@ mod settings_tests {
     #[test]
     fn a_settings_command_reads_each_reply_as_the_changing_commands_do() {
         let replies = [
-            ("refused", 400, Some(Failure::Refused), "No."),
-            ("half saved", 500, Some(Failure::HalfSaved), "Half."),
-            ("no answer", 503, Some(Failure::NoAnswer), "Gone."),
-            ("not sent", 503, Some(Failure::NotSent), "Gone."),
+            ("refused", 422, Some("refused"), "No."),
+            ("half saved", 500, Some("half-saved"), "Half."),
+            ("no answer", 503, Some("no-answer"), "Gone."),
+            ("not sent", 503, Some("not-sent"), "Gone."),
             (
                 "unavailable",
                 503,
@@ -8407,9 +8477,8 @@ mod settings_tests {
             ),
             ("server error", 500, None, "Something broke."),
         ];
-        for (what, status, failure, body) in replies {
-            let headers =
-                failure.map_or_else(Vec::new, |failure| stated(failure, "provider", &[], &[]));
+        for (what, status, reason, body) in replies {
+            let headers = reason.map_or_else(Vec::new, |reason| stated(reason, "provider", &[], &[]));
             let dux = dux(move |seen| match seen.method.as_str() {
                 "PATCH" => Reply::with_headers(status, &headers, body),
                 _ => Reply::json(404, "{}"),
