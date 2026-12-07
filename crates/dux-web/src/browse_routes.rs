@@ -858,6 +858,9 @@ mod tests {
     async fn mkdir_in_a_read_only_parent_answers_500_failed() {
         use std::os::unix::fs::PermissionsExt;
 
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let locked = dir.path().join("locked");
         std::fs::create_dir(&locked).unwrap();

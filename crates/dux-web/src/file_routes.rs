@@ -3675,6 +3675,9 @@ mod tests {
         async fn a_read_only_directory_makes_create_and_write_answer_500_failed() {
             use std::os::unix::fs::PermissionsExt;
 
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
             let (_tmp, wt, app) = router_with_session();
             let locked = wt.join("locked");
             std::fs::create_dir(&locked).unwrap();

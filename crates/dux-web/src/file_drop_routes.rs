@@ -2365,6 +2365,9 @@ mod tests {
     async fn a_drop_into_a_read_only_folder_answers_500_failed() {
         use std::os::unix::fs::PermissionsExt;
 
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let (_tmp, wt, app) = router();
         let locked = wt.join("locked");
         std::fs::create_dir(&locked).unwrap();
