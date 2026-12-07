@@ -2252,7 +2252,7 @@ mod tests {
             engine.sessions.push(second);
         });
         let url = "/api/v1/sessions/reorder-global";
-        for ids in [vec!["s1", "s1"], vec![]] {
+        for (ids, said) in [(vec!["s1", "s1"], "duplicate ids"), (Vec::new(), "got 0")] {
             let resp = send_json(
                 &app,
                 "POST",
@@ -2276,10 +2276,7 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["error"], "invalid", "{body}");
             let message = body["message"].as_str().expect("a sentence");
-            assert!(
-                message.contains("duplicate") || message.contains("got 0"),
-                "{body}"
-            );
+            assert!(message.contains(said), "{body}");
         }
 
         let resp = send_json(
@@ -2380,6 +2377,10 @@ mod tests {
         assert_eq!(body["error"], "failed", "{body}");
         let message = body["message"].as_str().expect("a sentence");
         assert!(message.contains("records disagree"), "{body}");
+        assert!(
+            message.contains("Restart dux so it reads the agent's tabs again."),
+            "{body}"
+        );
         assert!(!message.contains("Try again."), "{body}");
     }
 

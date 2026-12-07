@@ -691,9 +691,12 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
     );
     assert_eq!(partial.headers()[dux_core::answer::SUBJECT_HEADER], "list");
 
-    for body in [
-        serde_json::json!({ "tab_ids": [slot.clone(), slot.clone()] }),
-        serde_json::json!({ "tab_ids": [] }),
+    for (body, said) in [
+        (
+            serde_json::json!({ "tab_ids": [slot.clone(), slot.clone()] }),
+            "duplicate ids",
+        ),
+        (serde_json::json!({ "tab_ids": [] }), "got 0"),
     ] {
         let resp = client.post(&url).json(&body).send().await.unwrap();
         assert_eq!(resp.status(), 400, "{body}");
@@ -708,11 +711,10 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
                 .contains_key(dux_core::answer::SUBJECT_HEADER),
             "{body}"
         );
-        let text = resp.text().await.unwrap();
-        assert!(
-            text.contains("duplicate") || text.contains("got 0"),
-            "{body}: {text}"
-        );
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(answer["error"], "invalid", "{body}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{body}: {message}");
     }
 
     // A malformed order is told what is wrong with it even when it also names

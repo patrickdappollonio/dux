@@ -2294,9 +2294,7 @@ impl Engine {
         if let Err(problem) = validate_reorder(&current, tab_ids, "tab")
             && problem.is_malformed()
         {
-            return Err(problem
-                .refused_for_list("The agent's tabs changed while you were moving one; try again.")
-                .into());
+            return Err(crate::answer::Refused::invalid(None, problem.to_string()).into());
         }
         if current != expected {
             anyhow::bail!(crate::wire::StaleOrder);
@@ -2547,14 +2545,17 @@ fn validate_reorder(
 /// Its records disagreeing about which tabs the agent has cannot be fixed by
 /// sending the same order again, so that answer says what to do instead.
 fn tab_order_save_failure(error: &anyhow::Error) -> crate::answer::Failed {
-    let detail = format!("{error:#}");
-    if detail.contains("is not a tab of agent") {
+    if error
+        .downcast_ref::<crate::storage::TabNotOfAgent>()
+        .is_some()
+    {
         return crate::answer::Failed(anyhow::anyhow!(
             "dux could not save the new order of the agent's tabs because its own records \
              disagree about which tabs the agent has, so nothing moved. Restart dux so it \
              reads the agent's tabs again."
         ));
     }
+    let detail = format!("{error:#}");
     crate::answer::Failed(anyhow::anyhow!(
         "dux could not save the new order of the agent's tabs, so nothing moved: {detail}. \
          Try again."
@@ -3958,6 +3959,29 @@ mod tests {
             (Reason::Changed, Some(Subject::List)),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_tab_order_save_failure_reads_its_kind_not_its_words() {
+        let said = tab_order_save_failure(&anyhow::anyhow!(
+            "tab t2 is not a tab of agent s1, so it cannot be placed"
+        ))
+        .to_string();
+        assert!(said.ends_with("Try again."), "{said}");
+        assert!(!said.contains("records disagree"), "{said}");
+
+        let disagreed =
+            tab_order_save_failure(&anyhow::Error::new(crate::storage::TabNotOfAgent {
+                tab_id: "t2".into(),
+                session_id: "s1".into(),
+            }))
+            .to_string();
+        assert!(disagreed.contains("records disagree"), "{disagreed}");
+        assert!(
+            disagreed.contains("Restart dux so it reads the agent's tabs again."),
+            "{disagreed}"
+        );
+        assert!(!disagreed.contains("Try again."), "{disagreed}");
     }
 
     /// A tab order sent with the strip it was read from, for an agent that is

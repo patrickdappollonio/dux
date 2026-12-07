@@ -345,42 +345,62 @@ async fn terminal_reorders_tell_a_malformed_order_from_a_changed_list() {
     let second = id_of(&second);
 
     let row_path = format!("/api/v1/terminal-rows/{row}/reorder");
-    for ids in [vec![first.clone(), first.clone()], Vec::new()] {
+    for (ids, said) in [
+        (vec![first.clone(), first.clone()], "duplicate ids"),
+        (Vec::new(), "got 0"),
+    ] {
         let (status, reason, subject, body) =
             reorder_answer(addr, &row_path, json!({ "terminal_ids": ids })).await;
         assert_eq!(status, 400, "{ids:?}: {body}");
         assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
         assert_eq!(subject, None, "{ids:?}: {body}");
-        assert!(
-            body.contains("duplicate") || body.contains("got 0"),
-            "{ids:?}: {body}"
-        );
+        let answer: Value = serde_json::from_str(&body).expect("an answer");
+        assert_eq!(answer["error"], "invalid", "{ids:?}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{ids:?}: {message}");
     }
     let (status, reason, subject, body) =
         reorder_answer(addr, &row_path, json!({ "terminal_ids": [first] })).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(reason.as_deref(), Some("changed"), "{body}");
     assert_eq!(subject.as_deref(), Some("list"), "{body}");
-    assert!(body.contains("changed while you were moving"), "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("an answer");
+    assert_eq!(answer["error"], "changed", "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("changed while you were moving")),
+        "{answer}"
+    );
 
     let list_path = "/api/v1/terminals/reorder";
-    for ids in [vec![second.clone(), second.clone()], Vec::new()] {
+    for (ids, said) in [
+        (vec![second.clone(), second.clone()], "duplicate ids"),
+        (Vec::new(), "got 0"),
+    ] {
         let (status, reason, subject, body) =
             reorder_answer(addr, list_path, json!({ "terminal_ids": ids })).await;
         assert_eq!(status, 400, "{ids:?}: {body}");
         assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
         assert_eq!(subject, None, "{ids:?}: {body}");
-        assert!(
-            body.contains("duplicate") || body.contains("got 0"),
-            "{ids:?}: {body}"
-        );
+        let answer: Value = serde_json::from_str(&body).expect("an answer");
+        assert_eq!(answer["error"], "invalid", "{ids:?}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{ids:?}: {message}");
     }
     let (status, reason, subject, body) =
         reorder_answer(addr, list_path, json!({ "terminal_ids": [second] })).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(reason.as_deref(), Some("changed"), "{body}");
     assert_eq!(subject.as_deref(), Some("list"), "{body}");
-    assert!(body.contains("changed while you were moving"), "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("an answer");
+    assert_eq!(answer["error"], "changed", "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("changed while you were moving")),
+        "{answer}"
+    );
 }
 
 /// The answer to a row reorder names the first workspace revision sure to
