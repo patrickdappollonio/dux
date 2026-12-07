@@ -288,6 +288,41 @@ describe("performTreeDrop", () => {
     expect(finals[0].message).toContain("boom")
   })
 
+  it("keeps chips from dux's refusal sentence in the tree drop toast", async () => {
+    const { answerRead } = await import("./jsonRequest")
+    const { chip } = await import("./prose")
+    const missing = [
+      "The folder ",
+      chip("assets"),
+      " is not there any more, so nothing was saved. Refresh the file explorer and drop it again.",
+    ]
+    const { deps, finals } = harness(() =>
+      Promise.reject(
+        new FileDropApiError(
+          "The folder assets is not there any more, so nothing was saved. Refresh the file explorer and drop it again.",
+          404,
+          "unknown",
+          {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "unknown",
+            subject: "folder",
+            said: missing,
+          },
+        ),
+      ),
+    )
+    await performTreeDrop("assets", justFiles(f("logo.png")), deps)
+    expect(finals[0].tone).toBe("error")
+    expect(finals[0].prose).toEqual([
+      "Could not save ",
+      chip("logo.png"),
+      ": The folder ",
+      chip("assets"),
+      " is not there any more, so nothing was saved. Refresh the file explorer and drop it again.",
+    ])
+  })
+
   // Dropping a FOLDER on a file tree is a natural gesture and dux does not
   // take one. What it must never do is stay quiet about it, or blame the
   // network for it.

@@ -194,7 +194,7 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
           requestedName: file.name,
           reason:
             e instanceof FileDropApiError
-              ? dropRefusalReason(e.status, e.message)
+              ? dropRefusalReason(e)
               : "the upload failed",
         })
         if (isRowDriven(e)) {

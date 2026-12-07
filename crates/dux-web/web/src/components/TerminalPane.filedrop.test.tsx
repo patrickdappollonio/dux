@@ -1133,6 +1133,81 @@ describe("when a file cannot be pasted", () => {
     )
     expect(message).not.toContain("..")
   })
+
+  it("stops the rest of a multi-file drop on 423 driven and tells the refusal once", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const held =
+      "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again."
+    uploadDroppedFile.mockRejectedValue(
+      new FileDropApiError(held, 423, "driven", {
+        ...answerRead(null),
+        kind: "driven",
+        reason: "driven",
+        said: held,
+      }),
+    )
+    render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
+    await drop([file("a.png"), file("b.png"), file("c.png")])
+
+    expect(uploadDroppedFile).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1)
+    const message = toastText(vi.mocked(toast.error).mock.calls[0][0])
+    expect(message.split(held.slice(0, -1))).toHaveLength(2)
+    expect(message).toContain("b.png (not sent, for the same reason)")
+    expect(message).toContain("c.png (not sent, for the same reason)")
+  })
+
+  it("keeps chips on 422 refused when file drop is switched off and reports 500 failed without retry advice", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    const off = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    uploadDroppedFile.mockRejectedValueOnce(
+      new FileDropApiError(
+        "File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on.",
+        422,
+        "refused",
+        { ...answerRead(null), kind: "wrong", reason: "refused", said: off },
+      ),
+    )
+    const view = render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
+    await drop([file("shot.png")])
+    const rendered = render(<>{vi.mocked(toast.error).mock.calls[0][0]}</>)
+    expect([...rendered.container.querySelectorAll("code")].map((el) => el.textContent)).toEqual([
+      "shot.png",
+      "[server] file_drop_max_bytes",
+      "config.toml",
+    ])
+    rendered.unmount()
+
+    vi.mocked(toast.error).mockClear()
+    uploadDroppedFile.mockRejectedValueOnce(
+      new FileDropApiError(
+        "dux could not save the dropped file: permission denied.",
+        500,
+        "failed",
+        {
+          ...answerRead(null),
+          kind: "failed",
+          reason: "failed",
+          said: "dux could not save the dropped file: permission denied.",
+        },
+      ),
+    )
+    await drop([file("shot.png")])
+    const diskMessage = toastText(vi.mocked(toast.error).mock.calls[0][0])
+    expect(diskMessage).toBe(
+      "Could not save shot.png: dux could not save the dropped file: permission denied.",
+    )
+    view.unmount()
+  })
 })
 
 // The drop overlay is cleared the instant the browser hands the files over, so

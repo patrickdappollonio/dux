@@ -4,6 +4,7 @@
 import {
   MAX_NAMED_FILES,
   NOT_SENT_SAME_REASON,
+  asClauseProse,
   dragCarriesFiles,
   dropRefusalReason,
 } from "./fileDrop"
@@ -15,7 +16,7 @@ import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose
 export type EditorDropOutcome =
   // `savedName` differs from `requestedName` when the server suffixed a collision.
   | { kind: "saved"; requestedName: string; savedName: string }
-  | { kind: "refused"; requestedName: string; reason: string }
+  | { kind: "refused"; requestedName: string; reason: string | Prose }
 
 export function editorDropDirLabel(dir: string): string {
   return dir === "" ? "the worktree root" : dir
@@ -30,12 +31,12 @@ function toast(tone: DropToast["tone"], sentence: Prose): DropToast {
 }
 
 function reasonList(
-  refused: { requestedName: string; reason: string }[],
+  refused: { requestedName: string; reason: string | Prose }[],
 ): Prose {
   const named = joinProse(
     refused
       .slice(0, MAX_NAMED_FILES)
-      .map((r) => prose`${chip(r.requestedName)} (${r.reason})`),
+      .map((r) => prose`${chip(r.requestedName)} (${asClauseProse(r.reason)})`),
     ", ",
   )
   const rest = refused.length - MAX_NAMED_FILES
@@ -217,7 +218,7 @@ export async function performTreeDrop(
         requestedName: file.name,
         reason:
           e instanceof FileDropApiError
-            ? dropRefusalReason(e.status, e.message)
+            ? dropRefusalReason(e)
             : e instanceof Error
               ? e.message
               : "the upload failed",

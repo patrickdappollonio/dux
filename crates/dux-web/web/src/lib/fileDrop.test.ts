@@ -15,7 +15,7 @@ import {
   type DropOutcome,
   type DropPasteProfile,
 } from "./fileDrop"
-import { proseText } from "./prose"
+import { chip, proseText } from "./prose"
 
 const ALL_FORMS: readonly DragDropPasteForm[] = [
   "bare",
@@ -1199,81 +1199,115 @@ describe("stranded files whose reasons differ", () => {
   })
 })
 
-// The status was carried on FileDropApiError and read nowhere, so a 503 (the
-// server is busy and this is worth retrying) read exactly like a 500 (it is
-// not) and like a dead socket.
 describe("what a refused upload is reported as", () => {
   const busyBody =
     "The server is already handling as many dropped files as it allows at once. Try the drop again shortly."
 
-  it("says a busy server is temporary and worth retrying", () => {
-    const reason = dropRefusalReason(503, busyBody)
-    expect(reason.toLowerCase()).toContain("try the drop again")
-    // The server's own words are kept: it knows which limit it hit.
-    expect(reason).toContain("as many dropped files as it allows at once")
-    // Embedded as a clause, so the template that terminates it cannot double
-    // the period.
-    expect(reason).not.toMatch(/\.$/)
+  it("keeps dux's busy sentence for at-capacity without adding a second retry clause", () => {
+    const reason = dropRefusalReason({
+      kind: "no-answer",
+      reason: "at-capacity",
+      said: busyBody,
+      message: busyBody,
+      retryAfter: 2,
+    })
+    expect(reason).toBe(busyBody)
   })
 
-  // dux must not append its own tail unconditionally: the server's body
-  // already ends in "Try the drop again shortly.", so the user would be told
-  // twice and the second copy comma-spliced into the middle of the server's
-  // own sentence: "...Try the drop again shortly, so it was not saved; try the
-  // drop again in a moment". Checking only that the advice is present and that
-  // no period is doubled would not catch it.
-  it("does not tell the user to retry twice when the server already said so", () => {
-    const reason = dropRefusalReason(503, busyBody)
-    const retries = reason.toLowerCase().match(/\btry\b[^.!?]*\bagain\b/g) ?? []
-    expect(retries).toHaveLength(1)
-    // And nothing is welded onto the end of the server's own advice.
-    expect(reason).not.toContain("shortly,")
-    expect(reason.trim()).toMatch(/try the drop again shortly$/i)
+  it("falls back to a busy sentence when at-capacity carries no words", () => {
+    const reason = dropRefusalReason({
+      kind: "no-answer",
+      reason: "at-capacity",
+      said: null,
+      message: "the server refused the upload (503)",
+      retryAfter: 2,
+    })
+    expect(String(reason)).toContain("busy")
+    expect(String(reason)).toContain("try the drop again")
   })
 
-  it("does not comma-splice its tail into a server sentence that is finished", () => {
-    // A 503 body that does NOT carry the advice still must not be welded to,
-    // because it is a complete sentence: the tail becomes its own sentence.
-    const reason = dropRefusalReason(503, "The upload queue is full.")
-    expect(reason).toContain("The upload queue is full. It was not saved;")
-    expect(reason.toLowerCase()).toContain("try the drop again in a moment")
-    expect(reason).not.toContain("full., so")
-    expect(reason).not.toContain("full, so")
+  it("does not treat another 503 reason or a 500 failure as busy", () => {
+    const notSent = "dux is shutting down, so nothing was saved."
+    expect(
+      dropRefusalReason({
+        kind: "no-answer",
+        reason: "not-sent",
+        said: notSent,
+        message: notSent,
+      }),
+    ).toBe(notSent)
+
+    const diskFailed = "dux could not save the dropped file: permission denied."
+    expect(
+      dropRefusalReason({
+        kind: "failed",
+        reason: "failed",
+        said: diskFailed,
+        message: diskFailed,
+      }),
+    ).toBe(diskFailed)
   })
 
-  it("still welds its tail onto a fragment, where a comma is right", () => {
-    const reason = dropRefusalReason(503, "no upload slot came free")
-    expect(reason).toBe(
-      "no upload slot came free, so it was not saved; try the drop again in a moment",
+  it("keeps chips in dux's sentence on refused, invalid, too-large, and unknown answers", () => {
+    const switchedOff = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    const reason = dropRefusalReason({
+      kind: "wrong",
+      reason: "refused",
+      said: switchedOff,
+      message:
+        "File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on.",
+    })
+    expect(reason).toEqual(switchedOff)
+
+    const t = dropToastFor(
+      [{ kind: "refused", requestedName: "shot.png", reason }],
+      terminal,
     )
+    expect(t.prose).toEqual([
+      "Could not save ",
+      chip("shot.png"),
+      ": File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ])
   })
 
-  it("still says a busy server is temporary when it sent no body", () => {
-    const reason = dropRefusalReason(503, "")
-    expect(reason).toContain("busy")
-    expect(reason).toContain("try the drop again")
+  it("names an unreachable server for unanswered network failures", () => {
+    expect(
+      dropRefusalReason({
+        kind: "no-answer",
+        reason: "network",
+        said: null,
+        message: "could not reach the server",
+      }),
+    ).toBe("could not reach the server")
+    expect(
+      dropRefusalReason({
+        kind: "no-answer",
+        reason: "network",
+        said: null,
+        message: "",
+      }),
+    ).toContain("could not be reached")
   })
 
-  it("does not offer a retry for a refusal that will not change", () => {
-    for (const [status, body] of [
-      [500, "something went wrong"],
-      [413, "the file is over the size limit"],
-      [400, "that name cannot be used"],
-    ] as const) {
-      expect(dropRefusalReason(status, body)).toBe(body)
-      expect(dropRefusalReason(status, body)).not.toContain("try the drop again")
-    }
-  })
-
-  it("names an unreachable server rather than inventing a status", () => {
-    expect(dropRefusalReason(0, "could not reach the server")).toBe(
-      "could not reach the server",
-    )
-    expect(dropRefusalReason(0, "")).toContain("could not be reached")
-  })
-
-  it("falls back to the status when the server sent no words at all", () => {
-    expect(dropRefusalReason(502, "")).toContain("502")
+  it("falls back to the reply message when the server sent no sentence", () => {
+    expect(
+      dropRefusalReason({
+        kind: "no-answer",
+        reason: null,
+        said: null,
+        message: "the server refused the upload (502)",
+      }),
+    ).toBe("the server refused the upload (502)")
   })
 
   it("reads as a busy refusal all the way through to the toast", () => {
@@ -1282,22 +1316,23 @@ describe("what a refused upload is reported as", () => {
         {
           kind: "refused",
           requestedName: "shot.png",
-          reason: dropRefusalReason(503, busyBody),
+          reason: dropRefusalReason({
+            kind: "no-answer",
+            reason: "at-capacity",
+            said: busyBody,
+            message: busyBody,
+            retryAfter: 2,
+          }),
         },
       ],
       terminal,
     )
     expect(t.tone).toBe("error")
-    expect(t.message).toContain("Could not save shot.png:")
-    expect(t.message).not.toContain("..")
-    // The whole composed sentence, which is what the user actually reads. The
-    // mangled form was "Could not save shot.png: The server is already handling
-    // as many dropped files as it allows at once. Try the drop again shortly,
-    // so it was not saved; try the drop again in a moment."
     expect(t.message).toBe(
       "Could not save shot.png: The server is already handling as many dropped " +
         "files as it allows at once. Try the drop again shortly.",
     )
+    expect(t.message).not.toContain("..")
   })
 })
 

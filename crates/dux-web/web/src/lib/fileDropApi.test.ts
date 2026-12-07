@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { FileDropApiError, uploadDroppedFile } from "./fileDropApi"
+import { ReplyError } from "./jsonRequest"
+import { chip } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 
 const target = { pty: "p1", row: "agent:s1", conn: null }
 
@@ -62,5 +65,63 @@ describe("uploadDroppedFile", () => {
     })
     await vi.advanceTimersByTimeAsync(600_000)
     expect(settled).toBe(false)
+  })
+
+  it("carries kind, reason, subject, field, retryAfter, and prose chips on FileDropApiError", async () => {
+    const switchedOff = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    vi.stubGlobal("fetch", vi.fn(async () => duxAnswer(422, { "x-dux-reason": "refused" }, switchedOff)))
+    const refusedErr = await uploadDroppedFile(new File(["x"], "a.txt"), target).catch((e: unknown) => e)
+    expect(refusedErr).toBeInstanceOf(FileDropApiError)
+    expect(refusedErr).toBeInstanceOf(ReplyError)
+    expect(refusedErr).toMatchObject({
+      status: 422,
+      kind: "wrong",
+      reason: "refused",
+      said: switchedOff,
+    })
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        duxAnswer(
+          503,
+          { "x-dux-reason": "at-capacity", "retry-after": "2" },
+          ["The server is already handling as many dropped files as it allows at once. Try the drop again shortly."],
+        ),
+      ),
+    )
+    const busyErr = await uploadDroppedFile(new File(["x"], "a.txt"), target).catch((e: unknown) => e)
+    expect(busyErr).toBeInstanceOf(ReplyError)
+    expect(busyErr).toMatchObject({
+      status: 503,
+      kind: "no-answer",
+      reason: "at-capacity",
+      retryAfter: 2,
+      unsure: false,
+    })
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again.",
+            { status: 423, headers: { "x-dux-reason": "driven" } },
+          ),
+      ),
+    )
+    const drivenErr = await uploadDroppedFile(new File(["x"], "a.txt"), target).catch((e: unknown) => e)
+    expect(drivenErr).toMatchObject({
+      status: 423,
+      kind: "driven",
+      reason: "driven",
+      said: "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again.",
+    })
   })
 })
