@@ -1,9 +1,15 @@
 //! One-level lazy listing and deletion for a standalone agent's dux-created
 //! plain folder (one with no git repository).
 
+use std::ffi::CString;
 use std::fs;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat, unlinkat};
+use rustix::io::Errno;
 
 use crate::agent_folders::MARKER_FILE_NAME;
 use crate::destructive::Cleared;
@@ -294,95 +300,237 @@ pub fn validate_delete_target(
     folder: &Path,
     rel_path: &str,
 ) -> Result<bool, PlainFolderDeleteError> {
-    inspect_delete_target(folder, rel_path).map(|(_, meta)| meta.file_type().is_symlink())
+    inspect_delete_target(folder, rel_path).map(|inspected| {
+        matches!(
+            inspected.kind,
+            DeleteKind::NonDirectory { is_symlink: true }
+        )
+    })
+}
+
+struct InspectedDelete {
+    target: PathBuf,
+    parent_fd: OwnedFd,
+    leaf: String,
+    leaf_stat: Stat,
+    kind: DeleteKind,
+}
+
+enum DeleteKind {
+    NonDirectory { is_symlink: bool },
+    Directory(OwnedFd),
+}
+
+fn same_inode(a: &Stat, b: &Stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino
+}
+
+fn dir_entry_names(dir_fd: &OwnedFd) -> std::io::Result<Vec<CString>> {
+    // Open "." relative to `dir_fd` for an independent directory stream at offset 0.
+    let stream_fd = openat(
+        dir_fd,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let mut dir = Dir::new(stream_fd).map_err(std::io::Error::from)?;
+    let mut names = Vec::new();
+    for entry in dir.by_ref() {
+        let entry = entry.map_err(std::io::Error::from)?;
+        let raw = entry.file_name().to_bytes();
+        if raw == b"." || raw == b".." {
+            continue;
+        }
+        names.push(entry.file_name().to_owned());
+    }
+    Ok(names)
+}
+
+fn has_non_utf8_lossy_match_in_fd(dir_fd: &OwnedFd, segment: &str) -> bool {
+    if !segment.contains('\u{FFFD}') {
+        return false;
+    }
+    let Ok(names) = dir_entry_names(dir_fd) else {
+        return false;
+    };
+    names.into_iter().any(|raw| {
+        let os = std::ffi::OsStr::from_bytes(raw.as_bytes());
+        os.to_str().is_none() && os.to_string_lossy() == segment
+    })
 }
 
 fn inspect_delete_target(
     folder: &Path,
     rel_path: &str,
-) -> Result<(PathBuf, fs::Metadata), PlainFolderDeleteError> {
+) -> Result<InspectedDelete, PlainFolderDeleteError> {
     if !is_lexically_normal_path(rel_path) {
         return Err(PlainFolderDeleteError::InvalidPath);
     }
     if rel_path == MARKER_FILE_NAME {
         return Err(PlainFolderDeleteError::ProtectedMarker);
     }
+    let root_fd = open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+    let root_stat = fstat(&root_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
     let canon_root = folder.canonicalize().map_err(PlainFolderDeleteError::Io)?;
     let canon_marker = canon_root.join(MARKER_FILE_NAME);
     let target = folder.join(rel_path);
 
-    // Never traverse a symlink ancestor: refuse marker aliases as ProtectedMarker,
-    // outside targets as EscapesFolder, and in-folder link traversal as SymlinkTraversal.
+    let mut current_fd = root_fd;
     let mut cursor = folder.to_path_buf();
     let segments: Vec<&str> = rel_path.split('/').collect();
     for segment in &segments[..segments.len() - 1] {
-        let parent = cursor.clone();
         cursor.push(segment);
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    if target.canonicalize().ok().as_deref() == Some(canon_marker.as_path()) {
-                        return Err(PlainFolderDeleteError::ProtectedMarker);
-                    }
-                    let resolves_inside = cursor
-                        .canonicalize()
-                        .is_ok_and(|canon| canon.starts_with(&canon_root));
-                    if !resolves_inside {
-                        return Err(PlainFolderDeleteError::EscapesFolder);
-                    }
-                    return Err(PlainFolderDeleteError::SymlinkTraversal);
-                }
-                if !meta.is_dir() {
-                    return Err(PlainFolderDeleteError::NotFound);
-                }
+        match openat(
+            &current_fd,
+            *segment,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(next_fd) => current_fd = next_fd,
+            Err(_) => {
+                return Err(classify_ancestor_error(
+                    &current_fd,
+                    segment,
+                    &cursor,
+                    &target,
+                    &canon_root,
+                    &canon_marker,
+                ));
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if has_non_utf8_lossy_match(&parent, segment) {
-                    return Err(PlainFolderDeleteError::NonUtf8Name);
-                }
-                return Err(PlainFolderDeleteError::NotFound);
-            }
-            Err(err) => return Err(PlainFolderDeleteError::Io(err)),
         }
     }
 
-    let parent = target.parent().unwrap_or(folder);
-    let canon_parent = parent.canonicalize().map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => PlainFolderDeleteError::NotFound,
-        _ => PlainFolderDeleteError::Io(err),
-    })?;
-    if !canon_parent.starts_with(&canon_root) {
-        return Err(PlainFolderDeleteError::EscapesFolder);
-    }
+    let parent_stat = fstat(&current_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
     let leaf = segments[segments.len() - 1];
-    if canon_parent == canon_root && leaf == MARKER_FILE_NAME {
+    if same_inode(&parent_stat, &root_stat) && leaf == MARKER_FILE_NAME {
         return Err(PlainFolderDeleteError::ProtectedMarker);
     }
 
-    let meta = fs::symlink_metadata(&target).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            if has_non_utf8_lossy_match(parent, leaf) {
+    let leaf_stat = statat(&current_fd, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
+        if err == Errno::NOENT {
+            if has_non_utf8_lossy_match_in_fd(&current_fd, leaf) {
+                PlainFolderDeleteError::NonUtf8Name
+            } else {
+                PlainFolderDeleteError::NotFound
+            }
+        } else {
+            PlainFolderDeleteError::Io(err.into())
+        }
+    })?;
+    if same_inode(&leaf_stat, &root_stat) {
+        return Err(PlainFolderDeleteError::InvalidPath);
+    }
+
+    let leaf_ft = FileType::from_raw_mode(leaf_stat.st_mode);
+    let kind = if leaf_ft == FileType::Directory {
+        let dir_fd = openat(
+            &current_fd,
+            leaf,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+        let opened_stat = fstat(&dir_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+        if !same_inode(&opened_stat, &leaf_stat) {
+            return Err(PlainFolderDeleteError::Io(std::io::Error::other(
+                "folder changed before it could be deleted",
+            )));
+        }
+        DeleteKind::Directory(dir_fd)
+    } else {
+        DeleteKind::NonDirectory {
+            is_symlink: leaf_ft == FileType::Symlink,
+        }
+    };
+
+    Ok(InspectedDelete {
+        target,
+        parent_fd: current_fd,
+        leaf: leaf.to_string(),
+        leaf_stat,
+        kind,
+    })
+}
+
+fn classify_ancestor_error(
+    parent_fd: &OwnedFd,
+    segment: &str,
+    cursor: &Path,
+    target: &Path,
+    canon_root: &Path,
+    canon_marker: &Path,
+) -> PlainFolderDeleteError {
+    match statat(parent_fd, segment, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Symlink => {
+            if target.canonicalize().ok().as_deref() == Some(canon_marker) {
+                return PlainFolderDeleteError::ProtectedMarker;
+            }
+            let resolves_inside = cursor
+                .canonicalize()
+                .is_ok_and(|canon| canon.starts_with(canon_root));
+            if !resolves_inside {
+                return PlainFolderDeleteError::EscapesFolder;
+            }
+            PlainFolderDeleteError::SymlinkTraversal
+        }
+        Ok(_) => PlainFolderDeleteError::NotFound,
+        Err(Errno::NOENT) => {
+            if has_non_utf8_lossy_match_in_fd(parent_fd, segment) {
                 PlainFolderDeleteError::NonUtf8Name
             } else {
                 PlainFolderDeleteError::NotFound
             }
         }
-        _ => PlainFolderDeleteError::Io(err),
-    })?;
+        Err(err) => PlainFolderDeleteError::Io(err.into()),
+    }
+}
 
-    // A symlink leaf is unlinked itself without following its target; real files
-    // and directories must resolve strictly inside the folder and off the marker.
-    if !meta.file_type().is_symlink()
-        && let Ok(canon) = target.canonicalize()
-    {
-        if canon == canon_marker || canon_marker.starts_with(&canon) {
-            return Err(PlainFolderDeleteError::ProtectedMarker);
+/// Remove every entry inside `dir_fd` using only descriptor-relative calls and
+/// `O_NOFOLLOW`, so symlinks at any depth are unlinked rather than followed.
+fn remove_dir_contents(dir_fd: &OwnedFd) -> std::io::Result<()> {
+    for _ in 0..16 {
+        let names = dir_entry_names(dir_fd)?;
+        if names.is_empty() {
+            return Ok(());
         }
-        if canon == canon_root || !canon.starts_with(&canon_root) {
-            return Err(PlainFolderDeleteError::InvalidPath);
+        for name in names {
+            let st = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => st,
+                Err(Errno::NOENT) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+                let child_fd = match openat(
+                    dir_fd,
+                    &name,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    Ok(fd) => fd,
+                    Err(Errno::NOENT) => continue,
+                    Err(err) => return Err(err.into()),
+                };
+                remove_dir_contents(&child_fd)?;
+                drop(child_fd);
+                match unlinkat(dir_fd, &name, AtFlags::REMOVEDIR) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                match unlinkat(dir_fd, &name, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
         }
     }
-    Ok((target, meta))
+    Ok(())
 }
 
 /// Permanently delete a file, symlink, or directory inside a plain folder,
@@ -397,22 +545,50 @@ pub fn delete_entry<'c>(
     rel_path: &str,
     clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
 ) -> Result<(), PlainFolderDeleteError> {
-    let (target, meta) = inspect_delete_target(folder, rel_path)?;
+    let inspected = inspect_delete_target(folder, rel_path)?;
 
     let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
-    cleared.require(&target).map_err(|_| {
+    cleared.require(&inspected.target).map_err(|_| {
         PlainFolderDeleteError::Occupied(
             Prose::new()
                 .text("dux did not touch ")
-                .name(crate::home_path::shorten_home(&target))
+                .name(crate::home_path::shorten_home(&inspected.target))
                 .text(": it was not the folder that was checked for anything living in it."),
         )
     })?;
 
-    if meta.file_type().is_symlink() || meta.is_file() {
-        fs::remove_file(&target).map_err(PlainFolderDeleteError::Io)?;
-    } else {
-        fs::remove_dir_all(&target).map_err(PlainFolderDeleteError::Io)?;
+    let verify_unchanged = || -> Result<(), PlainFolderDeleteError> {
+        let cur =
+            statat(&inspected.parent_fd, &inspected.leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
+                |err| {
+                    if err == Errno::NOENT {
+                        PlainFolderDeleteError::NotFound
+                    } else {
+                        PlainFolderDeleteError::Io(err.into())
+                    }
+                },
+            )?;
+        if !same_inode(&cur, &inspected.leaf_stat) {
+            return Err(PlainFolderDeleteError::Io(std::io::Error::other(
+                "entry changed before it could be deleted",
+            )));
+        }
+        Ok(())
+    };
+
+    verify_unchanged()?;
+    match inspected.kind {
+        DeleteKind::NonDirectory { .. } => {
+            unlinkat(&inspected.parent_fd, &inspected.leaf, AtFlags::empty())
+                .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+        }
+        DeleteKind::Directory(dir_fd) => {
+            remove_dir_contents(&dir_fd).map_err(PlainFolderDeleteError::Io)?;
+            drop(dir_fd);
+            verify_unchanged()?;
+            unlinkat(&inspected.parent_fd, &inspected.leaf, AtFlags::REMOVEDIR)
+                .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+        }
     }
     Ok(())
 }
@@ -676,5 +852,61 @@ mod tests {
         assert!(fs::symlink_metadata(root.join("self")).is_err());
         assert!(root.join(MARKER_FILE_NAME).exists());
         assert!(root.join("notes.md").exists());
+    }
+
+    #[test]
+    fn delete_entry_survives_ancestor_swap_for_symlink_between_check_and_removal() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(outside.join("tree")).unwrap();
+        let outside_file = outside.join("tree/secret.txt");
+        std::fs::write(&outside_file, "keep me\n").unwrap();
+
+        // Swap `sub` for a link to `.` inside the clear closure: the root marker must survive
+        // and the original checked entry inside `sub` (now `sub-moved`) is what gets removed.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join(MARKER_FILE_NAME), "not the root mark\n").unwrap();
+        let sub_swap_root = root.clone();
+        delete_entry(root, &format!("sub/{MARKER_FILE_NAME}"), move || {
+            std::fs::rename(sub_swap_root.join("sub"), sub_swap_root.join("sub-moved")).unwrap();
+            std::os::unix::fs::symlink(".", sub_swap_root.join("sub")).unwrap();
+            Ok(Cleared::any_for_tests())
+        })
+        .expect("delete original checked entry inside moved sub");
+        assert!(
+            root.join(MARKER_FILE_NAME).exists(),
+            "dux's mark file must never be deleted when `sub` is swapped for a link to `.`"
+        );
+        assert!(
+            !root.join("sub-moved").join(MARKER_FILE_NAME).exists(),
+            "the original checked entry must be what was removed"
+        );
+
+        // Swap `sub2` for a link to `outside` inside the clear closure: outside files must survive
+        // and the original checked tree inside `sub2` (now `sub2-moved`) is what gets removed.
+        std::fs::create_dir_all(root.join("sub2/tree")).unwrap();
+        std::fs::write(root.join("sub2/tree/inner.txt"), "inner\n").unwrap();
+        let outside_for_swap = outside.clone();
+        let sub2_swap_root = root.clone();
+        delete_entry(root, "sub2/tree", move || {
+            std::fs::rename(
+                sub2_swap_root.join("sub2"),
+                sub2_swap_root.join("sub2-moved"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&outside_for_swap, sub2_swap_root.join("sub2")).unwrap();
+            Ok(Cleared::any_for_tests())
+        })
+        .expect("delete original checked tree inside moved sub2");
+        assert!(
+            outside_file.exists(),
+            "outside files must never be deleted when `sub2` is swapped for a link to outside"
+        );
+        assert!(
+            !root.join("sub2-moved/tree").exists(),
+            "the original checked tree must be what was removed"
+        );
     }
 }
