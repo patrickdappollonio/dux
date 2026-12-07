@@ -170,6 +170,8 @@ pub enum PlainFolderDeleteError {
     NonUtf8Name,
     /// Another agent, worktree, or project occupies the target path.
     Occupied(Prose),
+    /// The entry changed between inspection and deletion, so nothing was removed.
+    Changed,
     /// Removing the entry failed on disk.
     Io(std::io::Error),
 }
@@ -184,6 +186,7 @@ impl std::fmt::Display for PlainFolderDeleteError {
             Self::NotFound => f.write_str("entry does not exist"),
             Self::NonUtf8Name => f.write_str("entry name is not valid UTF-8"),
             Self::Occupied(prose) => f.write_str(&prose.plain()),
+            Self::Changed => f.write_str("entry changed before it could be deleted"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -199,7 +202,8 @@ impl std::error::Error for PlainFolderDeleteError {
             | Self::EscapesFolder
             | Self::NotFound
             | Self::NonUtf8Name
-            | Self::Occupied(_) => None,
+            | Self::Occupied(_)
+            | Self::Changed => None,
         }
     }
 }
@@ -542,23 +546,106 @@ fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
     Some(hash)
 }
 
-/// Validate that `rel_path` names a deletable entry inside `folder` without
-/// traversing symlinks or touching `.dux-agent-folder`.
+/// Inspect and pin an entry inside `folder` for deletion without traversing
+/// symlinks or touching `.dux-agent-folder`.
 ///
 /// # Errors
 ///
 /// Fails with [`PlainFolderDeleteError`] when the path is invalid, protected,
-/// traverses a symlink, escapes the folder, is non-UTF-8, or is missing.
-pub fn validate_delete_target(folder: &Path, rel_path: &str) -> Result<(), PlainFolderDeleteError> {
-    inspect_delete_target(folder, rel_path).map(|_| ())
+/// traverses a symlink, escapes the folder, is non-UTF-8, is missing, or changed
+/// while opening.
+pub fn prepare_delete(
+    folder: &Path,
+    rel_path: &str,
+) -> Result<PreparedDelete, PlainFolderDeleteError> {
+    inspect_delete_target(folder, rel_path)
 }
 
-struct InspectedDelete {
+/// An entry inspected and pinned by open descriptors, ready to be verified and
+/// removed by [`PreparedDelete::delete`].
+pub struct PreparedDelete {
     target: PathBuf,
     parent_fd: OwnedFd,
     leaf: String,
     leaf_stat: Stat,
     kind: DeleteKind,
+}
+
+impl std::fmt::Debug for PreparedDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedDelete")
+            .field("target", &self.target)
+            .field("leaf", &self.leaf)
+            .field("is_symlink", &self.is_symlink())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedDelete {
+    /// The full path of the inspected entry inside its folder.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// True when the inspected entry is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        FileType::from_raw_mode(self.leaf_stat.st_mode) == FileType::Symlink
+    }
+
+    /// Verify the pinned entry has not changed since [`prepare_delete`], obtain
+    /// occupancy clearance, and remove it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`PlainFolderDeleteError::Changed`] if the entry changed before
+    /// removal, [`PlainFolderDeleteError::Occupied`] if `clear` refuses, or
+    /// [`PlainFolderDeleteError::NotFound`] / [`PlainFolderDeleteError::Io`].
+    pub fn delete<'c>(
+        self,
+        clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
+    ) -> Result<(), PlainFolderDeleteError> {
+        let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
+        cleared.require(&self.target).map_err(|_| {
+            PlainFolderDeleteError::Occupied(
+                Prose::new()
+                    .text("dux did not touch ")
+                    .name(crate::home_path::shorten_home(&self.target))
+                    .text(": it was not the folder that was checked for anything living in it."),
+            )
+        })?;
+
+        let verify_unchanged = || -> Result<(), PlainFolderDeleteError> {
+            let cur = statat(&self.parent_fd, &self.leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
+                |err| {
+                    if err == Errno::NOENT {
+                        PlainFolderDeleteError::NotFound
+                    } else {
+                        PlainFolderDeleteError::Io(err.into())
+                    }
+                },
+            )?;
+            if !same_entry(&cur, &self.leaf_stat) {
+                return Err(PlainFolderDeleteError::Changed);
+            }
+            Ok(())
+        };
+
+        verify_unchanged()?;
+        match self.kind {
+            DeleteKind::NonDirectory => {
+                unlinkat(&self.parent_fd, &self.leaf, AtFlags::empty())
+                    .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+            }
+            DeleteKind::Directory(dir_fd) => {
+                remove_dir_contents(&dir_fd).map_err(PlainFolderDeleteError::Io)?;
+                drop(dir_fd);
+                verify_unchanged()?;
+                unlinkat(&self.parent_fd, &self.leaf, AtFlags::REMOVEDIR)
+                    .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 enum DeleteKind {
@@ -568,6 +655,10 @@ enum DeleteKind {
 
 fn same_inode(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
+}
+
+fn same_entry(a: &Stat, b: &Stat) -> bool {
+    same_inode(a, b) && FileType::from_raw_mode(a.st_mode) == FileType::from_raw_mode(b.st_mode)
 }
 
 fn dir_entry_names(dir_fd: &OwnedFd) -> std::io::Result<Vec<CString>> {
@@ -607,7 +698,7 @@ fn has_non_utf8_lossy_match_in_fd(dir_fd: &OwnedFd, segment: &str) -> bool {
 fn inspect_delete_target(
     folder: &Path,
     rel_path: &str,
-) -> Result<InspectedDelete, PlainFolderDeleteError> {
+) -> Result<PreparedDelete, PlainFolderDeleteError> {
     if !is_lexically_normal_path(rel_path) {
         return Err(PlainFolderDeleteError::InvalidPath);
     }
@@ -691,17 +782,15 @@ fn inspect_delete_target(
         )
         .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
         let opened_stat = fstat(&dir_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
-        if !same_inode(&opened_stat, &leaf_stat) {
-            return Err(PlainFolderDeleteError::Io(std::io::Error::other(
-                "folder changed before it could be deleted",
-            )));
+        if !same_entry(&opened_stat, &leaf_stat) {
+            return Err(PlainFolderDeleteError::Changed);
         }
         DeleteKind::Directory(dir_fd)
     } else {
         DeleteKind::NonDirectory
     };
 
-    Ok(InspectedDelete {
+    Ok(PreparedDelete {
         target,
         parent_fd: current_fd,
         leaf: leaf.to_string(),
@@ -797,54 +886,7 @@ pub fn delete_entry<'c>(
     rel_path: &str,
     clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
 ) -> Result<(), PlainFolderDeleteError> {
-    let inspected = inspect_delete_target(folder, rel_path)?;
-
-    let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
-    cleared.require(&inspected.target).map_err(|_| {
-        PlainFolderDeleteError::Occupied(
-            Prose::new()
-                .text("dux did not touch ")
-                .name(crate::home_path::shorten_home(&inspected.target))
-                .text(": it was not the folder that was checked for anything living in it."),
-        )
-    })?;
-
-    let verify_unchanged = || -> Result<(), PlainFolderDeleteError> {
-        let cur = statat(
-            &inspected.parent_fd,
-            &inspected.leaf,
-            AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .map_err(|err| {
-            if err == Errno::NOENT {
-                PlainFolderDeleteError::NotFound
-            } else {
-                PlainFolderDeleteError::Io(err.into())
-            }
-        })?;
-        if !same_inode(&cur, &inspected.leaf_stat) {
-            return Err(PlainFolderDeleteError::Io(std::io::Error::other(
-                "entry changed before it could be deleted",
-            )));
-        }
-        Ok(())
-    };
-
-    verify_unchanged()?;
-    match inspected.kind {
-        DeleteKind::NonDirectory => {
-            unlinkat(&inspected.parent_fd, &inspected.leaf, AtFlags::empty())
-                .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
-        }
-        DeleteKind::Directory(dir_fd) => {
-            remove_dir_contents(&dir_fd).map_err(PlainFolderDeleteError::Io)?;
-            drop(dir_fd);
-            verify_unchanged()?;
-            unlinkat(&inspected.parent_fd, &inspected.leaf, AtFlags::REMOVEDIR)
-                .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
-        }
-    }
-    Ok(())
+    prepare_delete(folder, rel_path)?.delete(clear)
 }
 
 #[cfg(test)]
@@ -1268,5 +1310,33 @@ mod tests {
         let disabled = list_level_cached(root, "", 0, Some(&cache)).expect("disabled list");
         assert!(disabled.iter().all(|e| e.additions == 0 && !e.binary));
         assert_eq!(cache.content_reads(), 3);
+    }
+
+    #[test]
+    fn prepare_delete_refuses_with_changed_when_entry_is_swapped_before_delete() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let entry = root.join("entry");
+        std::os::unix::fs::symlink(&outside, &entry).unwrap();
+
+        let prepared = prepare_delete(root, "entry").expect("prepare symlink");
+        assert!(prepared.is_symlink());
+
+        // Swap the symlink for a real directory before deletion runs.
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::create_dir(&entry).unwrap();
+        std::fs::write(entry.join("keep.txt"), "keep\n").unwrap();
+
+        let err = prepared
+            .delete(|| Ok(Cleared::any_for_tests()))
+            .expect_err("swapped entry must be refused");
+        assert!(
+            matches!(err, PlainFolderDeleteError::Changed),
+            "expected Changed, got {err:?}"
+        );
+        assert!(entry.join("keep.txt").exists());
     }
 }
