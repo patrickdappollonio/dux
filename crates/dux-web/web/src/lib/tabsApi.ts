@@ -1,7 +1,14 @@
 // REST client for provider-tab lifecycle (PTY bytes use the dedicated socket).
 
 import { forceConnectedQuery } from "./attached"
-import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
+import {
+  type AnswerRead,
+  ReplyError,
+  answerRead,
+  createJsonRequest,
+  refusedReplyError,
+} from "./jsonRequest"
+import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 
 export class TabsApiError extends ReplyError {
   constructor(message: string, status: number, read: AnswerRead) {
@@ -15,11 +22,47 @@ export interface CreatedTab {
   provider: string
 }
 
-// `promoted` is set only when closing the slot tab promoted another tab,
-// arriving before the workspace spine updates.
+/** What a tab close dux took came to. `promoted` names the tab that took the
+ * slot when the close ended at once and the closed tab held it, before the
+ * workspace spine shows it. */
 export interface ClosedTab {
-  detached: boolean
-  promoted?: string
+  accepted: Accepted
+  promoted: string | null
+}
+
+/** The error a tab action's reply is read as when dux did not take it, or
+ * took it under a record that has already failed. */
+function actionError(outcome: Outcome<unknown>): Error {
+  return refusedReplyError(
+    outcome,
+    (failed) =>
+      new TabsApiError(
+        failed.message,
+        unansweredOutcome(failed) ? 0 : failed.reply.status,
+        answerRead(failed),
+      ),
+  )
+}
+
+/** Sends a tab action dux answers with what it did or the record that
+ * follows it, whose end dux's status tells. */
+function sendAction(method: string, path: string): Promise<Outcome<unknown>> {
+  return send(method, path, { change: true, connection: true })
+}
+
+async function takenAction(path: string): Promise<Accepted> {
+  return acceptedOr(await sendAction("POST", path), actionError)
+}
+
+async function closeTab(path: string): Promise<ClosedTab> {
+  const outcome = await sendAction("DELETE", path)
+  const accepted = acceptedOr(outcome, actionError)
+  const { body } = outcome
+  const promoted =
+    accepted.kind === "made" && typeof body === "object" && body !== null && "promoted" in body
+      ? body.promoted
+      : null
+  return { accepted, promoted: typeof promoted === "string" ? promoted : null }
 }
 
 // The 200 body for a tab reorder: the lowest workspace revision certain to show it.
@@ -43,30 +86,26 @@ export const tabsApi = {
   // Closing the last live tab detaches the agent; closing the slot tab promotes
   // the leftmost sibling. Refused with 400 when it is the agent's only tab.
   remove: (sessionId: string, tabId: string, accepted: readonly string[] | null = null) =>
-    request<ClosedTab | undefined>(
-      "DELETE",
+    closeTab(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}` +
         forceConnectedQuery(accepted, true),
     ),
   // Clears any recorded launch-failure verdict (which opening the PTY socket
   // alone refuses) and starts the dormant tab.
   start: (sessionId: string, tabId: string) =>
-    request<void>(
-      "POST",
+    takenAction(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/start`,
     ),
   // Stop a tab: its process ends and the tab stays, dormant. The agent detaches
   // when it was the last running tab.
   stop: (sessionId: string, tabId: string, accepted: readonly string[] | null = null) =>
-    request<void>(
-      "POST",
+    takenAction(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/stop` +
         forceConnectedQuery(accepted, true),
     ),
   // Moves the first-tab pin without restarting; confirmation arrives via status.
   makeFirst: (sessionId: string, tabId: string) =>
-    request<void>(
-      "POST",
+    takenAction(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/make-first`,
     ),
   // Persist a new left-to-right order for the agent's tabs, the slot tab included. `tabIds`

@@ -1,7 +1,7 @@
 // HTTP client for config mutations; stamps `x-connection-id` to route status toasts
 // back to this client, and the server emits `config.changed` on success.
 
-import { ReplyError, answerRead } from "./jsonRequest"
+import { ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
 import { type Outcome, jsonBodyOr, send, statedMessage, unansweredOutcome } from "./reply"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
@@ -38,18 +38,7 @@ function asReplyError(outcome: Outcome<unknown>): Error {
  * `said`, dux's sentence, tells the person. */
 export type Taken = { kind: "done" } | { kind: "running" } | { kind: "unrecorded"; said: string }
 
-/** A change dux took whose record already says it failed. dux also ends the
- * record in a status keyed by `operation`, which a page that tells this
- * refusal itself leaves untold. */
-export class RecordFailedError extends ReplyError {
-  readonly operation: string
-
-  constructor(outcome: Outcome<unknown>, operation: string) {
-    super(outcome.message, outcome.reply.status, answerRead(outcome))
-    this.name = "RecordFailedError"
-    this.operation = operation
-  }
-}
+export { RecordFailedError } from "./jsonRequest"
 
 /** A change dux took and wrote or is writing; any other outcome throws: a
  * record of the write that already failed as `RecordFailedError`, the rest
@@ -60,10 +49,7 @@ function takenChange(outcome: Outcome<unknown>, toError: (failed: Outcome<unknow
     if (!outcome.withoutRecord) return { kind: "running" }
     return { kind: "unrecorded", said: statedMessage(outcome) ?? outcome.message }
   }
-  if (outcome.kind === "failed" && outcome.record !== null) {
-    throw new RecordFailedError(outcome, outcome.record.id)
-  }
-  throw toError(outcome)
+  throw refusedReplyError(outcome, toError)
 }
 
 // The client's deadline keeps a hung server from wedging dialogs that disable

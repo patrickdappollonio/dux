@@ -98,7 +98,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       status: 201,
       json: async () => ({ tab_id: "b9", provider: "codex" }),
       text: async () => JSON.stringify({ tab_id: "b9", provider: "codex" }),
-      headers: { get: () => null },
+      // dux names the record the new tab's start continues under.
+      headers: { get: (name: string) => (name === "x-dux-operation" ? "op-7" : null) },
     } as unknown as Response
   }
   if (u.endsWith("/tabs/reorder") && init?.method === "POST") {
@@ -1014,6 +1015,58 @@ describe("store agent-tab lifecycle", () => {
         find((u, init) => u.endsWith("/reconnect") && init?.method === "POST"),
       ).toBeDefined()
     })
+  })
+
+  // Answers `path` with dux's 202 holding a record that had already failed,
+  // for as long as `run` runs.
+  async function withFailedRecord(path: string, run: () => Promise<void>) {
+    const real = fetchMock.getMockImplementation()
+    const body = { id: "op-1", state: "failed", message: "It failed." }
+    // The app takes away dux's status for that record, and the toaster waits a frame to.
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 0))
+    fetchMock.mockImplementation(async (url, init) =>
+      String(url) === path
+        ? new Response(JSON.stringify(body), {
+            status: 202,
+            headers: { "content-type": "application/json", "x-dux-operation": "op-1" },
+          })
+        : real!(url, init),
+    )
+    try {
+      await run()
+    } finally {
+      if (real) fetchMock.mockImplementation(real)
+    }
+  }
+
+  it("keeps the person on a tab whose close dux answered with a failed record", async () => {
+    const mod = await loadStore()
+    mod.selectTab("s1", "b2")
+    await withFailedRecord("/api/v1/sessions/s1/tabs/b2", async () => {
+      expect((await mod.closeTab("s1", "b2")).kind).toBe("refused")
+    })
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" })
+  })
+
+  it("keeps the started-dormant latch when dux answers a close with a failed record", async () => {
+    spineBody = spineWithExtraTab(false)
+    const mod = await loadStore()
+    await mod.startDormantTab("s1", "b2")
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
+    await withFailedRecord("/api/v1/sessions/s1/tabs/b2", async () => {
+      expect((await mod.closeTab("s1", "b2")).kind).toBe("refused")
+    })
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
+  })
+
+  it("leaves the terminal view as it is when dux answers a reconnect with a failed record", async () => {
+    spineBody = spineWithDormantSlot()
+    const mod = await loadStore()
+    const epoch = mod.getSnapshot().terminalEpoch
+    await withFailedRecord("/api/v1/sessions/s1/reconnect", async () => {
+      expect((await mod.reconnectSession("s1", true)).kind).toBe("refused")
+    })
+    expect(mod.getSnapshot().terminalEpoch).toBe(epoch)
   })
 
   it("normalizes a spine session that omits tabs to an empty array without throwing", async () => {

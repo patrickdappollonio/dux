@@ -81,12 +81,16 @@ const discardMany = vi.fn(async (_id: string, paths: string[]) => ({
   done: paths,
   failed: [] as { path: string; message: string }[],
 }))
+const gitPush = vi.fn(async (_id: string) => ({ kind: "made" as const, operation: null }))
+const gitPull = vi.fn(async (_id: string) => ({ kind: "made" as const, operation: null }))
 vi.mock("@/lib/git", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/git")>()
   return {
     ...actual,
     git: {
       ...actual.git,
+      push: (id: string) => gitPush(id),
+      pull: (id: string) => gitPull(id),
       stage: (...args: [string, string]) => stageOne(...args),
       stageMany: (...args: [string, string[]]) => stageMany(...args),
       unstageMany: (...args: [string, string[]]) => unstageMany(...args),
@@ -246,6 +250,23 @@ describe("the Changes pane's Refresh changes action", () => {
     // A trailing "…" marks an item that opens a dialog or needs confirming.
     // This one does neither.
     expect(item!.textContent?.endsWith("…")).toBe(false)
+  })
+})
+
+describe("the Changes pane's Push and Pull", () => {
+  it.each([
+    ["Push", gitPush, gitPull],
+    ["Pull", gitPull, gitPush],
+  ] as const)("%s sends its own request for the agent", async (text, sent, other) => {
+    gitPush.mockClear()
+    gitPull.mockClear()
+    const menu = await openActionsMenu()
+
+    fireEvent.click(menu.getByText(text))
+
+    await waitFor(() => expect(sent).toHaveBeenCalledWith("s1"))
+    expect(sent).toHaveBeenCalledTimes(1)
+    expect(other).not.toHaveBeenCalled()
   })
 })
 

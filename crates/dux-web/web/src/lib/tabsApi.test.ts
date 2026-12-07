@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AttachedError } from "./attached"
 import { setConnectionId } from "./connection"
+import { RecordFailedError } from "./jsonRequest"
 import { TabsApiError, tabsApi } from "./tabsApi"
 import { stubOkFetch } from "@/test/stubOkFetch"
 
@@ -48,14 +49,14 @@ describe("tabsApi", () => {
     expect(JSON.parse(lastCall(fetchMock).body ?? "null")).toEqual({})
   })
 
-  it("remove DELETEs the nested tab endpoint (encoding ids) and resolves the authoritative detached flag", async () => {
-    const fetchMock = stubOkFetch(200, { detached: true })
+  it("remove DELETEs the nested tab endpoint (encoding ids) and resolves the tab that took the slot", async () => {
+    const fetchMock = stubOkFetch(200, { detached: false, promoted: "b3" })
     const result = await tabsApi.remove("s 1", "b/2")
     const c = lastCall(fetchMock)
     expect(c.url).toBe("/api/v1/sessions/s%201/tabs/b%2F2")
     expect(c.method).toBe("DELETE")
     expect(c.headers["x-connection-id"]).toBe("conn-7")
-    expect(result).toEqual({ detached: true })
+    expect(result).toEqual({ accepted: { kind: "made", operation: null }, promoted: "b3" })
 
     // Going ahead over everybody attached is asked for only when told to.
     await tabsApi.remove("s1", "b2", ["k1", "k2"])
@@ -64,11 +65,11 @@ describe("tabsApi", () => {
     )
   })
 
-  it("remove resolves undefined for an older server's bodiless 204", async () => {
+  it("remove names no promoted tab for a bodiless 204", async () => {
     const fetchMock = stubOkFetch(204, null)
     const result = await tabsApi.remove("s1", "b2")
     expect(lastCall(fetchMock).method).toBe("DELETE")
-    expect(result).toBeUndefined()
+    expect(result).toEqual({ accepted: { kind: "made", operation: null }, promoted: null })
   })
 
   it("start POSTs the nested start endpoint, encoding both ids", async () => {
@@ -147,6 +148,25 @@ describe("tabsApi", () => {
     expect(refused).toBeInstanceOf(AttachedError)
     expect(refused.blockers).toEqual([blocker])
     expect(refused.message).not.toContain("blockers")
+  })
+
+  it("throws RecordFailedError naming the record that had already failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 202,
+        text: async () =>
+          JSON.stringify({ id: "op-9", state: "failed", message: "The tab could not close." }),
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "x-dux-operation" ? "op-9" : null),
+        },
+      })) as unknown as typeof fetch,
+    )
+    const err = await tabsApi.remove("s1", "b2").catch((e) => e)
+    expect(err).toBeInstanceOf(RecordFailedError)
+    expect(err.operation).toBe("op-9")
+    expect(err.message).toBe("The tab could not close.")
   })
 
   it("setFocusedTab PUTs the focused-tab endpoint with the tab id", async () => {

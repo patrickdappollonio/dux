@@ -96,6 +96,8 @@ import {
   openDiscard,
   openEditor,
   openStandaloneEditorInThisTab,
+  pullAgentBranch,
+  pushAgentBranch,
   refreshChanges,
   standaloneEditorHash,
   toggleChangesPane,
@@ -799,13 +801,6 @@ function ChangesHeader({
       ? editorLine.describedBy
       : gitLine.describedBy
     : undefined
-  const runGit = (operation: "push" | "pull") => {
-    git[operation](sessionId).catch((error) =>
-      notifyError(
-        error instanceof Error ? error.message : `${operation} failed`,
-      ),
-    )
-  }
   const root = agentRoot(sessionId)
 
   return (
@@ -878,7 +873,7 @@ function ChangesHeader({
             {branchGit ? (
               <>
                 <DropdownMenuItem
-                  onClick={() => runGit("push")}
+                  onClick={() => void pushAgentBranch(sessionId)}
                   disabled={blocked}
                   aria-describedby={describedBy}
                 >
@@ -886,7 +881,7 @@ function ChangesHeader({
                   Push
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => runGit("pull")}
+                  onClick={() => void pullAgentBranch(sessionId)}
                   disabled={blocked}
                   aria-describedby={describedBy}
                 >

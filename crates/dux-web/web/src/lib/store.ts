@@ -41,6 +41,7 @@ import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
   existingBranchConflict,
+  type PullRequestChange,
   type PullRequestCloneOffer,
   type ReviewCopyOutlook,
   sessionsApi,
@@ -1546,6 +1547,22 @@ export async function forceRefreshChanges(): Promise<void> {
   } finally {
     await restartChanges(id)
   }
+}
+
+/** Pushes an agent's branch; dux's status tells how a push it took ends. */
+export function pushAgentBranch(sessionId: string): Promise<void> {
+  return git.push(sessionId).then(tellAccepted, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not push the agent's branch."))
+  })
+}
+
+/** Pulls an agent's branch; dux's status tells how a pull it took ends. */
+export function pullAgentBranch(sessionId: string): Promise<void> {
+  return git.pull(sessionId).then(tellAccepted, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not pull the agent's branch."))
+  })
 }
 
 // Coalesces the visibilitychange + focus pair browsers emit together on return.
@@ -4581,7 +4598,7 @@ export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
         const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
         setState({ pendingRowTabOrder: rest })
       }
-      notifyError(errorText(e, "Could not reorder the terminal's tabs."))
+      notifyError(errorNotice(e, "Could not reorder the terminal's tabs."))
     },
   )
 }
@@ -4599,7 +4616,7 @@ export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
-  return confirmedChange(terminalsApi.removeRow(rowId, accepted), "close the terminal", {
+  return confirmedChange(terminalsApi.removeRow(rowId, accepted).then(tellAccepted), "close the terminal", {
     "terminal-row": terminalRowNamed(rowId),
   })
 }
@@ -4637,7 +4654,7 @@ function terminalDeleteRequest(
   owner: TerminalOwnerRef,
   terminalId: string,
   accepted: readonly string[] | null,
-): Promise<void> {
+): Promise<Accepted> {
   switch (owner.kind) {
     case "session":
       return terminalsApi.remove(owner.sessionId, terminalId, accepted)
@@ -4658,7 +4675,7 @@ export function deleteTerminal(
   const owner = findTerminalOwner(terminalId)
   if (owner === undefined) return Promise.resolve({ kind: "gone", message: null })
   // A terminal whose owner is gone is gone with it.
-  return confirmedChange(terminalDeleteRequest(owner, terminalId, accepted), "close the terminal", {
+  return confirmedChange(terminalDeleteRequest(owner, terminalId, accepted).then(tellAccepted), "close the terminal", {
     terminal: terminalNamed(terminalId),
     ...(owner.kind === "session" ? { session: agentNamed(owner.sessionId) } : {}),
     ...(owner.kind === "project" ? { project: projectNamed(owner.projectId) } : {}),
@@ -4707,7 +4724,7 @@ export function addTab(sessionId: string, provider?: string): void {
     })
     .catch((e) => {
       clearInFlight()
-      notifyError(errorText(e, "Could not create the tab."))
+      notifyError(errorNotice(e, "Could not create the tab. Try again."))
     })
 }
 
@@ -4733,7 +4750,7 @@ export function stopTab(
   tabId: string,
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
-  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted), "stop the tab", {
+  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted).then(tellAccepted), "stop the tab", {
     tab: tabNamed(sessionId, tabId),
     session: agentNamed(sessionId),
   })
@@ -4784,9 +4801,10 @@ export function closeTab(
     tabId,
   )
   const closing = tabsApi.remove(sessionId, tabId, accepted).then((closed) => {
+      tellAccepted(closed.accepted)
       dropTabStarted(tabId)
       // Record slot promotion before reading `slotTabIdFor`, since the spine is still pre-close.
-      if (closed?.promoted) {
+      if (closed.promoted !== null) {
         setState({
           pendingSlotTab: {
             ...state.pendingSlotTab,
@@ -4848,7 +4866,7 @@ export function reorderTabs(sessionId: string, orderedIds: string[]): void {
     },
     (e) => {
       drop()
-      notifyError(errorText(e, "Could not reorder the tabs."))
+      notifyError(errorNotice(e, "Could not reorder the tabs."))
     },
   )
 }
@@ -4876,20 +4894,25 @@ export async function retargetTab(
 export function makeTabFirst(sessionId: string, tabId: string): void {
   tabsApi
     .makeFirst(sessionId, tabId)
-    .catch((e) =>
-      notifyError(errorText(e, "Could not make the tab the first tab.")),
-    )
+    .then(tellAccepted, (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not make the tab the first tab."))
+    })
 }
 
 /** Starts a dormant tab from its card, latching it started only after the server accepts. */
 export function startDormantTab(sessionId: string, tabId: string): Promise<void> {
   selectTab(sessionId, tabId)
-  return tabsApi
-    .start(sessionId, tabId)
-    .then(() => markTabStarted(tabId))
-    .catch((e) =>
-      notifyError(errorText(e, "Could not start the tab.")),
-    )
+  return tabsApi.start(sessionId, tabId).then(
+    (accepted) => {
+      tellAccepted(accepted)
+      markTabStarted(tabId)
+    },
+    (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not start the tab."))
+    },
+  )
 }
 
 function markTabStarted(tabId: string): void {
@@ -5359,7 +5382,7 @@ export function closePullRequests(): void {
 }
 
 function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
-  return (e) => notifyError(errorText(e, fallback))
+  return (e) => notifyError(errorNotice(e, fallback))
 }
 
 export function toggleHideFinishedPullRequests(): void {
@@ -5372,14 +5395,14 @@ export function toggleHideFinishedPullRequests(): void {
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi
     .hidePullRequest(sessionId, pr)
-    .catch(toastPullRequestRefusal("Could not hide the pull request."))
+    .then(tellPullRequestChange, toastPullRequestRefusal("Could not hide the pull request."))
 }
 
 export function showPullRequest(sessionId: string, pr: PrKeyView): Promise<void> {
   return sessionsApi
     .showPullRequest(sessionId, pr)
     .then(
-      () => {},
+      tellPullRequestChange,
       toastPullRequestRefusal("Could not show the pull request again."),
     )
 }
@@ -5390,7 +5413,10 @@ export function setPullRequestSort(
 ): void {
   sessionsApi
     .setPullRequestSort(sessionId, mode)
-    .catch(toastPullRequestRefusal("Could not change how the pull requests are sorted."))
+    .then(
+      tellPullRequestChange,
+      toastPullRequestRefusal("Could not change how the pull requests are sorted."),
+    )
 }
 
 export function movePullRequest(
@@ -5400,16 +5426,20 @@ export function movePullRequest(
 ): void {
   sessionsApi
     .movePullRequest(sessionId, pr, to)
-    .catch(toastPullRequestRefusal("Could not move the pull request."))
+    .then(tellPullRequestChange, toastPullRequestRefusal("Could not move the pull request."))
 }
 
-/** Persists a pull-request drag order; resolves false after toasting so the UI can snap back. */
+/** Persists a pull-request drag order; resolves false after toasting so the UI
+ * can show the list dux has, and true when dux made it, saved or not. */
 export function reorderPullRequests(
   sessionId: string,
   order: PrKeyView[],
 ): Promise<boolean> {
   return sessionsApi.reorderPullRequests(sessionId, order).then(
-    () => true,
+    (change) => {
+      tellPullRequestChange(change)
+      return true
+    },
     (e: unknown) => {
       toastPullRequestRefusal("Could not reorder the pull requests.")(e)
       return false
@@ -5418,11 +5448,9 @@ export function reorderPullRequests(
 }
 
 export function detachPullRequest(sessionId: string, pr: PrKeyView): void {
-  sessionsApi.detachPullRequest(sessionId, pr).catch((e) => {
-    notifyError(
-      errorText(e, "Could not detach the pull request."),
-    )
-  })
+  sessionsApi
+    .detachPullRequest(sessionId, pr)
+    .then(tellPullRequestChange, toastPullRequestRefusal("Could not detach the pull request."))
 }
 
 export function openChangeProvider(sessionId: string): void {
@@ -5481,7 +5509,7 @@ export function reconnectSession(
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
   const answer = confirmedChange(
-    sessionsApi.reconnect(sessionId, force, accepted),
+    sessionsApi.reconnect(sessionId, force, accepted).then(tellAccepted),
     force ? "recreate the agent's session" : "reconnect the agent",
     { session: agentNamed(sessionId) },
   ).then((answered) => {
@@ -5553,6 +5581,18 @@ function tellUnrecordedSaid(said: string, id?: string): void {
       : said
   if (id === undefined) notifyInfo(words)
   else notifyInfo(words, { id })
+}
+
+/** Shows dux's sentence for an action on an agent, a tab, a terminal or a
+ * branch that dux took but has no record of; any other end dux tells itself. */
+function tellAccepted(accepted: Accepted): void {
+  if (accepted.kind === "unrecorded") tellUnrecordedSaid(accepted.said)
+}
+
+/** Shows dux's sentence for a change to an agent's pull requests that dux
+ * made and could not save; it stays as the person left it. */
+function tellPullRequestChange(change: PullRequestChange): void {
+  if (change.kind === "unsaved") notifyWarning(change.said)
 }
 
 /** Reloads config.toml. dux tells how a reload it took ends in its own
@@ -5735,11 +5775,10 @@ export function closeStartupLogs(): void {
 export function rerunStartupCommand(sessionId: string): void {
   sessionsApi
     .rerunStartupCommand(sessionId)
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not rerun the startup command."),
-      ),
-    )
+    .then(tellAccepted, (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not rerun the startup command."))
+    })
 }
 
 export function openProjectInfo(projectId: string): void {
@@ -6521,7 +6560,7 @@ export async function updateProjectSettings(
 export function pullProject(projectId: string): void {
   projectsApi
     .pull(projectId)
-    .catch((e) => notifyError(errorText(e, "pull failed")))
+    .catch((e) => notifyError(errorNotice(e, "Could not pull the project. Try again.")))
 }
 
 export function openCheckoutDefaultBranch(projectId: string): void {
@@ -7756,7 +7795,7 @@ export function reorderAgents(orderedIds: string[]): void {
   setState({ pendingAgentOrder: orderedIds })
   sessionsApi.reorderGlobal(orderedIds).catch((e) => {
     if (state.pendingAgentOrder === orderedIds) setState({ pendingAgentOrder: null })
-    notifyError(errorText(e, "Could not reorder the agents."))
+    notifyError(errorNotice(e, "Could not reorder the agents."))
   })
 }
 
@@ -7764,7 +7803,7 @@ export function reorderAgents(orderedIds: string[]): void {
 export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const rows = agentRowsReordered(shownTerminalOrder(), orderedIds)
   setState({ pendingTerminalOrder: orderedIds })
-  const fail = (message: string) => {
+  const fail = (message: Notice) => {
     if (state.pendingTerminalOrder === orderedIds) setState({ pendingTerminalOrder: null })
     notifyError(message)
     return false
@@ -7772,7 +7811,7 @@ export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const send = () =>
     terminalsApi.reorder(orderedIds).then(
       () => true,
-      (e) => fail(errorText(e, "Could not reorder the terminals.")),
+      (e) => fail(errorNotice(e, "Could not reorder the terminals.")),
     )
   // Wait for any in-flight take-over on affected rows before sending.
   const held = takeoverRefusalForRows(rows)
@@ -7813,7 +7852,7 @@ export function placeTerminalsInList(placements: Record<string, string | null>):
         delete rest[terminalId]
         setState({ pendingTerminalPlacement: rest })
       }
-      notifyError(errorText(e, "Could not move the terminal in the list."))
+      notifyError(errorNotice(e, "Could not move the terminal in the list."))
     })
   }
 }
@@ -9000,7 +9039,8 @@ export async function stopAllRunning(
         return "attached"
       }
       if (isRowDriven(e)) return { said: e.message }
-      notifyError(errorText(e, fallback))
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, fallback))
       return "failed"
     }
   }
@@ -9040,8 +9080,8 @@ export async function stopAllRunning(
       if (row.agent !== null) {
         const answer = await stop(
           "agents",
-          sessionsApi.kill(row.agent, true, accepted),
-          "Could not kill the agent.",
+          sessionsApi.kill(row.agent, true, accepted).then(tellAccepted),
+          "Could not stop the agent. Try again from the Task Manager.",
         )
         if (answer === "attached") refusedAgents.push(row.agent)
         if (typeof answer === "object") {
@@ -9055,8 +9095,8 @@ export async function stopAllRunning(
         if (owner === undefined) continue
         const answer = await stop(
           "terminals",
-          terminalDeleteRequest(owner, id, accepted),
-          "Could not close the terminal.",
+          terminalDeleteRequest(owner, id, accepted).then(tellAccepted),
+          "Could not close the terminal. Try again from the Task Manager.",
         )
         if (answer === "attached") refusedTerminals.push(id)
         if (typeof answer === "object") {
@@ -9270,11 +9310,11 @@ export function recreateWorkingCopy(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(
-    sessionsApi.recreateWorkingCopy(sessionId, restartTabs, accepted),
-    (e) =>
-      notifyError(
-        errorText(e, "Could not recreate the working copy."),
-      ),
+    sessionsApi.recreateWorkingCopy(sessionId, restartTabs, accepted).then(tellAccepted),
+    (e) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not recreate the working copy."))
+    },
   )
 }
 
@@ -9285,7 +9325,7 @@ export function killSessionPty(
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
   return confirmedChange(
-    sessionsApi.kill(sessionId, force, accepted),
+    sessionsApi.kill(sessionId, force, accepted).then(tellAccepted),
     force ? "force stop the agent" : "detach the agent",
     { session: agentNamed(sessionId) },
   )
