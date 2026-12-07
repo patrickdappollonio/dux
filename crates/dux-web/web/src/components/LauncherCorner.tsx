@@ -19,14 +19,18 @@ import {
 } from "@/lib/creationMenus"
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
-import { openAgentTerminalPicker, useDuxSelector } from "@/lib/store"
+import { openAgentTerminalPicker, type DuxState, useDuxSelector } from "@/lib/store"
 
 const NO_AGENTS_REASON =
   "There are no agents yet. Create an agent first, then open a terminal for it."
 
+const selectWorkspaceUnreachable = (state: DuxState): boolean =>
+  state.spine === null && (state.workspaceError ?? null) !== null
+
 /** Split creation button shared by the desktop sidebar footer and mobile hub bar;
  * backed by the New dialog's model and subscribed only to its gating inputs. */
 export function LauncherCorner({ className }: { className?: string }) {
+  const workspaceUnreachable = useDuxSelector(selectWorkspaceUnreachable)
   const ghAvailable = useDuxSelector(selectGhAvailable)
   const projectCount = useDuxSelector(selectProjectCount)
   const agentCount = useDuxSelector(selectAgentCount)
@@ -35,10 +39,12 @@ export function LauncherCorner({ className }: { className?: string }) {
   )
   const leadId = useId()
   const noAgents = useMenuReason(
-    menu.some((group) => group.rows.some((row) => row.waitingFor === "agent"))
+    !workspaceUnreachable &&
+      menu.some((group) => group.rows.some((row) => row.waitingFor === "agent"))
       ? NO_AGENTS_REASON
       : null,
   )
+  if (workspaceUnreachable) return null
   return (
     // Desktop `size="sm"` (28px tall) is under the 40px floor because no control
     // sits above or below this footer; phone/coarse pointers expand to 40px.
