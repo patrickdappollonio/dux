@@ -4117,19 +4117,117 @@ mod tests {
             assert_eq!(body_json(resp).await["error"], "invalid");
         }
 
+        fn init_git_worktree(wt: &std::path::Path) {
+            for args in [
+                ["init", "-q"].as_slice(),
+                ["config", "user.name", "test"].as_slice(),
+                ["config", "user.email", "test@example.com"].as_slice(),
+                ["add", "hello.txt"].as_slice(),
+                ["commit", "-q", "-m", "initial"].as_slice(),
+            ] {
+                let status = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(wt)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git {args:?} failed");
+            }
+        }
+
+        async fn assert_link_handled_at_link_itself(app: &axum::Router, link_name: &str) {
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": link_name }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "info on {link_name}");
+            let body = body_json(resp).await;
+            assert_eq!(body["kind"], "symlink", "info on {link_name}: {body}");
+
+            for (route, payload) in [
+                (
+                    "write",
+                    serde_json::json!({ "path": link_name, "content": "x" }),
+                ),
+                ("diff", serde_json::json!({ "path": link_name })),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{route} on {link_name}"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("refused"),
+                    "{route} on {link_name}"
+                );
+                let body = body_json(resp).await;
+                assert_eq!(body["error"], "refused", "{route} on {link_name}: {body}");
+                assert!(
+                    body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("symbolic link"),
+                    "{route} on {link_name}: {body}"
+                );
+            }
+
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/rename",
+                    &serde_json::json!({ "from": "hello.txt", "to": link_name }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "rename onto {link_name}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "rename onto {link_name}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("to"),
+                "rename onto {link_name}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused", "rename onto {link_name}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("already exists"),
+                "rename onto {link_name}: {body}"
+            );
+        }
+
         #[tokio::test]
-        async fn a_symlink_loop_answers_500_failed_never_escapes_worktree() {
+        async fn a_symlink_loop_is_handled_at_the_link_and_never_escapes_worktree() {
             let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
             std::os::unix::fs::symlink("loop-b", wt.join("loop-a")).unwrap();
             std::os::unix::fs::symlink("loop-a", wt.join("loop-b")).unwrap();
 
+            assert_link_handled_at_link_itself(&app, "loop-a").await;
+
             for (route, payload) in [
                 ("read", serde_json::json!({ "path": "loop-a" })),
-                ("info", serde_json::json!({ "path": "loop-a" })),
-                (
-                    "write",
-                    serde_json::json!({ "path": "loop-a", "content": "x" }),
-                ),
                 ("open-in-editor", serde_json::json!({ "path": "loop-a" })),
                 ("tree", serde_json::json!({ "dir": "loop-a" })),
             ] {
@@ -4204,6 +4302,31 @@ mod tests {
                     .contains("leaves this folder"),
                 "{body}"
             );
+        }
+
+        #[tokio::test]
+        async fn a_link_to_an_unreadable_in_folder_target_is_handled_at_the_link_itself() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let (_tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let locked = wt.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("secret.txt"), "secret\n").unwrap();
+            std::os::unix::fs::symlink("locked/secret.txt", wt.join("in-link")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+            let result = std::panic::AssertUnwindSafe(assert_link_handled_at_link_itself(
+                &app, "in-link",
+            ));
+            let outcome = futures_util::FutureExt::catch_unwind(result).await;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
+            }
         }
 
         #[tokio::test]
