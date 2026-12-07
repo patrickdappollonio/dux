@@ -103,6 +103,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Which mode produced a cached listing, so switching between plain-folder and
+/// git mode (e.g. after `git init`) always bumps `rev` even when row text matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListingKind {
+    Git,
+    PlainFolder,
+    Quiet,
+}
+
 /// One cached changed-files result for a session.
 enum Cached {
     /// A successful compute. `prev` is the sorted (staged, unstaged) lists used for
@@ -112,6 +121,7 @@ enum Cached {
         /// The invalidation generation observed when this compute started reading,
         /// so a waiter requiring a newer one re-elects rather than accepting a stale snapshot.
         generation: u64,
+        kind: ListingKind,
         prev: (Vec<ChangedFileView>, Vec<ChangedFileView>),
     },
     /// A failed compute, served as `409 + Retry-After` until [`ERROR_TTL`] elapses.
@@ -383,8 +393,14 @@ impl ChangesService {
     /// that shows them, after a verdict that the agent's folder is gone.
     pub(crate) async fn empty_for_missing_folder(self: &Arc<Self>, session_id: &str) {
         let generation = self.invalidation_of(session_id);
-        self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
-            .await;
+        self.store_ok_and_maybe_emit(
+            session_id,
+            generation,
+            ListingKind::Quiet,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await;
     }
 
     fn has_cached_err(&self, session_id: &str) -> bool {
@@ -663,6 +679,7 @@ impl ChangesService {
             Cached::Ok {
                 rev,
                 generation: 0,
+                kind: ListingKind::Git,
                 prev: (vec![], vec![]),
             },
         );
@@ -760,16 +777,69 @@ impl ChangesService {
         let generation = self.invalidation_of(session_id);
 
         // An unknown session leaves no cache entry, so `get` can tell a 404 from a real git
-        // error. A standalone agent whose folder is not a repository stores an empty success.
-        let worktree = match self.engine.session_git_access(session_id.to_string()).await {
-            Ok(Some(access)) if access.changes_panel_works() => access.directory().to_path_buf(),
-            Ok(Some(_)) => {
-                self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
-                    .await;
-                return;
-            }
+        // error. A dux-created standalone folder with no repository reads its top level lazily;
+        // every other non-repository folder stores an empty success.
+        let access = match self.engine.session_git_access(session_id.to_string()).await {
+            Ok(Some(access)) => access,
             Ok(None) | Err(_) => return,
         };
+        if access.lists_plain_folder() {
+            let folder = access.directory().to_path_buf();
+            let listed = tokio::task::spawn_blocking(move || {
+                dux_core::plain_folder::list_level(&folder, "")
+            })
+            .await;
+            match listed {
+                Ok(Ok(raw)) => {
+                    let unstaged = sorted_views(&raw);
+                    self.store_ok_and_maybe_emit(
+                        session_id,
+                        generation,
+                        ListingKind::PlainFolder,
+                        Vec::new(),
+                        unstaged,
+                    )
+                    .await;
+                }
+                Ok(Err(dux_core::plain_folder::PlainFolderListError::NotADirectory(_))) => {
+                    self.store_ok_and_maybe_emit(
+                        session_id,
+                        generation,
+                        ListingKind::Quiet,
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                    .await;
+                }
+                Ok(Err(err)) => {
+                    let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                    dux_core::logger::error(&format!(
+                        "plain-folder read failed for session {session_id}: {err}"
+                    ));
+                    let _ = self.store_err(session_id, rev, generation, Failure::Real);
+                }
+                Err(join_err) => {
+                    let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                    dux_core::logger::error(&format!(
+                        "plain-folder read task failed for session {session_id}: {join_err}"
+                    ));
+                    let _ = self.store_err(session_id, rev, generation, Failure::Real);
+                }
+            }
+            return;
+        }
+        if !access.changes_panel_works() {
+            self.store_ok_and_maybe_emit(
+                session_id,
+                generation,
+                ListingKind::Quiet,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await;
+            return;
+        }
+        let worktree = access.directory().to_path_buf();
 
         // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
         // busy reads and stores nothing, and a failure's text has the worktree path redacted.
@@ -789,8 +859,14 @@ impl ChangesService {
             Ok(Some(Ok((staged_raw, unstaged_raw)))) => {
                 let staged = sorted_views(&staged_raw);
                 let unstaged = sorted_views(&unstaged_raw);
-                self.store_ok_and_maybe_emit(session_id, generation, staged, unstaged)
-                    .await;
+                self.store_ok_and_maybe_emit(
+                    session_id,
+                    generation,
+                    ListingKind::Git,
+                    staged,
+                    unstaged,
+                )
+                .await;
             }
             Ok(Some(Err(e))) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
@@ -818,6 +894,7 @@ impl ChangesService {
         self: &Arc<Self>,
         session_id: &str,
         generation: u64,
+        kind: ListingKind,
         staged: Vec<ChangedFileView>,
         unstaged: Vec<ChangedFileView>,
     ) {
@@ -827,7 +904,11 @@ impl ChangesService {
         let changed = {
             let cache = lock(&self.cache);
             match cache.get(session_id) {
-                Some(Cached::Ok { prev, .. }) => prev != &next,
+                Some(Cached::Ok {
+                    kind: prev_kind,
+                    prev,
+                    ..
+                }) => *prev_kind != kind || prev != &next,
                 // Recovering from a cached error always counts as a change.
                 Some(Cached::Err { .. }) | None => true,
             }
@@ -873,6 +954,7 @@ impl ChangesService {
                     Cached::Ok {
                         rev,
                         generation,
+                        kind,
                         prev: next,
                     },
                 );
@@ -921,6 +1003,7 @@ impl ChangesService {
                     Some(Cached::Ok {
                         rev: kept,
                         generation: stamped,
+                        kind: _,
                         prev,
                     }) if stamped < current => {
                         // Said once, when the stale listing first stands in; the failures
@@ -1500,7 +1583,7 @@ mod tests {
         assert_eq!(
             folder.folder,
             Some(dux_core::viewmodel::FolderView::Directory {
-                file_count,
+                file_count: Some(file_count),
                 nested_repositories: 0,
                 linked_worktrees: 0,
                 fingerprint: None,
@@ -1702,6 +1785,7 @@ mod tests {
                 Cached::Ok {
                     rev: 5,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -1761,6 +1845,7 @@ mod tests {
                 Cached::Ok {
                     rev: 0,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -1810,6 +1895,7 @@ mod tests {
                 Cached::Ok {
                     rev: 1,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -2196,5 +2282,65 @@ mod tests {
             .expect("event");
         let Event::Resource { event, .. } = ev2;
         assert_eq!(event, "session.changes");
+    }
+
+    #[tokio::test]
+    async fn unwatched_plain_folder_is_never_read_by_poller() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let created =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            let now = now();
+            store
+                .create_session(&dux_core::model::AgentSession {
+                    id: "made".to_string(),
+                    slot_tab_id: "made-slot".to_string(),
+                    provider: dux_core::model::ProviderKind::new("claude"),
+                    title: Some("made".to_string()),
+                    started_providers: Vec::new(),
+                    desired_running: false,
+                    auto_reopen_enabled: false,
+                    status: dux_core::model::SessionStatus::Detached,
+                    created_at: now,
+                    updated_at: now,
+                    last_focused_tab: None,
+                    workspace: dux_core::model::AgentWorkspace::Folder(
+                        dux_core::model::FolderWorkspace {
+                            folder_path: created.path.to_string_lossy().into_owned(),
+                            origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+                        },
+                    ),
+                })
+                .unwrap();
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bus = Arc::new(EventBus::new());
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(25),
+                idle: Duration::from_millis(25),
+                existence: Duration::from_millis(25),
+            },
+            || ChangesService::new(handle, Arc::clone(&bus)),
+        );
+        // Nobody subscribed to `made`, so multiple poll ticks must run zero computes.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            svc.compute_count(),
+            0,
+            "an unwatched plain folder must never be polled"
+        );
     }
 }

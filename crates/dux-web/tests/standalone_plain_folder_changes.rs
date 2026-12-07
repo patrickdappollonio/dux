@@ -1,0 +1,519 @@
+//! End-to-end tests for a dux-created standalone agent's plain-folder Changes
+//! pane routes:
+//!
+//! - `GET  /api/v1/sessions/:id/changes`
+//! - `GET  /api/v1/sessions/:id/changes/children`
+//! - `POST /api/v1/sessions/:id/changes/discard`
+//! - `POST /api/v1/sessions/:id/files/diff`
+//! - `POST /api/v1/sessions/:id/git/refresh-changes`
+
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use dux_core::agent_folders::MARKER_FILE_NAME;
+use dux_core::storage::SessionStore;
+use dux_web::bootstrap::bootstrap_engine;
+use dux_web::changes::{PollTimings, with_poll_timings};
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+use dux_web::server::{AppState, RouterParams, build_app};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use engine_tick::TEST_ENGINE_TICK;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
+
+fn standalone_session(
+    id: &str,
+    folder: dux_core::model::FolderWorkspace,
+) -> dux_core::model::AgentSession {
+    let now = chrono::Utc::now();
+    dux_core::model::AgentSession {
+        id: id.to_string(),
+        slot_tab_id: format!("{id}-slot"),
+        provider: dux_core::model::ProviderKind::new("claude"),
+        title: Some(id.to_string()),
+        started_providers: Vec::new(),
+        desired_running: false,
+        auto_reopen_enabled: false,
+        status: dux_core::model::SessionStatus::Detached,
+        created_at: now,
+        updated_at: now,
+        last_focused_tab: None,
+        workspace: dux_core::model::AgentWorkspace::Folder(folder),
+    }
+}
+
+struct Fixture {
+    addr: SocketAddr,
+    made: PathBuf,
+    chosen: PathBuf,
+    outside: PathBuf,
+    _tmp: dux_core::test_scratch::ScratchDir,
+}
+
+async fn boot_with_timings(timings: Option<PollTimings>) -> Fixture {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let paths = paths_in(&root);
+    let created =
+        dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").expect("create");
+    let chosen = root.join("my-notes");
+    std::fs::create_dir(&chosen).expect("create chosen dir");
+    std::fs::create_dir(chosen.join("sub")).expect("create chosen sub");
+    std::fs::write(chosen.join("mine.txt"), "mine\n").expect("write mine.txt");
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).expect("create outside dir");
+    std::fs::write(outside.join("victim.txt"), "keep\n").expect("write victim.txt");
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    store
+        .create_session(&standalone_session(
+            "made",
+            dux_core::model::FolderWorkspace {
+                folder_path: created.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            },
+        ))
+        .expect("create made");
+    store
+        .create_session(&standalone_session(
+            "chosen",
+            dux_core::model::FolderWorkspace::chosen(chosen.to_string_lossy().into_owned()),
+        ))
+        .expect("create chosen");
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = match timings {
+        Some(t) => with_poll_timings(t, || {
+            build_app(
+                handle,
+                Router::<AppState>::new(),
+                RouterParams::plain_http(),
+            )
+        }),
+        None => build_app(
+            handle,
+            Router::<AppState>::new(),
+            RouterParams::plain_http(),
+        ),
+    };
+    let addr = serve_on_loopback(app).await;
+
+    // Wait for startup folder probes to classify both standalone sessions as `no_repo`.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let made_view = get_json(addr, "/api/v1/sessions/made").await.1;
+        let chosen_view = get_json(addr, "/api/v1/sessions/chosen").await.1;
+        if made_view["workspace"]["repo_status"] == "no_repo"
+            && chosen_view["workspace"]["repo_status"] == "no_repo"
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "folder probes never settled: made={made_view} chosen={chosen_view}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    Fixture {
+        addr,
+        made: created.path,
+        chosen,
+        outside,
+        _tmp: tmp,
+    }
+}
+
+async fn get_json(addr: SocketAddr, path: &str) -> (u16, serde_json::Value) {
+    let resp = reqwest::get(format!("http://{addr}{path}"))
+        .await
+        .expect("GET");
+    let status = resp.status().as_u16();
+    let body = resp.json().await.unwrap_or(serde_json::Value::Null);
+    (status, body)
+}
+
+async fn post_answer(
+    addr: SocketAddr,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, Option<String>, Option<String>, serde_json::Value) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}{path}"))
+        .json(&body)
+        .send()
+        .await
+        .expect("POST");
+    let status = resp.status().as_u16();
+    let reason = resp
+        .headers()
+        .get("x-dux-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let subject = resp
+        .headers()
+        .get("x-dux-subject")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let json_body = resp.json().await.unwrap_or(serde_json::Value::Null);
+    (status, reason, subject, json_body)
+}
+
+#[tokio::test]
+async fn dux_created_empty_folder_lists_nothing_and_hides_marker() {
+    let fx = boot_with_timings(None).await;
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["staged"], json!([]));
+    assert_eq!(body["unstaged"], json!([]));
+}
+
+#[tokio::test]
+async fn dux_created_folder_lists_files_and_folded_dirs_lazily_and_expands_on_demand() {
+    let fx = boot_with_timings(None).await;
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("data/input.json"), "1\n2\n3\n4\n5\n").unwrap();
+    std::fs::create_dir(fx.made.join("scripts")).unwrap();
+    std::fs::write(fx.made.join("scripts/run.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::write(fx.made.join("notes.md"), "a\nb\nc\nd\ne\n").unwrap();
+    std::fs::write(fx.made.join("img.bin"), [0_u8, 1, 2, 3]).unwrap();
+
+    // A chmod 000 directory proves listing the parent does not read inside folded folders.
+    let locked = fx.made.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("hidden.txt"), "x\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (refresh_status, _, _, _) =
+        post_answer(fx.addr, "/api/v1/sessions/made/git/refresh-changes", json!({})).await;
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(refresh_status, 200);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["staged"], json!([]));
+    let unstaged = body["unstaged"].as_array().expect("unstaged array");
+    let paths: Vec<&str> = unstaged
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["data", "img.bin", "locked", "notes.md", "scripts"]);
+
+    assert_eq!(unstaged[0]["kind"], "directory");
+    assert!(
+        unstaged[0].get("file_count").is_none(),
+        "folded plain folder omits unknown file_count: {}",
+        unstaged[0]
+    );
+    assert!(unstaged[0]["fingerprint"].as_str().is_some());
+
+    assert_eq!(unstaged[1]["binary"], true);
+    assert_eq!(unstaged[1]["additions"], 0);
+    assert_eq!(unstaged[3]["status"], "?");
+    assert_eq!(unstaged[3]["additions"], 5);
+    assert_eq!(unstaged[3]["binary"], false);
+
+    // Expanding `data` reads one level of `data`.
+    let (child_status, child_body) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data&side=unstaged",
+    )
+    .await;
+    assert_eq!(child_status, 200, "{child_body}");
+    assert_eq!(child_body["dir"], "data");
+    assert_eq!(child_body["side"], "unstaged");
+    let children = child_body["children"].as_array().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["path"], "data/input.json");
+    assert_eq!(children[0]["additions"], 5);
+
+    // Staged children and escaping paths are refused.
+    let (staged_status, _) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data&side=staged",
+    )
+    .await;
+    assert_eq!(staged_status, 400);
+    let (escape_status, _) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=../outside&side=unstaged",
+    )
+    .await;
+    assert_eq!(escape_status, 400);
+}
+
+#[tokio::test]
+async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plain_sessions() {
+    let fx = boot_with_timings(None).await;
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::fs::create_dir_all(fx.made.join("data/sub")).unwrap();
+    std::fs::write(fx.made.join("data/sub/a.txt"), "a\n").unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("escape-dir")).unwrap();
+    std::os::unix::fs::symlink(fx.outside.join("victim.txt"), fx.made.join("escape-file")).unwrap();
+
+    // Marker is refused with x-dux-reason and a name chip.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": MARKER_FILE_NAME }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_eq!(body["error"], "refused");
+    assert!(
+        body["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"] == MARKER_FILE_NAME)),
+        "expected name chip for marker in {body}"
+    );
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+
+    // Traversal and escaping symlinks are refused with x-dux-reason and name chips.
+    for bad in ["../outside/victim.txt", "escape-dir/victim.txt", "escape-file"] {
+        let (status, reason, _, body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": bad }),
+        )
+        .await;
+        assert_eq!(status, 400, "{bad}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{bad}: {body}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == bad)),
+            "expected name chip for {bad} in {body}"
+        );
+    }
+    assert!(fx.outside.join("victim.txt").exists());
+
+    // Missing file returns 404 unknown/file.
+    let (status, reason, subject, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "no-such.md" }),
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(reason.as_deref(), Some("unknown"));
+    assert_eq!(subject.as_deref(), Some("file"));
+
+    // User-chosen standalone folder is refused.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/chosen/changes/discard",
+        json!({ "path": "mine.txt" }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert!(fx.chosen.join("mine.txt").exists());
+
+    // Unknown session returns 404 unknown/session.
+    let (status, reason, subject, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/nope/changes/discard",
+        json!({ "path": "a.md" }),
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(reason.as_deref(), Some("unknown"));
+    assert_eq!(subject.as_deref(), Some("session"));
+
+    // Deleting a file and a folder succeed.
+    let (status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "notes.md" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(!fx.made.join("notes.md").exists());
+
+    let (status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "data" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(!fx.made.join("data").exists());
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+}
+
+#[tokio::test]
+async fn diff_route_opens_plain_folder_file_as_all_insert_and_refuses_chosen_folder() {
+    let fx = boot_with_timings(None).await;
+    std::fs::write(fx.made.join("notes.md"), "line one\nline two\n").unwrap();
+
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "notes.md" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["path"], "notes.md");
+    assert_eq!(body["original"], "");
+    assert_eq!(body["modified"], "line one\nline two\n");
+    assert_eq!(body["binary"], false);
+
+    let (chosen_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/chosen/files/diff",
+        json!({ "path": "mine.txt" }),
+    )
+    .await;
+    assert_eq!(chosen_status, 409);
+}
+
+#[tokio::test]
+async fn git_init_transitions_dux_created_folder_to_git_view_on_refresh() {
+    let fx = boot_with_timings(None).await;
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+
+    let run = |args: &[&str]| {
+        let ok = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(&fx.made)
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    run(&["init", "-q"]);
+    run(&["add", "notes.md"]);
+
+    let (refresh_status, _, _, _) =
+        post_answer(fx.addr, "/api/v1/sessions/made/git/refresh-changes", json!({})).await;
+    assert_eq!(refresh_status, 200);
+
+    let (sess_status, sess_body) = get_json(fx.addr, "/api/v1/sessions/made").await;
+    assert_eq!(sess_status, 200);
+    assert_eq!(sess_body["workspace"]["repo_status"], "working_repo");
+
+    let (changes_status, changes_body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(changes_status, 200, "{changes_body}");
+    let staged = changes_body["staged"].as_array().expect("staged");
+    assert!(
+        staged
+            .iter()
+            .any(|row| row["path"] == "notes.md" && row["status"] == "A"),
+        "expected staged notes.md after git init, got {changes_body}"
+    );
+
+    // Plain-folder discard refuses once the folder is a git repository.
+    let (discard_status, reason, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "notes.md" }),
+    )
+    .await;
+    assert_eq!(discard_status, 422);
+    assert_eq!(reason.as_deref(), Some("refused"));
+}
+
+#[tokio::test]
+async fn chosen_folder_without_repo_stays_quiet() {
+    let fx = boot_with_timings(None).await;
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/chosen/changes").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["staged"], json!([]));
+    assert_eq!(body["unstaged"], json!([]));
+
+    let (child_status, _) = get_json(
+        fx.addr,
+        "/api/v1/sessions/chosen/changes/children?dir=sub&side=unstaged",
+    )
+    .await;
+    assert_eq!(child_status, 409);
+
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/chosen/git/refresh-changes",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refresh_status, 409);
+}
+
+#[tokio::test]
+async fn poller_refreshes_watched_plain_folder_on_create_and_delete() {
+    let fx = boot_with_timings(Some(PollTimings {
+        active: Duration::from_millis(30),
+        idle: Duration::from_millis(40),
+        existence: Duration::from_millis(100),
+    }))
+    .await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws/events", fx.addr))
+        .await
+        .expect("connect ws");
+    ws.send(Message::Text(
+        json!({ "subscribe": ["session:made:changes"] })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("subscribe");
+
+    let (_, first) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(first["unstaged"], json!([]));
+
+    // Writing a file triggers a session.changes event on the poll timer.
+    std::fs::write(fx.made.join("added.md"), "one\ntwo\n").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "never saw session.changes for added.md");
+        if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+            && frame["event"] == "session.changes"
+            && frame["id"] == "made"
+        {
+            let (_, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+            if body["unstaged"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["path"] == "added.md"))
+            {
+                break;
+            }
+        }
+    }
+
+    // Deleting the file triggers another session.changes event and removes it.
+    std::fs::remove_file(fx.made.join("added.md")).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "never saw session.changes for delete");
+        if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+            && frame["event"] == "session.changes"
+            && frame["id"] == "made"
+        {
+            let (_, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+            if body["unstaged"] == json!([]) {
+                break;
+            }
+        }
+    }
+}

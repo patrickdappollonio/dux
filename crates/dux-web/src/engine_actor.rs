@@ -343,6 +343,12 @@ pub(crate) enum EngineRequest {
         dux_core::git::FolderRepoStatus,
         oneshot::Sender<bool>,
     ),
+    /// Record a live repository verdict for a standalone folder.
+    RecordFolderRepoStatus(
+        String,
+        dux_core::git::FolderRepoStatus,
+        oneshot::Sender<bool>,
+    ),
     /// The sentence a route owes before it touches an agent's directory, or `None`
     /// when the directory is there.
     SessionMissingDirectoryReason(String, oneshot::Sender<Option<String>>),
@@ -2061,6 +2067,19 @@ impl EngineHandle {
         .await
     }
 
+    pub(crate) async fn record_folder_repo_status(
+        &self,
+        session_id: String,
+        status: dux_core::git::FolderRepoStatus,
+    ) -> Result<bool, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(
+            EngineRequest::RecordFolderRepoStatus(session_id, status, tx),
+            rx,
+        )
+        .await
+    }
+
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
     pub(crate) async fn session_missing_directory_reason(
         &self,
@@ -2615,6 +2634,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::WritePty(..)
         | EngineRequest::NoteViewed(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
+        | EngineRequest::RecordFolderRepoStatus(..)
 
         // Tears down every PTY and marks the agent sessions Detached, so it is a
         // mutator; the loop handles it inline and then breaks out.
@@ -4387,6 +4407,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::SessionGitAccess(..)
         | EngineRequest::ManagedWorkingCopies(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
+        | EngineRequest::RecordFolderRepoStatus(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::NoteChangedFilesOutcome(..)
         | EngineRequest::RecordOfferedBranches(..)
@@ -4984,6 +5005,12 @@ fn handle_request(
             answer(
                 reply,
                 engine.record_managed_worktree_status(&session_id, status),
+            );
+        }
+        EngineRequest::RecordFolderRepoStatus(session_id, status, reply) => {
+            answer(
+                reply,
+                engine.record_folder_repo_status(&session_id, status),
             );
         }
         EngineRequest::ProjectPath(project_id, reply) => {
@@ -10559,6 +10586,15 @@ mod tests {
                 EngineRequest::RecordManagedWorktreeStatus(
                     "s1".into(),
                     dux_core::git::FolderRepoStatus::Missing,
+                    dead_reply(),
+                ),
+                true,
+            ),
+            (
+                "RecordFolderRepoStatus",
+                EngineRequest::RecordFolderRepoStatus(
+                    "sa1".into(),
+                    dux_core::git::FolderRepoStatus::WorkingRepo,
                     dead_reply(),
                 ),
                 true,

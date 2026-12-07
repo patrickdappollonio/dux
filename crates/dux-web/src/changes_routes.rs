@@ -10,14 +10,19 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::answer::{Reason, Subject};
+use dux_core::engine::RowChange;
+use dux_core::plain_folder::{PlainFolderDeleteError, PlainFolderListError};
+use dux_core::prose::Prose;
 use dux_core::viewmodel::ChangedFileView;
 
+use crate::answer::Answer;
 use crate::changes::GitError;
-use crate::git_routes::resolve_worktree;
+use crate::git_routes::{Landing, refresh_changed_files_now, refuse_landing, resolve_worktree};
 use crate::rest_common::{blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
@@ -39,11 +44,22 @@ struct ChangesResponseBody {
     unstaged: Vec<ChangedFileView>,
 }
 
-/// The changed-files read routes.
+/// The changed-files read routes and plain-folder discard route.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/changes", get(get_changes))
         .route("/api/v1/sessions/{id}/changes/children", get(get_children))
+        .route(
+            "/api/v1/sessions/{id}/changes/discard",
+            post(discard_plain_folder_entry),
+        )
+}
+
+/// Request body for discarding (permanently deleting) a file or folder in a
+/// dux-created standalone folder that has no git repository.
+#[derive(Deserialize)]
+struct PlainDiscardOp {
+    path: String,
 }
 
 /// Which folder to list, and on which side of the listing.
@@ -155,10 +171,55 @@ async fn get_children(
                 .into_response();
         }
     };
-    // Resolved from the agent's folder like every other changes read: a plain folder,
-    // one inside another repository, and one that is gone each get the folder's own sentence.
-    let worktree = match crate::git_routes::resolve_changes_worktree(&state, id.clone()).await {
-        Ok(worktree) => worktree,
+    // Resolved from the agent's folder: git repos read through git, dux-created
+    // non-repo folders read one level lazily from disk, and other non-repos get
+    // the folder's own quiet sentence.
+    let worktree = match crate::git_routes::resolve_changes_directory(&state, id.clone()).await {
+        Ok(crate::git_routes::ChangesDirectory::Git(worktree)) => worktree,
+        Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
+            if side == dux_core::git::ChangesSide::Staged {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "this folder has no git repository, so it has no staged files",
+                )
+                    .into_response();
+            }
+            let dir = query.dir.clone();
+            if dir.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "name a subfolder to list its contents",
+                )
+                    .into_response();
+            }
+            let answer = tokio::task::spawn_blocking(move || {
+                dux_core::plain_folder::list_level(&folder, &dir)
+            })
+            .await;
+            return match answer {
+                Ok(Ok(children)) => Json(ChildrenResponseBody {
+                    dir: query.dir,
+                    side: "unstaged",
+                    children: crate::changes::sorted_views(&children),
+                })
+                .into_response(),
+                Ok(Err(
+                    PlainFolderListError::InvalidPath(why)
+                    | PlainFolderListError::NotADirectory(why),
+                )) => (StatusCode::BAD_REQUEST, why).into_response(),
+                Ok(Err(PlainFolderListError::Io(err))) => {
+                    dux_core::logger::warn(&format!("[web] could not list a plain folder: {err}"));
+                    (
+                        StatusCode::CONFLICT,
+                        [(header::RETRY_AFTER, RETRY_AFTER_SECS.to_string())],
+                        "Could not list the folder right now. Try again in a moment; the details \
+                         are in dux.log.",
+                    )
+                        .into_response()
+                }
+                Err(e) => blocking_failed("folder", &e),
+            };
+        }
         Err(resp) => return resp.into_response(),
     };
     let dir = query.dir.clone();
@@ -207,6 +268,161 @@ async fn get_children(
         }
         Err(e) => blocking_failed("git", &e),
     }
+}
+
+/// `POST /api/v1/sessions/:id/changes/discard`: permanently delete a file or
+/// folder inside a dux-created standalone folder that has no git repository.
+async fn discard_plain_folder_entry(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(op): Json<PlainDiscardOp>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return crate::answer::unknown(Subject::Session).into_response();
+    }
+    let access = match state.engine.session_git_access(id.clone()).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return crate::answer::unknown(Subject::Session).into_response(),
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let folder = access.directory().to_path_buf();
+    let folders = match state.engine.admit_write(RowChange::Agent(id.clone())).await {
+        Ok(folders) => folders,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if let Err(refusal) =
+        refuse_landing(folders, vec![folder.join(&op.path)], Landing::Taking).await
+    {
+        return refusal.into_response();
+    }
+    if !access.lists_plain_folder() {
+        return Answer::new(
+            Reason::Refused,
+            "dux only discards files from this pane in a standalone folder it created that has no \
+             git repository.",
+        )
+        .into_response();
+    }
+
+    let path = op.path;
+    let target = folder.join(&path);
+    if !dux_core::model::is_lexically_normal_path(&path) {
+        return invalid_plain_path(&path).into_response();
+    }
+    if path == dux_core::agent_folders::MARKER_FILE_NAME {
+        return Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    " marks this folder as one dux created, so dux will not delete it from the \
+                     Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response();
+    }
+
+    // Hold the folder root and claim the target path before checking occupancy and deleting.
+    let ops = state.engine.worktree_ops().clone();
+    let root_for_claim = folder.clone();
+    let target_for_claim = target.clone();
+    let claimed = tokio::task::spawn_blocking(move || {
+        let root_hold = ops
+            .hold(
+                &root_for_claim,
+                dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
+            )
+            .map_err(|refused| refused.sentence("delete the entry").to_string())?;
+        let claim = ops
+            .claim_for_destructive_as(
+                &target_for_claim,
+                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
+                "a changes-pane delete",
+            )
+            .map_err(|reason| {
+                format!(
+                    "dux did not delete {}: {reason}.",
+                    dux_core::home_path::shorten_home(&target_for_claim)
+                )
+            })?;
+        Ok::<_, String>((root_hold, claim))
+    })
+    .await;
+    let (root_hold, claim) = match claimed {
+        Ok(Ok(guards)) => guards,
+        Ok(Err(sentence)) => {
+            return Answer::new(Reason::InTheWay, sentence).into_response();
+        }
+        Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
+    };
+
+    let check = match state.engine.destructive_check(target).await {
+        Ok(check) => check,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let folder_for_delete = folder.clone();
+    let path_for_delete = path.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _root_hold = root_hold;
+        let claims = [&claim];
+        dux_core::plain_folder::delete_entry(&folder_for_delete, &path_for_delete, || {
+            check.clear(&claims, "delete")
+        })
+    })
+    .await;
+
+    match outcome {
+        Ok(Ok(())) => {
+            refresh_changed_files_now(&state, id, &folder);
+            StatusCode::OK.into_response()
+        }
+        Ok(Err(PlainFolderDeleteError::InvalidPath)) => invalid_plain_path(&path).into_response(),
+        Ok(Err(PlainFolderDeleteError::ProtectedMarker)) => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    " marks this folder as one dux created, so dux will not delete it from the \
+                     Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response(),
+        Ok(Err(PlainFolderDeleteError::EscapesFolder)) => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(&path)
+                .text(" leaves this agent's folder, so dux did not delete it."),
+        )
+        .field("path")
+        .into_response(),
+        Ok(Err(PlainFolderDeleteError::NotFound)) => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(&path)
+                .text(" is not in this folder anymore; it may already have been deleted."),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        Ok(Err(PlainFolderDeleteError::Occupied(refused))) => {
+            Answer::new(Reason::Refused, refused.0).into_response()
+        }
+        Ok(Err(PlainFolderDeleteError::Io(err))) => {
+            crate::answer::from_io(&err, Subject::File, "delete the file").into_response()
+        }
+        Err(e) => crate::answer::task_failed("delete the file", &e).into_response(),
+    }
+}
+
+fn invalid_plain_path(path: &str) -> Answer {
+    Answer::prose(
+        Reason::Invalid,
+        Prose::new()
+            .name(path)
+            .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
+    )
+    .field("path")
 }
 
 async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> Response {

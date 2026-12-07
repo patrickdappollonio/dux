@@ -176,22 +176,65 @@ pub(crate) async fn resolve_editor_worktree(
     resolve_worktree(state, session_id).await
 }
 
-/// Resolve the directory a changes-panel route may run git in: a managed worktree, or
-/// a standalone agent's folder when it is a repository; otherwise `409` with its sentence.
-pub(crate) async fn resolve_changes_worktree(
-    state: &AppState,
-    session_id: String,
-) -> Result<PathBuf, RouteRejection> {
-    resolve_git_directory(state, session_id, GitAsk::Read).await
+/// What kind of directory a changes-panel read route operates on.
+pub(crate) enum ChangesDirectory {
+    /// A managed worktree or a standalone folder that is a git repository root.
+    Git(PathBuf),
+    /// A standalone folder created by dux that has no git repository.
+    PlainFolder(PathBuf),
 }
 
-/// The same directory for a route that writes, gated on the engine's mutation
-/// predicate: a read-only view would show files nobody may stage.
+/// Resolve the directory a changes-panel read route works in: a git working copy,
+/// a dux-created standalone folder with no repository, or `409` with its sentence.
+pub(crate) async fn resolve_changes_directory(
+    state: &AppState,
+    session_id: String,
+) -> Result<ChangesDirectory, RouteRejection> {
+    let access = match state.engine.session_git_access(session_id).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return Err(unknown_session().into()),
+        Err(unanswered) => return Err(unanswered.into_response().into()),
+    };
+    if access.changes_panel_works() {
+        return Ok(ChangesDirectory::Git(access.directory().to_path_buf()));
+    }
+    if access.lists_plain_folder() {
+        return Ok(ChangesDirectory::PlainFolder(
+            access.directory().to_path_buf(),
+        ));
+    }
+    Err((
+        StatusCode::CONFLICT,
+        access
+            .quiet_reason()
+            .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
+    )
+        .into_response()
+        .into())
+}
+
+/// The directory a git-mutation route writes in, gated on the engine's mutation
+/// predicate: a read-only or plain-folder view refuses git mutations.
 pub(crate) async fn resolve_mutation_worktree(
     state: &AppState,
     session_id: String,
 ) -> Result<PathBuf, RouteRejection> {
-    resolve_git_directory(state, session_id, GitAsk::Mutate).await
+    let access = match state.engine.session_git_access(session_id).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return Err(unknown_session().into()),
+        Err(unanswered) => return Err(unanswered.into_response().into()),
+    };
+    if access.mutations_allowed() {
+        return Ok(access.directory().to_path_buf());
+    }
+    Err((
+        StatusCode::CONFLICT,
+        access
+            .quiet_reason()
+            .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
+    )
+        .into_response()
+        .into())
 }
 
 /// Hold a write into `root` until the guard drops, so removing that worktree waits;
@@ -364,41 +407,6 @@ pub(crate) fn guard_destructive_targets(
     Ok(guard)
 }
 
-/// Which of the two engine predicates a resolution asks.
-#[derive(Clone, Copy)]
-enum GitAsk {
-    Read,
-    Mutate,
-}
-
-async fn resolve_git_directory(
-    state: &AppState,
-    session_id: String,
-    ask: GitAsk,
-) -> Result<PathBuf, RouteRejection> {
-    let access = match state.engine.session_git_access(session_id).await {
-        Ok(Some(access)) => access,
-        Ok(None) => {
-            return Err(unknown_session().into());
-        }
-        Err(unanswered) => return Err(unanswered.into_response().into()),
-    };
-    let allowed = match ask {
-        GitAsk::Read => access.changes_panel_works(),
-        GitAsk::Mutate => access.mutations_allowed(),
-    };
-    if allowed {
-        return Ok(access.directory().to_path_buf());
-    }
-    Err((
-        StatusCode::CONFLICT,
-        access
-            .quiet_reason()
-            .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
-    )
-        .into_response()
-        .into())
-}
 
 /// Reject a path that is not a changed file git tracks in this worktree, so a route
 /// never acts on an arbitrary filesystem path. The `git status` read runs off-thread.
@@ -1105,10 +1113,34 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
         return unknown_session();
     }
     let session_id = id.clone();
-    let worktree = match resolve_changes_worktree(&state, id).await {
-        Ok(w) => w,
-        Err(r) => return r.into_response(),
+    let access = match state.engine.session_git_access(id).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
+    if !access.changes_panel_works() && !access.lists_plain_folder() {
+        return (
+            StatusCode::CONFLICT,
+            access
+                .quiet_reason()
+                .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
+        )
+            .into_response();
+    }
+    let worktree = access.directory().to_path_buf();
+    // Re-probe a standalone folder before invalidating so a `git init` or deleted
+    // `.git` switches the pane on this refresh rather than waiting for the next poll.
+    if !access.supports_branch_git() {
+        let dir = worktree.clone();
+        if let Ok(observed) =
+            tokio::task::spawn_blocking(move || dux_core::git::folder_repo_status(&dir)).await
+        {
+            let _ = state
+                .engine
+                .record_folder_repo_status(session_id.clone(), observed)
+                .await;
+        }
+    }
     refresh_changed_files_now(&state, session_id, &worktree);
     StatusCode::OK.into_response()
 }

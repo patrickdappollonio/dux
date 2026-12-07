@@ -537,13 +537,25 @@ async fn diff_contents(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // A DIFF is a git read, so it follows the folder-driven verdict like the
-    // rest of the changes panel. Ungated it would be actively misleading rather
-    // than merely broken: `file_bytes_at_head` maps a git failure to Ok(None),
-    // which the diff reads as "new file", so every file in a folder with no
-    // repository would render as fully added.
-    let worktree = match crate::git_routes::resolve_changes_worktree(&state, id).await {
-        Ok(w) => w,
+    let worktree = match crate::git_routes::resolve_changes_directory(&state, id).await {
+        Ok(crate::git_routes::ChangesDirectory::Git(w)) => w,
+        Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
+            let path = op.path;
+            let requested = match requested_encoding(op.encoding.as_deref()) {
+                Ok(requested) => requested,
+                Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+            };
+            return match tokio::task::spawn_blocking(move || {
+                dux_core::diff::plain_file_diff_contents_as(&folder, &path, requested)
+                    .map(DiffAnswer::Contents)
+            })
+            .await
+            {
+                Ok(Ok(answer)) => Json(answer).into_response(),
+                Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+                Err(e) => blocking_failed("diff", &e),
+            };
+        }
         Err(r) => return r.into_response(),
     };
     let path = op.path;
