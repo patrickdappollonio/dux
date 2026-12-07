@@ -2,7 +2,7 @@
 // and pastes its path: no agent CLI reads a file from its input stream.
 
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
-import type { Kind, Reason, Unanswered } from "./reply"
+import type { Reason, Unanswered } from "./reply"
 import { singleQuoted } from "./shellQuote"
 
 /// How many file names one toast spells out before it points at the folder
@@ -42,11 +42,9 @@ export type DropOutcome =
 export const NOT_SENT_SAME_REASON = "not sent, for the same reason"
 
 export interface DropRefusal {
-  kind: Kind | null
   reason: Reason | Unanswered | null
   said: string | Prose | null
   message: string
-  retryAfter?: number | null
 }
 
 function nonEmptyNotice(value: string | Prose | null): string | Prose | null {

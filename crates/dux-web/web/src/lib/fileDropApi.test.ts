@@ -67,7 +67,7 @@ describe("uploadDroppedFile", () => {
     expect(settled).toBe(false)
   })
 
-  it("carries kind, reason, subject, field, retryAfter, and prose chips on FileDropApiError", async () => {
+  it("carries kind, reason, subject, field, and prose chips on FileDropApiError", async () => {
     const switchedOff = [
       "File drop is switched off on this server. Set ",
       chip("[server] file_drop_max_bytes"),
@@ -102,7 +102,6 @@ describe("uploadDroppedFile", () => {
       status: 503,
       kind: "no-answer",
       reason: "at-capacity",
-      retryAfter: 2,
       unsure: false,
     })
 

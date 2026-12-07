@@ -8,7 +8,7 @@ import type { TabBuffer } from "@/lib/editorBuffers"
 import type { EditorRoot } from "@/lib/editorRoot"
 import type { EditorTab } from "@/lib/editorTabs"
 import { encodingLabel } from "@/lib/editorEncoding"
-import { ReplyError, replyNotice } from "@/lib/jsonRequest"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import { notifyError, notifySuccess } from "@/lib/notify"
 import { chip, endProse, prose } from "@/lib/prose"
 
@@ -75,7 +75,7 @@ function withDiffError(
   const next = new Map(previous)
   next.set(request.tabId, {
     ...base,
-    diffError: replyNotice(error, "could not load diff"),
+    diffError: errorNotice(error, "could not load diff"),
   })
   return next
 }

@@ -19,7 +19,7 @@ import { FileTreeContextMenu } from "@/components/FileTreeContextMenu"
 import { FileTreeIcon } from "@/components/FileTreeIcon"
 import { dirIconKind, fileIconKind } from "@/lib/fileIcons"
 import { fileApi } from "@/lib/fileApi"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import { notifyError } from "@/lib/notify"
 import { renderProse } from "@/lib/prose"
 import { dragCarriesFiles } from "@/lib/fileDrop"
@@ -172,7 +172,7 @@ export function FileTree({
         .catch((e) => {
           if (unmountedRef.current || requestTokenRef.current.get(dir) !== token)
             return
-          const message = replyNotice(e, "could not list directory")
+          const message = errorNotice(e, "could not list directory")
           if (asked && dir !== "") notifyError(message)
           // Keep marked as requested so ancestor effects do not retry failures in a loop.
           setDirs((prev) => {
@@ -241,7 +241,7 @@ export function FileTree({
             const next = new Map(prev)
             next.set(dir, {
               status: "error",
-              message: replyNotice(e, "could not list directory"),
+              message: errorNotice(e, "could not list directory"),
             })
             return next
           })

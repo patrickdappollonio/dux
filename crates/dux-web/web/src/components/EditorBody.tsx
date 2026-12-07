@@ -28,7 +28,7 @@ import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { chip, prose, renderProse } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { fileApi } from "@/lib/fileApi"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import { OPEN_IN_EDITORS } from "@/lib/editors"
 import {
   bufferReadEncoding,
@@ -750,7 +750,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         setSearchTruncated(result.truncated ?? false)
       })
       .catch((e) => {
-        notifyError(replyNotice(e, "could not index worktree files for search"))
+        notifyError(errorNotice(e, "could not index worktree files for search"))
       })
   }
 
@@ -1088,7 +1088,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       // "Opening" not "Opened": spawn succeeds without confirming a window appeared.
       .then((editor) => notifySuccess(prose`Opening in ${chip(editor)}…`))
       .catch((e) =>
-        notifyError(replyNotice(e, "could not open in editor")),
+        notifyError(errorNotice(e, "could not open in editor")),
       )
       .finally(() => setOpeningEditor(false))
   }
@@ -1124,7 +1124,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
       .catch((e) => {
         notifyError(
-          replyNotice(
+          errorNotice(
             e,
             `could not create ${kind === "file" ? "file" : "folder"}`,
           ),
@@ -1149,7 +1149,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         return refreshSearchIndex()
       })
       .catch((e) => {
-        notifyError(replyNotice(e, "could not rename"))
+        notifyError(errorNotice(e, "could not rename"))
       })
   }
 
@@ -1185,7 +1185,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         return refreshSearchIndex()
       })
       .catch((e) => {
-        notifyError(replyNotice(e, "could not delete"))
+        notifyError(errorNotice(e, "could not delete"))
         // Revalidate on error too: a failed directory delete may have partially succeeded.
         revalidateDirs(
           target.isDir

@@ -29,8 +29,6 @@ export interface AnswerRead {
   said: string | Prose | null
   /** True when no answer says whether the change was made. */
   unsure: boolean
-  /** Seconds dux asked the caller to wait before trying again, or null. */
-  retryAfter?: number | null
 }
 
 /** What `outcome` says; `null` is a request that was never sent. */
@@ -45,7 +43,6 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
       operation: null,
       said: null,
       unsure: false,
-      retryAfter: null,
     }
   }
   return {
@@ -57,7 +54,6 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
     operation: outcome.operation,
     said: saidIn(outcome),
     unsure: outcome.kind === "no-answer" && outcome.changed === "unknown",
-    retryAfter: outcome.retryAfter,
   }
 }
 
@@ -81,7 +77,6 @@ export class ReplyError extends Error {
   readonly operation: string | null
   readonly said: string | Prose | null
   readonly unsure: boolean
-  readonly retryAfter: number | null
 
   constructor(message: string, status: number, read: AnswerRead) {
     super(message)
@@ -95,16 +90,18 @@ export class ReplyError extends Error {
     this.operation = read.operation
     this.said = read.said
     this.unsure = read.unsure
-    this.retryAfter = read.retryAfter ?? null
   }
 }
 
-/** dux's own sentence (with its names as chips) when `error` is a `ReplyError`
- * carrying one, else its message or `fallback`. */
-export function replyNotice(error: unknown, fallback: string): string | Prose {
-  if (error instanceof ReplyError && error.said !== null) {
-    const text = typeof error.said === "string" ? error.said : proseText(error.said)
-    if (text.trim() !== "") return error.said
+/** dux's own sentence (with its names as chips) when `error` carries one,
+ * including an attached refusal, else its message or `fallback`. */
+export function errorNotice(error: unknown, fallback: string): string | Prose {
+  if (error instanceof ReplyError || error instanceof AttachedReplyError) {
+    const said = error.said
+    if (said !== null) {
+      const text = typeof said === "string" ? said : proseText(said)
+      if (text.trim() !== "") return said
+    }
   }
   if (error instanceof Error && error.message.trim() !== "") return error.message
   return fallback

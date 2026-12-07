@@ -5,7 +5,7 @@ import {
   FileUnmappableError,
   fileApi,
 } from "@/lib/fileApi"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   baselineSavedBuffer,
@@ -178,7 +178,7 @@ export function useEditorSave({
         if (error instanceof FileConflictError) {
           // Tab moved to another reading: report the error without offering to overwrite it.
           if (!applies()) {
-            notifyError(replyNotice(error, "could not save file"))
+            notifyError(errorNotice(error, "could not save file"))
             return
           }
           raiseDiskBanner(
@@ -209,7 +209,7 @@ export function useEditorSave({
           notifyError(unmappableNotice(path, error))
           return
         }
-        notifyError(replyNotice(error, "could not save file"))
+        notifyError(errorNotice(error, "could not save file"))
       })
       .finally(() => {
         release()

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import { fileApi, isEntryGoneError, type WorktreeFile } from "@/lib/fileApi"
-import { ReplyError, replyNotice } from "@/lib/jsonRequest"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   changeSignalFor,
@@ -138,7 +138,7 @@ export function useEditorFileReads({
             ...current,
             loading: false,
             errorPath: path,
-            fileError: replyNotice(error, "could not open file"),
+            fileError: errorNotice(error, "could not open file"),
           })
           return next
         })

@@ -30,7 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { AttachedReplyError, ReplyError } from "./jsonRequest"
+import { AttachedReplyError, ReplyError, errorNotice } from "./jsonRequest"
 import {
   type Accepted,
   type FailureKind,
@@ -6387,13 +6387,6 @@ function errorText(e: unknown, fallback: string): string {
 function spoken(said: string | Prose | null): string | Prose | null {
   if (said === null) return null
   return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
-}
-
-/** As `errorText`, with the names dux sent as chips. */
-function errorNotice(e: unknown, fallback: string): Notice {
-  const said = e instanceof ReplyError || e instanceof AttachedReplyError ? spoken(e.said) : null
-  if (said !== null) return said
-  return errorText(e, fallback)
 }
 
 // Re-checks the destination before posting; if folder/review-copy state changed, pauses for confirmation.

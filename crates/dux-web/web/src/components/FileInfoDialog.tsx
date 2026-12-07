@@ -8,7 +8,7 @@ import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ListLine } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { fileApi, isEntryGoneError } from "@/lib/fileApi"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import { type Notice, notifyWarning } from "@/lib/notify"
 import { renderProse } from "@/lib/prose"
 import {
@@ -34,7 +34,7 @@ function infoResultFromError(e: unknown): InfoResult {
   if (isEntryGoneError(e)) return { kind: "vanished" }
   return {
     kind: "error",
-    message: replyNotice(e, "could not read file info"),
+    message: errorNotice(e, "could not read file info"),
   }
 }
 
@@ -88,7 +88,7 @@ function FileInfoPanel({
         const next = infoResultFromError(e)
         if (next.kind === "vanished" && !notifiedGoneRef.current) {
           notifiedGoneRef.current = true
-          notifyWarning(replyNotice(e, "That file is no longer there."))
+          notifyWarning(errorNotice(e, "That file is no longer there."))
         }
         setLoaded({ path, result: next })
       })

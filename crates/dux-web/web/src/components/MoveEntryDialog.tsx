@@ -11,7 +11,7 @@ import { EmptyState, ListLine } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { dirIconKind } from "@/lib/fileIcons"
 import { fileApi } from "@/lib/fileApi"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import type { Notice } from "@/lib/notify"
 import { renderProse } from "@/lib/prose"
 import type { DirEntry } from "@/lib/fileTree"
@@ -76,7 +76,7 @@ function useDirListing(
           key,
           state: {
             status: "error",
-            message: replyNotice(e, "could not list that directory"),
+            message: errorNotice(e, "could not list that directory"),
           },
         })
       })

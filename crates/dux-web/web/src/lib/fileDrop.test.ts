@@ -1205,22 +1205,18 @@ describe("what a refused upload is reported as", () => {
 
   it("keeps dux's busy sentence for at-capacity without adding a second retry clause", () => {
     const reason = dropRefusalReason({
-      kind: "no-answer",
       reason: "at-capacity",
       said: busyBody,
       message: busyBody,
-      retryAfter: 2,
     })
     expect(reason).toBe(busyBody)
   })
 
   it("falls back to a busy sentence when at-capacity carries no words", () => {
     const reason = dropRefusalReason({
-      kind: "no-answer",
       reason: "at-capacity",
       said: null,
       message: "the server refused the upload (503)",
-      retryAfter: 2,
     })
     expect(String(reason)).toContain("busy")
     expect(String(reason)).toContain("try the drop again")
@@ -1230,7 +1226,6 @@ describe("what a refused upload is reported as", () => {
     const notSent = "dux is shutting down, so nothing was saved."
     expect(
       dropRefusalReason({
-        kind: "no-answer",
         reason: "not-sent",
         said: notSent,
         message: notSent,
@@ -1240,7 +1235,6 @@ describe("what a refused upload is reported as", () => {
     const diskFailed = "dux could not save the dropped file: permission denied."
     expect(
       dropRefusalReason({
-        kind: "failed",
         reason: "failed",
         said: diskFailed,
         message: diskFailed,
@@ -1257,7 +1251,6 @@ describe("what a refused upload is reported as", () => {
       " to a size in bytes and restart to turn it back on.",
     ]
     const reason = dropRefusalReason({
-      kind: "wrong",
       reason: "refused",
       said: switchedOff,
       message:
@@ -1283,7 +1276,6 @@ describe("what a refused upload is reported as", () => {
   it("names an unreachable server for unanswered network failures", () => {
     expect(
       dropRefusalReason({
-        kind: "no-answer",
         reason: "network",
         said: null,
         message: "could not reach the server",
@@ -1291,7 +1283,6 @@ describe("what a refused upload is reported as", () => {
     ).toBe("could not reach the server")
     expect(
       dropRefusalReason({
-        kind: "no-answer",
         reason: "network",
         said: null,
         message: "",
@@ -1302,7 +1293,6 @@ describe("what a refused upload is reported as", () => {
   it("falls back to the reply message when the server sent no sentence", () => {
     expect(
       dropRefusalReason({
-        kind: "no-answer",
         reason: null,
         said: null,
         message: "the server refused the upload (502)",
@@ -1317,11 +1307,9 @@ describe("what a refused upload is reported as", () => {
           kind: "refused",
           requestedName: "shot.png",
           reason: dropRefusalReason({
-            kind: "no-answer",
             reason: "at-capacity",
             said: busyBody,
             message: busyBody,
-            retryAfter: 2,
           }),
         },
       ],

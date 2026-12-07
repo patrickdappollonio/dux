@@ -1,6 +1,6 @@
 import { moveTarget, parentDir } from "@/lib/fileTreeOps"
 import { movedMessage } from "@/lib/editorMutations"
-import { replyNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import type { Notice } from "@/lib/notify"
 
 export interface MoveEntryDeps {
@@ -32,6 +32,6 @@ export function performMove(
       return deps.refreshSearchIndex()
     })
     .catch((e: unknown) => {
-      deps.reportError(replyNotice(e, "could not move"))
+      deps.reportError(errorNotice(e, "could not move"))
     })
 }
