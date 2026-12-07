@@ -81,8 +81,8 @@ const discardMany = vi.fn(async (_id: string, paths: string[]) => ({
   done: paths,
   failed: [] as { path: string; message: string }[],
 }))
-const gitPush = vi.fn(async (_id: string) => {})
-const gitPull = vi.fn(async (_id: string) => {})
+const gitPush = vi.fn(async (_id: string) => ({ kind: "made" as const, operation: null }))
+const gitPull = vi.fn(async (_id: string) => ({ kind: "made" as const, operation: null }))
 vi.mock("@/lib/git", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/git")>()
   return {
