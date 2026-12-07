@@ -1,19 +1,19 @@
 //! `GET /api/v1/operations/{id}`: how a change a client asked for ended, read
 //! from the engine's registry. `?wait_seconds=N` waits for the outcome, capped at
-//! [`MAX_WAIT`]; an unknown id is `404 {"error":"unknown_operation"}`.
+//! [`MAX_WAIT`]; an unknown id is `404 unknown` with subject `operation`.
 
 use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Path, State},
     response::{IntoResponse, Response},
     routing::get,
 };
+use dux_core::answer::Subject;
 use serde::Deserialize;
 
-use crate::rest_common::id_within_bound;
+use crate::rest_common::{DuxQuery, id_within_bound};
 use crate::server::AppState;
 
 /// The longest a single read waits for an outcome.
@@ -35,7 +35,7 @@ struct WaitQuery {
 async fn get_operation(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(query): Query<WaitQuery>,
+    DuxQuery(query): DuxQuery<WaitQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_operation();
@@ -65,17 +65,13 @@ fn wait_deadline(now: Instant, wait_seconds: u64) -> Instant {
 }
 
 fn unknown_operation() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(serde_json::json!({ "error": "unknown_operation" })),
-    )
-        .into_response()
+    crate::answer::unknown(Subject::Operation).into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use dux_core::operations::{OperationKind, OperationPolicy};
     use dux_core::statusline::StatusTone;
     use tower::ServiceExt;
@@ -87,16 +83,25 @@ mod tests {
         retention: Duration::from_secs(60),
     };
 
-    async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    async fn get_full(
+        app: axum::Router,
+        uri: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
         let resp = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, headers, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+        let (status, _, body) = get_full(app, uri).await;
+        (status, body)
     }
 
     #[test]
@@ -109,9 +114,82 @@ mod tests {
     #[tokio::test]
     async fn an_id_nobody_opened_is_unknown() {
         let (_tmp, app) = crate::test_support::router_no_auth();
-        let (status, body) = get(app, "/api/v1/operations/op-404?wait_seconds=5").await;
+        let (status, headers, body) = get_full(app, "/api/v1/operations/op-404?wait_seconds=5").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body, serde_json::json!({ "error": "unknown_operation" }));
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown")
+        );
+        assert_eq!(
+            headers
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("operation")
+        );
+        assert_eq!(body["error"], "unknown");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_wait_query_is_invalid() {
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        let (status, headers, body) =
+            get_full(app, "/api/v1/operations/op-1?wait_seconds=nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("invalid")
+        );
+        assert_eq!(body["error"], "invalid");
+    }
+
+    #[tokio::test]
+    async fn a_found_operation_answers_200_in_every_state() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let app = crate::server::router(handle.clone());
+        let operations = handle.operations().clone();
+        let now = Instant::now();
+
+        operations.open("op-run", OperationKind::TabClose, POLICY, now);
+        operations.open(
+            "op-unk",
+            OperationKind::TabClose,
+            OperationPolicy {
+                unknown_after: Duration::ZERO,
+                retention: Duration::from_secs(60),
+            },
+            now,
+        );
+        operations.open("op-ok", OperationKind::TabClose, POLICY, now);
+        operations.finish("op-ok", StatusTone::Info, "Done.", None, now);
+        operations.open("op-fail", OperationKind::TabClose, POLICY, now);
+        operations.finish("op-fail", StatusTone::Error, "Failed.", None, now);
+        operations.open("op-part", OperationKind::TabClose, POLICY, now);
+        operations.note(
+            "op-part",
+            &dux_core::operations::OperationNotes {
+                removed: vec!["t1".to_string()],
+                ..Default::default()
+            },
+        );
+        operations.finish("op-part", StatusTone::Warning, "Partly.", None, now);
+
+        for (id, want) in [
+            ("op-run", "running"),
+            ("op-unk", "unknown"),
+            ("op-ok", "succeeded"),
+            ("op-fail", "failed"),
+            ("op-part", "partial"),
+        ] {
+            let (status, body) = get(app.clone(), &format!("/api/v1/operations/{id}")).await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body}");
+            assert_eq!(body["state"], want, "{id}: {body}");
+        }
     }
 
     #[tokio::test]

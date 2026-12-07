@@ -479,4 +479,27 @@ mod tests {
             .and_then(|value| value.parse::<u64>().ok());
         assert!(clock.is_some(), "{:?}", resp.headers());
     }
+
+    #[tokio::test]
+    async fn getting_a_missing_session_answers_unknown_with_session_subject() {
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/ghost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "unknown");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "session");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unknown");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+    }
 }
