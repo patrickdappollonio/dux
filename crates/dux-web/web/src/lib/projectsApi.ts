@@ -53,6 +53,8 @@ export type ProjectSaveTaken =
       field: string | null
       done: string[]
       notTried: string[]
+      operation: string | null
+      endedPartly: boolean
     }
 
 async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
@@ -69,11 +71,14 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
     )
   }
   if (outcome.kind === "done") return { kind: "saved" }
+  const endedPartly = outcome.record?.state === "partial"
   const stopped = {
     said: outcome.message.trim() === "" ? null : outcome.prose,
     field: outcome.field,
     done: outcome.stopped?.done ?? [],
     notTried: outcome.stopped?.notTried ?? [],
+    operation: endedPartly ? outcome.operation : null,
+    endedPartly,
   }
   if (outcome.kind === "partly-done") return { kind: "stopped-writing", ...stopped }
   // A record that already failed is a refusal the form keeps open, never a

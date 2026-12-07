@@ -46,6 +46,7 @@ let putOutcome:
   | { kind: "still-writing"; message: string }
   | { kind: "without-record"; message: string }
   | { kind: "failed-record"; message: string }
+  | { kind: "partial-record"; message: string; segments?: unknown[]; operation: string }
 let lastPutUrl = ""
 let lastPutBody: unknown = null
 
@@ -262,6 +263,24 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             headers: {
               "content-type": "application/json",
               "x-dux-operation": "op-8",
+            },
+          },
+        )
+      }
+      if (putOutcome.kind === "partial-record") {
+        return new Response(
+          JSON.stringify({
+            id: putOutcome.operation,
+            state: "partial",
+            kind: "config.write",
+            message: putOutcome.message,
+            ...(putOutcome.segments ? { segments: putOutcome.segments } : {}),
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": putOutcome.operation,
             },
           },
         )
@@ -878,5 +897,78 @@ describe("store providers dialog", () => {
     )
     expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
     expect(notifySpies.notifyError).not.toHaveBeenCalled()
+  })
+
+  it("warns once, suppresses dux's status for the same record, and reloads the list when a 202 record already ended partly", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      items: updateProvider(draft.items, draft.items[1].key, { argsText: "--yes-always" }),
+    }
+    const sentence = [
+      "Saved provider settings to ",
+      { name: "config.toml", quoted: false },
+      ", but dux could not adopt them.",
+    ]
+    putOutcome = {
+      kind: "partial-record",
+      message: "Saved provider settings to config.toml, but dux could not adopt them.",
+      segments: sentence,
+      operation: "op-5",
+    }
+    readSnapshot = sampleSnapshot("v2")
+    bootstrapProvidersVersion = "v2"
+
+    await store.saveProviders(edited)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
+
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-5",
+      tone: "warning",
+      message: "Saved provider settings to config.toml, but dux could not adopt them.",
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalled()
+  })
+
+  it("warns once and suppresses dux's status for a 202 partial record after Close while saving", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const sentence = "Saved provider settings to config.toml, but dux could not adopt them."
+    putOutcome = { kind: "partial-record", message: sentence, operation: "op-5" }
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+    store.leaveProvidersWhileSaving()
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    releasePut()
+    await saving
+
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
+
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-5",
+      tone: "warning",
+      message: sentence,
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalled()
   })
 })

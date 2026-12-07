@@ -6547,6 +6547,9 @@ export async function updateProjectSettings(
       tellUnrecordedSaid(taken.said)
       return { kind: "still-writing" }
     }
+    if (taken.endedPartly && taken.operation !== null) {
+      tellingOperation(taken.operation)
+    }
     // The form stays open on the edits dux did not try, showing its sentence.
     return {
       kind: "stopped",
@@ -6557,7 +6560,7 @@ export async function updateProjectSettings(
       field: taken.field,
       done: taken.done,
       notTried: taken.notTried,
-      sticky: false,
+      sticky: taken.endedPartly,
     }
   } catch (e) {
     tellingFailedRecord(e)
@@ -8276,10 +8279,9 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     void refetchBootstrap().catch(() => {})
   } catch (e) {
     tellingFailedRecord(e)
-    // A save written to one place and not the other is told once, whether the
-    // dialog is open or closed; the dialog then shows the list as dux holds
-    // it, since the edits were only half kept.
-    if (e instanceof ReplyError && e.reason === "half-saved") {
+    // A save only partly applied is told once, whether the dialog is open or
+    // closed; an open dialog reloads so it shows the list as dux holds it.
+    if (e instanceof ReplyError && (e.reason === "half-saved" || e.kind === "partly-done")) {
       if (e.operation !== null) tellingOperation(e.operation)
       notifyWarning(errorNotice(e, "Could not save the providers."))
       if (left()) return

@@ -1,6 +1,7 @@
 import { type AttachedBlocker, AttachedError, attachedBlockers } from "./attached"
 import type { Prose } from "./prose"
 import {
+  type Kind,
   type Outcome,
   type Reason,
   type Stopped,
@@ -14,6 +15,7 @@ import {
 
 /** What the reader read from a reply that did not succeed. */
 export interface AnswerRead {
+  kind: Kind | null
   reason: Reason | Unanswered | null
   subject: Subject | null
   stopped: Stopped | null
@@ -33,6 +35,7 @@ export interface AnswerRead {
 export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
   if (outcome === null) {
     return {
+      kind: null,
       reason: null,
       subject: null,
       stopped: null,
@@ -43,6 +46,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
     }
   }
   return {
+    kind: outcome.kind,
     reason: outcome.reason,
     subject: outcome.subject,
     stopped: outcome.stopped,
@@ -65,6 +69,7 @@ function saidIn(outcome: Outcome<unknown>): string | Prose | null {
  * is the HTTP status, or 0 when no reply came. */
 export class ReplyError extends Error {
   readonly status: number
+  readonly kind: Kind | null
   readonly reason: Reason | Unanswered | null
   readonly subject: Subject | null
   readonly stopped: Stopped | null
@@ -77,6 +82,7 @@ export class ReplyError extends Error {
     super(message)
     this.name = "ReplyError"
     this.status = status
+    this.kind = read.kind
     this.reason = read.reason
     this.subject = read.subject
     this.stopped = read.stopped

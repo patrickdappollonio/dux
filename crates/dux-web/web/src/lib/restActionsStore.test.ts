@@ -414,6 +414,7 @@ describe("store write actions route to REST", () => {
     expect(result.field).toBe("startup_command")
     expect(result.done).toEqual([])
     expect(result.notTried).toEqual(["env"])
+    expect(result.sticky).toBe(false)
     // The form is the one place it is said.
     expect(raised).toEqual([])
     expect(alerts).toEqual([])
@@ -451,7 +452,17 @@ describe("store write actions route to REST", () => {
     expect(result.field).toBe("env")
     expect(result.done).toEqual(["startup_command"])
     expect(result.notTried).toEqual([])
+    expect(result.sticky).toBe(true)
     expect(raised).toEqual([])
+    expect(alerts).toEqual([{ tone: "dismissed", text: "", id: "op-6" }])
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-6",
+      tone: "warning",
+      message: "Only the startup command was saved.",
+    })
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it("updateProjectSettings tells dux's sentence once for a 202 without a record", async () => {

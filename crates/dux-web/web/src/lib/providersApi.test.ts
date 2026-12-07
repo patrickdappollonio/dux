@@ -321,7 +321,11 @@ describe("providersApi.save", () => {
 
     const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ReplyError)
-    expect(err).toMatchObject({ said: "Only the other providers were written." })
+    expect(err).toMatchObject({
+      kind: "partly-done",
+      operation: "op-5",
+      said: "Only the other providers were written.",
+    })
   })
 
   it("returns what dux took without a record, with its sentence", async () => {
