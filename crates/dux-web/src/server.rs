@@ -3911,6 +3911,41 @@ mod tests {
         );
     }
 
+    /// A project PATCH whose provider is not configured is refused before any
+    /// field is saved, and names the other fields it never tried.
+    #[tokio::test]
+    async fn project_patch_unconfigured_provider_names_the_other_fields_not_tried() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/projects/p1",
+            r#"{"provider":"frobnicate","startup_command":"make","env":{"A":"1"}}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 422);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Refused);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, Vec::<String>::new());
+        assert_eq!(
+            answered.not_tried,
+            vec!["startup_command".to_string(), "env".to_string()]
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("not configured")
+                && message.ends_with(
+                    "Not attempted: the startup command and environment."
+                ),
+            "{message}"
+        );
+    }
+
     async fn patch_project_p1(app: Router, body: &'static str) -> (StatusCode, String) {
         let response = app
             .oneshot(
@@ -4934,6 +4969,41 @@ mod tests {
             missing.status(),
             StatusCode::NOT_FOUND,
             "an unknown session must 404, never apply a partial change"
+        );
+    }
+
+    /// A session PATCH whose provider is not configured is refused before any
+    /// field is saved, and names the other fields it never tried.
+    #[tokio::test]
+    async fn session_patch_unconfigured_provider_names_the_other_fields_not_tried() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1",
+            r#"{"title":"renamed","auto_reopen":true,"provider":"frobnicate"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Invalid);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, Vec::<String>::new());
+        assert_eq!(
+            answered.not_tried,
+            vec!["title".to_string(), "auto_reopen".to_string()]
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("not configured")
+                && message.ends_with(
+                    "Not attempted: the name and whether it reopens when dux starts."
+                ),
+            "{message}"
         );
     }
 

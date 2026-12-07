@@ -1119,26 +1119,8 @@ async fn apply_session_fields(
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
 
-    // Validate a provider before the independently applied fields so an invalid
-    // value cannot leave earlier fields partially committed.
-    if let Some(provider) = body.provider.as_deref()
-        && let Err(rejection) =
-            require_configured_provider(&state.engine, provider, dux_core::answer::Reason::Invalid)
-                .await
-    {
-        return rejection.into_response();
-    }
     // Asked once, before any field: each field is a command of its own, and
     // a request refused at its second would have applied its first.
-    if let Err(refused) = state
-        .engine
-        .admit_row_change(dux_core::engine::RowChange::Agent(id.to_string()))
-        .await
-    {
-        return refused.into_response();
-    }
-    // A take-over landing between two fields still refuses the later one,
-    // and the answer then says which fields had been changed already.
     let asked = [
         (body.title.is_some(), "the name", "title"),
         (
@@ -1152,6 +1134,47 @@ async fn apply_session_fields(
         .iter()
         .filter_map(|(asked, words, field)| asked.then_some((*words, *field)))
         .collect();
+    // Validate a provider before any field is saved so an invalid value cannot
+    // leave earlier fields partially committed; the other fields are named as
+    // never tried.
+    if let Some(provider) = body.provider.as_deref() {
+        let index = fields
+            .iter()
+            .position(|(_, field)| *field == "provider")
+            .expect("a sent provider is a field");
+        let others: Vec<&str> = fields
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, (words, _))| words.strip_prefix("the ").unwrap_or(words))
+            .collect();
+        let not_tried: Vec<String> = fields
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, (_, field))| (*field).to_string())
+            .collect();
+        if let Err(rejection) = require_configured_provider(
+            &state.engine,
+            provider,
+            dux_core::answer::Reason::Invalid,
+            not_tried,
+            &others,
+        )
+        .await
+        {
+            return rejection.into_response();
+        }
+    }
+    if let Err(refused) = state
+        .engine
+        .admit_row_change(dux_core::engine::RowChange::Agent(id.to_string()))
+        .await
+    {
+        return refused.into_response();
+    }
+    // A take-over landing between two fields still refuses the later one,
+    // and the answer then says which fields had been changed already.
     let mut applied = 0;
     let stopped = |applied: usize, failure: crate::engine_actor::WireFailure| {
         stopped_at(&fields, applied, &failure)

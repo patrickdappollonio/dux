@@ -58,13 +58,22 @@ impl Answer {
 
     /// The parts the sentence was built from, so the browser draws each name
     /// as a chip; they spell the sentence the answer already says.
-    pub fn segments(mut self, segments: Vec<ProseSegment>) -> Self {
-        debug_assert_eq!(
+    pub fn segments(mut self, segments: Vec<ProseSegment>) -> Self {        debug_assert_eq!(
             Prose::from_segments(segments.clone()).plain(),
             self.message,
             "the segments spell another sentence"
         );
         self.segments = Some(segments);
+        self
+    }
+
+    /// `sentence` appended after the answer's own, its names still drawn as
+    /// chips when the answer had them.
+    pub fn with_sentence(mut self, sentence: &str) -> Self {
+        self.message.push_str(sentence);
+        self.segments = self
+            .segments
+            .map(|segments| Prose::from_segments(segments).text(sentence).into_segments());
         self
     }
 

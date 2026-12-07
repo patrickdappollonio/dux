@@ -696,7 +696,12 @@ pub(crate) async fn require_configured_provider(
     engine: &EngineHandle,
     provider: &str,
     reason: dux_core::answer::Reason,
+    not_tried: Vec<String>,
+    not_attempted: &[&str],
 ) -> Result<(), Box<crate::answer::Answer>> {
+    let others = the_settings(not_attempted)
+        .map(|others| format!(" Not attempted: {others}."))
+        .unwrap_or_default();
     match engine
         .bootstrap()
         .await
@@ -708,11 +713,25 @@ pub(crate) async fn require_configured_provider(
                 reason,
                 dux_core::provider::provider_not_configured(provider),
             )
-            .field("provider"),
+            .field("provider")
+            .not_tried(not_tried)
+            .with_sentence(&others),
         )),
         Err(unanswered) => Err(Box::new(
-            crate::answer::Answer::from(unanswered).field("provider"),
+            crate::answer::Answer::from(unanswered)
+                .field("provider")
+                .not_tried(not_tried)
+                .with_sentence(&others),
         )),
+    }
+}
+
+/// `the a`, `the a and b`, `the a, b and c`; `None` for no settings.
+pub(crate) fn the_settings(settings: &[&str]) -> Option<String> {
+    match settings {
+        [] => None,
+        [one] => Some(format!("the {one}")),
+        [init @ .., last] => Some(format!("the {} and {last}", init.join(", "))),
     }
 }
 

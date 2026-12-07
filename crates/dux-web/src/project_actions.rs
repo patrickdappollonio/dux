@@ -26,7 +26,7 @@ use crate::rest_common::{
     Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, delete_answer,
     dispatch_guarded, error_outcome, followed_change, id_within_bound, idempotency_key,
     key_outcome_unknown, key_still_taken, operation_accepted, refusal, require_configured_provider,
-    scope_from_headers, settled_or_accepted, unknown_project,
+    scope_from_headers, settled_or_accepted, the_settings, unknown_project,
 };
 use crate::server::AppState;
 
@@ -491,14 +491,10 @@ async fn patch_project(
     }
     let scope = scope_from_headers(&headers, &state.connections);
 
-    // Validate a provider before the independently applied fields, so an invalid
-    // value cannot leave earlier fields partially committed.
-    if let Patch::Set(provider) = &body.provider
-        && let Err(rejection) =
-            require_configured_provider(&state.engine, provider, Reason::Refused).await
-    {
-        return rejection.into_response();
-    }
+    let checked_provider = match &body.provider {
+        Patch::Set(provider) => Some(provider.clone()),
+        Patch::Untouched | Patch::Clear => None,
+    };
 
     // Each field is its own save on the project-persistence worker and is written
     // before the next is sent; a failure stops the rest and names what was saved.
@@ -550,6 +546,38 @@ async fn patch_project(
         .iter()
         .map(|(_, field, _)| (*field).to_string())
         .collect();
+    // Validate a provider before any field is saved, so an invalid value cannot
+    // leave earlier fields partially committed; the fields after it are named as
+    // never tried.
+    if let Some(provider) = checked_provider {
+        let index = fields
+            .iter()
+            .position(|field| field == "provider")
+            .expect("a sent provider is a step");
+        let others: Vec<&str> = settings
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, setting)| *setting)
+            .collect();
+        let not_tried: Vec<String> = fields
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, field)| field.clone())
+            .collect();
+        if let Err(rejection) = require_configured_provider(
+            &state.engine,
+            &provider,
+            Reason::Refused,
+            not_tried,
+            &others,
+        )
+        .await
+        {
+            return rejection.into_response();
+        }
+    }
     // The environment is checked before any field is saved, so a variable the
     // save would refuse leaves every field of this PATCH unwritten.
     if let Some(refused) = refused_env_step(&steps, &settings, &fields) {
@@ -822,15 +850,6 @@ fn the_other_fields(saved: &[&str], not_attempted: &[&str]) -> String {
     let not_attempted = the_settings(not_attempted)
         .map(|not_attempted| format!(" Not attempted: {not_attempted}."));
     saved.into_iter().chain(not_attempted).collect()
-}
-
-/// `the a`, `the a and b`, `the a, b and c`; `None` for no settings.
-fn the_settings(settings: &[&str]) -> Option<String> {
-    match settings {
-        [] => None,
-        [one] => Some(format!("the {one}")),
-        [init @ .., last] => Some(format!("the {} and {last}", init.join(", "))),
-    }
 }
 
 // ── Reorder ──────────────────────────────────────────────────────────────────
