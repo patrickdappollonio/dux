@@ -257,6 +257,9 @@ pub struct ChangedFilesRefreshQueue {
     plain_cache: Arc<crate::plain_folder::LineCountCache>,
     /// Configured per-file byte limit for plain-folder line counting.
     plain_max_bytes: Option<u64>,
+    /// Folder whose plain-folder listing is currently failing, so dux.log gets
+    /// one line when the failure starts and one when it ends.
+    plain_list_failing: Option<PathBuf>,
 }
 
 impl ChangedFilesRefreshQueue {
@@ -265,6 +268,11 @@ impl ChangedFilesRefreshQueue {
         let read = self.next_read;
         self.next_read += 1;
         read
+    }
+
+    /// How many changed-files reads have been started so far.
+    pub(crate) fn read_count(&self) -> u64 {
+        self.next_read
     }
 
     /// Whether the read numbered `read` may replace the lists: no read that
@@ -324,29 +332,105 @@ impl ChangedFilesRefreshQueue {
             self.effective_plain_max_bytes(),
         ))
     }
+
+    /// Record that listing `path` failed; answers `true` only when the failure starts.
+    fn note_plain_list_failed(&mut self, path: &Path) -> bool {
+        if self.plain_list_failing.as_deref() == Some(path) {
+            return false;
+        }
+        self.plain_list_failing = Some(path.to_path_buf());
+        true
+    }
+
+    /// Record that listing `path` is no longer failing; answers `true` only when a failure ends.
+    fn note_plain_list_recovered(&mut self, path: &Path) -> bool {
+        if self.plain_list_failing.as_deref() == Some(path) {
+            self.plain_list_failing = None;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainFolderLogKind {
+    Error,
+    Info,
+}
+
+fn log_plain_folder_event(kind: PlainFolderLogKind, line: &str) {
+    match kind {
+        PlainFolderLogKind::Error => crate::logger::error(line),
+        PlainFolderLogKind::Info => crate::logger::info(line),
+    }
+}
+
+struct PlainFolderReadTarget {
+    path: PathBuf,
+    session_id: String,
+    cache: Arc<crate::plain_folder::LineCountCache>,
+    max_bytes: u64,
+    read: u64,
 }
 
 /// Read one plain-folder refresh step off the engine thread: if the folder is
 /// now a git repository (or missing), emit `FolderRepoStatusReady`; otherwise
 /// list the top level using `cache`.
 fn read_plain_folder_event(
-    path: PathBuf,
-    session_id: String,
-    cache: &crate::plain_folder::LineCountCache,
-    max_bytes: u64,
-    read: u64,
+    target: PlainFolderReadTarget,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
 ) -> WorkerEvent {
-    let status = crate::git::folder_repo_status(&path);
+    read_plain_folder_event_with(
+        target,
+        reads,
+        &mut crate::git::folder_repo_status,
+        &mut log_plain_folder_event,
+    )
+}
+
+fn read_plain_folder_event_with(
+    target: PlainFolderReadTarget,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
+    repo_status: &mut dyn FnMut(&Path) -> crate::git::FolderRepoStatus,
+    log: &mut dyn FnMut(PlainFolderLogKind, &str),
+) -> WorkerEvent {
+    let PlainFolderReadTarget {
+        path,
+        session_id,
+        cache,
+        max_bytes,
+        read,
+    } = target;
+    let status = repo_status(&path);
     if status != crate::git::FolderRepoStatus::NoRepo {
+        if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
+            log(
+                PlainFolderLogKind::Info,
+                &format!(
+                    "plain-folder listing recovered for {}: folder status is now {status:?}",
+                    path.display()
+                ),
+            );
+        }
         return WorkerEvent::FolderRepoStatusReady { session_id, status };
     }
-    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(cache))
-        .map(|files| (Vec::new(), files))
+    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
+        .map(|files| {
+            if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!("plain-folder listing recovered for {}", path.display()),
+                );
+            }
+            (Vec::new(), files)
+        })
         .map_err(|e| {
-            crate::logger::error(&format!(
-                "plain-folder listing failed for {}: {e:#}",
-                path.display()
-            ));
+            if lock_changed_files_queue(reads).note_plain_list_failed(&path) {
+                log(
+                    PlainFolderLogKind::Error,
+                    &format!("plain-folder listing failed for {}: {e:#}", path.display()),
+                );
+            }
             let canonical = std::fs::canonicalize(&path).ok();
             crate::git::redact_resolved_worktree_path(&e.to_string(), &path, canonical.as_deref())
         });
@@ -355,6 +439,66 @@ fn read_plain_folder_event(
         worktree: path,
         read,
     }
+}
+
+fn poll_changed_files_tick_with(
+    watched: &Mutex<Option<PathBuf>>,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
+    repo_status: &mut dyn FnMut(&Path) -> crate::git::FolderRepoStatus,
+    log: &mut dyn FnMut(PlainFolderLogKind, &str),
+) -> (Option<WorkerEvent>, Duration) {
+    let path = watched_worktree_of(watched);
+    let started = Instant::now();
+    let (read, plain_target) = {
+        let mut queue = lock_changed_files_queue(reads);
+        let read = queue.start_read();
+        let plain_target = path
+            .as_deref()
+            .and_then(|worktree_path| queue.plain_target_for(worktree_path));
+        (read, plain_target)
+    };
+    if let Some(worktree_path) = path.as_ref()
+        && let Some((session_id, cache, max_bytes)) = plain_target
+    {
+        let event = read_plain_folder_event_with(
+            PlainFolderReadTarget {
+                path: worktree_path.clone(),
+                session_id,
+                cache,
+                max_bytes,
+                read,
+            },
+            reads,
+            repo_status,
+            log,
+        );
+        return (Some(event), started.elapsed());
+    }
+    // A poll reads only when nothing else holds the worktree's lane; a busy
+    // lane is skipped like a failed read, and the next tick asks again.
+    let swept = path
+        .as_ref()
+        .and_then(|worktree_path| crate::changes_lane::poll_changed_files(worktree_path));
+    let elapsed = if swept.is_some() {
+        started.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    let event = match (path, swept) {
+        (Some(worktree_path), Some(Ok((staged, unstaged)))) => {
+            Some(WorkerEvent::ChangedFilesReady {
+                // The poller sends only what it managed to read: a transient
+                // failure is skipped entirely, never reported.
+                outcome: Ok((staged, unstaged)),
+                // Tag the event with its worktree so a poll finishing after the
+                // watch moved is dropped rather than clobbering the current session's files.
+                worktree: worktree_path,
+                read,
+            })
+        }
+        _ => None,
+    };
+    (event, elapsed)
 }
 
 /// The longest the changed-files poller waits between sweeps, so one pathological
@@ -4088,7 +4232,16 @@ impl Engine {
                     (path, read, plain_target)
                 };
                 if let Some((session_id, cache, max_bytes)) = plain_target {
-                    let event = read_plain_folder_event(path, session_id, &cache, max_bytes, read);
+                    let event = read_plain_folder_event(
+                        PlainFolderReadTarget {
+                            path,
+                            session_id,
+                            cache,
+                            max_bytes,
+                            read,
+                        },
+                        &queue_for_worker,
+                    );
                     if tx.send(event).is_err() {
                         lock_changed_files_queue(&queue_for_worker).abandon();
                         return LoopControl::Break;
@@ -4140,9 +4293,26 @@ impl Engine {
         }
     }
 
+    /// How many changed-files reads (polls and on-demand refreshes) have been started.
+    pub fn changed_files_read_count(&self) -> u64 {
+        lock_changed_files_queue(&self.changed_files_refresh).read_count()
+    }
+
     /// The changed-files poller waits at least as long as the sweep before it, so a slow
     /// repository is never polled continuously; the wait is capped so one pathological sweep cannot park the panel.
     pub fn spawn_changed_files_poller(&self) {
+        self.spawn_changed_files_poller_with_interval(
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+        );
+    }
+
+    /// Like [`Self::spawn_changed_files_poller`], with explicit active and idle wait intervals.
+    pub fn spawn_changed_files_poller_with_interval(
+        &self,
+        active_interval: Duration,
+        idle_interval: Duration,
+    ) {
         // Idempotent: a long-lived poller must never be duplicated; a flip re-calls
         // this, and `swap` makes a second call a no-op.
         if self
@@ -4166,71 +4336,20 @@ impl Engine {
             },
             move |tx| {
                 let interval = if has_agent.load(Ordering::Relaxed) {
-                    Duration::from_secs(2)
+                    active_interval
                 } else {
-                    Duration::from_secs(10)
+                    idle_interval
                 };
                 thread::sleep(changed_files_poll_delay(interval, last_sweep));
-                let path = watched_worktree_of(&watched);
-                let started = Instant::now();
-                let (read, plain_target) = {
-                    let mut queue = lock_changed_files_queue(&reads);
-                    let read = queue.start_read();
-                    let plain_target = path
-                        .as_deref()
-                        .and_then(|worktree_path| queue.plain_target_for(worktree_path));
-                    (read, plain_target)
-                };
-                if let Some(worktree_path) = path.as_ref()
-                    && let Some((session_id, cache, max_bytes)) = plain_target
-                {
-                    let status = crate::git::folder_repo_status(worktree_path);
-                    if status != crate::git::FolderRepoStatus::NoRepo {
-                        last_sweep = started.elapsed();
-                        if tx
-                            .send(WorkerEvent::FolderRepoStatusReady { session_id, status })
-                            .is_err()
-                        {
-                            return LoopControl::Break;
-                        }
-                        return LoopControl::Continue;
-                    }
-                    let event = read_plain_folder_event(
-                        worktree_path.clone(),
-                        session_id,
-                        &cache,
-                        max_bytes,
-                        read,
-                    );
-                    last_sweep = started.elapsed();
-                    if tx.send(event).is_err() {
-                        return LoopControl::Break;
-                    }
-                    return LoopControl::Continue;
-                }
-                // A poll reads only when nothing else holds the worktree's lane; a busy
-                // lane is skipped like a failed read, and the next tick asks again.
-                let swept = path.as_ref().and_then(|worktree_path| {
-                    crate::changes_lane::poll_changed_files(worktree_path)
-                });
-                last_sweep = if swept.is_some() {
-                    started.elapsed()
-                } else {
-                    Duration::ZERO
-                };
-                if let Some(worktree_path) = path
-                    && let Some(Ok((staged, unstaged))) = swept
-                    && tx
-                        .send(WorkerEvent::ChangedFilesReady {
-                            // The poller sends only what it managed to read: a transient
-                            // failure is skipped entirely, never reported.
-                            outcome: Ok((staged, unstaged)),
-                            // Tag the event with its worktree so a poll finishing after the
-                            // watch moved is dropped rather than clobbering the current session's files.
-                            worktree: worktree_path.clone(),
-                            read,
-                        })
-                        .is_err()
+                let (event, elapsed) = poll_changed_files_tick_with(
+                    &watched,
+                    &reads,
+                    &mut crate::git::folder_repo_status,
+                    &mut log_plain_folder_event,
+                );
+                last_sweep = elapsed;
+                if let Some(event) = event
+                    && tx.send(event).is_err()
                 {
                     return LoopControl::Break; // receiver dropped, app is shutting down
                 }
@@ -8091,8 +8210,8 @@ mod tests {
     }
 
     /// A plain folder that cannot be listed is a failed poll, not a quiet retry:
-    /// the poller hands the failure on, so the shared streak warns once in the
-    /// same sentence the browser gets.
+    /// the poller loop hands the failure on, so the shared streak warns once in
+    /// the same sentence the browser gets.
     #[test]
     fn a_plain_folder_poll_that_cannot_list_hands_on_the_failure() {
         let (mut engine, _tmp) = test_engine();
@@ -8107,59 +8226,62 @@ mod tests {
         });
         engine.sessions.push(session);
         engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
-
-        let cache = crate::plain_folder::LineCountCache::new();
-        let max_bytes = 1024 * 1024;
-        let event = read_plain_folder_event(
-            created.path.clone(),
-            "made".to_string(),
-            &cache,
-            max_bytes,
-            0,
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
         );
-        assert!(
-            matches!(
+
+        engine.spawn_changed_files_poller_with_interval(
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_readable = false;
+        while Instant::now() < deadline && !saw_readable {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("poller loop must deliver a readable listing");
+            if matches!(
                 &event,
                 WorkerEvent::ChangedFilesReady {
                     outcome: Ok((_, files)),
                     ..
                 } if files.len() == 1
-            ),
-            "a readable folder polls its files: {event:?}"
-        );
+            ) {
+                saw_readable = true;
+            }
+            let _ = engine.process_worker_event(event);
+        }
+        assert!(saw_readable, "a readable folder polls its files");
 
         // A regular file where the folder was keeps the repo verdict at NoRepo
-        // (git cannot enter it), so the poll reads it and fails.
+        // (git cannot enter it), so the poller loop reads it and fails.
         std::fs::remove_dir_all(&created.path).unwrap();
         std::fs::write(&created.path, "no longer a folder\n").unwrap();
-        let event = read_plain_folder_event(
-            created.path.clone(),
-            "made".to_string(),
-            &cache,
-            max_bytes,
-            0,
-        );
-        let WorkerEvent::ChangedFilesReady {
-            outcome: Err(message),
-            ..
-        } = &event
-        else {
-            panic!("a listing that fails must reach the panel as a failure, got {event:?}");
-        };
-        assert!(!message.is_empty(), "the failure carries why it failed");
 
-        *engine.watched_worktree.lock().unwrap() = Some(created.path.clone());
-        engine.watched_session_id = Some("made".to_string());
+        let target_failures = crate::changes_status::ERROR_WARN_THRESHOLD + 2;
+        let mut failures = 0u32;
         let mut warnings = Vec::new();
-        for _ in 0..crate::changes_status::ERROR_WARN_THRESHOLD {
-            let polled = read_plain_folder_event(
-                created.path.clone(),
-                "made".to_string(),
-                &cache,
-                max_bytes,
-                0,
-            );
-            if let EventReaction::Status(status) = engine.process_worker_event(polled) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while failures < target_failures {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("poller loop must deliver failed listings instead of dropping them");
+            let event = engine
+                .worker_rx
+                .recv_timeout(remaining)
+                .expect("poller loop stopped delivering failed listings");
+            if let WorkerEvent::ChangedFilesReady {
+                outcome: Err(message),
+                ..
+            } = &event
+            {
+                assert!(!message.is_empty(), "the failure carries why it failed");
+                failures += 1;
+            }
+            if let EventReaction::Status(status) = engine.process_worker_event(event) {
                 warnings.push(status);
             }
         }
@@ -8169,6 +8291,92 @@ mod tests {
             crate::changes_status::CHANGED_FILES_STUCK,
             "the poller's failure uses the shared sentence"
         );
+    }
+
+    #[test]
+    fn plain_folder_poll_tick_asks_git_once_and_logs_only_on_failure_start_and_recovery() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
+        );
+
+        let mut logs: Vec<(PlainFolderLogKind, String)> = Vec::new();
+        let run_tick = |logs: &mut Vec<(PlainFolderLogKind, String)>| {
+            let mut probes = 0usize;
+            let (event, _) = poll_changed_files_tick_with(
+                &engine.watched_worktree,
+                &engine.changed_files_refresh,
+                &mut |p| {
+                    probes += 1;
+                    crate::git::folder_repo_status(p)
+                },
+                &mut |kind, line| logs.push((kind, line.to_string())),
+            );
+            (probes, event.expect("plain-folder tick must emit an event"))
+        };
+
+        let (probes, event) = run_tick(&mut logs);
+        assert_eq!(probes, 1, "a readable plain-folder tick must ask git once");
+        assert!(matches!(
+            event,
+            WorkerEvent::ChangedFilesReady { outcome: Ok(_), .. }
+        ));
+        assert!(logs.is_empty(), "a readable tick logs nothing: {logs:?}");
+
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+
+        for tick in 1..=3 {
+            let (probes, event) = run_tick(&mut logs);
+            assert_eq!(
+                probes, 1,
+                "failing tick {tick} must ask git once, not twice"
+            );
+            assert!(matches!(
+                event,
+                WorkerEvent::ChangedFilesReady {
+                    outcome: Err(_),
+                    ..
+                }
+            ));
+        }
+        assert_eq!(
+            logs.len(),
+            1,
+            "an unreadable folder must log once when the failure starts, not every tick: {logs:?}"
+        );
+        assert_eq!(logs[0].0, PlainFolderLogKind::Error);
+
+        std::fs::remove_file(&created.path).unwrap();
+        std::fs::create_dir(&created.path).unwrap();
+        std::fs::write(created.path.join("notes.md"), "back\n").unwrap();
+
+        for tick in 1..=2 {
+            let (probes, event) = run_tick(&mut logs);
+            assert_eq!(probes, 1, "recovery tick {tick} must ask git once");
+            assert!(matches!(
+                event,
+                WorkerEvent::ChangedFilesReady { outcome: Ok(_), .. }
+            ));
+        }
+        assert_eq!(
+            logs.len(),
+            2,
+            "recovery must log once when the failure ends, not every tick: {logs:?}"
+        );
+        assert_eq!(logs[1].0, PlainFolderLogKind::Info);
     }
 
     #[test]

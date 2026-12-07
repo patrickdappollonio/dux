@@ -3716,11 +3716,18 @@ impl Engine {
             Err(message) => {
                 // A read git could not answer must not be flattened into "no
                 // changes": the user gets the shared streak's sentence, the one the
-                // browser gets, on the same key.
-                crate::logger::error(&format!(
-                    "changed-files poll failed for {}: {message}",
-                    worktree.display()
-                ));
+                // browser gets, on the same key. Plain-folder listing logs its own
+                // failure start and recovery once in the worker, never per tick.
+                let is_plain_folder = session_id
+                    .as_deref()
+                    .and_then(|id| self.session_git_access(id))
+                    .is_some_and(|access| access.lists_plain_folder());
+                if !is_plain_folder {
+                    crate::logger::error(&format!(
+                        "changed-files poll failed for {}: {message}",
+                        worktree.display()
+                    ));
+                }
                 return session_id
                     .and_then(|id| {
                         self.note_changed_files_outcome(
