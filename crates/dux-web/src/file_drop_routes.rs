@@ -17,9 +17,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use dux_core::answer::{Reason, Subject};
@@ -72,16 +70,12 @@ struct SavedDropBody {
     renamed: bool,
 }
 
-/// The file-drop route, with both of its limits attached. It takes `state` rather than
-/// being state-generic because both layers need configured values.
+/// The file-drop route, with its concurrency limit attached. It takes `state` rather than
+/// being state-generic because the permit layer needs the shared semaphore.
 pub fn routes(state: &AppState) -> Router<AppState> {
-    let max_bytes = state.file_drop_max_bytes;
     Router::new().route(
         "/api/v1/file-drop",
         post(upload_dropped_file)
-            // Set explicitly: the framework's 2 MB default would reject an ordinary
-            // screenshot. A `0` cap is handled in the handler as "file drop is off".
-            .layer(DefaultBodyLimit::max(max_bytes.max(1)))
             // Outermost is the point: the permit is held for the whole body read, so a
             // request past the concurrency limit has spent no memory on its body yet.
             .layer(axum::middleware::from_fn_with_state(
@@ -97,7 +91,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 const PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Hold one file-drop permit for the whole request, body included; the named binding keeps
-/// it alive. An expired wait answers `503 at-capacity` with `Retry-After`.
+/// it alive. An expired wait drains the body and answers `503 at-capacity` with `Retry-After`.
 async fn hold_a_file_drop_permit(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -113,6 +107,7 @@ async fn hold_a_file_drop_permit(
             "[server] /api/v1/file-drop refused: no upload slot came free within \
              the wait (file_drop_max_concurrency)",
         );
+        drain_body(req.into_body(), drain_limit(state.file_drop_max_bytes)).await;
         return Answer::new(
             Reason::AtCapacity,
             "The server is already handling as many dropped files as it allows at once. \
@@ -214,6 +209,13 @@ async fn admit_drop(
         .await
 }
 
+/// Upper bound on how many bytes of a refused drop's body dux drains before
+/// answering: at least the default file-drop cap so oversized uploads still let
+/// the client read the refusal instead of hitting a reset.
+fn drain_limit(max_bytes: usize) -> usize {
+    max_bytes.max(dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES)
+}
+
 /// Read and discard what is left of a refused drop's body, up to `limit` bytes, because
 /// answering with it unread makes the server close the connection under the client's upload.
 async fn drain_body(body: axum::body::Body, limit: usize) {
@@ -229,11 +231,56 @@ async fn drain_body(body: axum::body::Body, limit: usize) {
     }
 }
 
+enum ReadDropBodyError {
+    TooLarge,
+    Incomplete(String),
+}
+
+/// Read the upload body up to `max_bytes`; if it exceeds the limit, drop the
+/// buffered bytes immediately and drain the rest up to [`drain_limit`] so the
+/// client can read the `413 too-large` response cleanly.
+async fn read_drop_body(
+    body: axum::body::Body,
+    content_length: Option<usize>,
+    max_bytes: usize,
+) -> Result<Bytes, ReadDropBodyError> {
+    use futures_util::StreamExt;
+
+    let drain_cap = drain_limit(max_bytes);
+    if content_length.is_some_and(|len| len > max_bytes) {
+        drain_body(body, drain_cap).await;
+        return Err(ReadDropBodyError::TooLarge);
+    }
+
+    let mut buf = Vec::new();
+    let mut seen = 0usize;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(err) => return Err(ReadDropBodyError::Incomplete(err.to_string())),
+        };
+        seen = seen.saturating_add(chunk.len());
+        if seen > max_bytes {
+            drop(buf);
+            while seen <= drain_cap {
+                match stream.next().await {
+                    Some(Ok(extra)) => seen = seen.saturating_add(extra.len()),
+                    _ => break,
+                }
+            }
+            return Err(ReadDropBodyError::TooLarge);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
+
 /// The answer to a body that could not be read: the limit is reworded to name the setting,
 /// and any other failure is a body that did not arrive in full.
-fn body_refusal(rejection: &BytesRejection, max_bytes: usize) -> Response {
-    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return Answer::prose(
+fn body_refusal(err: &ReadDropBodyError, max_bytes: usize) -> Response {
+    match err {
+        ReadDropBodyError::TooLarge => Answer::prose(
             Reason::TooLarge,
             Prose::new()
                 .text(format!(
@@ -245,16 +292,18 @@ fn body_refusal(rejection: &BytesRejection, max_bytes: usize) -> Response {
                 .name("config.toml")
                 .text(" and restart to allow bigger files."),
         )
-        .into_response();
+        .into_response(),
+        ReadDropBodyError::Incomplete(why) => {
+            dux_core::logger::warn(&format!(
+                "[server] /api/v1/file-drop: the request body could not be read: {why}"
+            ));
+            Answer::new(
+                Reason::Invalid,
+                "The file did not arrive in full, so nothing was written. Try the drop again.",
+            )
+            .into_response()
+        }
     }
-    dux_core::logger::warn(&format!(
-        "[server] /api/v1/file-drop: the request body could not be read: {rejection}"
-    ));
-    Answer::new(
-        Reason::Invalid,
-        "The file did not arrive in full, so nothing was written. Try the drop again.",
-    )
-    .into_response()
 }
 
 enum DropBlockingError {
@@ -404,31 +453,35 @@ fn unsaved_drop_response(err: &DropBlockingError, dir_field: Option<&str>) -> Re
     }
 }
 
-/// Takes the raw request rather than a body extractor, so the `drop_pty` refusals come
-/// before the whole body is buffered; a refusal still drains the body, and the ownership
-/// check is asked again once the body is in.
-async fn upload_dropped_file(
-    State(state): State<AppState>,
-    DuxQuery(query): DuxQuery<DropQuery>,
-    request: Request,
-) -> Response {
+/// Takes the raw request so query, `drop_pty`, and size-limit refusals all drain the
+/// unread body before answering, and the ownership check runs again once the body is in.
+async fn upload_dropped_file(State(state): State<AppState>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let limit = drain_limit(state.file_drop_max_bytes);
+    let DuxQuery(query) = match DuxQuery::<DropQuery>::from_request_parts(&mut parts, &state).await
+    {
+        Ok(query) => query,
+        Err(refusal) => {
+            drain_body(body, limit).await;
+            return refusal.into_response();
+        }
+    };
     let pty = match drop_pty(&state, &query).await {
         Ok(pty) => pty,
         Err(refusal) => {
-            // With file drop switched off there is no configured size, so the
-            // drain is bounded by the default one.
-            let limit = match state.file_drop_max_bytes {
-                0 => dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES,
-                configured => configured,
-            };
-            drain_body(request.into_body(), limit).await;
+            drain_body(body, limit).await;
             return refusal.into_response();
         }
     };
 
-    let bytes = match Bytes::from_request(request, &state).await {
+    let content_length = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let bytes = match read_drop_body(body, content_length, state.file_drop_max_bytes).await {
         Ok(bytes) => bytes,
-        Err(rejection) => return body_refusal(&rejection, state.file_drop_max_bytes),
+        Err(err) => return body_refusal(&err, state.file_drop_max_bytes),
     };
     let driven_folders = match admit_drop(&state, &pty, &query).await {
         Ok(folders) => folders,
@@ -2344,5 +2397,115 @@ mod tests {
             Some("dir")
         );
         assert_eq!(body_json(resp).await["error"], "invalid");
+    }
+
+    /// Sends a full HTTP/1.1 POST with a large body over a real loopback TCP socket,
+    /// writing the whole body before reading the response — the pattern that hits
+    /// EPIPE / ECONNRESET when the server replies and closes without draining.
+    async fn post_large_body_over_tcp(
+        addr: std::net::SocketAddr,
+        uri: &str,
+        body_len: usize,
+    ) -> (u16, String, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST {uri} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {body_len}\r\nConnection: \
+             close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut remaining = body_len;
+        while remaining > 0 {
+            let n = remaining.min(chunk.len());
+            stream
+                .write_all(&chunk[..n])
+                .await
+                .expect("client must be able to finish writing the body without a socket reset");
+            remaining -= n;
+        }
+        stream.flush().await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        let (headers, body) = text
+            .split_once("\r\n\r\n")
+            .expect("response must have HTTP headers and body");
+        let status: u16 = headers
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(body).unwrap();
+        (status, headers.to_ascii_lowercase(), json)
+    }
+
+    #[tokio::test]
+    async fn early_refusals_over_tcp_drain_a_body_larger_than_socket_buffers() {
+        // 16 MiB is larger than loopback TCP send+recv buffers on Linux and macOS, so
+        // answering without draining resets the socket before the client finishes writing.
+        const LARGE_BODY: usize = 16 * 1024 * 1024;
+
+        let (_tmp, _wt, app) = router_with_limits(1024, 1);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // 1. Malformed query (DuxQuery rejection before the handler body runs).
+        let (status, headers, body) = post_large_body_over_tcp(
+            addr,
+            "/api/v1/file-drop?pty=s1-slot&filename=shot.png&conn=abc",
+            LARGE_BODY,
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(headers.contains("x-dux-reason: invalid"), "{headers}");
+        assert_eq!(body["error"], "invalid");
+
+        // 2. Body over the configured limit (413 too-large).
+        let (status, headers, body) = post_large_body_over_tcp(
+            addr,
+            "/api/v1/file-drop?pty=s1-slot&filename=big.png",
+            LARGE_BODY,
+        )
+        .await;
+        assert_eq!(status, 413);
+        assert!(headers.contains("x-dux-reason: too-large"), "{headers}");
+        assert_eq!(body["error"], "too-large");
+
+        // 3. Permit wait expired (503 at-capacity) over real TCP: a trickled upload
+        // holds the only slot, then the clock pauses so PERMIT_WAIT expires cleanly.
+        use tokio::io::AsyncWriteExt;
+        let mut holder = tokio::net::TcpStream::connect(addr).await.unwrap();
+        holder
+            .write_all(
+                b"POST /api/v1/file-drop?pty=s1-slot&filename=slow.png HTTP/1.1\r\n\
+                  Host: 127.0.0.1\r\nContent-Length: 100\r\n\r\nx",
+            )
+            .await
+            .unwrap();
+        holder.flush().await.unwrap();
+        // Let the real loopback server accept and enter the handler holding the permit.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::pause();
+
+        let (status, headers, body) = post_large_body_over_tcp(
+            addr,
+            "/api/v1/file-drop?pty=s1-slot&filename=wait.png",
+            LARGE_BODY,
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert!(headers.contains("x-dux-reason: at-capacity"), "{headers}");
+        assert!(headers.contains("retry-after:"), "{headers}");
+        assert_eq!(body["error"], "at-capacity");
+        drop(holder);
     }
 }
