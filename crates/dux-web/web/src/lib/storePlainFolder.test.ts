@@ -44,6 +44,44 @@ let showChangesPaneBootstrap = true
 let changesFetches: string[] = []
 let childrenFetches: string[] = []
 let refreshPosts: string[] = []
+let visibilityState: "visible" | "hidden" = "visible"
+let documentListeners = new Map<string, Set<() => void>>()
+
+function emitDocument(type: string): void {
+  for (const fn of [...(documentListeners.get(type) ?? [])]) fn()
+}
+
+function makeGitSession(id: string) {
+  return {
+    id,
+    slot_tab_id: `${id}-slot`,
+    title: id,
+    provider: "claude",
+    status: "active",
+    tabs: [],
+    has_output: false,
+    working: false,
+    typing: false,
+    needs_attention: false,
+    created_at: "",
+    updated_at: "",
+    auto_reopen_enabled: false,
+    workspace: {
+      kind: "managed",
+      project_id: "p1",
+      branch_name: "feat",
+      initial_branch: "feat",
+      branch_provenance: "created",
+      source_branch: "main",
+      worktree_path: `/tmp/${id}`,
+      worktree_label: `/tmp/${id}`,
+      worktree_missing: false,
+      quiet_reason: "",
+      no_branch_checked_out: false,
+      conversation_resumes: true,
+    },
+  }
+}
 
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const u = String(url)
@@ -61,9 +99,9 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   if (u.includes("/api/v1/workspace")) {
     return jsonResponse({
-      projects: [],
+      projects: [{ id: "p1", name: "Repo", path: "/tmp/p1" }],
       terminals: [],
-      sessions: [makePlainSession("made")],
+      sessions: [makePlainSession("made"), makeGitSession("git-agent")],
       sidebar: { groups: [], agentless_start: null },
     })
   }
@@ -143,11 +181,26 @@ beforeEach(() => {
   changesFetches = []
   childrenFetches = []
   refreshPosts = []
+  visibilityState = "visible"
+  documentListeners = new Map()
   vi.stubGlobal("location", { host: "localhost:0", hash: "" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
     setItem: () => {},
     removeItem: () => {},
+  })
+  vi.stubGlobal("document", {
+    get visibilityState() {
+      return visibilityState
+    },
+    addEventListener: (type: string, fn: () => void) => {
+      const set = documentListeners.get(type) ?? new Set()
+      set.add(fn)
+      documentListeners.set(type, set)
+    },
+    removeEventListener: (type: string, fn: () => void) => {
+      documentListeners.get(type)?.delete(fn)
+    },
   })
   vi.stubGlobal("window", {
     addEventListener: () => {},
@@ -262,5 +315,64 @@ describe("plain-folder Changes pane visibility gating", () => {
       expect(childrenFetches.some((u) => u.includes("dir=data%2Fnested"))).toBe(true)
     })
     expect(childrenFetches.some((u) => u.includes("dir=data&"))).toBe(true)
+  })
+
+  it("unsubscribes and stops reading a plain folder when the browser tab is hidden, and restarts when visible", async () => {
+    const mod = await loadStore()
+    mod.selectSession("made")
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(1)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:made:changes")
+
+    // Tab goes to the background: must unsubscribe and stop reading the plain folder.
+    visibilityState = "hidden"
+    emitDocument("visibilitychange")
+    expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+
+    mod.refreshChanges()
+    mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(changesFetches.length).toBe(1)
+    expect(childrenFetches).toEqual([])
+    expect(refreshPosts).toEqual([])
+
+    // Tab becomes visible again: must re-subscribe and start reading again.
+    visibilityState = "visible"
+    emitDocument("visibilitychange")
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(2)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:made:changes")
+  })
+
+  it("never subscribes to a plain folder opened in a hidden tab, while a git agent stays subscribed when hidden", async () => {
+    visibilityState = "hidden"
+    const mod = await loadStore()
+
+    mod.selectSession("made")
+    await new Promise((r) => setTimeout(r, 15))
+    expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+    expect(changesFetches).toEqual([])
+
+    // Selecting a git agent while hidden keeps it subscribed as before.
+    mod.selectSession("git-agent")
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(1)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:git-agent:changes")
+
+    // Switching back to the plain folder while still hidden stays unsubscribed until visible.
+    mod.selectSession("made")
+    await new Promise((r) => setTimeout(r, 15))
+    expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+    expect(changesFetches.length).toBe(1)
+
+    visibilityState = "visible"
+    emitDocument("visibilitychange")
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(2)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:made:changes")
   })
 })

@@ -1098,6 +1098,9 @@ eventsSocket.subscribe(["sessions", "projects", "config"])
 
 // Park/reopen the app socket across pagehide, freeze, and bfcache resume.
 registerPageLifecycle(eventsSocket)
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", syncChangesSubscription)
+}
 registerPageRevisit(refreshChangesOnRevisit)
 
 function handleStatusEvent(event: EventsServerMessage): void {
@@ -1439,8 +1442,17 @@ function resumeAfterSignIn(): void {
   refreshChanges()
 }
 
+function isDocumentVisible(): boolean {
+  return (
+    typeof document === "undefined" ||
+    typeof document.visibilityState !== "string" ||
+    document.visibilityState === "visible"
+  )
+}
+
 function isChangesPaneDisplayed(s: DuxState): boolean {
   if (s.standaloneEditor) return false
+  if (!isDocumentVisible()) return false
   if (isMobileViewport()) return s.mobileScreen === "changes"
   return changesPaneShown(s, isNarrowComputerLayout())
 }
