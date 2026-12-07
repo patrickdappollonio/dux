@@ -1125,9 +1125,8 @@ async fn patch_session(
     .await
 }
 
-/// [`patch_session`]'s independently applied fields, in the order they are
-/// applied: a branch rename, or a followed title-only rename, goes last and is
-/// answered with its record.
+/// Applies [`patch_session`]'s fields in order; a branch rename or followed
+/// title-only rename goes last and answers with its record.
 async fn apply_session_fields(
     state: &AppState,
     id: &str,
@@ -1233,9 +1232,8 @@ async fn apply_session_fields(
         .into_response()
 }
 
-/// Applies the early name (when not recorded), auto-reopen setting and
-/// provider, in that order; returns how many were applied and the provider
-/// note, or how many had applied when one failed.
+/// Applies the non-recorded name, auto-reopen setting and provider in order;
+/// returns the count applied and provider note, or the count before a failure.
 async fn apply_early_session_fields(
     state: &AppState,
     id: &str,
