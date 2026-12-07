@@ -1,14 +1,13 @@
 // Scoped REST client for agent-session mutations; sends the connection id
 // so server operation status routes back to this client.
 
-import { attachedBlockers, forceConnectedQuery } from "./attached"
-import { RecordFailedError } from "./configApi"
+import { forceConnectedQuery } from "./attached"
 import {
   type AnswerRead,
-  AttachedReplyError,
   ReplyError,
   answerRead,
   createJsonRequest,
+  refusedReplyError,
 } from "./jsonRequest"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
@@ -127,16 +126,15 @@ const request = createJsonRequest(
 /** The error a change's reply is read as when dux did not take it, or took it
  * under a record that has already failed. */
 function changeError(outcome: Outcome<unknown>): Error {
-  if (outcome.kind === "failed" && outcome.record !== null) {
-    return new RecordFailedError(outcome, outcome.record.id)
-  }
-  const read = answerRead(outcome)
-  if (outcome.reason === "attached") {
-    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
-    if (blockers !== null) return new AttachedReplyError(blockers, read.said)
-  }
-  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
-  return new SessionsApiError(outcome.message, status, parseJsonOrNull(outcome.reply.text), read)
+  return refusedReplyError(outcome, (failed) => {
+    const status = unansweredOutcome(failed) ? 0 : failed.reply.status
+    return new SessionsApiError(
+      failed.message,
+      status,
+      parseJsonOrNull(failed.reply.text),
+      answerRead(failed),
+    )
+  })
 }
 
 /** Sends a change dux answers at once with what it made or the record that

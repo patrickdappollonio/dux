@@ -1,13 +1,12 @@
 // REST client for provider-tab lifecycle (PTY bytes use the dedicated socket).
 
-import { attachedBlockers, forceConnectedQuery } from "./attached"
-import { RecordFailedError } from "./configApi"
+import { forceConnectedQuery } from "./attached"
 import {
   type AnswerRead,
-  AttachedReplyError,
   ReplyError,
   answerRead,
   createJsonRequest,
+  refusedReplyError,
 } from "./jsonRequest"
 import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 
@@ -34,15 +33,15 @@ export interface ClosedTab {
 /** The error a tab action's reply is read as when dux did not take it, or
  * took it under a record that has already failed. */
 function actionError(outcome: Outcome<unknown>): Error {
-  if (outcome.kind === "failed" && outcome.record !== null) {
-    return new RecordFailedError(outcome, outcome.record.id)
-  }
-  const read = answerRead(outcome)
-  if (outcome.reason === "attached") {
-    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
-    if (blockers !== null) return new AttachedReplyError(blockers, read.said)
-  }
-  return new TabsApiError(outcome.message, unansweredOutcome(outcome) ? 0 : outcome.reply.status, read)
+  return refusedReplyError(
+    outcome,
+    (failed) =>
+      new TabsApiError(
+        failed.message,
+        unansweredOutcome(failed) ? 0 : failed.reply.status,
+        answerRead(failed),
+      ),
+  )
 }
 
 /** Sends a tab action dux answers with what it did or the record that

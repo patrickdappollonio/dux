@@ -79,6 +79,36 @@ export class AttachedReplyError extends AttachedError {
   }
 }
 
+/** A change dux took whose record already says it failed. dux also ends the
+ * record in a status keyed by `operation`, which a caller that tells this
+ * refusal itself leaves untold. */
+export class RecordFailedError extends ReplyError {
+  readonly operation: string
+
+  constructor(outcome: Outcome<unknown>, operation: string) {
+    super(outcome.message, outcome.reply.status, answerRead(outcome))
+    this.name = "RecordFailedError"
+    this.operation = operation
+  }
+}
+
+/** The error a refused answer is read as: the record that already failed, the
+ * attached device that blocked it, or `toError`, the module's own. */
+export function refusedReplyError(
+  outcome: Outcome<unknown>,
+  toError: (failed: Outcome<unknown>) => Error,
+): Error {
+  if (outcome.kind === "failed" && outcome.record !== null) {
+    return new RecordFailedError(outcome, outcome.record.id)
+  }
+  const read = answerRead(outcome)
+  if (outcome.reason === "attached") {
+    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
+    if (blockers !== null) return new AttachedReplyError(blockers, read.said)
+  }
+  return toError(outcome)
+}
+
 type RequestErrorFactory = (
   message: string,
   status: number,
@@ -106,13 +136,11 @@ function serializeJsonBody(body: unknown): string | undefined {
 
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
-  if (outcome.reason === "attached") {
-    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
-    if (blockers !== null) return new AttachedReplyError(blockers, saidIn(outcome))
-  }
-  const read = answerRead(outcome)
-  if (unansweredOutcome(outcome)) return createError(outcome.message, 0, "", read)
-  return createError(outcome.message, outcome.reply.status, outcome.reply.text, read)
+  return refusedReplyError(outcome, (failed) => {
+    const read = answerRead(failed)
+    if (unansweredOutcome(failed)) return createError(failed.message, 0, "", read)
+    return createError(failed.message, failed.reply.status, failed.reply.text, read)
+  })
 }
 
 export function createJsonRequest(

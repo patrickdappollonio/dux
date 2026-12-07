@@ -1,6 +1,5 @@
 import { forceConnectedQuery } from "./attached"
-import { RecordFailedError } from "./configApi"
-import { type AnswerRead, ReplyError, answerRead, createJsonRequest } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, createJsonRequest, refusedReplyError } from "./jsonRequest"
 import type { Prose } from "./prose"
 import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
@@ -64,11 +63,15 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
 /** The error a reply is read as when dux did not take it, or took it under a
  * record that has already failed. */
 function changeError(outcome: Outcome<unknown>): Error {
-  if (outcome.kind === "failed" && outcome.record !== null) {
-    return new RecordFailedError(outcome, outcome.record.id)
-  }
-  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
-  return new ProjectsApiError(outcome.message, status, answerRead(outcome))
+  return refusedReplyError(
+    outcome,
+    (failed) =>
+      new ProjectsApiError(
+        failed.message,
+        unansweredOutcome(failed) ? 0 : failed.reply.status,
+        answerRead(failed),
+      ),
+  )
 }
 
 /** The body of `POST /api/v1/projects`. */

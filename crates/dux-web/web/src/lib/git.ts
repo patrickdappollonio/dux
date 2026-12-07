@@ -1,8 +1,7 @@
 // HTTP client for per-session git mutations; changed-files updates still arrive over the socket.
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
-import { RecordFailedError } from "./configApi"
-import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
 import { type Accepted, type Outcome, acceptedOr, bodyOr, jsonBodyOr, send } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
@@ -43,11 +42,7 @@ async function postGit(
 async function sendBranchAction(path: string): Promise<Accepted> {
   // Scopes dux's status for the record to this client; absent until the `connected` frame.
   const outcome = await send("POST", path, { change: true, json: {}, connection: true })
-  return acceptedOr(outcome, (failed) =>
-    failed.kind === "failed" && failed.record !== null
-      ? new RecordFailedError(failed, failed.record.id)
-      : refusal(failed),
-  )
+  return acceptedOr(outcome, (failed) => refusedReplyError(failed, refusal))
 }
 
 // Nested repos and worktrees skipped during folder staging so git does not record gitlinks.

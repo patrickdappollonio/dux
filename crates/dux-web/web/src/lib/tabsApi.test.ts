@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AttachedError } from "./attached"
 import { setConnectionId } from "./connection"
+import { RecordFailedError } from "./jsonRequest"
 import { TabsApiError, tabsApi } from "./tabsApi"
 import { stubOkFetch } from "@/test/stubOkFetch"
 
@@ -147,6 +148,25 @@ describe("tabsApi", () => {
     expect(refused).toBeInstanceOf(AttachedError)
     expect(refused.blockers).toEqual([blocker])
     expect(refused.message).not.toContain("blockers")
+  })
+
+  it("throws RecordFailedError naming the record that had already failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 202,
+        text: async () =>
+          JSON.stringify({ id: "op-9", state: "failed", message: "The tab could not close." }),
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "x-dux-operation" ? "op-9" : null),
+        },
+      })) as unknown as typeof fetch,
+    )
+    const err = await tabsApi.remove("s1", "b2").catch((e) => e)
+    expect(err).toBeInstanceOf(RecordFailedError)
+    expect(err.operation).toBe("op-9")
+    expect(err.message).toBe("The tab could not close.")
   })
 
   it("setFocusedTab PUTs the focused-tab endpoint with the tab id", async () => {
