@@ -387,7 +387,7 @@ struct SaveProvidersReply {
 async fn save_providers(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<SaveProvidersBody>,
+    DuxJson(body): DuxJson<SaveProvidersBody>,
 ) -> Response {
     match state
         .engine
@@ -401,33 +401,25 @@ async fn save_providers(
         )
         .await
     {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(outcome) => {
-            let code = if outcome.still_writing {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::OK
-            };
+            if outcome.still_writing {
+                return still_writing(
+                    state.engine.operations(),
+                    outcome.still_writing_key.as_deref(),
+                );
+            }
             let (message, segments) = match outcome.status {
                 Some(status) => (status.message, status.segments),
                 None => ("Saved provider settings.".to_string(), None),
             };
-            let reply = (
-                code,
-                Json(SaveProvidersReply {
-                    version: outcome.version,
-                    default_provider: outcome.default_provider,
-                    message,
-                    segments,
-                }),
-            )
-                .into_response();
-            if outcome.still_writing {
-                return crate::rest_common::still_writing(
-                    reply,
-                    outcome.still_writing_key.as_deref(),
-                );
-            }
-            reply
+            Json(SaveProvidersReply {
+                version: outcome.version,
+                default_provider: outcome.default_provider,
+                message,
+                segments,
+            })
+            .into_response()
         }
         Err(failure) => refusal(failure),
     }

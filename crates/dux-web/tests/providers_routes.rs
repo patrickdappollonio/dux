@@ -253,13 +253,13 @@ fn sentence(body: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// [`put_json`], with the reply's reason header, or its failure header when
-/// it has no reason (a 202 still being written).
+/// [`put_json`], with the reply's operation header, and its reason header or its
+/// failure header when it has no reason (a 202 still being written).
 async fn put_json_stated(
     app: &axum::Router,
     uri: &str,
     payload: &Value,
-) -> (StatusCode, Value, Option<String>) {
+) -> (StatusCode, Value, Option<String>, Option<String>) {
     let resp = app
         .clone()
         .oneshot(
@@ -275,6 +275,10 @@ async fn put_json_stated(
         .await
         .expect("execute PUT");
     let status = resp.status();
+    let operation = resp
+        .headers()
+        .get(dux_core::client::stated::OPERATION_HEADER)
+        .map(|value| value.to_str().expect("a text header").to_string());
     let failure = resp
         .headers()
         .get(dux_core::answer::REASON_HEADER)
@@ -285,7 +289,39 @@ async fn put_json_stated(
         .expect("read PUT body");
     let value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-    (status, value, failure)
+    (status, value, operation, failure)
+}
+
+/// A body the provider save cannot read answers `400 invalid` in the envelope,
+/// carrying the reason in `x-dux-reason`.
+#[tokio::test]
+async fn put_providers_cannot_read_its_body_answers_invalid() {
+    let h = harness_with("", |_, _| {}, |_| {});
+    let resp = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/providers")
+                .header("content-type", "application/json")
+                .body(Body::from("{"))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        Some("invalid")
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read PUT body");
+    let body: Value = serde_json::from_slice(&bytes).expect("the envelope");
+    assert_eq!(body["error"], "invalid", "{body}");
 }
 
 fn save_payload_from_get(view: &Value) -> Value {
@@ -692,18 +728,21 @@ async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands
     let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
         .expect("hold the write lock");
 
-    let (status, reply, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
+    let (status, reply, operation, failure) =
+        put_json_stated(&h.app, "/api/v1/providers", &payload).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
-    assert_eq!(failure.as_deref(), Some("still-writing"));
-    assert!(
-        reply["message"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("dux is still writing the provider settings")),
-        "{reply}"
+    assert_eq!(
+        failure, None,
+        "the write is stated on its record, not as a failure: {reply}"
     );
+    let record_id = reply["id"].as_str().expect("the record's id");
+    assert_eq!(operation.as_deref(), Some(record_id), "{reply}");
+    assert_eq!(reply["kind"], "config.write", "{reply}");
+    assert_eq!(reply["state"], "running", "{reply}");
     let (_, meanwhile) = get_json(&h.app, "/api/v1/providers").await;
     assert_eq!(meanwhile["version"], initial["version"], "not adopted yet");
-    let (status, refused, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
+    let (status, refused, _, failure) =
+        put_json_stated(&h.app, "/api/v1/providers", &payload).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(failure.as_deref(), Some("in-the-way"));
     assert!(
@@ -777,7 +816,8 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
             .headers()
             .get(dux_core::client::stated::FAILURE_HEADER)
             .and_then(|value| value.to_str().ok()),
-        Some("still-writing")
+        None,
+        "the older failure header is gone"
     );
     let operation = response
         .headers()
@@ -785,6 +825,13 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
         .and_then(|value| value.to_str().ok())
         .expect("the record to wait on")
         .to_string();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read the record");
+    let record: Value = serde_json::from_slice(&bytes).expect("the record");
+    assert_eq!(record["id"], operation, "{record}");
+    assert_eq!(record["kind"], "config.write", "{record}");
+    assert_eq!(record["state"], "running", "{record}");
 
     {
         let conn = rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
@@ -2294,6 +2341,16 @@ async fn put_providers_returns_409_changed_or_422_before_423_locked_when_stale_o
         reqwest::StatusCode::CONFLICT,
         "stale-version save must return 409 changed instead of 423 Locked"
     );
+    assert_eq!(
+        resp.headers()[dux_core::answer::REASON_HEADER],
+        "changed",
+        "the reason is stated"
+    );
+    assert_eq!(
+        resp.headers()[dux_core::answer::SUBJECT_HEADER],
+        "set",
+        "the changed thing is the provider set"
+    );
     let body: Value = resp.json().await.expect("parse 409 json");
     assert_eq!(body["error"], "changed");
 
@@ -2869,7 +2926,8 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
                 entry["renamed_from"] = json!("mytool");
             }
         }
-        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &rename).await;
+        let (status, body, _, failure) =
+            put_json_stated(&h.app, "/api/v1/providers", &rename).await;
         assert_busy_refusal(status, &body, failure.as_deref(), what);
 
         let mut delete = save_payload_from_get(&initial);
@@ -2877,7 +2935,8 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
             .as_array_mut()
             .expect("providers")
             .retain(|p| p["name"] != "mytool");
-        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &delete).await;
+        let (status, body, _, failure) =
+            put_json_stated(&h.app, "/api/v1/providers", &delete).await;
         assert_busy_refusal(status, &body, failure.as_deref(), what);
         let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
         assert!(raw.contains("[providers.mytool]"), "{what}: {raw}");
@@ -2903,7 +2962,7 @@ async fn put_providers_while_the_configuration_reloads_is_stated_as_in_the_way()
         |engine| engine.reloading = true,
     );
     let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
-    let (status, body, failure) = put_json_stated(
+    let (status, body, _, failure) = put_json_stated(
         &h.app,
         "/api/v1/providers",
         &save_payload_from_get(&initial),
