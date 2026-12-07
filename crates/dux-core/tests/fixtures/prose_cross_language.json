@@ -2034,6 +2034,91 @@
         },
         " and will be killed."
       ]
+    },
+    {
+      "what": "the title of a plain-folder discard for one entry",
+      "sentence": "plain_discard_title",
+      "args": {
+        "name": "notes.md"
+      },
+      "segments": [
+        "Discard ",
+        {
+          "name": "notes.md",
+          "quoted": false
+        },
+        "?"
+      ]
+    },
+    {
+      "what": "the title of a plain-folder discard for several entries",
+      "sentence": "plain_discard_title",
+      "args": {
+        "files": 2,
+        "folders": 1
+      },
+      "segments": [
+        "Discard 2 files and 1 folder?"
+      ]
+    },
+    {
+      "what": "the body of a plain-folder discard for one folder",
+      "sentence": "plain_discard_body",
+      "args": {
+        "name": "data/"
+      },
+      "segments": [
+        {
+          "name": "data/",
+          "quoted": false
+        },
+        " will be permanently DELETED from disk. This action cannot be undone."
+      ]
+    },
+    {
+      "what": "the body of a plain-folder discard for several entries",
+      "sentence": "plain_discard_body",
+      "args": {
+        "files": 2,
+        "folders": 1
+      },
+      "segments": [
+        "2 files and 1 folder will be permanently DELETED from disk. This action cannot be undone."
+      ]
+    },
+    {
+      "what": "the toast for one file deleted from a plain folder",
+      "sentence": "plain_discard_done",
+      "args": {
+        "name": "notes.md"
+      },
+      "segments": [
+        "Deleted ",
+        {
+          "name": "notes.md",
+          "quoted": false
+        },
+        " from disk."
+      ]
+    },
+    {
+      "what": "the toast for several entries deleted from a plain folder",
+      "sentence": "plain_discard_done",
+      "args": {
+        "files": 2,
+        "folders": 0
+      },
+      "segments": [
+        "Deleted 2 files from disk."
+      ]
+    },
+    {
+      "what": "a discard refused outside the pane's plain folder",
+      "sentence": "plain_discard_refusal",
+      "args": {},
+      "segments": [
+        "dux only discards files from this pane in a standalone folder it created that has no git repository."
+      ]
     }
   ]
 }

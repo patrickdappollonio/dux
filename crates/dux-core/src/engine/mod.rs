@@ -221,6 +221,24 @@ pub struct LaunchedDropPaste {
     pub command_name: String,
 }
 
+/// Whether the surface currently shows the Changes pane on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChangesPaneVisibility {
+    /// The Changes pane is visible on screen, so plain folders may be read.
+    #[default]
+    Shown,
+    /// The Changes pane is hidden or covered, so plain folders are not read.
+    Hidden,
+}
+
+/// The plain-folder watch target when the changes pane is showing a dux-created
+/// standalone folder with no git repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlainFolderWatch {
+    session_id: String,
+    directory: PathBuf,
+}
+
 /// The coalescing queue behind [`Engine::spawn_changed_files_refresh`]: at most one
 /// worker and one queued request, the newest replacing the older, so a held movement key does not spawn a sweep per keypress.
 #[derive(Debug, Default)]
@@ -231,6 +249,14 @@ pub struct ChangedFilesRefreshQueue {
     next_read: u64,
     /// The newest read whose lists were applied.
     newest_applied: Option<u64>,
+    /// Whether the surface shows the Changes pane; plain folders are never read while hidden.
+    changes_pane_visibility: ChangesPaneVisibility,
+    /// Set when the watched worktree is a dux-created plain folder rather than a git repo.
+    plain_watch: Option<PlainFolderWatch>,
+    /// Shared per-directory line-count cache for plain-folder reads.
+    plain_cache: Arc<crate::plain_folder::LineCountCache>,
+    /// Configured per-file byte limit for plain-folder line counting.
+    plain_max_bytes: Option<u64>,
 }
 
 impl ChangedFilesRefreshQueue {
@@ -277,6 +303,57 @@ impl ChangedFilesRefreshQueue {
     pub fn abandon(&mut self) {
         self.pending = None;
         self.running = false;
+    }
+
+    fn effective_plain_max_bytes(&self) -> u64 {
+        self.plain_max_bytes
+            .unwrap_or(crate::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES)
+    }
+
+    fn plain_target_for(
+        &self,
+        path: &Path,
+    ) -> Option<(String, Arc<crate::plain_folder::LineCountCache>, u64)> {
+        let watch = self.plain_watch.as_ref()?;
+        if watch.directory != path {
+            return None;
+        }
+        Some((
+            watch.session_id.clone(),
+            Arc::clone(&self.plain_cache),
+            self.effective_plain_max_bytes(),
+        ))
+    }
+}
+
+/// Read one plain-folder refresh step off the engine thread: if the folder is
+/// now a git repository (or missing), emit `FolderRepoStatusReady`; otherwise
+/// list the top level using `cache`.
+fn read_plain_folder_event(
+    path: PathBuf,
+    session_id: String,
+    cache: &crate::plain_folder::LineCountCache,
+    max_bytes: u64,
+    read: u64,
+) -> WorkerEvent {
+    let status = crate::git::folder_repo_status(&path);
+    if status != crate::git::FolderRepoStatus::NoRepo {
+        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+    }
+    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(cache))
+        .map(|files| (Vec::new(), files))
+        .map_err(|e| {
+            crate::logger::error(&format!(
+                "plain-folder listing failed for {}: {e:#}",
+                path.display()
+            ));
+            let canonical = std::fs::canonicalize(&path).ok();
+            crate::git::redact_resolved_worktree_path(&e.to_string(), &path, canonical.as_deref())
+        });
+    WorkerEvent::ChangedFilesReady {
+        outcome,
+        worktree: path,
+        read,
     }
 }
 
@@ -1902,11 +1979,35 @@ impl SessionGitAccess {
     }
 }
 
+/// Who made a standalone agent's folder, for the refusal's own words.
+#[derive(Clone, Copy)]
+pub(crate) enum FolderMadeBy {
+    /// The person chose it; dux never deletes it.
+    User,
+    /// dux created it.
+    Dux,
+}
+
 /// The refusal every branch-identity git feature gives for a standalone agent: a
 /// sentence in the user's terms, with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
+    standalone_agent_refusal_in_folder(agent_name, FolderMadeBy::User, feature, remedy)
+}
+
+/// The same refusal, saying who made the standalone folder: "a folder you chose"
+/// only for one the person chose, "a folder dux created" for one dux made.
+pub(crate) fn standalone_agent_refusal_in_folder(
+    agent_name: &str,
+    made_by: FolderMadeBy,
+    feature: &str,
+    remedy: &str,
+) -> String {
+    let folder = match made_by {
+        FolderMadeBy::User => "a folder you chose",
+        FolderMadeBy::Dux => "a folder dux created",
+    };
     format!(
-        "Agent \"{agent_name}\" is a standalone agent: it runs in a folder you chose and has \
+        "Agent \"{agent_name}\" is a standalone agent: it runs in {folder} and has \
          no branch of its own, so there is nothing to {feature}. {remedy}"
     )
 }
@@ -3556,31 +3657,128 @@ impl Engine {
         watched_worktree_of(&self.watched_worktree)
     }
 
+    /// Shared line-count cache for plain-folder reads on this engine.
+    pub fn plain_folder_line_count_cache(&self) -> Arc<crate::plain_folder::LineCountCache> {
+        Arc::clone(&lock_changed_files_queue(&self.changed_files_refresh).plain_cache)
+    }
+
+    /// Configured per-file byte limit for plain-folder line counting.
+    pub fn plain_folder_line_count_max_bytes(&self) -> u64 {
+        self.config.server.plain_folder_line_count_max_bytes
+    }
+
+    /// Tell the engine whether the surface is currently showing the Changes pane.
+    /// Plain folders are read only while shown: hiding drops any plain-folder
+    /// watch immediately, and showing re-enrols the selected plain folder.
+    pub fn set_changes_pane_visibility(&mut self, visibility: ChangesPaneVisibility) {
+        let max_bytes = self.config.server.plain_folder_line_count_max_bytes;
+        let dropped_plain = {
+            let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
+            queue.plain_max_bytes = Some(max_bytes);
+            queue.changes_pane_visibility = visibility;
+            match visibility {
+                ChangesPaneVisibility::Shown => None,
+                ChangesPaneVisibility::Hidden => {
+                    let prev = queue.plain_watch.take();
+                    if let Some(ref watch) = prev
+                        && queue.pending.as_ref() == Some(&watch.directory)
+                    {
+                        queue.pending = None;
+                    }
+                    prev
+                }
+            }
+        };
+        if visibility == ChangesPaneVisibility::Hidden {
+            if let Some(watch) = dropped_plain {
+                let mut watched = self
+                    .watched_worktree
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if watched.as_ref() == Some(&watch.directory) {
+                    *watched = None;
+                }
+            }
+            return;
+        }
+        let Some(session_id) = self.watched_session_id.clone() else {
+            return;
+        };
+        let Some(access) = self.session_git_access(&session_id) else {
+            return;
+        };
+        if !access.lists_plain_folder() {
+            return;
+        }
+        let directory = access.directory().to_path_buf();
+        let already_watching = {
+            let queue = lock_changed_files_queue(&self.changed_files_refresh);
+            queue
+                .plain_watch
+                .as_ref()
+                .is_some_and(|w| w.session_id == session_id && w.directory == directory)
+        };
+        if already_watching {
+            return;
+        }
+        {
+            let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
+            queue.plain_watch = Some(PlainFolderWatch {
+                session_id,
+                directory: directory.clone(),
+            });
+        }
+        self.watched_worktree
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(directory.clone());
+        self.spawn_changed_files_refresh(directory);
+    }
+
+    /// Resolve what the changed-files watch should point at for `session_id`,
+    /// returning `(watched_path, plain_watch)`.
+    fn resolve_watch_target(
+        &self,
+        session_id: &str,
+        visibility: ChangesPaneVisibility,
+    ) -> (Option<PathBuf>, Option<PlainFolderWatch>) {
+        let Some(access) = self.session_git_access(session_id) else {
+            return (None, None);
+        };
+        if access.changes_panel_works() {
+            (Some(access.directory().to_path_buf()), None)
+        } else if access.lists_plain_folder() && visibility == ChangesPaneVisibility::Shown {
+            let directory = access.directory().to_path_buf();
+            (
+                Some(directory.clone()),
+                Some(PlainFolderWatch {
+                    session_id: session_id.to_string(),
+                    directory,
+                }),
+            )
+        } else {
+            (None, None)
+        }
+    }
+
     /// Point the changed-files watch at a session's worktree, or clear it, running no git:
     /// it records the watch and empties both lists so the pane never shows the previous watch's files.
     #[must_use]
     pub fn set_watched_session(&mut self, session_id: Option<&str>) -> Option<PathBuf> {
+        let visibility =
+            lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
         // Refresh first: the probe is off-thread, so this call uses the previous
         // verdict and `FolderRepoStatusReady` re-enrols when it changes.
         if let Some(id) = session_id {
             self.spawn_folder_repo_probe(id);
         }
-        let resolved = session_id.and_then(|id| {
-            let session = self.sessions.iter().find(|s| s.id == id)?;
-            match &session.workspace {
-                // Both kinds ask the same verdict: a managed working copy that is gone
-                // is no more pollable than a folder with no repository.
-                crate::model::AgentWorkspace::Managed(managed) => self
-                    .folder_repo_status(id)
-                    .changes_panel_works()
-                    .then(|| (id.to_string(), PathBuf::from(&managed.worktree_path))),
-                crate::model::AgentWorkspace::Folder(folder) => self
-                    .folder_repo_status(id)
-                    .changes_panel_works()
-                    .then(|| (id.to_string(), PathBuf::from(&folder.folder_path))),
-            }
-        });
-        let worktree = resolved.as_ref().map(|(_, path)| path.clone());
+        let (worktree, plain_watch) =
+            session_id.map_or((None, None), |id| self.resolve_watch_target(id, visibility));
+        {
+            let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
+            queue.plain_watch = plain_watch;
+            queue.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
+        }
         // Keep the background poller in sync with the watched worktree.
         self.watched_worktree
             .lock()
@@ -3722,12 +3920,9 @@ impl Engine {
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        let Some(directory) = self
-            .session_by_id(session_id)
-            .map(|session| PathBuf::from(session.directory()))
-        else {
+        if self.session_by_id(session_id).is_none() {
             return false;
-        };
+        }
         // Compared against the effective previous verdict, not the raw map entry:
         // a managed agent answers WorkingRepo before its first probe.
         let changed = self.folder_repo_status(session_id) != status;
@@ -3739,7 +3934,14 @@ impl Engine {
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         if self.watched_session_id.as_deref() == Some(session_id) {
-            let watched = status.changes_panel_works().then_some(directory);
+            let visibility =
+                lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
+            let (watched, plain_watch) = self.resolve_watch_target(session_id, visibility);
+            {
+                let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
+                queue.plain_watch = plain_watch;
+                queue.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
+            }
             self.watched_worktree
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3859,9 +4061,13 @@ impl Engine {
     pub fn spawn_changed_files_refresh(&self, worktree: PathBuf) {
         let queue = Arc::clone(&self.changed_files_refresh);
         let worktree_if_unspawned = worktree.clone();
-        if !lock_changed_files_queue(&queue).request(worktree) {
-            // A worker is already reading; it will pick this request up next.
-            return;
+        {
+            let mut locked = lock_changed_files_queue(&queue);
+            locked.plain_max_bytes = Some(self.config.server.plain_folder_line_count_max_bytes);
+            if !locked.request(worktree) {
+                // A worker is already reading; it will pick this request up next.
+                return;
+            }
         }
         let queue_for_worker = Arc::clone(&queue);
         let spawned = self.spawn_loop_worker(
@@ -3873,15 +4079,25 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_CHANGED_FILES_REFRESH.into(),
             },
             move |tx| {
-                let (path, read) = {
+                let (path, read, plain_target) = {
                     let mut queue = lock_changed_files_queue(&queue_for_worker);
                     let Some(path) = queue.next_request() else {
                         // Nothing queued: the flag is cleared under the same lock the next
                         // requester takes, so no request slips through the gap.
                         return LoopControl::Break;
                     };
-                    (path, queue.start_read())
+                    let read = queue.start_read();
+                    let plain_target = queue.plain_target_for(&path);
+                    (path, read, plain_target)
                 };
+                if let Some((session_id, cache, max_bytes)) = plain_target {
+                    let event = read_plain_folder_event(path, session_id, &cache, max_bytes, read);
+                    if tx.send(event).is_err() {
+                        lock_changed_files_queue(&queue_for_worker).abandon();
+                        return LoopControl::Break;
+                    }
+                    return LoopControl::Continue;
+                }
                 // The failure's text reaches the status line and browsers, so it is
                 // redacted of both path spellings; the unredacted chain still goes to dux.log.
                 let outcome = crate::changes_lane::request_changed_files(&path).map_err(|e| {
@@ -3960,7 +4176,41 @@ impl Engine {
                 thread::sleep(changed_files_poll_delay(interval, last_sweep));
                 let path = watched_worktree_of(&watched);
                 let started = Instant::now();
-                let read = lock_changed_files_queue(&reads).start_read();
+                let (read, plain_target) = {
+                    let mut queue = lock_changed_files_queue(&reads);
+                    let read = queue.start_read();
+                    let plain_target = path
+                        .as_deref()
+                        .and_then(|worktree_path| queue.plain_target_for(worktree_path));
+                    (read, plain_target)
+                };
+                if let Some(worktree_path) = path.as_ref()
+                    && let Some((session_id, cache, max_bytes)) = plain_target
+                {
+                    let status = crate::git::folder_repo_status(worktree_path);
+                    if status != crate::git::FolderRepoStatus::NoRepo {
+                        last_sweep = started.elapsed();
+                        if tx
+                            .send(WorkerEvent::FolderRepoStatusReady { session_id, status })
+                            .is_err()
+                        {
+                            return LoopControl::Break;
+                        }
+                        return LoopControl::Continue;
+                    }
+                    let event = read_plain_folder_event(
+                        worktree_path.clone(),
+                        session_id,
+                        &cache,
+                        max_bytes,
+                        read,
+                    );
+                    last_sweep = started.elapsed();
+                    if tx.send(event).is_err() {
+                        return LoopControl::Break;
+                    }
+                    return LoopControl::Continue;
+                }
                 // A poll reads only when nothing else holds the worktree's lane; a busy
                 // lane is skipped like a failed read, and the next tick asks again.
                 let swept = path.as_ref().and_then(|worktree_path| {
@@ -5819,6 +6069,16 @@ impl Engine {
         crate::standalone_shortcuts::ShortcutInputs::snapshot(&self.projects, &self.sessions)
     }
 
+    /// Folders dux created for standalone agents, whose `.dux-agent-folder` mark
+    /// no editor write may delete, move, replace, or overwrite.
+    pub fn dux_created_standalone_folders(&self) -> Vec<PathBuf> {
+        self.sessions
+            .iter()
+            .filter(|session| session.workspace.folder_created_by_dux())
+            .map(|session| PathBuf::from(session.directory()))
+            .collect()
+    }
+
     /// Resolve what git dux may do for one agent, or `None` for an unknown id (so a route can
     /// answer 404); the companion to [`Self::branch_git_workspace`], answering all parts at once.
     pub fn session_git_access(&self, session_id: &str) -> Option<SessionGitAccess> {
@@ -5858,7 +6118,7 @@ impl Engine {
                     {
                         SessionGitAccess::PlainFolder {
                             directory,
-                            quiet_reason,
+                            quiet_reason: crate::plain_folder::GIT_ONLY_ACTION_REFUSAL.to_string(),
                         }
                     } else {
                         SessionGitAccess::NoRepository {
@@ -5889,8 +6149,13 @@ impl Engine {
         };
         match session.workspace.as_managed() {
             Some(managed) => Ok(managed),
-            None => anyhow::bail!(standalone_agent_refusal(
+            None => anyhow::bail!(standalone_agent_refusal_in_folder(
                 &session.display_label(),
+                if session.workspace.folder_created_by_dux() {
+                    FolderMadeBy::Dux
+                } else {
+                    FolderMadeBy::User
+                },
                 feature,
                 remedy
             )),
@@ -7790,6 +8055,87 @@ mod tests {
             let other = engine.session_git_access("made").unwrap();
             assert!(!other.lists_plain_folder(), "{status:?} -> {other:?}");
         }
+    }
+
+    /// A plain folder that cannot be listed is a failed poll, not a quiet retry:
+    /// the poller hands the failure on, so the shared streak warns once in the
+    /// same sentence the browser gets.
+    #[test]
+    fn a_plain_folder_poll_that_cannot_list_hands_on_the_failure() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+
+        let cache = crate::plain_folder::LineCountCache::new();
+        let max_bytes = 1024 * 1024;
+        let event = read_plain_folder_event(
+            created.path.clone(),
+            "made".to_string(),
+            &cache,
+            max_bytes,
+            0,
+        );
+        assert!(
+            matches!(
+                &event,
+                WorkerEvent::ChangedFilesReady {
+                    outcome: Ok((_, files)),
+                    ..
+                } if files.len() == 1
+            ),
+            "a readable folder polls its files: {event:?}"
+        );
+
+        // A regular file where the folder was keeps the repo verdict at NoRepo
+        // (git cannot enter it), so the poll reads it and fails.
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+        let event = read_plain_folder_event(
+            created.path.clone(),
+            "made".to_string(),
+            &cache,
+            max_bytes,
+            0,
+        );
+        let WorkerEvent::ChangedFilesReady {
+            outcome: Err(message),
+            ..
+        } = &event
+        else {
+            panic!("a listing that fails must reach the panel as a failure, got {event:?}");
+        };
+        assert!(!message.is_empty(), "the failure carries why it failed");
+
+        *engine.watched_worktree.lock().unwrap() = Some(created.path.clone());
+        engine.watched_session_id = Some("made".to_string());
+        let mut warnings = Vec::new();
+        for _ in 0..crate::changes_status::ERROR_WARN_THRESHOLD {
+            let polled = read_plain_folder_event(
+                created.path.clone(),
+                "made".to_string(),
+                &cache,
+                max_bytes,
+                0,
+            );
+            if let EventReaction::Status(status) = engine.process_worker_event(polled) {
+                warnings.push(status);
+            }
+        }
+        assert_eq!(warnings.len(), 1, "a streak warns once, not once per poll");
+        assert_eq!(
+            warnings[0].message,
+            crate::changes_status::CHANGED_FILES_STUCK,
+            "the poller's failure uses the shared sentence"
+        );
     }
 
     #[test]

@@ -27,6 +27,11 @@ use crate::prose::Prose;
 /// Upper bound on cached directories held in [`LineCountCache`].
 const MAX_CACHED_DIRS: usize = 512;
 
+/// The refusal a git-only action (stage, unstage, commit, a diff) gives for a
+/// dux-created folder with no git repository, whose files the pane still lists.
+pub const GIT_ONLY_ACTION_REFUSAL: &str = "This folder has no git repository, so that action is \
+     not available here. Run git init in it and dux will track its changes.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
     dev: u64,
@@ -176,6 +181,126 @@ pub enum PlainFolderDeleteError {
     Changed,
     /// Removing the entry failed on disk.
     Io(std::io::Error),
+}
+
+impl PlainFolderDeleteError {
+    /// The refusal sentence for both surfaces (web toasts/answers and TUI status
+    /// line), with every path and marker name as a prose name segment.
+    pub fn into_prose(self, path: &str) -> Prose {
+        match self {
+            Self::InvalidPath => Prose::new()
+                .name(path)
+                .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
+            Self::ProtectedMarker => Prose::new().name(MARKER_FILE_NAME).text(
+                " marks this folder as one dux created, so dux will not delete it from the \
+                     Changes pane.",
+            ),
+            Self::SameFileAsMarker => Prose::new()
+                .name(path)
+                .text(" is the same file as ")
+                .name(MARKER_FILE_NAME)
+                .text(
+                    ", which marks this folder as one dux created, so dux will not delete it \
+                     from the Changes pane.",
+                ),
+            Self::SymlinkTraversal => Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link, so dux did not delete it."),
+            Self::EscapesFolder => Prose::new()
+                .name(path)
+                .text(" leaves this agent's folder, so dux did not delete it."),
+            Self::NotFound => Prose::new()
+                .name(path)
+                .text(" is not in this folder anymore; it may already have been deleted."),
+            Self::NonUtf8Name => Prose::new()
+                .name(path)
+                .text(" cannot be deleted from this pane because its name is not valid UTF-8."),
+            Self::Occupied(prose) => prose,
+            Self::Changed => Prose::new().name(path).text(
+                " changed while dux was checking it, so nothing was deleted. Refresh the list \
+                 and try again.",
+            ),
+            Self::Io(err) => Prose::new()
+                .text("Could not delete ")
+                .name(path)
+                .text(format!(
+                    ": {}.",
+                    err.to_string().trim().trim_end_matches('.')
+                )),
+        }
+    }
+}
+
+/// What a plain-folder discard removes, named the way the confirmation and the
+/// toast name it: one entry by its label, or several by how many of each kind.
+#[derive(Clone, Copy, Debug)]
+pub enum PlainDiscardTarget<'a> {
+    /// One file, folder or symlink, with the label shown for it (a folder has a
+    /// trailing slash).
+    One(&'a str),
+    /// Several entries, counted by kind.
+    Many {
+        /// How many of them are files.
+        files: usize,
+        /// How many of them are folders.
+        folders: usize,
+    },
+}
+
+impl PlainDiscardTarget<'_> {
+    fn words(self) -> String {
+        match self {
+            Self::One(name) => name.to_string(),
+            Self::Many { files, folders } => {
+                let mut parts = Vec::new();
+                if files > 0 || folders == 0 {
+                    parts.push(crate::model::count_words(files, "file", "files"));
+                }
+                if folders > 0 {
+                    parts.push(crate::model::count_words(folders, "folder", "folders"));
+                }
+                parts.join(" and ")
+            }
+        }
+    }
+}
+
+/// The confirmation's title for a plain-folder discard.
+pub fn discard_title_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new().text("Discard ");
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text("?")
+}
+
+/// The confirmation's body for a plain-folder discard.
+pub fn discard_body_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new();
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text(" will be permanently DELETED from disk. This action cannot be undone.")
+}
+
+/// The sentence that confirms a plain-folder discard deleted what it named.
+pub fn discard_done_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new().text("Deleted ");
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text(" from disk.")
+}
+
+/// The refusal for a discard asked of a folder the pane does not list.
+pub fn discard_refusal_prose() -> Prose {
+    Prose::new().text(
+        "dux only discards files from this pane in a standalone folder it created that has no \
+         git repository.",
+    )
 }
 
 impl std::fmt::Display for PlainFolderDeleteError {
@@ -754,7 +879,26 @@ pub fn check_marker_write(
     rel_path: &str,
     access: MarkerAccess,
 ) -> Result<(), MarkerProtectionError> {
+    check_marker_write_in_folders(folder, rel_path, &[folder.to_path_buf()], access)
+}
+
+/// Refuse any write under `root` at `rel_path` that would delete, move, replace, or
+/// overwrite `.dux-agent-folder` inside any folder in `created_folders`.
+///
+/// # Errors
+///
+/// Fails with [`MarkerProtectionError`] when `rel_path` targets a protected mark or
+/// its file, or when reading a relevant mark fails with an error other than its absence.
+pub fn check_marker_write_in_folders(
+    root: &Path,
+    rel_path: &str,
+    created_folders: &[PathBuf],
+    access: MarkerAccess,
+) -> Result<(), MarkerProtectionError> {
     use std::path::Component;
+    if created_folders.is_empty() {
+        return Ok(());
+    }
     let mut segments: Vec<&str> = Vec::new();
     for component in Path::new(rel_path).components() {
         match component {
@@ -772,53 +916,93 @@ pub fn check_marker_write(
         return Ok(());
     }
 
-    let root_fd = open(
-        folder,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|err| MarkerProtectionError::Io(err.into()))?;
-    let root_stat = fstat(&root_fd).map_err(|err| MarkerProtectionError::Io(err.into()))?;
-    let marker_stat = stat_marker(&root_fd).map_err(MarkerProtectionError::Io)?;
-
-    let mut parent_path = folder.to_path_buf();
-    let mut parent_is_root = true;
+    let mut parent_path = root.to_path_buf();
+    let mut step_parents: Vec<Option<(u64, u64)>> = Vec::with_capacity(segments.len());
     for (index, segment) in segments.iter().enumerate() {
-        let is_last = index + 1 == segments.len();
-        if parent_is_root {
-            if *segment == MARKER_FILE_NAME {
-                return Err(MarkerProtectionError::ProtectedMarker);
+        let id = fs::metadata(&parent_path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()));
+        step_parents.push(id);
+        if index + 1 < segments.len() {
+            parent_path.push(segment);
+        }
+    }
+    let leaf_path = parent_path.join(segments[segments.len() - 1]);
+    let leaf_meta = (access == MarkerAccess::OverwriteContent)
+        .then(|| fs::symlink_metadata(&leaf_path).ok())
+        .flatten();
+    let target_lexical = root.join(rel_path);
+
+    for folder in created_folders {
+        let folder_meta = match fs::metadata(folder) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                if crate::worktree_ops::folder_contains_lexical(folder, &target_lexical) {
+                    return Err(MarkerProtectionError::Io(err));
+                }
+                continue;
             }
-            if let Some(ref marker) = marker_stat
-                && let Ok(st) = statat(&root_fd, *segment, AtFlags::SYMLINK_NOFOLLOW)
-                && same_inode(&st, marker)
+        };
+        let folder_id = (folder_meta.dev(), folder_meta.ino());
+        let mut opened: Option<(OwnedFd, Option<Stat>)> = None;
+
+        for (index, segment) in segments.iter().enumerate() {
+            let is_last = index + 1 == segments.len();
+            if step_parents[index] == Some(folder_id) {
+                if *segment == MARKER_FILE_NAME {
+                    return Err(MarkerProtectionError::ProtectedMarker);
+                }
+                let (dir_handle, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
+                if let Some(marker) = marker_stat
+                    && let Ok(st) = statat(dir_handle, *segment, AtFlags::SYMLINK_NOFOLLOW)
+                    && same_inode(&st, marker)
+                {
+                    let distinct_hard_link = access == MarkerAccess::EntryOnly
+                        && is_last
+                        && dir_entry_names(dir_handle)
+                            .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
+                    if !distinct_hard_link {
+                        return Err(MarkerProtectionError::SameFileAsMarker);
+                    }
+                }
+            } else if is_last
+                && let Some(meta) = &leaf_meta
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.dev() == folder_meta.dev()
+                && meta.nlink() > 1
             {
-                let distinct_hard_link = access == MarkerAccess::EntryOnly
-                    && is_last
-                    && dir_entry_names(&root_fd)
-                        .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
-                if !distinct_hard_link {
+                let (_, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
+                if let Some(marker) = marker_stat
+                    && meta.dev() == marker.st_dev
+                    && meta.ino() == marker.st_ino
+                {
                     return Err(MarkerProtectionError::SameFileAsMarker);
                 }
             }
-        } else if is_last
-            && access == MarkerAccess::OverwriteContent
-            && let Some(ref marker) = marker_stat
-            && let Ok(meta) = fs::symlink_metadata(parent_path.join(segment))
-            && !meta.file_type().is_symlink()
-            && meta.dev() == marker.st_dev
-            && meta.ino() == marker.st_ino
-        {
-            return Err(MarkerProtectionError::SameFileAsMarker);
-        }
-
-        if !is_last {
-            parent_path.push(segment);
-            parent_is_root = fs::metadata(&parent_path)
-                .is_ok_and(|meta| meta.dev() == root_stat.st_dev && meta.ino() == root_stat.st_ino);
         }
     }
     Ok(())
+}
+
+fn open_folder_and_marker<'a>(
+    folder: &Path,
+    slot: &'a mut Option<(OwnedFd, Option<Stat>)>,
+) -> Result<(&'a OwnedFd, Option<&'a Stat>), MarkerProtectionError> {
+    let (fd, marker) = if let Some(pair) = slot {
+        pair
+    } else {
+        let fd = open(
+            folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| MarkerProtectionError::Io(err.into()))?;
+        let marker = stat_marker(&fd).map_err(MarkerProtectionError::Io)?;
+        slot.insert((fd, marker))
+    };
+    Ok((fd, marker.as_ref()))
 }
 
 pub(crate) fn stat_marker(root_fd: &OwnedFd) -> Result<Option<Stat>, std::io::Error> {

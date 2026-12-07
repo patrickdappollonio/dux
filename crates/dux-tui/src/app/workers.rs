@@ -465,7 +465,7 @@ impl App {
         self.reconcile_center_target();
     }
 
-    fn drain_worker_events(&mut self) {
+    pub(super) fn drain_worker_events(&mut self) {
         while let Ok(event) = self.engine.worker_rx.try_recv() {
             // A drained event is a redraw source whatever it turns out to be.
             self.mark_frame_dirty();

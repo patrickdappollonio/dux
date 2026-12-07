@@ -611,6 +611,7 @@ The details:
 | `file_drop_max_bytes` | `104857600` | Largest single file or pasted image you can drop onto a pane (100 MiB). |
 | `file_drop_max_concurrency` | `2` | How many dropped-file uploads are accepted at once. |
 | `search_index_max_files` | `50000` | Cap on the web editor's "Search files…" flat walk. |
+| `plain_folder_line_count_max_bytes` | `1048576` | Largest file (1 MiB) whose lines dux counts when listing a dux-created standalone folder with no git repository (`0` disables line counting). |
 | `tree_list_max_concurrency` | `8` | How many editor directory listings, file searches and preview image reads run at once. |
 | `release_notes_max_concurrency` | `2` | How many release-notes fetches run at once. |
 
@@ -628,6 +629,7 @@ The details:
   upload beyond the limit waits up to 30 seconds for a slot, then is refused with a `503`
   rather than queueing indefinitely. `0` clamps to `1`.
 - **`search_index_max_files`**: `0` disables the cap. A config reload applies it.
+- **`plain_folder_line_count_max_bytes`**: files larger than this are still listed without a `+N` count; `0` skips line counting altogether. A config reload applies it to the next listing.
 - **`tree_list_max_concurrency`** and **`release_notes_max_concurrency`**: `0` disables the
   bound. Read at startup.
 
@@ -781,7 +783,7 @@ socket another user serves, and says so.
 
 **Apply on a reload:**
 
-- `allowed_hosts`, `access_log` and `search_index_max_files`.
+- `allowed_hosts`, `access_log`, `search_index_max_files` and `plain_folder_line_count_max_bytes`.
 - The eight browser timing settings, which an open tab picks up without a refresh.
 - `pty_send_timeout_seconds`, which applies to the next terminal you open.
 - The two `operation_*` settings, which apply to the next change dux is asked to make.

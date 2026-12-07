@@ -1981,3 +1981,198 @@ async fn assert_user_owned_marker_like_files_remain_editable(
     .await;
     assert_eq!(status, 200, "chosen folder file stays deletable: {body}");
 }
+
+#[tokio::test]
+async fn editor_write_routes_through_other_roots_refuse_touching_dux_mark() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let paths = paths_in(&root);
+    let created =
+        dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").expect("create");
+    let marker_path = created.path.join(MARKER_FILE_NAME);
+    let marker_before = std::fs::read(&marker_path).unwrap();
+    std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(&created.path, root.join("link-to-made")).unwrap();
+    std::fs::hard_link(&marker_path, root.join("hardlink-outside.txt")).unwrap();
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    store
+        .upsert_project(&dux_core::config::ProjectConfig {
+            id: "p1".to_string(),
+            path: root.to_string_lossy().into_owned(),
+            name: Some("p1".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .expect("upsert project");
+    store
+        .create_session(&standalone_session(
+            "made",
+            dux_core::model::FolderWorkspace {
+                folder_path: created.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            },
+        ))
+        .expect("create made");
+    store
+        .create_session(&standalone_session(
+            "parent",
+            dux_core::model::FolderWorkspace::chosen(root.to_string_lossy().into_owned()),
+        ))
+        .expect("create parent");
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(
+        handle,
+        Router::<AppState>::new(),
+        RouterParams::plain_http(),
+    );
+    let addr = serve_on_loopback(app).await;
+
+    let term_resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/projects/p1/terminals"))
+        .send()
+        .await
+        .expect("create project terminal");
+    assert_eq!(term_resp.status().as_u16(), 201);
+    let term_body: serde_json::Value = term_resp.json().await.expect("terminal json");
+    let tid = term_body["terminal_id"]
+        .as_str()
+        .expect("terminal id")
+        .to_string();
+
+    let mark_rel = format!("agents/made/{MARKER_FILE_NAME}");
+    let link_mark_rel = format!("link-to-made/{MARKER_FILE_NAME}");
+
+    let ctx = MarkerCheckContext {
+        mark_rel: &mark_rel,
+        link_mark_rel: &link_mark_rel,
+        marker_path: &marker_path,
+        marker_before: &marker_before,
+        created_path: &created.path,
+        root: &root,
+    };
+    for prefix in [
+        format!("/api/v1/projects/p1/terminals/{tid}/files"),
+        "/api/v1/sessions/parent/files".to_string(),
+    ] {
+        assert_other_root_refuses_marker_writes(addr, &prefix, &ctx).await;
+    }
+
+    // Deleting the distinct hard link outside the folder still works and keeps dux's mark intact.
+    let (status, _, _, body) = post_answer(
+        addr,
+        &format!("/api/v1/projects/p1/terminals/{tid}/files/delete"),
+        json!({ "path": "hardlink-outside.txt" }),
+    )
+    .await;
+    assert_eq!(status, 200, "delete outside hardlink: {body}");
+    assert!(std::fs::symlink_metadata(root.join("hardlink-outside.txt")).is_err());
+    assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+}
+
+struct MarkerCheckContext<'a> {
+    mark_rel: &'a str,
+    link_mark_rel: &'a str,
+    marker_path: &'a std::path::Path,
+    marker_before: &'a [u8],
+    created_path: &'a std::path::Path,
+    root: &'a std::path::Path,
+}
+
+async fn assert_other_root_refuses_marker_writes(
+    addr: SocketAddr,
+    prefix: &str,
+    ctx: &MarkerCheckContext<'_>,
+) {
+    // 1. Overwrite via `/files/write` (direct, via symlinked parent, and via hard link outside).
+    for (path, expected_chip) in [
+        (ctx.mark_rel, MARKER_FILE_NAME),
+        (ctx.link_mark_rel, MARKER_FILE_NAME),
+        ("hardlink-outside.txt", "hardlink-outside.txt"),
+    ] {
+        let body = assert_post_answer(
+            addr,
+            &format!("{prefix}/write"),
+            json!({ "path": path, "content": "overwritten\n" }),
+            422,
+            "refused",
+            None,
+            Some(expected_chip),
+        )
+        .await;
+        if path == "hardlink-outside.txt" {
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("is the same file as")),
+                "{prefix} hardlink overwrite: {body}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(ctx.marker_path).expect("marker readable"),
+            ctx.marker_before
+        );
+    }
+
+    // 2. Replace via `/files/create-file` and `/files/create-dir`.
+    let nested = format!("{}/child", ctx.mark_rel);
+    for (route, paths) in [
+        ("create-file", vec![ctx.mark_rel, ctx.link_mark_rel]),
+        (
+            "create-dir",
+            vec![ctx.mark_rel, nested.as_str(), ctx.link_mark_rel],
+        ),
+        ("delete", vec![ctx.mark_rel, ctx.link_mark_rel]),
+    ] {
+        for path in paths {
+            assert_post_answer(
+                addr,
+                &format!("{prefix}/{route}"),
+                json!({ "path": path }),
+                422,
+                "refused",
+                None,
+                Some(MARKER_FILE_NAME),
+            )
+            .await;
+            assert_eq!(
+                std::fs::read(ctx.marker_path).expect("marker readable"),
+                ctx.marker_before
+            );
+        }
+    }
+
+    // 3. Rename/move from or onto the mark via `/files/rename`.
+    for payload in [
+        json!({ "from": ctx.mark_rel, "to": "moved.txt" }),
+        json!({ "from": ctx.link_mark_rel, "to": "moved.txt" }),
+        json!({ "from": "agents/made/notes.md", "to": ctx.mark_rel }),
+        json!({ "from": "agents/made/notes.md", "to": ctx.link_mark_rel }),
+    ] {
+        assert_post_answer(
+            addr,
+            &format!("{prefix}/rename"),
+            payload,
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(ctx.marker_path).expect("marker readable"),
+            ctx.marker_before
+        );
+        assert!(ctx.created_path.join("notes.md").exists());
+        assert!(!ctx.root.join("moved.txt").exists());
+    }
+}

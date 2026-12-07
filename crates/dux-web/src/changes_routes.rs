@@ -311,10 +311,9 @@ async fn discard_plain_folder_entry(
         Err(refusal) => return refusal.into_response(),
     };
     if !access.lists_plain_folder() {
-        return Answer::new(
+        return Answer::prose(
             Reason::Refused,
-            "dux only discards files from this pane in a standalone folder it created that has no \
-             git repository.",
+            dux_core::plain_folder::discard_refusal_prose(),
         )
         .into_response();
     }
@@ -474,65 +473,31 @@ fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
 
 fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Response {
     match err {
-        PlainFolderDeleteError::InvalidPath => invalid_plain_path(path).into_response(),
-        PlainFolderDeleteError::ProtectedMarker => protected_marker_answer().into_response(),
-        PlainFolderDeleteError::SameFileAsMarker => Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .name(path)
-                .text(" is the same file as ")
-                .name(dux_core::agent_folders::MARKER_FILE_NAME)
-                .text(
-                    ", which marks this folder as one dux created, so dux will not delete it \
-                     from the Changes pane.",
-                ),
-        )
-        .field("path")
-        .into_response(),
-        PlainFolderDeleteError::SymlinkTraversal => Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .name(path)
-                .text(" goes through a symbolic link, so dux did not delete it."),
-        )
-        .field("path")
-        .into_response(),
-        PlainFolderDeleteError::EscapesFolder => Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .name(path)
-                .text(" leaves this agent's folder, so dux did not delete it."),
-        )
-        .field("path")
-        .into_response(),
-        PlainFolderDeleteError::NotFound => Answer::prose(
-            Reason::Unknown,
-            Prose::new()
-                .name(path)
-                .text(" is not in this folder anymore; it may already have been deleted."),
-        )
-        .subject(Subject::File)
-        .into_response(),
-        PlainFolderDeleteError::NonUtf8Name => Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .name(path)
-                .text(" cannot be deleted from this pane because its name is not valid UTF-8."),
-        )
-        .field("path")
-        .into_response(),
+        PlainFolderDeleteError::InvalidPath => Answer::prose(Reason::Invalid, err.into_prose(path))
+            .field("path")
+            .into_response(),
+        PlainFolderDeleteError::ProtectedMarker | PlainFolderDeleteError::SameFileAsMarker => {
+            Answer::prose(Reason::Refused, err.into_prose(path))
+                .field("path")
+                .into_response()
+        }
+        PlainFolderDeleteError::SymlinkTraversal | PlainFolderDeleteError::EscapesFolder => {
+            Answer::prose(Reason::Invalid, err.into_prose(path))
+                .field("path")
+                .into_response()
+        }
+        PlainFolderDeleteError::NotFound => Answer::prose(Reason::Unknown, err.into_prose(path))
+            .subject(Subject::File)
+            .into_response(),
+        PlainFolderDeleteError::NonUtf8Name => Answer::prose(Reason::Refused, err.into_prose(path))
+            .field("path")
+            .into_response(),
         PlainFolderDeleteError::Occupied(prose) => {
             Answer::prose(Reason::Refused, prose).into_response()
         }
-        PlainFolderDeleteError::Changed => Answer::prose(
-            Reason::Changed,
-            Prose::new().name(path).text(
-                " changed while dux was checking it, so nothing was deleted. Refresh the list \
-                     and try again.",
-            ),
-        )
-        .subject(Subject::File)
-        .into_response(),
+        PlainFolderDeleteError::Changed => Answer::prose(Reason::Changed, err.into_prose(path))
+            .subject(Subject::File)
+            .into_response(),
         PlainFolderDeleteError::Io(err) => {
             crate::answer::from_io(&err, Subject::File, "delete the file").into_response()
         }
@@ -542,12 +507,8 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
 fn protected_marker_answer() -> Answer {
     Answer::prose(
         Reason::Refused,
-        Prose::new()
-            .name(dux_core::agent_folders::MARKER_FILE_NAME)
-            .text(
-                " marks this folder as one dux created, so dux will not delete it from the \
-                 Changes pane.",
-            ),
+        PlainFolderDeleteError::ProtectedMarker
+            .into_prose(dux_core::agent_folders::MARKER_FILE_NAME),
     )
     .field("path")
 }
@@ -555,9 +516,7 @@ fn protected_marker_answer() -> Answer {
 fn invalid_plain_path(path: &str) -> Answer {
     Answer::prose(
         Reason::Invalid,
-        Prose::new()
-            .name(path)
-            .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
+        PlainFolderDeleteError::InvalidPath.into_prose(path),
     )
     .field("path")
 }

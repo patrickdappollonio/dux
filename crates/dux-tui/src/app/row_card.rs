@@ -311,7 +311,9 @@ impl App {
             if app.keep_row_view() {
                 return dropped;
             }
-            act(app)
+            let result = act(app);
+            app.sync_changes_pane_visibility();
+            result
         })
     }
 

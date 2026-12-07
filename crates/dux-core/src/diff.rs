@@ -696,19 +696,19 @@ impl std::error::Error for PlainFileDiffError {
     }
 }
 
-/// Read one file of a plain (non-repository) folder as an all-insert diff
-/// (`original` empty, `modified` on disk) without running git.
+/// Read the raw bytes of one regular file inside a plain (non-repository)
+/// folder without following symlinks or reading the folder marker.
 ///
 /// # Errors
 ///
 /// Fails with [`PlainFileDiffError`] when the path is invalid, names the folder
 /// marker, is or traverses a symlink, leaves the folder, is missing or not a
-/// regular file, exceeds [`MAX_EDITABLE_BYTES`], or cannot be read.
-pub fn plain_file_diff_contents_as(
+/// regular file, exceeds `max_bytes`, or cannot be read.
+pub fn plain_file_bytes(
     folder: &Path,
     rel_path: &str,
-    encoding: Option<&'static encoding_rs::Encoding>,
-) -> Result<DiffContents, PlainFileDiffError> {
+    max_bytes: u64,
+) -> Result<Vec<u8>, PlainFileDiffError> {
     if !crate::model::is_lexically_normal_path(rel_path) {
         return Err(PlainFileDiffError::InvalidPath);
     }
@@ -773,18 +773,34 @@ pub fn plain_file_diff_contents_as(
     if !meta.is_file() {
         return Err(PlainFileDiffError::NotARegularFile);
     }
-    if meta.len() > MAX_EDITABLE_BYTES {
+    if meta.len() > max_bytes {
         return Err(PlainFileDiffError::TooLarge {
             bytes: meta.len(),
-            limit: MAX_EDITABLE_BYTES,
+            limit: max_bytes,
         });
     }
-    let bytes = crate::worktree_file::read_nofollow(&working_path).map_err(|err| {
+    crate::worktree_file::read_nofollow(&working_path).map_err(|err| {
         match err.downcast::<std::io::Error>() {
             Ok(io) => PlainFileDiffError::Io(io),
             Err(other) => PlainFileDiffError::Io(std::io::Error::other(other.to_string())),
         }
-    })?;
+    })
+}
+
+/// Read one file of a plain (non-repository) folder as an all-insert diff
+/// (`original` empty, `modified` on disk) without running git.
+///
+/// # Errors
+///
+/// Fails with [`PlainFileDiffError`] when the path is invalid, names the folder
+/// marker, is or traverses a symlink, leaves the folder, is missing or not a
+/// regular file, exceeds [`MAX_EDITABLE_BYTES`], or cannot be read.
+pub fn plain_file_diff_contents_as(
+    folder: &Path,
+    rel_path: &str,
+    encoding: Option<&'static encoding_rs::Encoding>,
+) -> Result<DiffContents, PlainFileDiffError> {
+    let bytes = plain_file_bytes(folder, rel_path, MAX_EDITABLE_BYTES)?;
     match decode_diff_side(&bytes, encoding) {
         Some(modified) => Ok(DiffContents {
             path: rel_path.to_string(),

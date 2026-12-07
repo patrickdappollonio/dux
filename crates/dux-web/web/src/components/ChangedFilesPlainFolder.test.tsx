@@ -352,7 +352,7 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     await waitFor(() => expect(discardPlainMany).toHaveBeenCalledWith("made", ["plan.md", "report.csv"]))
     await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
     const toast = proseText(notifySuccess.mock.calls[0]![0])
-    expect(toast).toBe("Deleted 2 files.")
+    expect(toast).toBe("Deleted 2 files from disk.")
   })
 
   it("single-file and single-folder discard dialogs use plain-folder wording with name chips", () => {

@@ -131,11 +131,11 @@ describe("plainDiscardOutcome", () => {
 
   it("chips a single file or folder and uses no git wording", () => {
     const fileMsg = plainDiscardOutcome([note])
-    expect(proseText(fileMsg)).toBe("Deleted notes.md.")
+    expect(proseText(fileMsg)).toBe("Deleted notes.md from disk.")
     expect(fileMsg.filter((s) => typeof s !== "string")).toEqual([{ name: "notes.md", quoted: false }])
 
     const dirMsg = plainDiscardOutcome([lazyDir])
-    expect(proseText(dirMsg)).toBe("Deleted data/.")
+    expect(proseText(dirMsg)).toBe("Deleted data/ from disk.")
     expect(dirMsg.filter((s) => typeof s !== "string")).toEqual([{ name: "data/", quoted: false }])
   })
 
@@ -144,7 +144,7 @@ describe("plainDiscardOutcome", () => {
     expect(plainTargetsWords(0, 1)).toBe("1 folder")
     expect(plainTargetsWords(1, 1)).toBe("1 file and 1 folder")
     expect(proseText(plainDiscardOutcome([note, lazyDir]))).toBe(
-      "Deleted 1 file and 1 folder.",
+      "Deleted 1 file and 1 folder from disk.",
     )
     expect(discardLeftOutReason(lazyDir)).toBeNull()
   })

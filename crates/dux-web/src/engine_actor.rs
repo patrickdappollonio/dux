@@ -320,6 +320,8 @@ pub(crate) enum EngineRequest {
     /// A standalone agent's folder and whether dux created it (instant lookup;
     /// the file count runs off-thread in the handler).
     StandaloneFolder(String, oneshot::Sender<StandaloneFolderAnswer>),
+    /// Folders dux created for standalone agents, for editor mark protection.
+    DuxCreatedStandaloneFolders(oneshot::Sender<Vec<std::path::PathBuf>>),
     /// What the name step needs to know whether a create in a new folder would
     /// refuse a name.
     NewFolderLookup(
@@ -2139,6 +2141,15 @@ impl EngineHandle {
             .await
     }
 
+    /// See [`EngineRequest::DuxCreatedStandaloneFolders`].
+    pub(crate) async fn dux_created_standalone_folders(
+        &self,
+    ) -> Result<Vec<std::path::PathBuf>, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(EngineRequest::DuxCreatedStandaloneFolders(tx), rx)
+            .await
+    }
+
     /// See [`EngineRequest::NewFolderLookup`].
     pub(crate) async fn new_folder_lookup(
         &self,
@@ -2697,6 +2708,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::PullRequestBranches(..)
         | EngineRequest::RenamePushedProbe(..)
         | EngineRequest::StandaloneFolder(..)
+        | EngineRequest::DuxCreatedStandaloneFolders(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
         | EngineRequest::ManagedWorkingCopies(..)
@@ -4439,6 +4451,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::SessionBranchDeleteInputs(..)
         | EngineRequest::RenamePushedProbe(..)
         | EngineRequest::StandaloneFolder(..)
+        | EngineRequest::DuxCreatedStandaloneFolders(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
         | EngineRequest::ManagedWorkingCopies(..)
@@ -5006,6 +5019,9 @@ fn handle_request(
                         })
                 });
             answer(reply, folder);
+        }
+        EngineRequest::DuxCreatedStandaloneFolders(reply) => {
+            answer(reply, engine.dux_created_standalone_folders());
         }
         EngineRequest::NewFolderLookup(name, reply) => {
             answer(reply, engine.new_folder_lookup(&name));
@@ -10474,6 +10490,11 @@ mod tests {
     /// The third part of [`request_kind_answers`].
     fn request_kind_answers_third() -> Vec<(&'static str, EngineRequest, bool)> {
         vec![
+            (
+                "DuxCreatedStandaloneFolders",
+                EngineRequest::DuxCreatedStandaloneFolders(dead_reply()),
+                false,
+            ),
             (
                 "FileDropDestination",
                 EngineRequest::FileDropDestination("s1".into(), dead_reply()),

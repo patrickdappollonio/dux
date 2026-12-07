@@ -356,7 +356,9 @@ Deleting or moving a folder is refused while something lives in it. The refusal 
 
 While the delete or move runs, nothing new can start inside that folder.
 
-A symbolic link is judged at its own path. Deleting or moving one leaves what it points at alone, but it is refused when an agent's folder or a project's repository is the link itself.
+A symbolic link is judged at its own path as written. Deleting or renaming one leaves what it points at alone — so a link that only points into a folder another device is driving can still be removed — while a link that is itself, or sits inside, a driven folder, an agent's folder, or a project's repository is refused.
+
+dux's `.dux-agent-folder` mark file inside any folder dux created for a standalone agent cannot be deleted, renamed, moved, overwritten, or replaced through the editor, whichever root the editor was opened at (including a standalone terminal rooted at home, a project terminal, or another agent whose folder contains it).
 
 Renaming, moving, or deleting a file that has other open editor tabs pointed at it (or, for
 a folder, tabs pointed anywhere underneath it) keeps everything in sync: a rename or move

@@ -12,6 +12,8 @@ import {
   bareRepositoriesKept,
   changedSinceOpened,
   changedWhileOpen,
+  plainDiscardBody,
+  plainDiscardTitle,
 } from "@/lib/discardOutcome"
 import { renderProse } from "@/lib/prose"
 import { notifyWarning } from "@/lib/notify"
@@ -76,9 +78,7 @@ export function ConfirmDiscardFileDialog() {
       row={discardTarget && { sessionId: discardTarget.sessionId }}
       title={
         plainFolder ? (
-          <>
-            Discard <InlineCode>{plainName}</InlineCode>?
-          </>
+          renderProse(plainDiscardTitle({ kind: "one", name: plainName }))
         ) : kind === "directory" ? (
           <>
             Delete the untracked folder <InlineCode>{`${path}/`}</InlineCode>?
@@ -103,10 +103,7 @@ export function ConfirmDiscardFileDialog() {
     >
       <p className="text-sm text-destructive">
         {plainFolder ? (
-          <>
-            <InlineCode>{plainName}</InlineCode> will be permanently DELETED from disk.
-            This action cannot be undone.
-          </>
+          renderProse(plainDiscardBody({ kind: "one", name: plainName }))
         ) : kind === "directory" ? (
           <>
             The {countWords(row ? deletableFileCount(row) : 0, "file", "files")} inside{" "}

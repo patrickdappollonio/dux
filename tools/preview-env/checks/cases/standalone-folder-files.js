@@ -2,6 +2,8 @@
 // Changes pane until a file appears, lists new files as they are written, and
 // deletes a file through the discard confirmation back to the empty card.
 
+const C = require("../changesCentring.js")
+
 const NAME = "checks-plain-folder"
 const FILE = "notes.md"
 
@@ -76,9 +78,12 @@ module.exports = {
           return { ok: false, seen: `heading Files: ${Boolean(heading)}, row ${fileName}: ${Boolean(row)}` }
         }
         const marker = row.querySelector('[role="img"][aria-label]')
+        row.scrollIntoView({ block: "nearest" })
+        const rect = row.getBoundingClientRect()
         return {
           text: (row.textContent || "").replace(/\s+/g, " ").trim(),
           marker: marker ? marker.getAttribute("aria-label") : null,
+          row: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
         }
       },
       `${FILE} to appear under Files in the Changes pane`,
@@ -87,6 +92,7 @@ module.exports = {
     H.expect(listed.text.includes("+3"), `${FILE} row should show "+3"; it reads "${listed.text}"`)
     H.expect(listed.marker === "New", `${FILE} status mark should read "New"; it reads "${listed.marker}"`)
 
+    await C.hoverRow(dev, listed.row)
     await H.press(dev, { name: `^Actions for ${FILE.replace(".", "\\.")}$`, selector: "button" })
     await H.press(dev, { name: "^Discard…$", selector: "[role=menuitem]" })
 

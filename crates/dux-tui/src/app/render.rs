@@ -5213,7 +5213,7 @@ impl App {
         self.render_agent_terminal_hint(frame, hint_area, &context, cover, scrollback_offset);
     }
 
-    fn render_files(&mut self, frame: &mut Frame<'_>, area: Rect) {
+    pub(super) fn render_files(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if self.panes.right_hidden {
             return;
         }
@@ -5274,7 +5274,8 @@ impl App {
             return;
         }
 
-        let has_staged = !self.engine.staged_files.is_empty();
+        let plain_folder = self.selected_session_is_plain_folder();
+        let has_staged = !plain_folder && !self.engine.staged_files.is_empty();
         let focused = FocusState::of(self.focus, FocusPane::Files);
 
         if has_staged {
@@ -5301,7 +5302,7 @@ impl App {
             let list_rect = self.render_file_list(
                 frame,
                 area,
-                "Changes",
+                if plain_folder { "Files" } else { "Changes" },
                 RightSection::Unstaged,
                 HintRow::Shown,
             );
@@ -5345,7 +5346,7 @@ impl App {
     fn quiet_changes_reason(&self) -> Option<String> {
         let session = self.selected_session()?;
         let access = self.engine.session_git_access(&session.id)?;
-        if access.changes_panel_works() {
+        if access.changes_panel_works() || access.lists_plain_folder() {
             return None;
         }
         let folder = dux_core::home_path::shorten_home(access.directory());
@@ -5400,13 +5401,14 @@ impl App {
     }
 
     fn render_file_list(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         title_prefix: &str,
         section: RightSection,
         hint: HintRow,
     ) -> Rect {
+        let plain_folder = self.selected_session_is_plain_folder();
         let files = match section {
             RightSection::Staged => &self.engine.staged_files,
             _ => &self.engine.unstaged_files,
@@ -5440,6 +5442,34 @@ impl App {
             self.render_files_search_row(frame, search_area);
         }
 
+        if plain_folder && section == RightSection::Unstaged && row_count == 0 {
+            self.render_empty_plain_folder_card(frame, list_area);
+        } else {
+            self.render_changes_rows(frame, list_area, section, row_count, focus);
+        }
+
+        if let Some(ha) = hint_area {
+            Paragraph::new(self.files_hint_line(ha.width))
+                .block(
+                    Block::default()
+                        .borders(Borders::TOP)
+                        .border_style(Style::default().fg(self.theme.border_normal)),
+                )
+                .render(ha, frame.buffer_mut());
+        }
+
+        list_area
+    }
+
+    fn render_changes_rows(
+        &self,
+        frame: &mut Frame<'_>,
+        list_area: Rect,
+        section: RightSection,
+        row_count: usize,
+        focus: FocusState,
+    ) {
+        let is_active_section = focus == FocusState::Focused;
         let inner_width = usize::from(list_area.width);
         // Reserve a one-column right margin so the stats do not butt against the border,
         // mirroring the one-column left inset from the status prefix.
@@ -5507,18 +5537,37 @@ impl App {
                 .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
         );
         StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+    }
 
-        if let Some(ha) = hint_area {
-            Paragraph::new(self.files_hint_line(ha.width))
-                .block(
-                    Block::default()
-                        .borders(Borders::TOP)
-                        .border_style(Style::default().fg(self.theme.border_normal)),
-                )
-                .render(ha, frame.buffer_mut());
+    fn render_empty_plain_folder_card(&mut self, frame: &mut Frame<'_>, list_area: Rect) {
+        let folder = self
+            .selected_session()
+            .map(|session| dux_core::home_path::shorten_home(Path::new(session.directory())));
+        let mut blocks = vec![
+            PaneCardBlock::new(0, CardContent::Prose("No files yet".to_string())),
+            PaneCardBlock::new(
+                1,
+                CardContent::Prose(
+                    "Files the agent creates in this folder show up here.".to_string(),
+                ),
+            ),
+        ];
+        if let Some(folder) = folder {
+            blocks.push(PaneCardBlock::new(
+                2,
+                CardContent::Detail {
+                    lines: vec![folder],
+                    align: ratatui::layout::Alignment::Center,
+                },
+            ));
         }
-
-        list_area
+        self.render_pane_card(
+            frame,
+            list_area,
+            "",
+            Self::QUIET_CHANGES_CARD_MEASURE,
+            &blocks,
+        );
     }
 
     /// Where a changes section draws inside its frame: the search row, the rows and
@@ -5675,7 +5724,7 @@ impl App {
         let search_key = self.bindings.label_for(Action::SearchFiles);
         let next_key = self.bindings.label_for(Action::SearchNext);
         let mut hints = Vec::new();
-        if !self.terminals_hidden_by_card() {
+        if !self.terminals_hidden_by_card() && !self.selected_session_is_plain_folder() {
             hints.push(Hint::key(stage_key, "stage/unstage"));
         }
         if self.files_search_active {
@@ -5934,9 +5983,11 @@ impl App {
         // as typing: there it takes the row over, which the card's own hint line names.
         let covered = self.terminals_hidden_by_card();
         let card_key = covered && matches!(ctx, HintContext::Center);
+        let plain_folder = self.selected_session_is_plain_folder();
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
-                || card_key && action == Action::FocusAgent)
+                || card_key && action == Action::FocusAgent
+                || plain_folder && Self::is_git_only_action(action))
         });
         if matches!(ctx, HintContext::Files) {
             self.name_the_folder_key(&mut hints);
@@ -5964,7 +6015,7 @@ impl App {
 
     /// The help overlay's content as unwrapped logical lines; `render_help` pre-wraps
     /// them, and exposing them unwrapped lets a test compare the same content.
-    fn help_content_lines(&self, content_width: usize) -> Vec<Line<'static>> {
+    pub(super) fn help_content_lines(&self, content_width: usize) -> Vec<Line<'static>> {
         let mut lines: Vec<Line<'static>> = Vec::new();
 
         let banner_style = Style::default()
@@ -6052,7 +6103,10 @@ impl App {
 
     /// Every help section of the key bindings, one row per binding.
     fn push_help_keybindings(&self, lines: &mut Vec<Line<'static>>) {
-        let help_bindings = self.bindings.help_sections();
+        let plain_folder = self.selected_session_is_plain_folder();
+        let help_bindings = self
+            .bindings
+            .help_sections_filtered(|action| !(plain_folder && Self::is_git_only_action(action)));
         for (i, (section, bindings)) in help_bindings.iter().enumerate() {
             if i > 0 {
                 lines.push(Line::from(""));
@@ -10063,13 +10117,19 @@ impl App {
         let PromptState::ConfirmDiscardFile {
             file_path,
             kind,
+            plain_folder,
             focus,
         } = &self.prompt
         else {
             return;
         };
-        let lines = self.discard_file_body(file_path, kind);
-        let deletes_folder = *kind != dux_core::model::ChangedFileKind::File;
+        let plain_folder = *plain_folder;
+        let lines = if plain_folder {
+            self.plain_folder_discard_body(file_path, kind)
+        } else {
+            self.discard_file_body(file_path, kind)
+        };
+        let deletes_folder = !plain_folder && *kind != dux_core::model::ChangedFileKind::File;
         let (cancel, act) = confirm_focus_buttons(
             *focus,
             ButtonPressedTarget::ConfirmDiscardCancel,
@@ -10082,7 +10142,9 @@ impl App {
         let layout = self.render_confirm_dialog(
             frame,
             &ConfirmDialog {
-                title: if deletes_folder {
+                title: if plain_folder {
+                    "Discard"
+                } else if deletes_folder {
                     "Delete Folder"
                 } else {
                     "Discard Changes"
@@ -10098,6 +10160,33 @@ impl App {
             cancel_button: layout.cancel,
             discard_button: layout.act,
         };
+    }
+
+    fn plain_folder_discard_body(
+        &self,
+        file_path: &str,
+        kind: &dux_core::model::ChangedFileKind,
+    ) -> Vec<Line<'static>> {
+        let name = crate::app::changes_tree::entry_label(
+            file_path,
+            crate::app::changes_tree::kind_shape(kind),
+        );
+        let target = dux_core::plain_folder::PlainDiscardTarget::One(&name);
+        let mut lines = vec![Line::from("")];
+        lines.extend(prose_lines(
+            &dux_core::plain_folder::discard_title_prose(target),
+            " ",
+            Style::default(),
+            &self.theme,
+        ));
+        lines.push(Line::from(""));
+        lines.extend(prose_lines(
+            &dux_core::plain_folder::discard_body_prose(target),
+            " ",
+            Style::default().fg(self.theme.warning_fg),
+            &self.theme,
+        ));
+        lines
     }
 
     fn discard_file_body(

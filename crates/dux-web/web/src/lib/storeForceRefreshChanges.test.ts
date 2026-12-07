@@ -303,4 +303,53 @@ describe("forceRefreshChanges", () => {
       ).toBe(true)
     })
   })
+
+  it("skips re-reading changes and opened folders if the agent is deselected during the POST", async () => {
+    const mod = await loadStore()
+    const exp = await import("./changesExpansion")
+    mod.selectSession("s1")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+    exp.toggleFolder("s1", "unstaged", {
+      status: "??",
+      path: "build",
+      additions: 0,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+      kind: "directory",
+      file_count: 1,
+    })
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.url.includes("/changes/children"))).toBe(true)
+    })
+    calls = []
+
+    let releasePost: () => void = () => {}
+    const postAnswered = new Promise<void>((resolve) => {
+      releasePost = resolve
+    })
+    fetchMock.mockImplementationOnce(async (url: string) => {
+      calls.push({ url: String(url), method: "POST" })
+      await postAnswered
+      return {
+        ok: true,
+        status: 200,
+        text: async () => "",
+      } as unknown as Response
+    })
+
+    const inFlight = mod.forceRefreshChanges()
+    await Promise.resolve()
+    mod.selectSession(null)
+    releasePost()
+    await inFlight
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(calls).toEqual([
+      { url: "/api/v1/sessions/s1/git/refresh-changes", method: "POST" },
+    ])
+  })
 })

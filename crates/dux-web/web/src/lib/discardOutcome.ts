@@ -122,12 +122,42 @@ export function plainTargetsWords(files: number, folders: number): string {
   return parts.length > 0 ? joinWords(parts) : countWords(0, "file", "files")
 }
 
+/** What a plain-folder discard removes, named the way the dialog and the toast name it. */
+export type PlainDiscardTarget =
+  | { kind: "one"; name: string }
+  | { kind: "many"; files: number; folders: number }
+
+/** The confirmation's title for a plain-folder discard, mirrored in dux-core. */
+export function plainDiscardTitle(target: PlainDiscardTarget): Prose {
+  if (target.kind === "one") return prose`Discard ${chip(target.name)}?`
+  return prose`Discard ${plainTargetsWords(target.files, target.folders)}?`
+}
+
+/** The confirmation's body for a plain-folder discard, mirrored in dux-core. */
+export function plainDiscardBody(target: PlainDiscardTarget): Prose {
+  if (target.kind === "one") {
+    return prose`${chip(target.name)} will be permanently DELETED from disk. This action cannot be undone.`
+  }
+  return prose`${plainTargetsWords(target.files, target.folders)} will be permanently DELETED from disk. This action cannot be undone.`
+}
+
+/** The sentence that confirms a plain-folder discard deleted what it named, mirrored in dux-core. */
+export function plainDiscardDone(target: PlainDiscardTarget): Prose {
+  if (target.kind === "one") return prose`Deleted ${chip(target.name)} from disk.`
+  return prose`Deleted ${plainTargetsWords(target.files, target.folders)} from disk.`
+}
+
+/** The refusal for a discard asked of a folder the pane does not list, mirrored in dux-core. */
+export function plainDiscardRefusal(): Prose {
+  return prose`dux only discards files from this pane in a standalone folder it created that has no git repository.`
+}
+
 /** Toast prose for a completed plain-folder discard (delete from disk, no git words). */
 export function plainDiscardOutcome(rows: readonly ChangedFileView[]): Prose {
   if (rows.length === 1) {
     const row = rows[0]!
     const name = isFolderRow(row) ? `${row.path}/` : row.path
-    return prose`Deleted ${chip(name)}.`
+    return plainDiscardDone({ kind: "one", name })
   }
   let files = 0
   let folders = 0
@@ -135,7 +165,7 @@ export function plainDiscardOutcome(rows: readonly ChangedFileView[]): Prose {
     if (isFolderRow(row)) folders += 1
     else files += 1
   }
-  return prose`Deleted ${plainTargetsWords(files, folders)}.`
+  return plainDiscardDone({ kind: "many", files, folders })
 }
 
 // Why a discard leaves this row out, or null when it acts on it. The same

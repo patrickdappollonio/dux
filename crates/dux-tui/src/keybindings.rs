@@ -2188,12 +2188,25 @@ impl RuntimeBindings {
     }
 
     /// Help overlay sections grouped by section name, in display order.
+    #[cfg(test)]
     pub(crate) fn help_sections(&self) -> Vec<(&'static str, Vec<(String, String)>)> {
+        self.help_sections_filtered(|_| true)
+    }
+
+    /// Help overlay sections with only the actions `include` accepts; any
+    /// section left empty is dropped.
+    pub(crate) fn help_sections_filtered(
+        &self,
+        include: impl Fn(Action) -> bool,
+    ) -> Vec<(&'static str, Vec<(String, String)>)> {
         let mut sections: Vec<(&str, Vec<(String, String)>)> = HELP_SECTION_ORDER
             .iter()
             .map(|&s| (s, Vec::new()))
             .collect();
         for b in &self.bindings {
+            if !include(b.action) {
+                continue;
+            }
             if let (Some(section), Some(description)) = (b.help_section, b.help_description) {
                 let (label, description) = match b.action {
                     // For MoveDown, show combined "j/k" label

@@ -3,8 +3,8 @@
 //! the UI thread, since a folder can hold tens of thousands of files.
 
 use super::{
-    App, FolderListing, FolderOp, FolderOpDone, ListingStatus, PendingFolderListing,
-    PendingFolderOp, RightSection,
+    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
+    PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
 };
 use crate::git;
 use crate::keybindings::Action;
@@ -54,14 +54,80 @@ pub(crate) fn changes_side(section: RightSection) -> Option<ChangesSide> {
     }
 }
 
-/// How a folder is named on screen: its path with a trailing slash, which is
-/// what tells it apart from a file of the same name.
-pub(crate) fn folder_label(file: &ChangedFile) -> String {
-    if file.is_folder() {
-        format!("{}/", file.path)
-    } else {
-        file.path.clone()
+/// How an entry is shaped on screen: a folder's path takes a trailing slash,
+/// which is what tells it apart from a file of the same name.
+#[derive(Clone, Copy)]
+pub(crate) enum EntryShape {
+    /// A file or a symbolic link.
+    File,
+    /// A folder, nested repository, or linked worktree.
+    Folder,
+}
+
+/// How an entry is named on screen.
+pub(crate) fn entry_label(file_path: &str, shape: EntryShape) -> String {
+    match shape {
+        EntryShape::Folder => format!("{file_path}/"),
+        EntryShape::File => file_path.to_string(),
     }
+}
+
+/// Whether a changed-file kind is drawn as a folder, with a trailing slash.
+pub(crate) fn kind_shape(kind: &ChangedFileKind) -> EntryShape {
+    if matches!(
+        kind,
+        ChangedFileKind::Directory(_)
+            | ChangedFileKind::LazyDirectory { .. }
+            | ChangedFileKind::NestedRepository
+            | ChangedFileKind::LinkedWorktree
+    ) {
+        EntryShape::Folder
+    } else {
+        EntryShape::File
+    }
+}
+
+pub(crate) fn folder_label(file: &ChangedFile) -> String {
+    entry_label(
+        &file.path,
+        if file.is_folder() {
+            EntryShape::Folder
+        } else {
+            EntryShape::File
+        },
+    )
+}
+
+fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
+    entry_label(file_path, kind_shape(kind))
+}
+
+fn run_plain_folder_discard(
+    folder: &Path,
+    path: &str,
+    folders: &dux_core::engine::DrivenFolders,
+    destructive: &dux_core::engine::DestructiveCheck,
+    claim: &dux_core::worktree_ops::DestructiveClaim,
+) -> Result<(), dux_core::status_text::StatusText> {
+    let prepared = dux_core::plain_folder::prepare_delete(folder, path)
+        .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(path)))?;
+    let target = prepared.target();
+    let driven = if prepared.is_symlink() {
+        folders.refusal_unlinking_link(target).or_else(|| {
+            target
+                .parent()
+                .and_then(|parent| folders.refusal_inside(parent))
+        })
+    } else {
+        folders.refusal_touching(target)
+    };
+    if let Some(refused) = driven {
+        return Err(refused.to_string().into());
+    }
+    let claims = [claim];
+    prepared
+        .delete(|| destructive.clear_prose(&claims, "delete"))
+        .map_err(|err| err.into_prose(path).into())
 }
 
 /// The status key a folder listing's busy and final share, so expanding the
@@ -375,6 +441,9 @@ impl App {
             Some(ChangedFileKind::NestedRepository | ChangedFileKind::LinkedWorktree) => {
                 hints.remove(position);
             }
+            Some(ChangedFileKind::Symlink) if self.selected_session_is_plain_folder() => {
+                hints.remove(position);
+            }
             Some(ChangedFileKind::File | ChangedFileKind::Symlink) | None => {}
         }
     }
@@ -386,10 +455,13 @@ impl App {
         let Some(row) = self.selected_changes_row() else {
             return false;
         };
-        let (path, kind, expanded) = match row {
-            ChangesRow::Entry { file, expanded, .. } if file.is_folder() => {
-                (file.path.clone(), file.kind.clone(), expanded)
-            }
+        let (path, kind, expanded, non_utf8_name) = match row {
+            ChangesRow::Entry { file, expanded, .. } if file.is_folder() => (
+                file.path.clone(),
+                file.kind.clone(),
+                expanded,
+                file.non_utf8_name,
+            ),
             ChangesRow::Entry { .. } => return false,
             // A placeholder row stands for nothing to open.
             ChangesRow::Loading { .. } | ChangesRow::Failed { .. } => return true,
@@ -401,7 +473,10 @@ impl App {
             return true;
         };
         let seen = match kind {
-            ChangedFileKind::Directory(contents) => contents,
+            ChangedFileKind::Directory(contents) => ExpandedFolderSeen::Git(contents),
+            ChangedFileKind::LazyDirectory { .. } => ExpandedFolderSeen::Plain {
+                revision: self.engine.changed_files_revision,
+            },
             ChangedFileKind::NestedRepository => {
                 self.set_info(format!(
                     "\"{path}/\" is a repository of its own, so git does not look inside it and \
@@ -417,20 +492,26 @@ impl App {
                 ));
                 return true;
             }
-            ChangedFileKind::LazyDirectory { .. } => return true,
             ChangedFileKind::File | ChangedFileKind::Symlink => return false,
         };
         if expanded {
             self.collapse_folder(&session_id, side, &path);
             return true;
         }
-        // Listing a folder is a read of the worktree, through the same gate the
-        // diff uses.
-        let Some(worktree) = self.diff_worktree_for_selection() else {
+        if non_utf8_name {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::status_text![
+                    "Cannot open ",
+                    q(format!("{path}/")),
+                    ": its name on disk is not valid UTF-8, so dux cannot address it safely."
+                ],
+            );
+            return true;
+        }
+        let Some(seq) = self.spawn_selected_folder_listing(&session_id, side, &path, &seen) else {
             return true;
         };
-        let seq =
-            self.spawn_folder_listing(&session_id, worktree, side, &path, ListingStatus::Announced);
         self.changes_tree
             .by_session
             .entry(session_id)
@@ -449,6 +530,43 @@ impl App {
             );
         self.bump_changes_tree();
         true
+    }
+
+    fn spawn_selected_folder_listing(
+        &mut self,
+        session_id: &str,
+        side: ChangesSide,
+        path: &str,
+        seen: &ExpandedFolderSeen,
+    ) -> Option<u64> {
+        match seen {
+            ExpandedFolderSeen::Git(_) => {
+                // Listing a folder is a read of the worktree, through the same gate the
+                // diff uses.
+                let worktree = self.diff_worktree_for_selection()?;
+                Some(self.spawn_folder_listing(
+                    session_id,
+                    worktree,
+                    side,
+                    path,
+                    ListingStatus::Announced,
+                ))
+            }
+            ExpandedFolderSeen::Plain { .. } => {
+                let folder = self
+                    .engine
+                    .session_git_access(session_id)
+                    .filter(dux_core::engine::SessionGitAccess::lists_plain_folder)
+                    .map(|access| access.directory().to_path_buf())?;
+                Some(self.spawn_plain_folder_listing(
+                    session_id,
+                    folder,
+                    side,
+                    path,
+                    ListingStatus::Announced,
+                ))
+            }
+        }
     }
 
     /// Forget an expanded folder and every folder expanded inside it.
@@ -491,7 +609,7 @@ impl App {
                 Instant::now(),
                 Some(key.clone()),
                 StatusTone::Busy,
-                format!("Listing what is inside \"{dir}/\"\u{2026}"),
+                dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -521,6 +639,61 @@ impl App {
         seq
     }
 
+    /// Ask a worker for one level inside a plain folder (dux-created standalone
+    /// folder with no git repo), sharing the engine's line-count cache.
+    fn spawn_plain_folder_listing(
+        &mut self,
+        session_id: &str,
+        folder: PathBuf,
+        side: ChangesSide,
+        dir: &str,
+        status: ListingStatus,
+    ) -> u64 {
+        self.changes_tree.listing_seq = self.changes_tree.listing_seq.wrapping_add(1);
+        let seq = self.changes_tree.listing_seq;
+        let status_key =
+            (status == ListingStatus::Announced).then(|| listing_status_key(session_id, side, dir));
+        if let Some(key) = &status_key {
+            self.changes_tree
+                .listing_status_owner
+                .insert(key.clone(), seq);
+            self.engine.register_status_key(key);
+            self.status.set(
+                Instant::now(),
+                Some(key.clone()),
+                StatusTone::Busy,
+                dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
+            );
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker_dir = dir.to_string();
+        let cache = self.engine.plain_folder_line_count_cache();
+        let max_bytes = self.engine.plain_folder_line_count_max_bytes();
+        let _ = thread::Builder::new()
+            .name("dux-plain-folder".into())
+            .spawn(move || {
+                let answer = dux_core::plain_folder::list_level_cached(
+                    &folder,
+                    &worker_dir,
+                    max_bytes,
+                    Some(&cache),
+                )
+                .map_err(|err| err.to_string());
+                let _ = tx.send(answer);
+            });
+        self.changes_tree
+            .pending_listings
+            .push(PendingFolderListing {
+                session_id: session_id.to_string(),
+                side,
+                dir: dir.to_string(),
+                seq,
+                status_key,
+                rx,
+            });
+        seq
+    }
+
     /// Fold every finished folder listing and folder operation into the pane.
     /// Called once per run-loop tick with the other drains.
     pub(crate) fn drain_changes_tree_work(&mut self) {
@@ -529,7 +702,8 @@ impl App {
         let anchor = self.selected_changed_file().map(|file| file.path.clone());
         let listed = self.drain_folder_listings();
         let operated = self.drain_folder_ops();
-        if listed || operated {
+        let discarded = self.drain_plain_discards();
+        if listed || operated || discarded {
             self.mark_frame_dirty();
         }
         if listed {
@@ -601,6 +775,7 @@ impl App {
             return;
         };
         entry.pending_seq = None;
+        let is_plain = matches!(entry.seen, ExpandedFolderSeen::Plain { .. });
         let label = format!("{}/", pending.dir);
         let message = match answer {
             Ok(children) => {
@@ -609,15 +784,30 @@ impl App {
                 let total = total_file_count(&children);
                 entry.children = Some(children);
                 entry.error = None;
-                (
-                    StatusTone::Info,
+                let summary: dux_core::status_text::StatusText = if is_plain {
+                    if folders == 0 && files == 0 {
+                        dux_core::status_text!["Expanded ", q(label), ": folder is empty."]
+                    } else {
+                        dux_core::status_text![
+                            "Expanded ",
+                            q(label),
+                            format!(
+                                ": {} and {} directly inside.",
+                                dux_core::model::count_words(folders, "folder", "folders"),
+                                dux_core::model::count_words(files, "file", "files"),
+                            )
+                        ]
+                    }
+                } else {
                     format!(
                         "Expanded \"{label}\": {} and {} directly inside, {} in all.",
                         dux_core::model::count_words(folders, "folder", "folders"),
                         dux_core::model::count_words(files, "file", "files"),
                         dux_core::model::count_words(total, "file", "files"),
-                    ),
-                )
+                    )
+                    .into()
+                };
+                (StatusTone::Info, summary)
             }
             Err(err) => {
                 entry.error = Some(err.clone());
@@ -627,7 +817,8 @@ impl App {
                         "Could not list what is inside \"{label}\": {}. Collapse it and expand \
                          it again to retry.",
                         err.trim().trim_end_matches('.')
-                    ),
+                    )
+                    .into(),
                 )
             }
         };
@@ -653,17 +844,29 @@ impl App {
             return;
         };
         let mut drops: Vec<(ChangesSide, String)> = Vec::new();
-        let mut refreshes: Vec<(ChangesSide, String, dux_core::model::FolderContents)> = Vec::new();
+        let mut refreshes: Vec<(ChangesSide, String, ExpandedFolderSeen)> = Vec::new();
+        let current_revision = self.engine.changed_files_revision;
         for (side, map) in &tree.expanded {
             let top = self.side_files(*side);
             for (dir, listing) in map {
                 match find_folder_row(top, map, dir) {
                     RowLookup::Found(row) if row.is_expandable() => {
-                        if let Some(now) = row.folder_contents()
-                            && *now != listing.seen
+                        let target_seen = match &row.kind {
+                            ChangedFileKind::Directory(contents) => {
+                                Some(ExpandedFolderSeen::Git(contents.clone()))
+                            }
+                            ChangedFileKind::LazyDirectory { .. } => {
+                                Some(ExpandedFolderSeen::Plain {
+                                    revision: current_revision,
+                                })
+                            }
+                            _ => None,
+                        };
+                        if let Some(now) = target_seen
+                            && now != listing.seen
                             && listing.pending_seq.is_none()
                         {
-                            refreshes.push((*side, dir.clone(), now.clone()));
+                            refreshes.push((*side, dir.clone(), now));
                         }
                     }
                     RowLookup::Found(_) | RowLookup::Gone => drops.push((*side, dir.clone())),
@@ -677,22 +880,31 @@ impl App {
         if refreshes.is_empty() {
             return;
         }
-        let Some(worktree) = self
-            .engine
-            .session_git_access(&session_id)
-            .filter(dux_core::engine::SessionGitAccess::changes_panel_works)
-            .map(|access| access.directory().to_path_buf())
-        else {
+        let Some(access) = self.engine.session_git_access(&session_id) else {
             return;
         };
+        let directory = access.directory().to_path_buf();
+        let can_read_git = access.changes_panel_works();
+        let can_read_plain = access.lists_plain_folder() && self.changes_pane_is_visible();
         for (side, dir, seen) in refreshes {
-            let seq = self.spawn_folder_listing(
-                &session_id,
-                worktree.clone(),
-                side,
-                &dir,
-                ListingStatus::Silent,
-            );
+            let seq = match &seen {
+                ExpandedFolderSeen::Git(_) if can_read_git => self.spawn_folder_listing(
+                    &session_id,
+                    directory.clone(),
+                    side,
+                    &dir,
+                    ListingStatus::Silent,
+                ),
+                ExpandedFolderSeen::Plain { .. } if can_read_plain => self
+                    .spawn_plain_folder_listing(
+                        &session_id,
+                        directory.clone(),
+                        side,
+                        &dir,
+                        ListingStatus::Silent,
+                    ),
+                _ => continue,
+            };
             if let Some(entry) = self
                 .changes_tree
                 .by_session
@@ -806,6 +1018,185 @@ impl App {
             status_key,
             rx,
         });
+    }
+
+    /// Permanently delete a file, folder, or symbolic link inside a dux-created
+    /// plain folder off the UI thread, through the same engine checks and
+    /// refusals the web Changes pane uses.
+    pub(crate) fn start_plain_folder_discard(&mut self, file_path: &str, kind: &ChangedFileKind) {
+        let Some((session_id, folder)) = self.plain_folder_discard_target(file_path) else {
+            return;
+        };
+        let label = plain_discard_entry_label(file_path, kind);
+        let status_key = op_status_key(&session_id, file_path);
+        if self
+            .changes_tree
+            .pending_plain_discards
+            .iter()
+            .any(|pending| pending.status_key == status_key)
+        {
+            self.set_status_text(
+                StatusTone::Info,
+                dux_core::status_text![
+                    q(label),
+                    " is already being deleted. Wait for that to finish before asking again."
+                ],
+            );
+            return;
+        }
+        let hold = match self.row_hold_for_git_change(&session_id, &folder, "delete the file") {
+            Some(Ok(hold)) => hold,
+            Some(Err(refused)) => {
+                self.set_error(refused.to_string());
+                return;
+            }
+            None => return,
+        };
+        let folders = match self
+            .engine
+            .admit_write(&dux_core::engine::RowChange::Agent(session_id.clone()))
+        {
+            Ok(folders) => folders,
+            Err(driven) => {
+                self.set_error(driven.to_string());
+                return;
+            }
+        };
+        let target = folder.join(file_path);
+        let _ui_thread = dux_core::engine::destructive_guard::engine_thread();
+        let claim = match self.engine.worktree_ops().claim_for_destructive_as(
+            &target,
+            std::time::Duration::ZERO,
+            "a changes-pane delete",
+        ) {
+            Ok(claim) => claim,
+            Err(reason) => {
+                self.set_status_text(
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        "dux did not delete ",
+                        q(dux_core::home_path::shorten_home(&target)),
+                        format!(": {reason}.")
+                    ],
+                );
+                return;
+            }
+        };
+        let destructive = self.engine.destructive_check(&target);
+        self.engine.register_status_key(&status_key);
+        self.status.set(
+            Instant::now(),
+            Some(status_key.clone()),
+            StatusTone::Busy,
+            dux_core::status_text!["Deleting ", q(label.clone()), "\u{2026}"],
+        );
+        let (tx, rx) = mpsc::channel();
+        let path = file_path.to_string();
+        let _ = thread::Builder::new()
+            .name("dux-plain-discard".into())
+            .spawn(move || {
+                let _hold = hold;
+                let outcome =
+                    run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim);
+                let _ = tx.send(outcome);
+            });
+        self.changes_tree
+            .pending_plain_discards
+            .push(PendingPlainDiscard {
+                session_id,
+                label,
+                status_key,
+                rx,
+            });
+    }
+
+    fn plain_folder_discard_target(&mut self, file_path: &str) -> Option<(String, PathBuf)> {
+        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return None;
+        };
+        if !dux_core::model::is_lexically_normal_path(file_path) {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::InvalidPath
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return None;
+        }
+        if file_path == dux_core::agent_folders::MARKER_FILE_NAME {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::ProtectedMarker
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return None;
+        }
+        let Some(access) = self.engine.session_git_access(&session_id) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return None;
+        };
+        if !access.lists_plain_folder() {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::discard_refusal_prose().into(),
+            );
+            return None;
+        }
+        Some((session_id, access.directory().to_path_buf()))
+    }
+
+    fn drain_plain_discards(&mut self) -> bool {
+        let mut landed = Vec::new();
+        let mut index = 0;
+        while index < self.changes_tree.pending_plain_discards.len() {
+            let outcome = match self.changes_tree.pending_plain_discards[index]
+                .rx
+                .try_recv()
+            {
+                Ok(outcome) => outcome,
+                Err(mpsc::TryRecvError::Empty) => {
+                    index += 1;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Err(
+                    "The worker deleting the file stopped before answering. Refresh and try again."
+                        .into(),
+                ),
+            };
+            landed.push((
+                self.changes_tree.pending_plain_discards.remove(index),
+                outcome,
+            ));
+        }
+        let any = !landed.is_empty();
+        let mut reload = false;
+        for (pending, outcome) in landed {
+            let (tone, message) = match outcome {
+                Ok(()) => {
+                    if self.selected_session().map(|s| s.id.as_str())
+                        == Some(pending.session_id.as_str())
+                    {
+                        reload = true;
+                    }
+                    (
+                        StatusTone::Info,
+                        dux_core::plain_folder::discard_done_prose(
+                            dux_core::plain_folder::PlainDiscardTarget::One(&pending.label),
+                        )
+                        .into(),
+                    )
+                }
+                Err(message) => (StatusTone::Error, message),
+            };
+            self.status
+                .set(Instant::now(), Some(pending.status_key), tone, message);
+        }
+        if reload {
+            self.reload_changed_files();
+        }
+        any
     }
 
     fn drain_folder_ops(&mut self) -> bool {
@@ -1562,6 +1953,7 @@ mod tests {
             file_path,
             kind,
             focus,
+            ..
         } = &app.prompt
         else {
             panic!("the discard asks first");
@@ -1611,6 +2003,7 @@ mod tests {
                 linked_worktrees: 2,
                 ..Default::default()
             }),
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -1647,6 +2040,7 @@ mod tests {
                 files_in_bare_repositories: 40,
                 ..Default::default()
             }),
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -1700,6 +2094,7 @@ mod tests {
         app.prompt = PromptState::ConfirmDiscardFile {
             file_path: "vendor/lib".to_string(),
             kind: ChangedFileKind::NestedRepository,
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 

@@ -1008,6 +1008,8 @@ pub(crate) struct ChangesTreeState {
     pub(crate) pending_listings: Vec<PendingFolderListing>,
     /// Stage, unstage and delete operations on whole folders, in flight.
     pub(crate) pending_ops: Vec<PendingFolderOp>,
+    /// Permanent deletes of files, folders, or links in a plain folder, in flight.
+    pub(crate) pending_plain_discards: Vec<PendingPlainDiscard>,
     /// Stamped into every listing request so a superseded answer is dropped.
     pub(crate) listing_seq: u64,
     /// Which listing raised the busy now on each listing status key; listings of
@@ -1031,6 +1033,17 @@ pub(crate) struct AgentChangesTree {
     pub(crate) expanded: HashMap<git::ChangesSide, HashMap<String, FolderListing>>,
 }
 
+/// What an expanded folder's row showed when its last listing was requested,
+/// so a subsequent refresh knows whether to re-list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExpandedFolderSeen {
+    /// A git-folded directory: re-listed whenever git's recursive count moves.
+    Git(dux_core::model::FolderContents),
+    /// A plain-folder lazy directory: re-listed on every changed-files refresh
+    /// revision so edits inside open folders show up without recursive upfront scans.
+    Plain { revision: u64 },
+}
+
 /// What the pane knows about one expanded folder's contents.
 pub(crate) struct FolderListing {
     /// The last listing that arrived, kept on screen while a newer one loads.
@@ -1041,7 +1054,7 @@ pub(crate) struct FolderListing {
     pub(crate) error: Option<String>,
     /// What the folder's row said it held when listing was asked for, so a later
     /// read can tell it changed and list it again.
-    pub(crate) seen: dux_core::model::FolderContents,
+    pub(crate) seen: ExpandedFolderSeen,
 }
 
 /// A folder listing a worker is producing.
@@ -1076,6 +1089,15 @@ pub(crate) struct PendingFolderOp {
     pub(crate) status_key: String,
     /// What the operation did, or why it could not.
     pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, String>>,
+}
+
+/// A permanent plain-folder discard running on a worker thread.
+pub(crate) struct PendingPlainDiscard {
+    pub(crate) session_id: String,
+    /// The entry as the status line names it (trailing slash for folders).
+    pub(crate) label: String,
+    pub(crate) status_key: String,
+    pub(crate) rx: mpsc::Receiver<Result<(), dux_core::status_text::StatusText>>,
 }
 
 /// What a finished folder operation did: a stage says what it left out, a delete
@@ -3330,6 +3352,9 @@ pub(crate) enum PromptState {
         /// A folded folder is deleted whole, so the dialog names it as a folder
         /// with its file count; this decides only the wording.
         kind: dux_core::model::ChangedFileKind,
+        /// True for a dux-created standalone folder with no git repository:
+        /// Discard permanently deletes the entry from disk instead of running git.
+        plain_folder: bool,
         // No tracked/untracked flag: the classification is re-derived from live
         // git status at confirm time, since an agent may be mutating the worktree.
         focus: ConfirmFocus, // Cancel (default) or Discard
@@ -4678,6 +4703,8 @@ mod name_chip_dialogs;
 mod no_branch_notice;
 #[cfg(test)]
 mod picker_lists;
+#[cfg(test)]
+mod plain_folder_tests;
 mod render;
 mod reorder;
 mod row_card;
@@ -6393,7 +6420,31 @@ impl App {
         self.engine.spawn_resource_stats_worker();
     }
 
+    /// True for actions that require a git repository or managed branch and are
+    /// absent (never shown in hints, help, or the command palette) while a
+    /// plain-folder standalone agent is selected.
+    pub(crate) fn is_git_only_action(action: Action) -> bool {
+        matches!(
+            action,
+            Action::StageUnstage
+                | Action::CommitChanges
+                | Action::EngageCommitInput
+                | Action::ExitCommitInput
+                | Action::PushToRemote
+                | Action::PullFromRemote
+                | Action::ForkAgent
+                | Action::RerunStartupCommandOnAgent
+                | Action::PullRequests
+                | Action::OpenCurrentPullRequest
+                | Action::NextPullRequest
+                | Action::RecreateWorkingCopy
+        )
+    }
+
     fn is_palette_action_available(&self, action: Action) -> bool {
+        if self.selected_session_is_plain_folder() && Self::is_git_only_action(action) {
+            return false;
+        }
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
             // Gated on the integration being on, not on the current status: the re-check is the way
@@ -7057,6 +7108,7 @@ impl App {
         if self.panes.right_hidden && self.focus == FocusPane::Files {
             self.focus = FocusPane::Center;
         }
+        self.sync_changes_pane_visibility();
     }
 
     /// Take the view state only a reload changes (bindings, theme, pane sizes, diff line numbers)
@@ -7739,9 +7791,40 @@ impl App {
         }
     }
 
+    /// True when the selected agent runs in a dux-created standalone folder with
+    /// no git repository, so the Changes pane lists plain files instead of git status.
+    pub(crate) fn selected_session_is_plain_folder(&self) -> bool {
+        let Some(session) = self.selected_session() else {
+            return false;
+        };
+        self.engine
+            .session_git_access(&session.id)
+            .is_some_and(|access| access.lists_plain_folder())
+    }
+
+    /// True when the Changes pane is currently shown on screen (not hidden and not
+    /// covered by a fullscreen view). Plain folders are read only while this holds.
+    pub(crate) fn changes_pane_is_visible(&self) -> bool {
+        !self.panes.right_hidden
+            && matches!(self.fullscreen_overlay, FullscreenOverlay::None)
+            && self.server_log_viewer.is_none()
+    }
+
+    /// Keep the engine's plain-folder watch in step with whether the Changes pane
+    /// is shown on screen.
+    pub(crate) fn sync_changes_pane_visibility(&mut self) {
+        let visibility = if self.changes_pane_is_visible() {
+            dux_core::engine::ChangesPaneVisibility::Shown
+        } else {
+            dux_core::engine::ChangesPaneVisibility::Hidden
+        };
+        self.engine.set_changes_pane_visibility(visibility);
+    }
+
     /// Point the changed-files panel at the selected agent and ask for a read. The git read goes
     /// to a worker, because an inline `git status` sweep would freeze the interface.
     pub(crate) fn reload_changed_files(&mut self) {
+        self.sync_changes_pane_visibility();
         let session_id = self.selected_session().map(|s| s.id.clone());
         // Capture the previously-watched session BEFORE `set_watched_session` overwrites it, to
         // tell a genuine focus change from an incidental reload of the already-selected session.
@@ -7801,6 +7884,7 @@ impl App {
     /// Recompute the selected agent's changed files immediately, the user's "look again" since
     /// dux has no file watcher. The git read goes to a worker, never to this thread.
     pub(crate) fn refresh_changed_files_now(&mut self) {
+        self.sync_changes_pane_visibility();
         let Some(session) = self.selected_session() else {
             self.set_warning(
                 "Select an agent first: refreshing changed files needs a worktree to read.",
@@ -7810,10 +7894,23 @@ impl App {
         let session_id = session.id.clone();
         let key = format!("refresh-changes:{session_id}");
         let name = session.display_label();
+        let plain_hidden =
+            self.selected_session_is_plain_folder() && !self.changes_pane_is_visible();
         // The cheap half: point the watch at the session and empty the lists. No
         // git runs here.
         self.changes_tree.lists_for = None;
         let Some(worktree) = self.engine.set_watched_session(Some(&session_id)) else {
+            if plain_hidden {
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "The Changes pane is hidden, so dux is not reading files in ",
+                        q(name),
+                        ". Show the Changes pane first."
+                    ],
+                );
+                return;
+            }
             // Reachable only for a standalone agent whose folder is not a working repository;
             // the reason comes from the one engine verdict every other refusal reads.
             let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
@@ -7937,14 +8034,25 @@ impl App {
                 // Folded folders count by the files inside them.
                 let staged = dux_core::model::total_file_count(&self.engine.staged_files);
                 let unstaged = dux_core::model::total_file_count(&self.engine.unstaged_files);
-                self.status.set(
-                    Instant::now(),
-                    Some(pending.key),
-                    StatusTone::Info,
+                let message: dux_core::status_text::StatusText = if self
+                    .selected_session_is_plain_folder()
+                {
+                    dux_core::status_text![
+                        "Files for ",
+                        q(name),
+                        format!(
+                            " refreshed: {} in this folder.",
+                            dux_core::model::count_words(unstaged, "entry", "entries"),
+                        )
+                    ]
+                } else {
                     format!(
-                        "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
-                    ),
-                );
+                            "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
+                        )
+                        .into()
+                };
+                self.status
+                    .set(Instant::now(), Some(pending.key), StatusTone::Info, message);
             }
         }
     }
