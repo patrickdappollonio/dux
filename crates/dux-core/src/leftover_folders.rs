@@ -1003,7 +1003,10 @@ pub fn leftover_removal_report(
         LeftoverRemovalOutcome::GitUnknown { reason } => warning(crate::status_text![
             "Nothing was deleted: git could not say whether ",
             n(path),
-            format!(" is or holds a worktree: {reason}")
+            format!(
+                " is or holds a worktree ({}). Check the repository and try again.",
+                reason.trim_end_matches('.')
+            )
         ]),
         LeftoverRemovalOutcome::Registered => warning(crate::status_text![
             "Nothing was deleted: git lists ",
@@ -1135,7 +1138,7 @@ fn branches_report(
             BranchFate::CheckFailed { reason } => {
                 warning = true;
                 message.push(crate::status_text![
-                    " git could not check branch ",
+                    " Git could not check branch ",
                     n(branch.name),
                     format!(" ({reason}), so it was kept; try again later.")
                 ]);

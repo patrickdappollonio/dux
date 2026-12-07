@@ -86,7 +86,7 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
         Answer::prose(
             Reason::Refused,
             Prose::new()
-                .text("dux cannot list branches for ")
+                .text("Cannot list branches for ")
                 .name(&project.name)
                 .text(
                     " because its folder is missing. Restore the folder or remove the project, \
@@ -140,11 +140,9 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
             Answer::prose(
                 Reason::Failed,
                 Prose::new()
-                    .text("dux could not list the branches of ")
+                    .text("Could not list the branches of ")
                     .name(&project.name)
-                    .text(format!(
-                        ": {error}. Check the repository and try again; dux's log has the details."
-                    )),
+                    .text(". Check the repository and try again; dux's log has the details."),
             )
             .into_response()
         }
@@ -266,12 +264,12 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
                     Answer::prose(
                         Reason::Failed,
                         Prose::new()
-                            .text("dux could not list worktrees for ")
+                            .text("Could not list worktrees for ")
                             .name(&project_name)
-                            .text(format!(
-                                ": {error}. Check the project folder and try again; dux's log has \
-                                 the details."
-                            )),
+                            .text(
+                                ". Check the project folder and try again; dux's log has the \
+                                 details.",
+                            ),
                     )
                     .into_response()
                 }
@@ -478,15 +476,6 @@ fn answer_from_status_text(reason: Reason, text: dux_core::status_text::StatusTe
     answer
 }
 
-fn ensure_sentence(message: &str) -> String {
-    let trimmed = message.trim_end();
-    if trimmed.ends_with(['.', '!', '?']) {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}.")
-    }
-}
-
 fn delete_worktree_response(
     requested_path: &str,
     result: Result<
@@ -504,8 +493,12 @@ fn delete_worktree_response(
         Ok(Ok(RemovalOutcome::NotManaged)) => Answer::prose(
             Reason::Unknown,
             Prose::new()
+                .text("Nothing was removed: ")
                 .name(requested_path)
-                .text(" is not a managed worktree of this project. Refresh the worktree list to see what exists now."),
+                .text(
+                    " is not a managed worktree of this project. Refresh the worktree list to see \
+                     what exists now.",
+                ),
         )
         .subject(Subject::Worktree)
         .into_response(),
@@ -530,14 +523,16 @@ fn delete_worktree_response(
                 .text("Nothing was removed from ")
                 .name(requested_path)
                 .text(format!(
-                    ": {reason}. Try again once it has stopped (close that terminal, or wait for \
-                     the deleted agent to finish stopping)."
+                    ": {}. Try again once it has stopped (close that terminal, or wait for the \
+                     deleted agent to finish stopping).",
+                    reason.trim_end_matches('.')
                 )),
         )
         .into_response(),
         Ok(Ok(RemovalOutcome::BeingRemoved)) => Answer::prose(
             Reason::InTheWay,
             Prose::new()
+                .text("Nothing was removed: ")
                 .name(requested_path)
                 .text(
                     " is already being removed because the agent that owned it was just deleted. \
@@ -574,16 +569,20 @@ fn delete_worktree_response(
             })
             .into_response()
         }
-        Ok(Err(RemovalError::InTheWay(message))) => {
-            Answer::new(Reason::InTheWay, ensure_sentence(&message)).into_response()
+        Ok(Err(RemovalError::InTheWay(prose))) => {
+            Answer::prose(Reason::InTheWay, prose).into_response()
         }
-        Ok(Err(RemovalError::LeftoverFolder(message))) => {
+        Ok(Err(RemovalError::LeftoverFolder(leftover))) => {
             dux_core::logger::warn(&format!(
-                "worktree removal left folder behind at {requested_path}: {message}"
+                "worktree removal left folder behind at {requested_path}: {leftover} ({})",
+                leftover.git_error
             ));
-            Answer::new(Reason::Failed, ensure_sentence(&message))
-                .done(["registration"])
-                .into_response()
+            Answer::prose(
+                Reason::Failed,
+                dux_core::worktree_manager::leftover_folder_prose(&leftover),
+            )
+            .done(["registration"])
+            .into_response()
         }
         Ok(Err(RemovalError::Failed(message))) => {
             dux_core::logger::warn(&format!(
@@ -592,11 +591,9 @@ fn delete_worktree_response(
             Answer::prose(
                 Reason::Failed,
                 Prose::new()
-                    .text("dux could not remove the worktree at ")
+                    .text("Could not remove the worktree at ")
                     .name(requested_path)
-                    .text(format!(
-                        ": {message}. Check the repository and try again; dux's log has the details."
-                    )),
+                    .text(". Check the repository and try again; dux's log has the details."),
             )
             .into_response()
         }
@@ -815,11 +812,9 @@ async fn inspect_path(
             Answer::prose(
                 Reason::Failed,
                 Prose::new()
-                    .text("dux could not inspect ")
+                    .text("Could not inspect ")
                     .name(&path_for_error)
-                    .text(format!(
-                        ": {error}. Check the repository and try again; dux's log has the details."
-                    )),
+                    .text(". Check the repository and try again; dux's log has the details."),
             )
             .into_response()
         }
@@ -984,6 +979,15 @@ mod tests {
             Some("failed")
         );
         assert_eq!(body["error"], "failed");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+            "{body}"
+        );
+        assert!(
+            !message.contains("fatal:") && !message.contains("symbolic-ref"),
+            "raw git error must stay in dux's log: {body}"
+        );
         assert!(
             body["segments"]
                 .as_array()
@@ -1256,7 +1260,15 @@ mod tests {
             Some("failed")
         );
         assert_eq!(body["error"], "failed");
-        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+            "{body}"
+        );
+        assert!(
+            !message.contains("fatal:") && !message.contains("not a git repository"),
+            "raw git error must stay in dux's log: {body}"
+        );
         assert!(
             body["segments"]
                 .as_array()
@@ -1291,7 +1303,11 @@ mod tests {
             Some("refused")
         );
         assert_eq!(body["error"], "refused");
-        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+            "{body}"
+        );
         assert!(
             body["segments"]
                 .as_array()
@@ -1309,7 +1325,15 @@ mod tests {
             Some("failed")
         );
         assert_eq!(body["error"], "failed");
-        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+            "{body}"
+        );
+        assert!(
+            !message.contains("fatal:") && !message.contains("not a git repository"),
+            "raw git error must stay in dux's log: {body}"
+        );
         assert!(
             body["segments"]
                 .as_array()
@@ -1428,6 +1452,11 @@ mod tests {
             if let Some(reason) = case.reason {
                 assert_eq!(body["error"], reason, "{label}: {body}");
                 assert!(body["segments"].is_array(), "{label}: {body}");
+                let message = body["message"].as_str().unwrap();
+                assert!(
+                    message.ends_with('.'),
+                    "sentence must end with a full stop: {label}: {body}"
+                );
                 if case.done == Some("folder") && case.status != StatusCode::INTERNAL_SERVER_ERROR
                     || (case.status == StatusCode::INTERNAL_SERVER_ERROR
                         && header_str(&headers, dux_core::client::stated::FIELD_HEADER)
@@ -1844,9 +1873,9 @@ async fn delete_leftover_folder(
             Answer::prose(
                 Reason::Failed,
                 Prose::new()
-                    .text("dux could not delete the left-over folder at ")
+                    .text("Could not delete the left-over folder at ")
                     .name(&body.path)
-                    .text(format!(": {error}. Try again; dux's log has the details.")),
+                    .text(". Try again; dux's log has the details."),
             )
             .into_response()
         }

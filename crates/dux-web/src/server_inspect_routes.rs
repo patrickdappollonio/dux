@@ -120,11 +120,13 @@ async fn get_log(
         Ok(Err(LogError::Symlink(path))) => {
             return Answer::prose(
                 Reason::Failed,
-                Prose::new().name(path.display().to_string()).text(
-                    " is a symbolic link now, and dux does not read a log through one: the \
-                         log it writes is the file itself. Replace the link or restart dux to \
-                         open a fresh log.",
-                ),
+                Prose::new()
+                    .text("Cannot read the server log: ")
+                    .name(path.display().to_string())
+                    .text(
+                        " is a symbolic link now, and dux does not read a log through one. \
+                         Replace the link or restart dux to open a fresh log.",
+                    ),
             )
             .into_response();
         }
@@ -132,10 +134,8 @@ async fn get_log(
             dux_core::logger::warn(&format!("could not read the server log: {why}"));
             return Answer::new(
                 Reason::Failed,
-                format!(
-                    "dux could not read the server log: {why}. Check the log file and try again; \
-                     dux's log has the details."
-                ),
+                "Could not read the server log. Check the log file and try again; dux's log has \
+                 the details.",
             )
             .into_response();
         }
@@ -473,6 +473,10 @@ mod tests {
             );
             assert_eq!(body["error"], "failed", "{uri}");
             let sentence = body["message"].as_str().unwrap();
+            assert!(
+                sentence.chars().next().is_some_and(char::is_uppercase) && sentence.ends_with('.'),
+                "{uri}: {sentence}"
+            );
             assert!(sentence.contains("symbolic link"), "{uri}: {sentence}");
             assert!(!sentence.contains("secret line"), "{uri}");
             assert!(
@@ -509,7 +513,14 @@ mod tests {
         );
         assert_eq!(body["error"], "failed");
         let sentence = body["message"].as_str().unwrap();
-        assert!(sentence.ends_with('.'), "{sentence}");
+        assert!(
+            sentence.chars().next().is_some_and(char::is_uppercase) && sentence.ends_with('.'),
+            "{sentence}"
+        );
+        assert!(
+            !sentence.contains("os error"),
+            "raw OS error must stay in dux's log: {sentence}"
+        );
     }
 
     #[tokio::test]

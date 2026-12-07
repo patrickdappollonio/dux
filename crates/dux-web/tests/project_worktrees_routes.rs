@@ -507,7 +507,21 @@ async fn deleting_a_worktree_outside_the_project_is_refused() {
         header(&headers, dux_core::answer::SUBJECT_HEADER),
         Some("worktree")
     );
-    assert_eq!(reply(&body)["error"], "unknown", "got {body}");
+    let parsed = reply(&body);
+    assert_eq!(parsed["error"], "unknown", "got {body}");
+    let message = parsed["message"].as_str().unwrap();
+    assert!(
+        message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+        "got {body}"
+    );
+    assert!(
+        parsed["segments"]
+            .as_array()
+            .is_some_and(|segs| segs
+                .iter()
+                .any(|s| s["name"] == f.external.to_string_lossy().as_ref())),
+        "got {body}"
+    );
     assert!(f.external.exists());
 
     // And a path that is not a worktree at all.
@@ -599,6 +613,19 @@ async fn deleting_a_worktree_held_past_the_wait_answers_409_in_the_way() {
     );
     let parsed = reply(&body);
     assert_eq!(parsed["error"], "in-the-way", "got {body}");
+    let message = parsed["message"].as_str().unwrap();
+    assert!(
+        message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+        "got {body}"
+    );
+    assert!(
+        parsed["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"]
+                .as_str()
+                .is_some_and(|n| n.ends_with("/worktrees/repo/free")))),
+        "expected worktree path chip in segments: {body}"
+    );
     assert!(f.free.exists(), "held worktree must survive");
 }
 
@@ -669,11 +696,20 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     );
     let parsed = reply(&body);
     assert_eq!(parsed["error"], "failed", "{body}");
+    let message = parsed["message"].as_str().unwrap();
     assert!(
-        parsed["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("worktree manager")),
+        message.chars().next().is_some_and(char::is_uppercase)
+            && message.ends_with('.')
+            && message.contains("worktree manager"),
         "{body}"
+    );
+    assert!(
+        parsed["segments"].as_array().is_some_and(|segs| {
+            segs.iter()
+                .any(|s| s["name"].as_str().is_some_and(|n| n.ends_with("/worktrees/repo/free")))
+                && segs.iter().any(|s| s["name"] == "free")
+        }),
+        "expected folder and kept-branch chips in segments: {body}"
     );
     assert!(
         branch_exists(&repo, "free"),
