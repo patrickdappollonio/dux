@@ -106,6 +106,8 @@ export class FileApiError extends ReplyError {
   }
 }
 
+/** True when dux says the entry is not there: a file or folder the route
+ * named has been removed or moved since the client listed it. */
 export function isEntryGoneError(error: unknown): error is FileApiError {
   return (
     error instanceof FileApiError &&
@@ -114,6 +116,7 @@ export function isEntryGoneError(error: unknown): error is FileApiError {
   )
 }
 
+// HTTP 422 when the text contains a character unrepresentable in the target encoding.
 export class FileUnmappableError extends FileApiError {
   readonly character: string
   readonly line: number
@@ -177,6 +180,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+// The structured refusals carry what the editor shows; one whose body cannot
+// be read falls through to FileApiError.
 function fileError(outcome: Outcome<unknown>): Error {
   const { body } = outcome
   const read = answerRead(outcome)
@@ -334,15 +339,16 @@ export const fileApi = {
       { path, editor },
       "change",
     ).then((r) => r.editor),
-  // Create a new empty file. Refused (400) when the entry already exists or the
-  // parent directory is missing.
+  // Create a new empty file. An entry already there is refused (422 `refused`),
+  // as is a missing parent folder (422 `unknown` with the folder as its subject).
   createFile: (root: EditorRoot, path: string) =>
     postFileNoContent(fileUrl(root, "create-file"), { path }),
-  // Create a new directory, creating missing intermediate components.
+  // Create a new directory, creating missing intermediate components. An entry
+  // already there is refused (422 `refused`).
   createDir: (root: EditorRoot, path: string) =>
     postFileNoContent(fileUrl(root, "create-dir"), { path }),
-  // Rename/move a file or directory. Refused (400) if the destination already
-  // exists (no overwrite).
+  // Rename/move a file or directory. A destination already there is refused
+  // (422 `refused`, no overwrite).
   rename: (root: EditorRoot, from: string, to: string) =>
     postFileNoContent(fileUrl(root, "rename"), { from, to }),
   // Permanently deletes a file or directory recursively.
