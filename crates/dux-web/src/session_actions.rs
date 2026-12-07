@@ -667,7 +667,9 @@ async fn session_branch_unpushed(
     .await
     {
         Ok(offer) => offer,
-        Err(error) => return answer::task_failed("check the agent's branches", &error).into_response(),
+        Err(error) => {
+            return answer::task_failed("check the agent's branches", &error).into_response();
+        }
     };
     state
         .engine
@@ -829,13 +831,10 @@ async fn standalone_new_folder(
     if !typed.is_empty() && !dux_core::git::is_valid_agent_name(typed) {
         return Answer::prose(
             Reason::Invalid,
-            Prose::new()
-                .text("Invalid agent name ")
-                .name(typed)
-                .text(
-                    ". An agent name must be a name git accepts as a branch: no spaces, none of \
+            Prose::new().text("Invalid agent name ").name(typed).text(
+                ". An agent name must be a name git accepts as a branch: no spaces, none of \
                      ~ ^ : ? * [ \\, no .., and it cannot start with - or end with /, . or .lock.",
-                ),
+            ),
         )
         .field("name")
         .into_response();
@@ -870,8 +869,9 @@ async fn standalone_new_folder(
     .await;
     match answer {
         Ok(answer) => axum::Json(answer).into_response(),
-        Err(error) => answer::task_failed("look up the standalone agent folder", &error)
-            .into_response(),
+        Err(error) => {
+            answer::task_failed("look up the standalone agent folder", &error).into_response()
+        }
     }
 }
 
@@ -5023,13 +5023,8 @@ mod tests {
         };
 
         // Worktree agent asked for standalone folder files -> 422 refused.
-        let (status, headers, body) = send(
-            app.clone(),
-            "GET",
-            "/api/v1/sessions/s1/folder-files",
-            "",
-        )
-        .await;
+        let (status, headers, body) =
+            send(app.clone(), "GET", "/api/v1/sessions/s1/folder-files", "").await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(
             header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
@@ -5083,13 +5078,8 @@ mod tests {
             "{body}"
         );
 
-        let (status, headers, body) = send(
-            app.clone(),
-            "POST",
-            "/api/v1/pull-requests/resolve",
-            "{bad",
-        )
-        .await;
+        let (status, headers, body) =
+            send(app.clone(), "POST", "/api/v1/pull-requests/resolve", "{bad").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
             header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
@@ -5419,7 +5409,8 @@ async fn check_pull_request_clone_destination(
             }
             answer.into_response()
         }
-        Err(error) => answer::task_failed("check the clone destination folder", &error)
-            .into_response(),
+        Err(error) => {
+            answer::task_failed("check the clone destination folder", &error).into_response()
+        }
     }
 }

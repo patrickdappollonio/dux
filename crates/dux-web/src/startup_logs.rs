@@ -86,8 +86,9 @@ async fn list_startup_logs(
             match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
                 Ok(Ok(reply)) => Json(reply).into_response(),
                 Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => answer::task_failed("list startup command logs", &error)
-                    .into_response(),
+                Err(error) => {
+                    answer::task_failed("list startup command logs", &error).into_response()
+                }
             }
         }
     }
@@ -138,8 +139,9 @@ async fn read_startup_log(
                 Ok(Ok(Some(reply))) => Json(reply).into_response(),
                 Ok(Ok(None)) => unknown_startup_log(&requested),
                 Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => answer::task_failed("read the startup command log", &error)
-                    .into_response(),
+                Err(error) => {
+                    answer::task_failed("read the startup command log", &error).into_response()
+                }
             }
         }
     }
@@ -160,8 +162,9 @@ async fn list_project_startup_logs(
             match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
                 Ok(Ok(reply)) => Json(reply).into_response(),
                 Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => answer::task_failed("list startup command logs", &error)
-                    .into_response(),
+                Err(error) => {
+                    answer::task_failed("list startup command logs", &error).into_response()
+                }
             }
         }
     }
@@ -186,8 +189,9 @@ async fn read_project_startup_log(
                 Ok(Ok(Some(reply))) => Json(reply).into_response(),
                 Ok(Ok(None)) => unknown_startup_log(&requested),
                 Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => answer::task_failed("read the startup command log", &error)
-                    .into_response(),
+                Err(error) => {
+                    answer::task_failed("read the startup command log", &error).into_response()
+                }
             }
         }
     }

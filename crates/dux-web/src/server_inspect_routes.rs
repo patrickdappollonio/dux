@@ -120,13 +120,11 @@ async fn get_log(
         Ok(Err(LogError::Symlink(path))) => {
             return Answer::prose(
                 Reason::Failed,
-                Prose::new()
-                    .name(path.display().to_string())
-                    .text(
-                        " is a symbolic link now, and dux does not read a log through one: the \
+                Prose::new().name(path.display().to_string()).text(
+                    " is a symbolic link now, and dux does not read a log through one: the \
                          log it writes is the file itself. Replace the link or restart dux to \
                          open a fresh log.",
-                    ),
+                ),
             )
             .into_response();
         }

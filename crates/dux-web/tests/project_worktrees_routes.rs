@@ -511,8 +511,13 @@ async fn deleting_a_worktree_outside_the_project_is_refused() {
     assert!(f.external.exists());
 
     // And a path that is not a worktree at all.
-    let (status, headers, body) =
-        delete_with_headers(f.addr, "p1", Path::new("/tmp/definitely-not-a-worktree"), "").await;
+    let (status, headers, body) = delete_with_headers(
+        f.addr,
+        "p1",
+        Path::new("/tmp/definitely-not-a-worktree"),
+        "",
+    )
+    .await;
     assert_eq!(status, 404, "got {body}");
     assert_eq!(
         header(&headers, dux_core::answer::REASON_HEADER),
@@ -629,7 +634,11 @@ async fn delete_leftover_with_headers(
         .expect("send the request");
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
-    (status, headers, resp.json().await.unwrap_or(serde_json::Value::Null))
+    (
+        status,
+        headers,
+        resp.json().await.unwrap_or(serde_json::Value::Null),
+    )
 }
 
 #[tokio::test]
@@ -771,8 +780,7 @@ async fn deleting_a_leftover_folder_that_is_already_gone_never_answers_200() {
 #[tokio::test]
 async fn deleting_a_folder_dux_has_no_record_of_is_refused_in_words() {
     let f = boot().await;
-    let (status, headers, reply) =
-        delete_leftover_with_headers(f.addr, &f.free, &["free"]).await;
+    let (status, headers, reply) = delete_leftover_with_headers(f.addr, &f.free, &["free"]).await;
     assert_eq!(status, 404, "{reply}");
     assert_eq!(
         header(&headers, dux_core::answer::REASON_HEADER),

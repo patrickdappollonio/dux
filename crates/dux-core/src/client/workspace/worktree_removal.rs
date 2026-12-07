@@ -1198,7 +1198,8 @@ mod tests {
             let headers = case.headers;
             let body = case.body;
             let dux = dux(move |_| Reply::with_headers(status, &headers, &body));
-            let planned = worktrees_rm(&dux.client, "app", "feat", BranchOnRemoval::Delete).unwrap();
+            let planned =
+                worktrees_rm(&dux.client, "app", "feat", BranchOnRemoval::Delete).unwrap();
             let err = perform_worktree_removal(&dux.client, &planned).unwrap_err();
             assert_eq!(err.exit, case.want_exit, "{}: {err}", case.label);
             assert!(

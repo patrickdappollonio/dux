@@ -360,13 +360,14 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let drop_next = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&drop_next);
-        let handle = crate::engine_actor::passing_through(test_engine_handle(tmp.path()), move |_| {
-            if flag.load(Ordering::SeqCst) {
-                crate::engine_actor::Pass::Drop
-            } else {
-                crate::engine_actor::Pass::Forward
-            }
-        });
+        let handle =
+            crate::engine_actor::passing_through(test_engine_handle(tmp.path()), move |_| {
+                if flag.load(Ordering::SeqCst) {
+                    crate::engine_actor::Pass::Drop
+                } else {
+                    crate::engine_actor::Pass::Forward
+                }
+            });
         let router = crate::server::router(handle);
 
         let warm = router

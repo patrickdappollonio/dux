@@ -114,7 +114,8 @@ mod tests {
     #[tokio::test]
     async fn an_id_nobody_opened_is_unknown() {
         let (_tmp, app) = crate::test_support::router_no_auth();
-        let (status, headers, body) = get_full(app, "/api/v1/operations/op-404?wait_seconds=5").await;
+        let (status, headers, body) =
+            get_full(app, "/api/v1/operations/op-404?wait_seconds=5").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(
             headers

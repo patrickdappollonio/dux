@@ -503,7 +503,9 @@ async fn delete_worktree(
     if query.path.chars().count() > MAX_PATH_LEN {
         return Answer::new(
             Reason::Invalid,
-            format!("That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."),
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
         )
         .field("path")
         .into_response();
@@ -874,7 +876,12 @@ mod tests {
         uri: &str,
     ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
         let resp = app
-            .oneshot(Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = resp.status();
@@ -937,8 +944,11 @@ mod tests {
     async fn inspect_rejects_too_long_path_and_answers_git_failure_with_500_failed() {
         let (_tmp, app) = router_no_auth();
         let long_path = format!("/{}", "a".repeat(MAX_PATH_LEN + 1));
-        let (status, headers, body) =
-            get_answer(app.clone(), &format!("/api/v1/projects/inspect?path={long_path}")).await;
+        let (status, headers, body) = get_answer(
+            app.clone(),
+            &format!("/api/v1/projects/inspect?path={long_path}"),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             header_str(&headers, dux_core::answer::REASON_HEADER),
@@ -1793,14 +1803,19 @@ async fn delete_leftover_folder(
         return unknown_project();
     }
     if body.path.is_empty() {
-        return Answer::new(Reason::Invalid, "Specify the left-over folder path to delete.")
-            .field("path")
-            .into_response();
+        return Answer::new(
+            Reason::Invalid,
+            "Specify the left-over folder path to delete.",
+        )
+        .field("path")
+        .into_response();
     }
     if body.path.chars().count() > MAX_PATH_LEN {
         return Answer::new(
             Reason::Invalid,
-            format!("That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."),
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
         )
         .field("path")
         .into_response();
@@ -1834,9 +1849,7 @@ async fn delete_leftover_folder(
                 Prose::new()
                     .text("dux could not delete the left-over folder at ")
                     .name(&body.path)
-                    .text(format!(
-                        ": {error}. Try again; dux's log has the details."
-                    )),
+                    .text(format!(": {error}. Try again; dux's log has the details.")),
             )
             .into_response()
         }
