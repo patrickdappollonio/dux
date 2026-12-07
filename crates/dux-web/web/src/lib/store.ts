@@ -4877,15 +4877,12 @@ export async function retargetTab(
   tabId: string,
   provider: string,
 ): Promise<boolean> {
-  if (!providerIsConfigured(provider)) {
-    notifyError(providerNotConfigured(provider))
-    return false
-  }
   try {
     await tabsApi.patch(sessionId, tabId, provider)
     return true
   } catch (e) {
-    notifyError(errorText(e, "Could not change the provider."))
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not change the provider."))
     return false
   }
 }
@@ -5475,16 +5472,9 @@ function providerNotConfigured(provider: string): Prose {
   return prose`Provider ${chip(provider)} is not configured. Pick one of the configured providers.`
 }
 
-/** Swaps a session's provider for its next launch. A provider the bootstrap
- * does not list is refused before anything is sent. */
+/** Swaps a session's provider for its next launch. dux answers a provider it
+ * does not configure itself, and its sentence stays inside the dialog. */
 export function changeAgentProvider(sessionId: string, provider: string): Promise<ConfirmAnswer> {
-  if (!providerIsConfigured(provider)) {
-    return Promise.resolve({
-      kind: "refused",
-      message: providerNotConfigured(provider),
-      notice: "error",
-    })
-  }
   return confirmedChange(sessionsApi.patch(sessionId, { provider }), "change the provider", {
     session: agentNamed(sessionId),
   })

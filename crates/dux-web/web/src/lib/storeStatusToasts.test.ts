@@ -11,6 +11,7 @@ import "./store"
 
 import { BUSY_TOAST_MAX_MS } from "./notify"
 import { renderProse, type Prose } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Mock sonner before importing the store so the store's top-level
@@ -35,8 +36,10 @@ vi.mock("sonner", () => {
 // the bootstrap document). Tests flip this before loading the store with a
 // bootstrap to assert the computed duration.
 let statusClearSeconds = 6
+// What dux answers a session PATCH with in the provider tests below.
+let sessionPatchAnswer: Response | null = null
 
-const fetchMock = vi.fn(async (url: string) => {
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -44,6 +47,9 @@ const fetchMock = vi.fn(async (url: string) => {
     )
   }
   const u = String(url)
+  if (u.includes("/api/v1/sessions/") && init?.method === "PATCH") {
+    if (sessionPatchAnswer !== null) return sessionPatchAnswer
+  }
   if (u.includes("/api/v1/bootstrap")) {
     return {
       status: 200,
@@ -78,6 +84,7 @@ const fetchMock = vi.fn(async (url: string) => {
 beforeEach(() => {
   vi.clearAllMocks()
   statusClearSeconds = 6
+  sessionPatchAnswer = null
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -638,16 +645,17 @@ describe("an engine status that names things", () => {
   })
 })
 
-describe("a refusal the browser raises itself", () => {
-  it("hands the dialog the provider it refuses as a chip, sending nothing", async () => {
+describe("a refusal dux answers", () => {
+  it("hands the dialog dux's sentence for an agent provider it does not have, with its name as a chip", async () => {
     const mod = await loadStoreWithBootstrap()
-    const { toast } = await import("sonner")
-    const sent = fetchMock.mock.calls.length
+    sessionPatchAnswer = duxAnswer(
+      400,
+      { "x-dux-reason": "invalid", "x-dux-field": "provider" },
+      ["Provider ", { name: "nope", quoted: true }, " has no command. Configure it, then pick it again."],
+    )
 
-    // The bootstrap configures no provider, so the pre-flight refuses.
     const answer = await mod.changeAgentProvider("s1", "nope")
-    expect(fetchMock.mock.calls.length).toBe(sent)
-    expect(toast.error).not.toHaveBeenCalled()
+    expect(sessionPatchAnswer).not.toBeNull()
     if (answer.kind !== "refused") throw new Error(`expected a refusal, got ${answer.kind}`)
     expect(answer.notice).toBe("error")
     const html = renderToStaticMarkup(
@@ -655,7 +663,24 @@ describe("a refusal the browser raises itself", () => {
     )
     expect(html).toMatch(/<code data-slot="inline-code"[^>]*>nope<\/code>/)
     expect(html).not.toContain("&quot;nope&quot;")
-    expect(html).toContain("is not configured. Pick one of the configured providers.")
+    expect(html).toContain("has no command. Configure it, then pick it again.")
+  })
+
+  it("tells dux's sentence once when a tab provider change could not be asked", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = duxAnswer(
+      503,
+      { "x-dux-reason": "no-answer", "x-dux-field": "provider" },
+      ["The engine did not answer the request to change the tab's provider. It may already be changed, so look at the tab before trying again."],
+    )
+
+    expect(await mod.retargetTab("s1", "b2", "codex")).toBe(false)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    const [body] = vi.mocked(toast.error).mock.calls[0]
+    const html =
+      typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
+    expect(html).toContain("The engine did not answer the request to change the tab&#x27;s provider.")
   })
 })
 
