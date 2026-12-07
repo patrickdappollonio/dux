@@ -188,7 +188,7 @@ pub(crate) struct DiffAnswer {
 }
 
 /// Compute one diff on a thread of its own and post the answer back: the only
-/// way in to [`diff_file`], which is too slow to run on the run loop.
+/// way in to [`diff_file_from`], which is too slow to run on the run loop.
 pub(crate) fn spawn_diff_job(
     key: DiffRequestKey,
     theme: &AppTheme,
@@ -337,32 +337,6 @@ fn is_absent(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
-}
-
-/// Compute a syntax-highlighted, unified diff for a single file, `rel_path`
-/// being relative to the worktree root; private because the git reads and the
-/// highlighting would freeze the run loop, so [`spawn_diff_job`] is the way in.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "tests call the git-only entry point directly")
-)]
-fn diff_file(
-    worktree_path: &Path,
-    rel_path: &str,
-    theme: &AppTheme,
-    cache: &SyntaxCache,
-    numbers: LineNumbers,
-    diff_tab_width: u16,
-) -> Result<DiffOutput> {
-    diff_file_from(
-        DiffSource::Git,
-        worktree_path,
-        rel_path,
-        theme,
-        cache,
-        numbers,
-        diff_tab_width,
     )
 }
 
@@ -893,6 +867,27 @@ mod tests {
     use std::fmt::Write as _;
     use tempfile::tempdir;
 
+    /// A git diff through the same entry point the product uses, for tests that
+    /// only care about what the rendered diff says.
+    fn git_diff(
+        worktree_path: &Path,
+        rel_path: &str,
+        theme: &AppTheme,
+        cache: &SyntaxCache,
+        numbers: LineNumbers,
+        diff_tab_width: u16,
+    ) -> Result<DiffOutput> {
+        diff_file_from(
+            DiffSource::Git,
+            worktree_path,
+            rel_path,
+            theme,
+            cache,
+            numbers,
+            diff_tab_width,
+        )
+    }
+
     #[test]
     fn binary_files_render_summary_instead_of_text_diff() {
         let dir = tempdir().unwrap();
@@ -930,7 +925,7 @@ mod tests {
         std::fs::write(&file, [0_u8, 159, 146, 151, 152]).unwrap();
 
         let cache = SyntaxCache::new();
-        let output = diff_file(
+        let output = git_diff(
             repo,
             "image.bin",
             &AppTheme::default_dark(),
@@ -1005,7 +1000,7 @@ mod tests {
     #[test]
     fn unchanged_file_returns_the_quiet_message_without_a_gutter() {
         let dir = setup_text_repo("same.txt", "unchanged\n", "unchanged\n");
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "same.txt",
             &AppTheme::default_dark(),
@@ -1020,7 +1015,7 @@ mod tests {
     }
 
     fn working_side(dir: &Path, rel_path: &str) -> Result<DiffOutput> {
-        diff_file(
+        git_diff(
             dir,
             rel_path,
             &AppTheme::default_dark(),
@@ -1104,7 +1099,7 @@ mod tests {
     fn missing_working_file_still_diffs_as_a_deletion() {
         let dir = setup_text_repo("removed.txt", "first\n", "first\n");
         std::fs::remove_file(dir.path().join("removed.txt")).unwrap();
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "removed.txt",
             &AppTheme::default_dark(),
@@ -1124,7 +1119,7 @@ mod tests {
     #[test]
     fn deleted_text_file_keeps_the_old_side_and_line_number_gutter() {
         let dir = setup_text_repo("gone.txt", "first\nsecond\n", "");
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "gone.txt",
             &AppTheme::default_dark(),
@@ -1149,7 +1144,7 @@ mod tests {
     fn line_numbers_appear_when_enabled() {
         let dir = setup_text_repo("hello.txt", "aaa\nbbb\nccc\n", "aaa\nbbb\nXXX\nccc\n");
         let cache = SyntaxCache::new();
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "hello.txt",
             &AppTheme::default_dark(),
@@ -1194,7 +1189,7 @@ mod tests {
     fn line_numbers_absent_when_disabled() {
         let dir = setup_text_repo("hello.txt", "aaa\n", "aaa\nbbb\n");
         let cache = SyntaxCache::new();
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "hello.txt",
             &AppTheme::default_dark(),
@@ -1236,7 +1231,7 @@ mod tests {
             "fn main() {\n\t\tlet x = 1;\n}\n",
         );
         let cache = SyntaxCache::new();
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "indent.rs",
             &AppTheme::default_dark(),
@@ -1570,7 +1565,7 @@ mod tests {
         let dir = setup_text_repo("gw.txt", "aaa\n", "aaa\nbbb\n");
         let cache = SyntaxCache::new();
 
-        let with_ln = diff_file(
+        let with_ln = git_diff(
             dir.path(),
             "gw.txt",
             &AppTheme::default_dark(),
@@ -1582,7 +1577,7 @@ mod tests {
         // Max line is 2, so ln_width = 1. gutter_width = 2*1 + 4 = 6.
         assert_eq!(with_ln.gutter_width, 6);
 
-        let without_ln = diff_file(
+        let without_ln = git_diff(
             dir.path(),
             "gw.txt",
             &AppTheme::default_dark(),
@@ -1631,7 +1626,7 @@ mod tests {
         let dir = setup_text_repo("small.rs", "fn main() {}\n", "fn main() { let x = 1; }\n");
         let cache = SyntaxCache::new();
 
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "small.rs",
             &AppTheme::default_dark(),
@@ -1666,7 +1661,7 @@ mod tests {
         let dir = setup_text_repo("big.rs", &base, &changed);
         let cache = SyntaxCache::new();
 
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "big.rs",
             &AppTheme::default_dark(),
@@ -1720,7 +1715,7 @@ mod tests {
         let dir = setup_text_repo("huge.txt", &base, &changed);
         let cache = SyntaxCache::new();
 
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "huge.txt",
             &AppTheme::default_dark(),
@@ -1818,7 +1813,7 @@ mod tests {
         let dir = setup_text_repo("huge.txt", &base, &changed);
         let cache = SyntaxCache::new();
 
-        let output = diff_file(
+        let output = git_diff(
             dir.path(),
             "huge.txt",
             &AppTheme::default_dark(),
