@@ -989,7 +989,10 @@ function emit(): void {
 }
 
 // Derives `mobileScreen` and clears `routeNotFound` on target changes unless explicitly set.
-function setState(patch: Partial<DuxState>): void {
+function setState(
+  patch: Partial<DuxState>,
+  opts?: { syncChanges?: boolean },
+): void {
   const next = { ...state, ...patch }
   if (next.standaloneEditor !== state.standaloneEditor) {
     setEditorSurface(next.standaloneEditor)
@@ -1030,9 +1033,17 @@ function setState(patch: Partial<DuxState>): void {
   }
   const held = heldFirstTab(next)
   if (held !== null && next.endedInViewTab !== held) next.endedInViewTab = held
+  if (
+    opts?.syncChanges !== false &&
+    next.changes.phase !== "idle" &&
+    !shouldWatchChanges(next, next.selectedSessionId)
+  ) {
+    next.changes = emptyChanges()
+  }
   state = next
   emit()
   refreshTabTitle()
+  if (opts?.syncChanges !== false) syncChangesSubscription()
 }
 
 function rememberPhoneView(target: SelectedTarget): void {
@@ -1072,7 +1083,7 @@ export function getSnapshot(): DuxState {
 
 /** Seeds store state directly for static renders without sockets or fetches. */
 export function seedStaticSnapshot(patch: Partial<DuxState>): void {
-  setState(patch)
+  setState(patch, { syncChanges: false })
 }
 
 // Placeholder URL off-browser where `boot()` is skipped.
@@ -1129,7 +1140,13 @@ function applyPushedWorkspace(event: EventsServerMessage): void {
 
 function handleSessionChanges(event: EventsServerMessage): void {
   const id = event.id
-  if (id === undefined || id !== state.selectedSessionId) return
+  if (
+    id === undefined ||
+    id !== state.selectedSessionId ||
+    !shouldWatchChanges(state, id)
+  ) {
+    return
+  }
   const rev = event.rev
   // Refetch only on strictly newer revs to avoid megabyte JSON transfers;
   // revless events and error state always refetch.
@@ -1144,7 +1161,13 @@ function handleSessionChanges(event: EventsServerMessage): void {
 
 function handleSessionChangesTick(event: EventsServerMessage): void {
   const id = event.id
-  if (id === undefined || id !== state.selectedSessionId) return
+  if (
+    id === undefined ||
+    id !== state.selectedSessionId ||
+    !shouldWatchChanges(state, id)
+  ) {
+    return
+  }
   const session = state.spine?.sessions.find((s) => s.id === id)
   if (session !== undefined && isPlainFolderChanges(session.workspace)) {
     refreshAllExpandedFolders(id)
@@ -1416,13 +1439,62 @@ function resumeAfterSignIn(): void {
   refreshChanges()
 }
 
-function switchChangesSubscription(
-  prev: string | null,
-  next: string | null,
-): void {
-  if (prev === next) return
-  if (prev !== null) eventsSocket.unsubscribe([changesTopic(prev)])
-  if (next !== null) eventsSocket.subscribe([changesTopic(next)])
+function isChangesPaneDisplayed(s: DuxState): boolean {
+  if (s.standaloneEditor) return false
+  if (isMobileViewport()) return s.mobileScreen === "changes"
+  return changesPaneShown(s, isNarrowComputerLayout())
+}
+
+function isPlainFolderOrPending(workspace: SessionView["workspace"]): boolean {
+  if (isPlainFolderChanges(workspace)) return true
+  return (
+    workspace.kind === "folder" &&
+    workspace.created_by_dux === true &&
+    workspace.repo_status === "unprobed"
+  )
+}
+
+// Git sessions stay subscribed while hidden so off-screen file counts stay live;
+// plain folders are read only while a surface shows their agent's Changes pane.
+function shouldWatchChanges(s: DuxState, sessionId: string | null): boolean {
+  if (sessionId === null) return false
+  if (isChangesPaneDisplayed(s)) return true
+  const session = s.spine?.sessions.find((item) => item.id === sessionId)
+  if (session === undefined) return false
+  return !isPlainFolderOrPending(session.workspace)
+}
+
+let subscribedChangesSession: string | null = null
+let syncingChangesSubscription = false
+
+/** Aligns the `session:<id>:changes` subscription and fetch with selection and pane visibility. */
+export function syncChangesSubscription(): void {
+  if (syncingChangesSubscription) return
+  const want = shouldWatchChanges(state, state.selectedSessionId)
+    ? state.selectedSessionId
+    : null
+  if (want === subscribedChangesSession) return
+  const prev = subscribedChangesSession
+  subscribedChangesSession = want
+  syncingChangesSubscription = true
+  try {
+    if (prev !== null) eventsSocket.unsubscribe([changesTopic(prev)])
+    if (want === null) {
+      supersedeChangesFetch()
+      if (state.changes.phase !== "idle") {
+        setState({ changes: emptyChanges() }, { syncChanges: false })
+      }
+      return
+    }
+    if (state.changes.sessionId !== want || state.changes.phase === "idle") {
+      setState({ changes: loadingChanges(want) }, { syncChanges: false })
+    }
+    // Subscribe before fetching so an invalidation racing the GET is not missed.
+    eventsSocket.subscribe([changesTopic(want)])
+    void restartChanges(want)
+  } finally {
+    syncingChangesSubscription = false
+  }
 }
 
 // Single in-flight changed-files fetch per session: ordinary requests coalesce into one follow-up,
@@ -1546,7 +1618,7 @@ function applyChangesError(
 /** Re-reads cached changes from the server; use `forceRefreshChanges` to re-query git. */
 export function refreshChanges(): void {
   const id = state.selectedSessionId
-  if (id === null) return
+  if (id === null || !shouldWatchChanges(state, id)) return
   setState({ changes: loadingChanges(id) })
   void restartChanges(id)
 }
@@ -1554,7 +1626,7 @@ export function refreshChanges(): void {
 /** Forces a server-side git refresh, then reloads changes even if the force POST fails. */
 export async function forceRefreshChanges(): Promise<void> {
   const id = state.selectedSessionId
-  if (id === null) return
+  if (id === null || !shouldWatchChanges(state, id)) return
   setState({ changes: loadingChanges(id) })
   supersedeChangesFetch()
   try {
@@ -1587,7 +1659,13 @@ let revisitRefreshInFlight: string | null = null
 function refreshChangesOnRevisit(): void {
   if (!state.booted || state.offline || authPaused()) return
   const id = state.selectedSessionId
-  if (id === null || revisitRefreshInFlight === id) return
+  if (
+    id === null ||
+    revisitRefreshInFlight === id ||
+    !shouldWatchChanges(state, id)
+  ) {
+    return
+  }
   const session = state.spine?.sessions.find((s) => s.id === id)
   if (session !== undefined && changesQuietReason(session.workspace) !== null) {
     return
@@ -1764,6 +1842,9 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
   const firstWorkspace = state.spine === null
+  const prevSelectedId = state.selectedSessionId
+  const wasWatching =
+    prevSelectedId !== null && shouldWatchChanges(state, prevSelectedId)
   setState({
     ...pinMove,
     spine,
@@ -1812,7 +1893,9 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
       before !== undefined &&
       after !== undefined &&
       changesSurfaceMode(before) !== changesSurfaceMode(after) &&
-      changesQuietReason(after.workspace) === null
+      changesQuietReason(after.workspace) === null &&
+      shouldWatchChanges(state, selectedId) &&
+      (selectedId !== prevSelectedId || wasWatching)
     ) {
       void restartChanges(selectedId)
     }
@@ -3795,7 +3878,6 @@ function missingIsBack(
 }
 
 function setRouteNotFound(sessionId: string): void {
-  const prev = state.selectedSessionId
   setState(
     withTheaterLayout({
       selectedTarget: null,
@@ -3807,11 +3889,9 @@ function setRouteNotFound(sessionId: string): void {
       ...notFoundEditorPatch(),
     }),
   )
-  switchChangesSubscription(prev, null)
 }
 
 function setTerminalNotFound(terminalId: string, owner: TerminalOwnerRef): void {
-  const prev = state.selectedSessionId
   setState(
     withTheaterLayout({
       selectedTarget: null,
@@ -3823,7 +3903,6 @@ function setTerminalNotFound(terminalId: string, owner: TerminalOwnerRef): void 
       ...notFoundEditorPatch(),
     }),
   )
-  switchChangesSubscription(prev, null)
 }
 
 // Closes the in-app editor on not-found; standalone editor tabs render their own not-found state.
@@ -4162,10 +4241,7 @@ function selectSessionRoute(
       ...(extra ?? {}),
     }),
   )
-  // Subscribe before fetching so an invalidation racing the GET is not missed.
-  switchChangesSubscription(prev, id)
   syncUrl(urlMode)
-  if (prev !== id) void restartChanges(id)
 }
 
 function phoneOpeningTerminal(session: SessionView): string | null {
@@ -4208,7 +4284,6 @@ export function switchPhonePart(sessionId: string): void {
 }
 
 function clearSelection(urlMode?: "replace", extra?: Partial<DuxState>): void {
-  const prev = state.selectedSessionId
   setState(
     withTheaterLayout({
       selectedTarget: null,
@@ -4219,7 +4294,6 @@ function clearSelection(urlMode?: "replace", extra?: Partial<DuxState>): void {
       ...(extra ?? {}),
     }),
   )
-  switchChangesSubscription(prev, null)
   syncUrl(urlMode)
 }
 
@@ -4273,9 +4347,7 @@ export function selectTab(
       ...(opts?.extra ?? {}),
     }),
   )
-  switchChangesSubscription(prev, sessionId)
   syncUrl(opts?.urlMode)
-  if (prev !== sessionId) void restartChanges(sessionId)
   if (opts?.persist === false) return
   persistFocusedTab(sessionId, isSlotTabOf(sessionId, tabId) ? null : tabId)
 }
@@ -4343,9 +4415,7 @@ export function selectTerminal(
       ...(opts?.extra ?? {}),
     }),
   )
-  switchChangesSubscription(prev, sessionId)
   syncUrl(opts?.urlMode)
-  if (sessionId !== null && prev !== sessionId) void restartChanges(sessionId)
 }
 
 function dockTerminalPatch(sessionId: string, terminalId: string): Partial<DuxState> {

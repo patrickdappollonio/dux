@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import "./store"
+
+import { FakeWebSocket } from "@/test/fakeWebSocket"
+
+function jsonResponse(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    headers: { get: () => "application/json" },
+  } as unknown as Response
+}
+
+function makePlainSession(id: string) {
+  return {
+    id,
+    slot_tab_id: `${id}-slot`,
+    title: id,
+    provider: "claude",
+    status: "active",
+    tabs: [],
+    has_output: false,
+    working: false,
+    typing: false,
+    needs_attention: false,
+    created_at: "",
+    updated_at: "",
+    auto_reopen_enabled: false,
+    workspace: {
+      kind: "folder",
+      folder_path: `/data/dux/agents/${id}`,
+      folder_label: `/data/dux/agents/${id}`,
+      created_by_dux: true,
+      repo_status: "no_repo",
+      quiet_reason: "This folder has no git repository, so there are no changes to show.",
+    },
+  }
+}
+
+let showChangesPaneBootstrap = true
+let changesFetches: string[] = []
+let childrenFetches: string[] = []
+let refreshPosts: string[] = []
+
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  const u = String(url)
+  if (u.includes("/api/v1/auth/status")) {
+    return jsonResponse({ password_set: false, required_here: false, signed_in: false })
+  }
+  if (u.includes("/api/v1/bootstrap")) {
+    return jsonResponse({
+      show_changes_pane: showChangesPaneBootstrap,
+      available_providers: ["claude"],
+      default_provider: "claude",
+      macros: [],
+      projects: [],
+    })
+  }
+  if (u.includes("/api/v1/workspace")) {
+    return jsonResponse({
+      projects: [],
+      terminals: [],
+      sessions: [makePlainSession("made")],
+      sidebar: { groups: [], agentless_start: null },
+    })
+  }
+  if (u.includes("/changes/children")) {
+    childrenFetches.push(u)
+    const dir = new URL(u, "http://localhost").searchParams.get("dir")
+    if (dir === "data") {
+      return jsonResponse({
+        dir: "data",
+        side: "unstaged",
+        children: [
+          {
+            status: "?",
+            path: "data/nested",
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            kind: "directory",
+            fingerprint: "0002",
+          },
+        ],
+      })
+    }
+    return jsonResponse({
+      dir: dir ?? "",
+      side: "unstaged",
+      children: [
+        {
+          status: "?",
+          path: "data/nested/deep.txt",
+          additions: 3,
+          deletions: 0,
+          binary: false,
+          diff_excluded: false,
+        },
+      ],
+    })
+  }
+  if (u.includes("/changes") && (!init?.method || init.method === "GET")) {
+    changesFetches.push(u)
+    return jsonResponse({
+      rev: changesFetches.length,
+      staged: [],
+      unstaged: [
+        {
+          status: "?",
+          path: "data",
+          additions: 0,
+          deletions: 0,
+          binary: false,
+          diff_excluded: false,
+          kind: "directory",
+          fingerprint: "0001",
+        },
+      ],
+    })
+  }
+  if (u.includes("/git/refresh-changes")) {
+    refreshPosts.push(u)
+    return jsonResponse({})
+  }
+  if (u.includes("/api/v1/ui/changes-pane")) {
+    return {
+      ok: true,
+      status: 204,
+      json: async () => null,
+      text: async () => "",
+      headers: { get: () => null },
+    } as unknown as Response
+  }
+  return jsonResponse({})
+})
+
+beforeEach(() => {
+  showChangesPaneBootstrap = true
+  changesFetches = []
+  childrenFetches = []
+  refreshPosts = []
+  vi.stubGlobal("location", { host: "localhost:0", hash: "" })
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  })
+  vi.stubGlobal("window", {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    innerWidth: 1400,
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  })
+  vi.stubGlobal("history", {
+    go: () => {},
+    pushState: () => {},
+    replaceState: () => {},
+  })
+  vi.stubGlobal("WebSocket", FakeWebSocket)
+  vi.stubGlobal("fetch", fetchMock)
+  vi.resetModules()
+})
+
+afterEach(async () => {
+  const store = await import("./store")
+  store.eventsSocket.dispose()
+  const exp = await import("./changesExpansion")
+  exp.resetExpansionsForTests()
+  vi.unstubAllGlobals()
+})
+
+async function loadStore() {
+  const mod = await import("./store")
+  await vi.waitFor(() => {
+    expect(mod.getSnapshot().booted).toBe(true)
+    expect(mod.getSnapshot().bootstrap).not.toBeNull()
+    expect(mod.getSnapshot().spine).not.toBeNull()
+  })
+  return mod
+}
+
+describe("plain-folder Changes pane visibility gating", () => {
+  it("hiding the Changes pane unsubscribes and stops reads, and showing it again restarts them", async () => {
+    const mod = await loadStore()
+    const subSpy = vi.spyOn(mod.eventsSocket, "subscribe")
+    const unsubSpy = vi.spyOn(mod.eventsSocket, "unsubscribe")
+
+    mod.selectSession("made")
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(1)
+    })
+    expect(subSpy).toHaveBeenCalledWith(["session:made:changes"])
+
+    // Hide the Changes pane: must unsubscribe immediately and never fetch while hidden.
+    mod.toggleChangesPane()
+    expect(unsubSpy).toHaveBeenCalledWith(["session:made:changes"])
+    expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+
+    // Reconnect / refresh while hidden must not read the plain folder.
+    mod.refreshChanges()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(changesFetches.length).toBe(1)
+    expect(refreshPosts.length).toBe(0)
+
+    // Show the Changes pane again: must re-subscribe and fetch the folder.
+    mod.toggleChangesPane()
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(2)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:made:changes")
+  })
+
+  it("never subscribes or reads a plain folder when selected while the Changes pane is already hidden", async () => {
+    showChangesPaneBootstrap = false
+    const mod = await loadStore()
+    const subSpy = vi.spyOn(mod.eventsSocket, "subscribe")
+
+    mod.selectSession("made")
+    await new Promise((r) => setTimeout(r, 15))
+    expect(subSpy).not.toHaveBeenCalledWith(["session:made:changes"])
+    expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+    expect(changesFetches).toEqual([])
+
+    // Showing the pane starts reading.
+    mod.showChangesPane()
+    await vi.waitFor(() => {
+      expect(changesFetches.length).toBe(1)
+    })
+    expect(mod.eventsSocket.topics).toContain("session:made:changes")
+  })
+
+  it("cascades open plain folders two levels deep when session.changes.tick arrives", async () => {
+    const mod = await loadStore()
+    const exp = await import("./changesExpansion")
+
+    mod.selectSession("made")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+    const topDir = mod.getSnapshot().changes.unstaged[0]!
+    exp.toggleFolder("made", "unstaged", topDir)
+    await vi.waitFor(() => {
+      expect(exp.expansionsFor("made").get("unstaged:data")?.children).not.toBeNull()
+    })
+    const nestedDir = exp.expansionsFor("made").get("unstaged:data")!.children![0]!
+    exp.toggleFolder("made", "unstaged", nestedDir)
+    await vi.waitFor(() => {
+      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).not.toBeNull()
+    })
+
+    childrenFetches = []
+    mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
+    await vi.waitFor(() => {
+      expect(childrenFetches.some((u) => u.includes("dir=data%2Fnested"))).toBe(true)
+    })
+    expect(childrenFetches.some((u) => u.includes("dir=data&"))).toBe(true)
+  })
+})

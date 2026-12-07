@@ -147,9 +147,13 @@ enum Read {
     /// The poll tick: reads only when the lane is idle, and otherwise stores
     /// nothing and counts as nothing.
     Poll,
-    /// A read somebody waits on (a GET, the refresh after a change): it waits
+    /// A read somebody waits on (a GET, an explicit refresh): it waits
     /// a bounded time for its turn and then reads without the lock.
     Request,
+    /// A background refresh after a mutation: skips unwatched plain folders so
+    /// edits from another surface (such as the standalone editor) do not read a
+    /// folder whose Changes pane is hidden.
+    Invalidate,
 }
 
 impl Cached {
@@ -631,7 +635,7 @@ impl ChangesService {
             .or_insert(0) += 1;
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            svc.compute_cached(session_id, Read::Request).await;
+            svc.compute_cached(session_id, Read::Invalidate).await;
         });
     }
 
@@ -770,8 +774,6 @@ impl ChangesService {
     /// The two-stage compute: resolve the worktree on the async thread, then run
     /// `git status` in `spawn_blocking`, storing the result and emitting on a change.
     async fn compute(self: &Arc<Self>, session_id: &str, read: Read) {
-        self.compute_count.fetch_add(1, Ordering::SeqCst);
-
         // Stamp this compute with the invalidation generation observed at its start,
         // before any filesystem read, so a pre-mutation result is recognizably older.
         let generation = self.invalidation_of(session_id);
@@ -783,6 +785,14 @@ impl ChangesService {
             return;
         };
         if access.lists_plain_folder() {
+            if matches!(read, Read::Poll | Read::Invalidate)
+                && !self
+                    .bus
+                    .has_interest(&crate::event_bus::changes_topic(session_id))
+            {
+                return;
+            }
+            self.compute_count.fetch_add(1, Ordering::SeqCst);
             self.compute_plain_folder(
                 session_id,
                 generation,
@@ -792,6 +802,7 @@ impl ChangesService {
             .await;
             return;
         }
+        self.compute_count.fetch_add(1, Ordering::SeqCst);
         if !access.changes_panel_works() {
             self.store_ok_and_maybe_emit(
                 session_id,
@@ -811,10 +822,9 @@ impl ChangesService {
         let request_wait = self.request_turn_wait();
         let computed = tokio::task::spawn_blocking(move || match read {
             Read::Poll => dux_core::changes_lane::poll_changed_files(&wt),
-            Read::Request => Some(dux_core::changes_lane::request_changed_files_within(
-                &wt,
-                request_wait,
-            )),
+            Read::Request | Read::Invalidate => Some(
+                dux_core::changes_lane::request_changed_files_within(&wt, request_wait),
+            ),
         })
         .await;
 
@@ -2319,39 +2329,52 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
-        let created =
-            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
-        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let watched_folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "watched").unwrap();
+        let unwatched_folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "unwatched")
+                .unwrap();
+        std::fs::write(watched_folder.path.join("notes.md"), "hello\n").unwrap();
+        std::fs::write(unwatched_folder.path.join("secret.md"), "quiet\n").unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
             let now = now();
-            store
-                .create_session(&dux_core::model::AgentSession {
-                    id: "made".to_string(),
-                    slot_tab_id: "made-slot".to_string(),
-                    provider: dux_core::model::ProviderKind::new("claude"),
-                    title: Some("made".to_string()),
-                    started_providers: Vec::new(),
-                    desired_running: false,
-                    auto_reopen_enabled: false,
-                    status: dux_core::model::SessionStatus::Detached,
-                    created_at: now,
-                    updated_at: now,
-                    last_focused_tab: None,
-                    workspace: dux_core::model::AgentWorkspace::Folder(
-                        dux_core::model::FolderWorkspace {
-                            folder_path: created.path.to_string_lossy().into_owned(),
-                            origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
-                        },
-                    ),
-                })
-                .unwrap();
+            for (id, created) in [
+                ("watched", &watched_folder),
+                ("unwatched", &unwatched_folder),
+            ] {
+                store
+                    .create_session(&dux_core::model::AgentSession {
+                        id: id.to_string(),
+                        slot_tab_id: format!("{id}-slot"),
+                        provider: dux_core::model::ProviderKind::new("claude"),
+                        title: Some(id.to_string()),
+                        started_providers: Vec::new(),
+                        desired_running: false,
+                        auto_reopen_enabled: false,
+                        status: dux_core::model::SessionStatus::Detached,
+                        created_at: now,
+                        updated_at: now,
+                        last_focused_tab: None,
+                        workspace: dux_core::model::AgentWorkspace::Folder(
+                            dux_core::model::FolderWorkspace {
+                                folder_path: created.path.to_string_lossy().into_owned(),
+                                origin: dux_core::model::FolderOrigin::CreatedByDux(
+                                    created.identity.clone(),
+                                ),
+                            },
+                        ),
+                    })
+                    .unwrap();
+            }
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
-            if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {
+            if folder_repo_status_wire(&handle, "watched").await.as_deref() == Some("no_repo")
+                && folder_repo_status_wire(&handle, "unwatched").await.as_deref() == Some("no_repo")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2365,12 +2388,56 @@ mod tests {
             },
             || ChangesService::new(handle, Arc::clone(&bus)),
         );
-        // Nobody subscribed to `made`, so multiple poll ticks must run zero computes.
+
+        // Subscribe only to `watched`; `unwatched` must never be polled or cached.
+        let watched_topic = crate::event_bus::changes_topic("watched");
+        bus.add_interest(&watched_topic);
+        let wait_polled = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_polled && svc.compute_count() < 2 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            svc.compute_count() >= 2,
+            "the watched plain folder must be polled while its pane is shown"
+        );
+        assert!(
+            svc.peek_rev("unwatched").is_none(),
+            "the unwatched sibling plain folder must never be read or cached"
+        );
+
+        // Hiding the pane drops interest: polling and invalidations stop reading the folder.
+        bus.drop_interest(&watched_topic);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let count_after_hide = svc.compute_count();
+        std::fs::write(watched_folder.path.join("while-hidden.md"), "hidden\n").unwrap();
+        svc.invalidate("watched".to_string());
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(
             svc.compute_count(),
-            0,
-            "an unwatched plain folder must never be polled"
+            count_after_hide,
+            "hiding the Changes pane must stop reading the plain folder"
+        );
+        assert!(
+            svc.peek_rev("unwatched").is_none(),
+            "the unwatched folder must remain unread"
+        );
+
+        // Showing the pane again resumes polling and picks up changes made while hidden.
+        bus.add_interest(&watched_topic);
+        let wait_resumed = Instant::now() + Duration::from_secs(2);
+        let mut saw_new_file = false;
+        while Instant::now() < wait_resumed {
+            if let Some((_, unstaged)) = svc.cached_listing("watched") {
+                if unstaged.iter().any(|f| f.path == "while-hidden.md") {
+                    saw_new_file = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            saw_new_file,
+            "re-showing the Changes pane must resume reading and surface new files"
         );
     }
 }

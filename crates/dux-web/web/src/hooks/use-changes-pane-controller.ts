@@ -17,8 +17,9 @@ import {
   persistChangesPanePercent,
   resetNarrowChangesPane,
   setChangesPanePercent,
+  syncChangesSubscription,
 } from "@/lib/store"
-import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
+import { useIsMobile, useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 
 /** Max animation frames to wait for react-resizable-panels to publish layout
  * after re-showing (normally resolves on frame 1 in 4.11.2). */
@@ -295,7 +296,9 @@ export function useChangesPaneController(showChanges: boolean) {
  * mount above the shell switch so phone transitions still run it. */
 export function useNarrowChangesPaneReset(): void {
   const narrow = useIsNarrowComputerLayout()
+  const mobile = useIsMobile()
   useEffect(() => {
     if (!narrow) resetNarrowChangesPane()
-  }, [narrow])
+    syncChangesSubscription()
+  }, [narrow, mobile])
 }
