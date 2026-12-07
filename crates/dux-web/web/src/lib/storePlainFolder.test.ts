@@ -44,6 +44,16 @@ let showChangesPaneBootstrap = true
 let changesFetches: string[] = []
 let childrenFetches: string[] = []
 let refreshPosts: string[] = []
+let nestedDiskChildren = [
+  {
+    status: "?",
+    path: "data/nested/deep.txt",
+    additions: 1,
+    deletions: 0,
+    binary: false,
+    diff_excluded: false,
+  },
+]
 let visibilityState: "visible" | "hidden" = "visible"
 let documentListeners = new Map<string, Set<() => void>>()
 
@@ -129,16 +139,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     return jsonResponse({
       dir: dir ?? "",
       side: "unstaged",
-      children: [
-        {
-          status: "?",
-          path: "data/nested/deep.txt",
-          additions: 3,
-          deletions: 0,
-          binary: false,
-          diff_excluded: false,
-        },
-      ],
+      children: nestedDiskChildren,
     })
   }
   if (u.includes("/changes") && (!init?.method || init.method === "GET")) {
@@ -181,6 +182,16 @@ beforeEach(() => {
   changesFetches = []
   childrenFetches = []
   refreshPosts = []
+  nestedDiskChildren = [
+    {
+      status: "?",
+      path: "data/nested/deep.txt",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+    },
+  ]
   visibilityState = "visible"
   documentListeners = new Map()
   vi.stubGlobal("location", { host: "localhost:0", hash: "" })
@@ -290,7 +301,7 @@ describe("plain-folder Changes pane visibility gating", () => {
     expect(mod.eventsSocket.topics).toContain("session:made:changes")
   })
 
-  it("cascades open plain folders two levels deep when session.changes.tick arrives", async () => {
+  it("refreshes open plain folders two levels deep for adds, edits, and deletes when session.changes.tick arrives", async () => {
     const mod = await loadStore()
     const exp = await import("./changesExpansion")
 
@@ -306,15 +317,62 @@ describe("plain-folder Changes pane visibility gating", () => {
     const nestedDir = exp.expansionsFor("made").get("unstaged:data")!.children![0]!
     exp.toggleFolder("made", "unstaged", nestedDir)
     await vi.waitFor(() => {
-      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).not.toBeNull()
+      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).toEqual([
+        expect.objectContaining({ path: "data/nested/deep.txt", additions: 1 }),
+      ])
     })
 
+    // Add a file two levels deep with unchanged top-level listing; only the tick triggers refresh.
+    nestedDiskChildren = [
+      {
+        status: "?",
+        path: "data/nested/added.txt",
+        additions: 3,
+        deletions: 0,
+        binary: false,
+        diff_excluded: false,
+      },
+      {
+        status: "?",
+        path: "data/nested/deep.txt",
+        additions: 1,
+        deletions: 0,
+        binary: false,
+        diff_excluded: false,
+      },
+    ]
     childrenFetches = []
     mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
     await vi.waitFor(() => {
-      expect(childrenFetches.some((u) => u.includes("dir=data%2Fnested"))).toBe(true)
+      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).toEqual([
+        expect.objectContaining({ path: "data/nested/added.txt", additions: 3 }),
+        expect.objectContaining({ path: "data/nested/deep.txt", additions: 1 }),
+      ])
     })
     expect(childrenFetches.some((u) => u.includes("dir=data&"))).toBe(true)
+    expect(childrenFetches.some((u) => u.includes("dir=data%2Fnested"))).toBe(true)
+
+    // Edit in place two levels deep and verify the updated count lands after the next tick.
+    nestedDiskChildren = [
+      { ...nestedDiskChildren[0]!, additions: 5 },
+      nestedDiskChildren[1]!,
+    ]
+    mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
+    await vi.waitFor(() => {
+      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).toEqual([
+        expect.objectContaining({ path: "data/nested/added.txt", additions: 5 }),
+        expect.objectContaining({ path: "data/nested/deep.txt", additions: 1 }),
+      ])
+    })
+
+    // Remove the added file two levels deep and verify it disappears after the next tick.
+    nestedDiskChildren = [nestedDiskChildren[1]!]
+    mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
+    await vi.waitFor(() => {
+      expect(exp.expansionsFor("made").get("unstaged:data/nested")?.children).toEqual([
+        expect.objectContaining({ path: "data/nested/deep.txt", additions: 1 }),
+      ])
+    })
   })
 
   it("unsubscribes and stops reading a plain folder when the browser tab is hidden, and restarts when visible", async () => {

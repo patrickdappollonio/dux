@@ -47,6 +47,7 @@ const { ConfirmDiscardFilesDialog } = await import("./ConfirmDiscardFilesDialog"
 afterEach(() => {
   cleanup()
   resetExpansionsForTests()
+  installBootStubsAndMatchMedia()
   vi.clearAllMocks()
 })
 
@@ -238,7 +239,6 @@ describe("the single discard dialog", () => {
     await vi.waitFor(() => expect(closeDiscard).toHaveBeenCalled(), { timeout: 3000 })
     expect(fetchMock).toHaveBeenCalled()
     expect(notifySuccess).not.toHaveBeenCalled()
-    installBootStubsAndMatchMedia()
   })
 
   // A file row is confirmed as a file, so the server refuses it once a
@@ -304,7 +304,6 @@ describe("the single discard dialog", () => {
     expect(screen.getByRole("dialog")).toBeTruthy()
     expect(dialogText()).toContain("node_modules/pkg/index.js")
     expect(closeDiscard).not.toHaveBeenCalled()
-    installBootStubsAndMatchMedia()
   })
 })
 

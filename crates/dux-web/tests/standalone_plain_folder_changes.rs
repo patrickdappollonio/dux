@@ -1410,7 +1410,18 @@ async fn symlinks_are_listed_without_line_counts_refused_on_open_and_unlinked_on
     );
 }
 
-async fn wait_for_tick(
+async fn drain_ws_frames(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    while tokio::time::timeout(Duration::from_millis(5), ws.next())
+        .await
+        .is_ok()
+    {}
+}
+
+async fn wait_for_fresh_tick_without_rev_bump(
     ws: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
@@ -1425,9 +1436,14 @@ async fn wait_for_tick(
         if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
             && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
             && frame["id"] == "made"
-            && frame["event"] == "session.changes.tick"
         {
-            return;
+            assert_ne!(
+                frame["event"], "session.changes",
+                "nested change two levels deep must not bump top-level rev: {frame}"
+            );
+            if frame["event"] == "session.changes.tick" {
+                return;
+            }
         }
     }
 }
@@ -1462,9 +1478,27 @@ async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
     .await;
     assert_eq!(initial["children"].as_array().unwrap().len(), 1);
 
+    // Wait for the initial steady-state tick so subsequent drains only discard pre-mutation ticks.
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!remaining.is_zero(), "poller never reached steady state");
+            if let Ok(Some(Ok(Message::Text(text)))) =
+                tokio::time::timeout(remaining, ws.next()).await
+                && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+                && frame["id"] == "made"
+                && frame["event"] == "session.changes.tick"
+            {
+                break;
+            }
+        }
+    }
+
     // Add a file two levels deep (top-level `data` dir stat does not change).
     std::fs::write(fx.made.join("data/nested/added.txt"), "a\nb\nc\n").unwrap();
-    wait_for_tick(&mut ws).await;
+    drain_ws_frames(&mut ws).await;
+    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
     let (status, nested) = get_json(
         fx.addr,
         "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
@@ -1480,7 +1514,8 @@ async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
 
     // Edit in place two levels deep (neither `data` nor `data/nested` dir stat changes).
     std::fs::write(fx.made.join("data/nested/added.txt"), "1\n2\n3\n4\n5\n").unwrap();
-    wait_for_tick(&mut ws).await;
+    drain_ws_frames(&mut ws).await;
+    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
     let (_, nested) = get_json(
         fx.addr,
         "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
@@ -1496,7 +1531,8 @@ async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
 
     // Remove the file two levels deep.
     std::fs::remove_file(fx.made.join("data/nested/added.txt")).unwrap();
-    wait_for_tick(&mut ws).await;
+    drain_ws_frames(&mut ws).await;
+    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
     let (_, nested) = get_json(
         fx.addr,
         "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
