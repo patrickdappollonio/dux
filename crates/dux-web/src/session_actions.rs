@@ -4300,9 +4300,17 @@ mod tests {
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.github_integration_enabled = true;
         engine.gh_status = dux_core::model::GhStatus::Available;
-        engine.gh_probe.program =
-            dux_core::gh::probe_test_support::stand_in_gh_serving(tmp.path(), &["github.com"])
-                .into();
+        engine.gh_probe.program = dux_core::gh::probe_test_support::stand_in_gh_with_pull_request(
+            tmp.path(),
+            &[("github.com", "ssh")],
+            Ok(
+                r#"{"number":77,"title":"Stand-in attach answer","state":"OPEN","headRefName":"feature"}"#,
+            ),
+        )
+        .into();
+        engine.set_github_host_policy(dux_core::gh::GithubHostPolicy::Hosts(
+            ["github.com".to_string()].into(),
+        ));
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
     }
@@ -4376,7 +4384,9 @@ mod tests {
             "{body}"
         );
 
-        // 4. Qualified reference is accepted with 202 and an attach operation record.
+        // 4. Qualified reference is accepted with 202 and an attach operation
+        // record; the lookup itself went through the stand-in gh, whose answer
+        // is what the agent ends up holding.
         let (status, _, record) = read_answer(
             send_json(
                 &app,
@@ -4389,6 +4399,28 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{record}");
         assert_eq!(record["kind"], "pr.attach", "{record}");
+        let id = record["id"].as_str().expect("the attach's record id");
+        let (status, _, operation) = read_answer(
+            send_json(
+                &app,
+                "GET",
+                &format!("/api/v1/operations/{id}?wait_seconds=20"),
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{operation}");
+        assert_eq!(operation["state"], "succeeded", "{operation}");
+        let (status, _, session) =
+            read_answer(send_json(&app, "GET", "/api/v1/sessions/sa1", None).await).await;
+        assert_eq!(status, StatusCode::OK, "{session}");
+        assert!(
+            session["prs"].as_array().is_some_and(|prs| prs
+                .iter()
+                .any(|pr| { pr["number"] == 77 && pr["title"] == "Stand-in attach answer" })),
+            "the attach must carry the stand-in gh's answer, got {session}"
+        );
     }
 
     /// Each ordering route answers `?operation=1`, as the command line sends it,

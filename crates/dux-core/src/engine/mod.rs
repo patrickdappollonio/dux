@@ -5986,6 +5986,7 @@ impl Engine {
 
         let worker_tx = self.worker_tx.clone();
         let policy = self.github_host_policy();
+        let gh_program = self.gh_probe.program.clone();
         let raw = raw_input.to_string();
         let sid = session_id.to_string();
         let op_id_for_worker = op_id.clone();
@@ -5999,6 +6000,7 @@ impl Engine {
             let op_id_panic = op_id_for_worker.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 crate::gh::run_attach_pull_request_lookup_job(
+                    gh_program.as_os_str(),
                     &target,
                     sid,
                     &raw,
@@ -8964,9 +8966,18 @@ mod tests {
 
     #[test]
     fn standalone_agent_accepts_manual_pr_lifecycle_sync_enrolment_and_persists_across_restart() {
-        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        let (mut engine, _tmp, folder) = engine_with_a_standalone_agent();
         engine.github_integration_enabled = true;
         engine.gh_status = crate::model::GhStatus::Available;
+        engine.gh_probe.program = stand_in_gh_with_pull_request(
+            folder.path(),
+            &[("github.com", "ssh")],
+            Ok(
+                r#"{"number":77,"title":"First attached","state":"OPEN","headRefName":"feature","headRefOid":"0123456789abcdef0123456789abcdef01234567"}"#,
+            ),
+        )
+        .into();
+        engine.set_github_host_policy(hosts(&["github.com"]));
         let enrolled = |e: &Engine| {
             e.pr_sync_sessions
                 .lock()
@@ -8989,24 +9000,35 @@ mod tests {
         assert!(off_err.contains("gh CLI"), "got {off_err:?}");
         engine.github_integration_enabled = true;
 
-        // Dispatching a valid link starts the attach op, resolves, and enrolls sync.
+        // Dispatching a valid link starts the attach op, resolves through the
+        // stand-in gh, and enrolls sync.
         let (op_id, _) = engine
             .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
             .expect("dispatch standalone attach");
         assert!(engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
-        let reaction =
-            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
-                session_id: "sa1".to_string(),
-                result: Ok(crate::worker::ResolvedAttachPullRequest {
-                    host: "github.com".to_string(),
-                    owner_repo: "acme/repo".to_string(),
-                    number: 77,
-                    title: "First attached".to_string(),
-                    state: "OPEN".to_string(),
-                    project_remote: None,
-                }),
-                status_op_id: Some(op_id),
-            });
+        let event = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the attach lookup must answer");
+            if matches!(
+                &event,
+                crate::worker::WorkerEvent::PullRequestAttachResolved { session_id, .. }
+                    if session_id == "sa1"
+            ) {
+                break event;
+            }
+            let _ = engine.process_worker_event(event);
+        };
+        assert!(matches!(
+            &event,
+            crate::worker::WorkerEvent::PullRequestAttachResolved {
+                result: Ok(_),
+                status_op_id: Some(id),
+                ..
+            } if id == &op_id
+        ));
+        let reaction = engine.process_worker_event(event);
         assert!(!engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
         assert!(matches!(reaction, EventReaction::Multi(_)));
         assert!(matches!(
@@ -9017,6 +9039,13 @@ mod tests {
         let view = engine.session_view("sa1").expect("standalone view");
         assert_eq!(view.prs.len(), 2);
         assert!(view.pr.is_some());
+        assert!(
+            view.prs
+                .iter()
+                .any(|pr| pr.number == 77 && pr.title == "First attached"),
+            "the attach must carry the stand-in gh's answer, got {:?}",
+            view.prs
+        );
         assert!(enrolled(&engine), "attached standalone must enrol in sync");
 
         // Sort, move, reorder, hide/show info, restart persistence, and detach all work.
@@ -10535,7 +10564,9 @@ mod tests {
     // ── gh host probe ──────────────────────────────────────────────────────
 
     use super::test_support::settle_gh_probe;
-    use crate::gh::probe_test_support::{stand_in_gh, stand_in_gh_serving};
+    use crate::gh::probe_test_support::{
+        stand_in_gh, stand_in_gh_serving, stand_in_gh_with_pull_request,
+    };
     use crate::gh::{GhProbe, GitProtocol, GithubHostPolicy};
 
     fn eligible(engine: &Engine) -> GithubHostPolicy {

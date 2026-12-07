@@ -1980,6 +1980,7 @@ pub fn host_not_signed_in(host: &str) -> StatusText {
 /// Resolve a PR reference for a manual attach and post
 /// [`WorkerEvent::PullRequestAttachResolved`] on a background thread.
 pub(crate) fn run_attach_pull_request_lookup_job(
+    program: &OsStr,
     target: &AttachLookupTarget,
     session_id: String,
     raw_input: &str,
@@ -2024,7 +2025,7 @@ pub(crate) fn run_attach_pull_request_lookup_job(
         }
     };
 
-    let result = look_up_pull_request(OsStr::new("gh"), &lookup)
+    let result = look_up_pull_request(program, &lookup)
         .map_err(StatusText::from)
         .map(|metadata| ResolvedAttachPullRequest {
             host: lookup.host,
