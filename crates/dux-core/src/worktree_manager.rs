@@ -401,7 +401,9 @@ fn standalone_processes_in_the_way_prose(
     let mut prose = crate::prose::Prose::new()
         .text("The worktree at ")
         .name(crate::home_path::shorten_home(worktree))
-        .text(format!(" was kept: {some} that a standalone agent started in "));
+        .text(format!(
+            " was kept: {some} that a standalone agent started in "
+        ));
     push_prose_names(&mut prose, &started_in_refs);
     prose.push_text(format!(
         " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
@@ -431,7 +433,8 @@ pub fn leftover_folder_prose(leftover: &git::LeftoverWorktreeFolder) -> crate::p
              worktree manager.",
         );
     } else {
-        prose.push_text(", so the folder is still there. Stop it, then delete the folder yourself.");
+        prose
+            .push_text(", so the folder is still there. Stop it, then delete the folder yourself.");
     }
     let kept: Vec<&str> = leftover
         .kept_branches

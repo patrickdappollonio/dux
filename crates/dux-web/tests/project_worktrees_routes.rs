@@ -515,11 +515,9 @@ async fn deleting_a_worktree_outside_the_project_is_refused() {
         "got {body}"
     );
     assert!(
-        parsed["segments"]
-            .as_array()
-            .is_some_and(|segs| segs
-                .iter()
-                .any(|s| s["name"] == f.external.to_string_lossy().as_ref())),
+        parsed["segments"].as_array().is_some_and(|segs| segs
+            .iter()
+            .any(|s| s["name"] == f.external.to_string_lossy().as_ref())),
         "got {body}"
     );
     assert!(f.external.exists());
@@ -705,9 +703,11 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     );
     assert!(
         parsed["segments"].as_array().is_some_and(|segs| {
-            segs.iter()
-                .any(|s| s["name"].as_str().is_some_and(|n| n.ends_with("/worktrees/repo/free")))
-                && segs.iter().any(|s| s["name"] == "free")
+            segs.iter().any(|s| {
+                s["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with("/worktrees/repo/free"))
+            }) && segs.iter().any(|s| s["name"] == "free")
         }),
         "expected folder and kept-branch chips in segments: {body}"
     );
@@ -817,7 +817,7 @@ async fn deleting_a_leftover_folder_that_is_already_gone_answers_200() {
 
 #[tokio::test]
 async fn deleting_an_already_gone_leftover_whose_branch_is_refused_is_422_with_folder_done_and_branch_data()
-{
+ {
     use std::os::unix::fs::PermissionsExt;
     if rustix::process::geteuid().is_root() {
         eprintln!("SKIPPED: root can empty a directory with no write permission");
@@ -927,7 +927,10 @@ async fn cli_reader_handles_real_worktree_delete_route_answers() {
     // 2. Worktree held past wait -> real 409 in-the-way -> CLI Exit::Refused (3).
     let hold = f
         .worktree_ops
-        .hold(&f.dirty, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+        .hold(
+            &f.dirty,
+            dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
+        )
         .expect("hold dirty worktree");
     let tmp_dir = f.tmp.path().to_path_buf();
     let (wait_err, dirty_planned) = tokio::task::spawn_blocking(move || {

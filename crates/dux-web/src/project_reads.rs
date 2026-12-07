@@ -477,11 +477,22 @@ fn delete_worktree_response(
         tokio::task::JoinError,
     >,
 ) -> Response {
-    use dux_core::worktree_manager::{RemovalError, RemovalOutcome};
     match result {
+        Ok(Ok(outcome)) => worktree_outcome_response(requested_path, outcome),
+        Ok(Err(error)) => worktree_error_response(requested_path, error),
+        Err(error) => answer::task_failed("remove the worktree", &error).into_response(),
+    }
+}
+
+fn worktree_outcome_response(
+    requested_path: &str,
+    outcome: dux_core::worktree_manager::RemovalOutcome,
+) -> Response {
+    use dux_core::worktree_manager::RemovalOutcome;
+    match outcome {
         // 404: dux will not remove a directory it was not asked about, and an
         // external worktree or the source checkout is not the manager's to touch.
-        Ok(Ok(RemovalOutcome::NotManaged)) => Answer::prose(
+        RemovalOutcome::NotManaged => Answer::prose(
             Reason::Unknown,
             Prose::new()
                 .text("Nothing was removed: ")
@@ -495,7 +506,7 @@ fn delete_worktree_response(
         .into_response(),
         // 409, defence in depth: removing a worktree from under a live agent
         // leaves a broken session; deleting the agent is the supported route.
-        Ok(Ok(RemovalOutcome::Attached)) => Answer::prose(
+        RemovalOutcome::Attached => Answer::prose(
             Reason::InTheWay,
             Prose::new()
                 .text("An agent is working in ")
@@ -508,7 +519,7 @@ fn delete_worktree_response(
         .into_response(),
         // 409: the agent that owned it was just deleted and its removal is under way,
         // or something dux started still runs in the folder.
-        Ok(Ok(RemovalOutcome::Busy { reason })) => Answer::prose(
+        RemovalOutcome::Busy { reason } => Answer::prose(
             Reason::InTheWay,
             Prose::new()
                 .text("Nothing was removed from ")
@@ -520,7 +531,7 @@ fn delete_worktree_response(
                 )),
         )
         .into_response(),
-        Ok(Ok(RemovalOutcome::BeingRemoved)) => Answer::prose(
+        RemovalOutcome::BeingRemoved => Answer::prose(
             Reason::InTheWay,
             Prose::new()
                 .text("Nothing was removed: ")
@@ -531,7 +542,7 @@ fn delete_worktree_response(
                 ),
         )
         .into_response(),
-        Ok(Ok(RemovalOutcome::Removed { path, branch })) => {
+        RemovalOutcome::Removed { path, branch } => {
             if let Some(branch_outcome) = &branch
                 && matches!(
                     branch_outcome.deletion,
@@ -560,10 +571,17 @@ fn delete_worktree_response(
             })
             .into_response()
         }
-        Ok(Err(RemovalError::InTheWay(prose))) => {
-            Answer::prose(Reason::InTheWay, prose).into_response()
-        }
-        Ok(Err(RemovalError::LeftoverFolder(leftover))) => {
+    }
+}
+
+fn worktree_error_response(
+    requested_path: &str,
+    error: dux_core::worktree_manager::RemovalError,
+) -> Response {
+    use dux_core::worktree_manager::RemovalError;
+    match error {
+        RemovalError::InTheWay(prose) => Answer::prose(Reason::InTheWay, prose).into_response(),
+        RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
                 "worktree removal left folder behind at {requested_path}: {leftover} ({})",
                 leftover.git_error
@@ -575,7 +593,7 @@ fn delete_worktree_response(
             .done(["registration"])
             .into_response()
         }
-        Ok(Err(RemovalError::Failed(message))) => {
+        RemovalError::Failed(message) => {
             dux_core::logger::warn(&format!(
                 "could not remove worktree {requested_path}: {message}"
             ));
@@ -588,7 +606,6 @@ fn delete_worktree_response(
             )
             .into_response()
         }
-        Err(error) => answer::task_failed("remove the worktree", &error).into_response(),
     }
 }
 
@@ -1572,110 +1589,63 @@ mod tests {
                 fate,
             }]
         };
-        let refused = || BranchFate::Refused {
+        let ok = |o| LeftoverCase::new(o, StatusCode::OK, None, None, None);
+        let refused = |o| {
+            LeftoverCase::new(
+                o,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused"),
+                None,
+                Some("folder"),
+            )
+        };
+        let failed = |o| {
+            LeftoverCase::new(
+                o,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("failed"),
+                None,
+                Some("folder"),
+            )
+        };
+        let refused_fate = || BranchFate::Refused {
             reason: "checked out".into(),
         };
-        let failed = || BranchFate::CheckFailed {
+        let failed_fate = || BranchFate::CheckFailed {
             reason: "git broke".into(),
         };
         let cases = vec![
-            LeftoverCase::new(
-                O::Removed {
-                    branches: br(BranchFate::Deleted),
-                },
-                StatusCode::OK,
-                None,
-                None,
-                None,
-            ),
-            LeftoverCase::new(
-                O::Removed {
-                    branches: br(refused()),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::Removed {
-                    branches: br(BranchFate::Moved),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::Removed {
-                    branches: br(BranchFate::Unverifiable),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::Removed {
-                    branches: br(failed()),
-                },
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some("failed"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone { branches: vec![] },
-                StatusCode::OK,
-                None,
-                None,
-                None,
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone {
-                    branches: br(BranchFate::Deleted),
-                },
-                StatusCode::OK,
-                None,
-                None,
-                None,
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone {
-                    branches: br(BranchFate::AlreadyGone),
-                },
-                StatusCode::OK,
-                None,
-                None,
-                None,
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone {
-                    branches: br(refused()),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone {
-                    branches: br(BranchFate::Moved),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                Some("folder"),
-            ),
-            LeftoverCase::new(
-                O::FolderAlreadyGone {
-                    branches: br(failed()),
-                },
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some("failed"),
-                None,
-                Some("folder"),
-            ),
+            ok(O::Removed {
+                branches: br(BranchFate::Deleted),
+            }),
+            refused(O::Removed {
+                branches: br(refused_fate()),
+            }),
+            refused(O::Removed {
+                branches: br(BranchFate::Moved),
+            }),
+            refused(O::Removed {
+                branches: br(BranchFate::Unverifiable),
+            }),
+            failed(O::Removed {
+                branches: br(failed_fate()),
+            }),
+            ok(O::FolderAlreadyGone { branches: vec![] }),
+            ok(O::FolderAlreadyGone {
+                branches: br(BranchFate::Deleted),
+            }),
+            ok(O::FolderAlreadyGone {
+                branches: br(BranchFate::AlreadyGone),
+            }),
+            refused(O::FolderAlreadyGone {
+                branches: br(refused_fate()),
+            }),
+            refused(O::FolderAlreadyGone {
+                branches: br(BranchFate::Moved),
+            }),
+            failed(O::FolderAlreadyGone {
+                branches: br(failed_fate()),
+            }),
         ];
         assert_leftover_cases(cases).await;
     }
