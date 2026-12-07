@@ -115,10 +115,19 @@ export function folderWorkspace(
   })
 }
 
-/** Whether branch-identity features (fork, PRs, push/pull, rename, worktree manager) exist;
- *  false for standalone agents (use `changesQuietReason` for the changes panel). */
+/** Whether branch-identity features (fork, PR branch detection, push/pull, rename, worktree manager)
+ *  exist; false for standalone agents (use `changesQuietReason` for the changes panel). */
 export function supportsBranchGit(workspace: AgentWorkspaceWire): boolean {
   return managedWorkspace(workspace) !== null
+}
+
+/** Whether this workspace has a repository of its own for resolving bare pull-request numbers
+ *  and tracking branch history. */
+export function hasOwnPrRepository(workspace: AgentWorkspaceWire): boolean {
+  return matchWorkspace(workspace, {
+    managed: () => true,
+    folder: () => false,
+  })
 }
 
 /** Last branch name to display during detached HEAD/rebase/bisect, or `null` otherwise. */

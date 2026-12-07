@@ -452,7 +452,6 @@ describe("AgentActionsMenu for a standalone agent", () => {
     await openMenu(session)
     for (const absent of [
       /Fork agent/,
-      /Pull requests/,
       /Configure startup command/,
       /Rerun startup command/,
     ]) {
@@ -460,13 +459,14 @@ describe("AgentActionsMenu for a standalone agent", () => {
     }
   })
 
-  it("keeps every entry that was never about a branch", async () => {
+  it("keeps every entry that was never about a branch, including Pull requests…", async () => {
     const session = makeStandaloneSession("sa1")
     seed(session, true)
     await openMenu(session)
     for (const present of [
       "Rename agent…",
       "Change agent provider…",
+      "Pull requests…",
       "Agent info…",
       "New terminal tab in the folder",
     ]) {

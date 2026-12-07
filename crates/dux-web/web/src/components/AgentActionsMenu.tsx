@@ -362,12 +362,10 @@ function AgentIdentityItems({
       </DropdownMenuItem>
       {/* Deliberately ungated by `gh` availability or row ownership: hiding and
           detaching PRs work offline and do not touch the agent's terminal. */}
-      {branchGit ? (
-        <DropdownMenuItem onClick={() => openPullRequests(sessionId)}>
-          <GitPullRequest />
-          Pull requests…
-        </DropdownMenuItem>
-      ) : null}
+      <DropdownMenuItem onClick={() => openPullRequests(sessionId)}>
+        <GitPullRequest />
+        Pull requests…
+      </DropdownMenuItem>
       <DropdownMenuItem onClick={() => openAgentInfo(sessionId)}>
         <Info />
         Agent info…
