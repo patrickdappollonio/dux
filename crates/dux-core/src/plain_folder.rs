@@ -48,6 +48,8 @@ pub enum PlainFolderDeleteError {
     InvalidPath,
     /// The path names the folder's `.dux-agent-folder` marker.
     ProtectedMarker,
+    /// An ancestor component of the path is a symbolic link.
+    SymlinkTraversal,
     /// The path leaves the agent's folder through a symlink or resolves outside it.
     EscapesFolder,
     /// No entry exists at that path.
@@ -63,6 +65,7 @@ impl std::fmt::Display for PlainFolderDeleteError {
         match self {
             Self::InvalidPath => f.write_str("invalid path inside the agent's folder"),
             Self::ProtectedMarker => f.write_str("cannot delete the dux folder marker"),
+            Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("entry does not exist"),
             Self::Occupied(refused) => refused.fmt(f),
@@ -76,9 +79,11 @@ impl std::error::Error for PlainFolderDeleteError {
         match self {
             Self::Occupied(refused) => Some(refused),
             Self::Io(err) => Some(err),
-            Self::InvalidPath | Self::ProtectedMarker | Self::EscapesFolder | Self::NotFound => {
-                None
-            }
+            Self::InvalidPath
+            | Self::ProtectedMarker
+            | Self::SymlinkTraversal
+            | Self::EscapesFolder
+            | Self::NotFound => None,
         }
     }
 }
@@ -247,9 +252,11 @@ pub fn delete_entry<'c>(
         return Err(PlainFolderDeleteError::ProtectedMarker);
     }
     let canon_root = folder.canonicalize().map_err(PlainFolderDeleteError::Io)?;
+    let canon_marker = canon_root.join(MARKER_FILE_NAME);
+    let target = folder.join(rel_path);
 
-    // Check every ancestor component before the leaf so an escaping parent symlink
-    // is refused before touching the leaf.
+    // Never traverse a symlink ancestor: refuse marker aliases as ProtectedMarker,
+    // outside targets as EscapesFolder, and in-folder link traversal as SymlinkTraversal.
     let mut cursor = folder.to_path_buf();
     let segments: Vec<&str> = rel_path.split('/').collect();
     for segment in &segments[..segments.len() - 1] {
@@ -257,12 +264,19 @@ pub fn delete_entry<'c>(
         match fs::symlink_metadata(&cursor) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
+                    if target.canonicalize().ok().as_deref() == Some(canon_marker.as_path()) {
+                        return Err(PlainFolderDeleteError::ProtectedMarker);
+                    }
                     let resolves_inside = cursor
                         .canonicalize()
                         .is_ok_and(|canon| canon.starts_with(&canon_root));
                     if !resolves_inside {
                         return Err(PlainFolderDeleteError::EscapesFolder);
                     }
+                    return Err(PlainFolderDeleteError::SymlinkTraversal);
+                }
+                if !meta.is_dir() {
+                    return Err(PlainFolderDeleteError::NotFound);
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -272,7 +286,6 @@ pub fn delete_entry<'c>(
         }
     }
 
-    let target = folder.join(rel_path);
     let parent = target.parent().unwrap_or(folder);
     let canon_parent = parent.canonicalize().map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => PlainFolderDeleteError::NotFound,
@@ -280,6 +293,9 @@ pub fn delete_entry<'c>(
     })?;
     if !canon_parent.starts_with(&canon_root) {
         return Err(PlainFolderDeleteError::EscapesFolder);
+    }
+    if canon_parent == canon_root && segments[segments.len() - 1] == MARKER_FILE_NAME {
+        return Err(PlainFolderDeleteError::ProtectedMarker);
     }
 
     let meta = fs::symlink_metadata(&target).map_err(|err| match err.kind() {
@@ -291,11 +307,13 @@ pub fn delete_entry<'c>(
         if symlink_escapes_root(&target, &canon_parent, &canon_root) {
             return Err(PlainFolderDeleteError::EscapesFolder);
         }
-    } else if target
-        .canonicalize()
-        .is_ok_and(|canon| canon == canon_root || !canon.starts_with(&canon_root))
-    {
-        return Err(PlainFolderDeleteError::InvalidPath);
+    } else if let Ok(canon) = target.canonicalize() {
+        if canon == canon_marker || canon_marker.starts_with(&canon) {
+            return Err(PlainFolderDeleteError::ProtectedMarker);
+        }
+        if canon == canon_root || !canon.starts_with(&canon_root) {
+            return Err(PlainFolderDeleteError::InvalidPath);
+        }
     }
 
     let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
@@ -547,5 +565,60 @@ mod tests {
         delete_entry(root, "data", || Ok(Cleared::any_for_tests())).expect("delete folder");
         assert!(!root.join("data").exists());
         assert!(root.join(MARKER_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn delete_entry_never_deletes_marker_through_symlinks_or_folders_containing_links() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        std::fs::write(root.join("notes.md"), "hello\n").unwrap();
+        std::os::unix::fs::symlink(".", root.join("self")).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("sub/up")).unwrap();
+        std::os::unix::fs::symlink(format!("../{MARKER_FILE_NAME}"), root.join("sub/mark"))
+            .unwrap();
+
+        assert!(matches!(
+            delete_entry(root, &format!("self/{MARKER_FILE_NAME}"), || Ok(
+                Cleared::any_for_tests()
+            )),
+            Err(PlainFolderDeleteError::ProtectedMarker)
+        ));
+        assert!(root.join(MARKER_FILE_NAME).exists());
+
+        assert!(matches!(
+            delete_entry(root, &format!("self/self/{MARKER_FILE_NAME}"), || Ok(
+                Cleared::any_for_tests()
+            )),
+            Err(PlainFolderDeleteError::ProtectedMarker)
+        ));
+        assert!(root.join(MARKER_FILE_NAME).exists());
+
+        assert!(matches!(
+            delete_entry(root, &format!("sub/up/{MARKER_FILE_NAME}"), || Ok(
+                Cleared::any_for_tests()
+            )),
+            Err(PlainFolderDeleteError::ProtectedMarker)
+        ));
+        assert!(root.join(MARKER_FILE_NAME).exists());
+
+        // Traversing an in-folder symlink to reach another file or folder is also refused.
+        assert!(
+            delete_entry(root, "self/notes.md", || Ok(Cleared::any_for_tests())).is_err(),
+            "discard must not traverse a symlink ancestor"
+        );
+        assert!(root.join("notes.md").exists());
+
+        // Discarding a folder holding links back to root or the marker removes only that folder.
+        delete_entry(root, "sub", || Ok(Cleared::any_for_tests())).expect("delete sub");
+        assert!(!root.join("sub").exists());
+        assert!(root.join(MARKER_FILE_NAME).exists());
+
+        // Discarding the link to `.` removes only the link itself, keeping the folder and marker.
+        delete_entry(root, "self", || Ok(Cleared::any_for_tests())).expect("delete self link");
+        assert!(fs::symlink_metadata(root.join("self")).is_err());
+        assert!(root.join(MARKER_FILE_NAME).exists());
+        assert!(root.join("notes.md").exists());
     }
 }

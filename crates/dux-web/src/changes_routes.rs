@@ -383,6 +383,14 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
     match err {
         PlainFolderDeleteError::InvalidPath => invalid_plain_path(path).into_response(),
         PlainFolderDeleteError::ProtectedMarker => protected_marker_answer().into_response(),
+        PlainFolderDeleteError::SymlinkTraversal => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link, so dux did not delete it."),
+        )
+        .field("path")
+        .into_response(),
         PlainFolderDeleteError::EscapesFolder => Answer::prose(
             Reason::Invalid,
             Prose::new()

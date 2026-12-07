@@ -371,6 +371,86 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
 }
 
 #[tokio::test]
+async fn discard_never_deletes_marker_through_in_folder_link_or_linked_folder() {
+    let fx = boot_with_timings(None).await;
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(".", fx.made.join("self")).unwrap();
+    std::fs::create_dir(fx.made.join("sub")).unwrap();
+    std::os::unix::fs::symlink("..", fx.made.join("sub/up")).unwrap();
+    std::os::unix::fs::symlink(
+        format!("../{MARKER_FILE_NAME}"),
+        fx.made.join("sub/mark"),
+    )
+    .unwrap();
+
+    for spelling in [
+        format!("self/{MARKER_FILE_NAME}"),
+        format!("self/self/{MARKER_FILE_NAME}"),
+        format!("sub/up/{MARKER_FILE_NAME}"),
+    ] {
+        let (status, reason, _, body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": spelling }),
+        )
+        .await;
+        assert_eq!(status, 422, "{spelling}: {body}");
+        assert_eq!(reason.as_deref(), Some("refused"), "{spelling}: {body}");
+        assert_eq!(body["error"], "refused", "{spelling}: {body}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == MARKER_FILE_NAME)),
+            "expected marker chip for {spelling}: {body}"
+        );
+        assert!(
+            fx.made.join(MARKER_FILE_NAME).exists(),
+            "marker must survive discard of {spelling}"
+        );
+    }
+
+    // Traversing an in-folder symlink to another file is also refused.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "self/notes.md" }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"), "{body}");
+    assert!(
+        body["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"] == "self/notes.md")),
+        "expected path chip in {body}"
+    );
+    assert!(fx.made.join("notes.md").exists());
+
+    // Discarding a folder holding links back to root/marker removes only that folder.
+    let (status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "sub" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(!fx.made.join("sub").exists());
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+
+    // Discarding `self` removes only the link itself, leaving the marker and folder intact.
+    let (status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "self" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(std::fs::symlink_metadata(fx.made.join("self")).is_err());
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+    assert!(fx.made.join("notes.md").exists());
+}
+
+#[tokio::test]
 async fn diff_route_opens_plain_folder_file_as_all_insert_and_refuses_chosen_folder() {
     let fx = boot_with_timings(None).await;
     std::fs::write(fx.made.join("notes.md"), "line one\nline two\n").unwrap();
