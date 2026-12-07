@@ -367,6 +367,17 @@ pub fn task_failed(what: &str, error: &tokio::task::JoinError) -> Answer {
 /// is 400, and anything else is dux's own failure. The sentence carries the
 /// system's reason without its error number.
 pub fn from_io(error: &std::io::Error, subject: Subject, doing: &str) -> Answer {
+    from_io_with_field(error, subject, doing, None)
+}
+
+/// [`from_io`] for a request that named a path or filename in `field`, so a
+/// `400 invalid` answer carries `x-dux-field`.
+pub fn from_io_with_field(
+    error: &std::io::Error,
+    subject: Subject,
+    doing: &str,
+    field: Option<&str>,
+) -> Answer {
     use std::io::ErrorKind;
     let why = system_reason(error);
     let sentence = |next: &str| format!("dux could not {doing}: {why}. {next}");
@@ -385,10 +396,16 @@ pub fn from_io(error: &std::io::Error, subject: Subject, doing: &str) -> Answer 
                 "Choose another name or location, or clear what is in the way, then try again.",
             ),
         ),
-        ErrorKind::InvalidInput => Answer::new(
-            Reason::Invalid,
-            sentence("Fix the name or the value and send it again."),
-        ),
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
+            let mut answer = Answer::new(
+                Reason::Invalid,
+                sentence("Fix the name or the value and send it again."),
+            );
+            if let Some(field) = field {
+                answer = answer.field(field);
+            }
+            answer
+        }
         _ => {
             dux_core::logger::error(&format!("could not {doing}: {error} ({:?})", error.kind()));
             Answer::new(Reason::Failed, sentence("dux's log has the details."))
@@ -603,6 +620,7 @@ mod tests {
             (ErrorKind::NotADirectory, 422, "refused", None),
             (ErrorKind::DirectoryNotEmpty, 422, "refused", None),
             (ErrorKind::InvalidInput, 400, "invalid", None),
+            (ErrorKind::InvalidFilename, 400, "invalid", None),
             (ErrorKind::PermissionDenied, 500, "failed", None),
             (ErrorKind::StorageFull, 500, "failed", None),
             (ErrorKind::Other, 500, "failed", None),

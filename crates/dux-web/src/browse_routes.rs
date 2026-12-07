@@ -26,7 +26,7 @@ use dux_core::answer::{Reason, Subject};
 use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{Answer, from_io, task_failed};
+use crate::answer::{Answer, from_io_with_field, task_failed};
 use crate::rest_common::{DuxJson, DuxQuery, refuse_landing_answered};
 use crate::server::AppState;
 
@@ -296,7 +296,18 @@ async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>)
             )
             .subject(Subject::Folder)
             .into_response(),
-            _ => from_io(&err, Subject::Folder, "create the folder").into_response(),
+            _ => {
+                let field = if std::path::Path::new(&parent)
+                    .components()
+                    .any(|c| c.as_os_str().len() > 255)
+                {
+                    "parent"
+                } else {
+                    "name"
+                };
+                from_io_with_field(&err, Subject::Folder, "create the folder", Some(field))
+                    .into_response()
+            }
         },
         Err(e) => task_failed("create the folder", &e).into_response(),
     }
@@ -829,6 +840,24 @@ mod tests {
         );
         let body = read_json(resp).await;
         assert_eq!(body["error"], "failed");
+    }
+
+    #[tokio::test]
+    async fn mkdir_with_a_parent_segment_too_long_for_disk_answers_400_invalid_with_parent_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let too_long_parent = dir.path().join("a".repeat(300));
+        let (_tmp, app) = router_no_auth();
+        let resp = post_mkdir(app, &too_long_parent.to_string_lossy(), "child").await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&resp, dux_core::client::stated::FIELD_HEADER),
+            Some("parent")
+        );
+        assert_eq!(read_json(resp).await["error"], "invalid");
     }
 
     #[tokio::test]

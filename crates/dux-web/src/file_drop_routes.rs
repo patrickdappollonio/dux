@@ -28,7 +28,7 @@ use dux_core::file_drop::{DropDirError, DropNameError, DropSaveError, TreeDirErr
 use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{Answer, from_io, task_failed};
+use crate::answer::{Answer, from_io_with_field, task_failed};
 use crate::rest_common::{
     DuxQuery, RouteRejection, hold_paths_answered, hold_refusal_answer, id_within_bound,
 };
@@ -264,10 +264,10 @@ enum DropBlockingError {
     Save(DropSaveError),
 }
 
-fn drop_dir_error_answer(err: &DropDirError) -> Answer {
+fn drop_dir_error_answer(err: &DropDirError, dir_field: Option<&str>) -> Answer {
     match err {
         DropDirError::Io { err, .. } => {
-            from_io(err, Subject::Folder, "open the destination folder")
+            from_io_with_field(err, Subject::Folder, "open the destination folder", dir_field)
         }
         DropDirError::Unreportable(why) => Answer::new(
             Reason::Refused,
@@ -385,13 +385,15 @@ fn drop_save_error_answer(err: &DropSaveError) -> Answer {
             "dux could not find a free name for this file in that folder, so nothing was saved. \
              Rename the file or clear old files there, then try again.",
         ),
-        DropSaveError::Io(io_err) => from_io(io_err, Subject::File, "save the dropped file"),
+        DropSaveError::Io(io_err) => {
+            from_io_with_field(io_err, Subject::File, "save the dropped file", Some("filename"))
+        }
     }
 }
 
-fn unsaved_drop_response(err: &DropBlockingError) -> Response {
+fn unsaved_drop_response(err: &DropBlockingError, dir_field: Option<&str>) -> Response {
     match err {
-        DropBlockingError::Dir(err) => drop_dir_error_answer(err).into_response(),
+        DropBlockingError::Dir(err) => drop_dir_error_answer(err, dir_field).into_response(),
         DropBlockingError::Driven(sentence) => {
             crate::row_asker::driven_refusal(sentence).into_response()
         }
@@ -523,7 +525,7 @@ async fn upload_dropped_file(
             };
             axum::Json(body).into_response()
         }
-        Ok(Err(e)) => unsaved_drop_response(&e),
+        Ok(Err(e)) => unsaved_drop_response(&e, query.dir.as_ref().map(|_| "dir")),
         Err(e) => task_failed("save the dropped file", &e).into_response(),
     }
 }
@@ -2317,6 +2319,29 @@ mod tests {
         assert_eq!(
             header(&resp, dux_core::answer::REASON_HEADER),
             Some("invalid")
+        );
+        assert_eq!(body_json(resp).await["error"], "invalid");
+    }
+
+    #[tokio::test]
+    async fn a_tree_drop_dir_too_long_for_disk_answers_400_invalid_with_dir_field() {
+        let (_tmp, _wt, app) = router();
+        let too_long = "a".repeat(300);
+        let resp = app
+            .oneshot(drop_req(
+                &format!("pty=s1-slot&filename=shot.png&dir={too_long}"),
+                b"png".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&resp, dux_core::client::stated::FIELD_HEADER),
+            Some("dir")
         );
         assert_eq!(body_json(resp).await["error"], "invalid");
     }

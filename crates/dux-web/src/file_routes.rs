@@ -101,25 +101,23 @@ fn parent_label(rel_path: &str) -> &str {
 
 fn worktree_path_error_answer(
     err: &dux_core::worktree_file::WorktreePathError,
-    field: &'static str,
+    field: Option<&'static str>,
 ) -> Answer {
     use dux_core::worktree_file::WorktreePathError;
-    match err {
+    let mut answer = match err {
         WorktreePathError::Invalid { path } => Answer::prose(
             Reason::Invalid,
             Prose::new()
                 .name(path)
                 .text(" is not a valid path inside this folder. Fix the path and try again."),
-        )
-        .field(field),
+        ),
         WorktreePathError::EscapesWorktree { path } => Answer::prose(
             Reason::Invalid,
             Prose::new().name(path).text(
                 " leaves this folder, so dux did not open or change it. Choose a path inside the \
                  folder.",
             ),
-        )
-        .field(field),
+        ),
         WorktreePathError::GitDirectory { path } => Answer::prose(
             Reason::Invalid,
             Prose::new()
@@ -127,15 +125,17 @@ fn worktree_path_error_answer(
                 .text(" is inside the ")
                 .name(".git")
                 .text(" directory, which dux will not change from here. Choose another path."),
-        )
-        .field(field),
+        ),
         WorktreePathError::WorktreeRoot => Answer::new(
             Reason::Invalid,
             "dux cannot delete the agent's root folder from here. Choose a file or subfolder \
              inside it instead.",
-        )
-        .field(field),
+        ),
+    };
+    if let Some(field) = field {
+        answer = answer.field(field);
     }
+    answer
 }
 
 fn encoding_error_answer(err: &anyhow::Error, path: &str) -> Option<Answer> {
@@ -243,26 +243,28 @@ fn encoding_error_answer(err: &anyhow::Error, path: &str) -> Option<Answer> {
 fn worktree_file_refused_answer(
     refused: &dux_core::worktree_file::WorktreeFileRefused,
     path: &str,
-    field: &'static str,
+    field: Option<&'static str>,
     doing: &str,
 ) -> Answer {
     use dux_core::worktree_file::WorktreeFileRefused;
+    let with_field = |answer: Answer| match field {
+        Some(field) => answer.field(field),
+        None => answer,
+    };
     match refused {
-        WorktreeFileRefused::Symlink { .. } => Answer::prose(
+        WorktreeFileRefused::Symlink { .. } => with_field(Answer::prose(
             Reason::Refused,
             Prose::new().name(path).text(format!(
                 " is a symbolic link, so dux did not {doing}. Open or edit its target \
                  directly instead."
             )),
-        )
-        .field(field),
-        WorktreeFileRefused::NotRegularFile { what, .. } => Answer::prose(
+        )),
+        WorktreeFileRefused::NotRegularFile { what, .. } => with_field(Answer::prose(
             Reason::Refused,
             Prose::new().name(path).text(format!(
                 " is {what}, not a regular file, so dux cannot {doing}."
             )),
-        )
-        .field(field),
+        )),
         WorktreeFileRefused::NotUtf8OnDisk => Answer::prose(
             Reason::Refused,
             Prose::new().name(path).text(
@@ -289,7 +291,7 @@ fn worktree_file_refused_answer(
 fn worktree_file_error_response(
     err: &anyhow::Error,
     path: &str,
-    field: &'static str,
+    field: Option<&'static str>,
     subject: Subject,
     doing: &str,
 ) -> Response {
@@ -326,14 +328,16 @@ fn worktree_file_error_response(
         .into_response();
     }
     if let Some(exists) = find_in_chain::<EntryExists>(err) {
-        return Answer::prose(
+        let mut answer = Answer::prose(
             Reason::Refused,
             Prose::new()
                 .name(&exists.path)
                 .text(" already exists in this folder. Choose another name and try again."),
-        )
-        .field(field)
-        .into_response();
+        );
+        if let Some(field) = field {
+            answer = answer.field(field);
+        }
+        return answer.into_response();
     }
     if let Some(too_large) = find_in_chain::<ReadTooLarge>(err) {
         return Answer::prose(
@@ -366,7 +370,7 @@ fn worktree_file_error_response(
         return worktree_file_refused_answer(refused, path, field, doing).into_response();
     }
     if let Some(io_err) = find_in_chain::<std::io::Error>(err) {
-        return crate::answer::from_io(io_err, subject, doing).into_response();
+        return crate::answer::from_io_with_field(io_err, subject, doing, field).into_response();
     }
     dux_core::logger::error(&format!("could not {doing}: {err:#}"));
     Answer::new(
@@ -744,9 +748,13 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
         )
         .field(refusal.field)
         .into_response(),
-        MarkerProtectionError::Io(err) => {
-            crate::answer::from_io(err, Subject::File, "check dux's folder mark").into_response()
-        }
+        MarkerProtectionError::Io(err) => crate::answer::from_io_with_field(
+            err,
+            Subject::File,
+            "check dux's folder mark",
+            Some(refusal.field),
+        )
+        .into_response(),
     }
 }
 
@@ -830,7 +838,7 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
         })
         .into_response(),
         Ok(Err(e)) => {
-            worktree_file_error_response(&e, "", "path", Subject::Folder, "list the folder")
+            worktree_file_error_response(&e, "", None, Subject::Folder, "list the folder")
         }
         Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
@@ -897,9 +905,13 @@ async fn list_tree<R: EditorRoot>(
         })
         .into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&dir_echo, "dir", "opened"),
-        Ok(Err((e, false))) => {
-            worktree_file_error_response(&e, &dir_echo, "dir", Subject::Folder, "list the folder")
-        }
+        Ok(Err((e, false))) => worktree_file_error_response(
+            &e,
+            &dir_echo,
+            Some("dir"),
+            Subject::Folder,
+            "list the folder",
+        ),
         Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
@@ -922,9 +934,13 @@ async fn read_file<R: EditorRoot>(root: R, DuxJson(op): DuxJson<ReadOp>) -> Resp
     {
         Ok(Ok(file)) => Json(file).into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        Ok(Err((e, false))) => {
-            worktree_file_error_response(&e, &path_for_err, "path", Subject::File, "read the file")
-        }
+        Ok(Err((e, false))) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "read the file",
+        ),
         Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
     }
 }
@@ -1049,9 +1065,13 @@ async fn diff_contents(
     .await
     {
         Ok(Ok(answer)) => Json(answer).into_response(),
-        Ok(Err(e)) => {
-            worktree_file_error_response(&e, &path_for_err, "path", Subject::File, "diff the file")
-        }
+        Ok(Err(e)) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "diff the file",
+        ),
         Err(e) => crate::answer::task_failed("diff the file", &e).into_response(),
     }
 }
@@ -1145,7 +1165,8 @@ fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiff
         )
         .into_response(),
         PlainFileDiffError::Io(err) => {
-            crate::answer::from_io(&err, Subject::File, "read the file").into_response()
+            crate::answer::from_io_with_field(&err, Subject::File, "read the file", Some("path"))
+                .into_response()
         }
     }
 }
@@ -1276,9 +1297,13 @@ async fn read_raw<R: EditorRoot>(
             )),
         )
         .into_response(),
-        Ok(Err((RawReadError::Other(e), false))) => {
-            worktree_file_error_response(&e, &path_for_err, "path", Subject::File, "read the file")
-        }
+        Ok(Err((RawReadError::Other(e), false))) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "read the file",
+        ),
         Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
     }
 }
@@ -1354,7 +1379,7 @@ fn write_refusal(e: &anyhow::Error, path: &str) -> Response {
         .data("encoding", refused.encoding.name())
         .into_response();
     }
-    worktree_file_error_response(e, path, "path", Subject::File, "save the file")
+    worktree_file_error_response(e, path, Some("path"), Subject::File, "save the file")
 }
 
 fn run_write_file_blocking(
@@ -1532,7 +1557,7 @@ async fn entry_info<R: EditorRoot>(root: R, DuxJson(op): DuxJson<PathOp>) -> Res
         Ok(Err((e, false))) => worktree_file_error_response(
             &e,
             &path_for_err,
-            "path",
+            Some("path"),
             Subject::File,
             "inspect the entry",
         ),
@@ -1588,7 +1613,7 @@ async fn create_file<R: EditorRoot>(
             return worktree_file_error_response(
                 &e,
                 &path_for_err,
-                "path",
+                Some("path"),
                 Subject::File,
                 "create the file",
             );
@@ -1649,7 +1674,7 @@ async fn create_dir<R: EditorRoot>(
             return worktree_file_error_response(
                 &e,
                 &path_for_err,
-                "path",
+                Some("path"),
                 Subject::Folder,
                 "create the folder",
             );
@@ -1880,7 +1905,9 @@ async fn destructive_editor_op(
             }
             let (err_path, field) = match destination {
                 Some(dest) => {
-                    if find_in_chain::<dux_core::worktree_file::EntryExists>(&e).is_some()
+                    if find_in_chain::<dux_core::worktree_file::RenamePathError>(&e)
+                        .is_some_and(|p| p.is_destination)
+                        || find_in_chain::<dux_core::worktree_file::EntryExists>(&e).is_some()
                         || find_in_chain::<dux_core::worktree_file::WorktreePathError>(&e)
                             .and_then(dux_core::worktree_file::WorktreePathError::path)
                             == Some(dest)
@@ -1894,7 +1921,10 @@ async fn destructive_editor_op(
                 }
                 None => (source, "path"),
             };
-            Err(worktree_file_error_response(&e, err_path, field, Subject::File, &doing).into())
+            Err(
+                worktree_file_error_response(&e, err_path, Some(field), Subject::File, &doing)
+                    .into(),
+            )
         }
         Err(e) => Err(crate::answer::task_failed(&doing, &e)
             .into_response()
@@ -2031,7 +2061,7 @@ fn editor_spawn_unrunnable(err: &std::io::Error) -> bool {
 fn open_in_editor_error_response(err: &OpenInEditorError, path: &str) -> Response {
     match err {
         OpenInEditorError::Path(e) => {
-            worktree_file_error_response(e, path, "path", Subject::File, "open the file")
+            worktree_file_error_response(e, path, Some("path"), Subject::File, "open the file")
         }
         OpenInEditorError::Missing => Answer::prose(
             Reason::Unknown,
@@ -3932,6 +3962,96 @@ mod tests {
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),
                 Some("invalid")
+            );
+            assert_eq!(body_json(resp).await["error"], "invalid");
+        }
+
+        #[tokio::test]
+        async fn disk_rejected_file_names_answer_400_invalid_with_their_field() {
+            let (_tmp, _wt, app) = router_with_session();
+            let too_long = "a".repeat(300);
+
+            for (route, payload, field) in [
+                ("read", serde_json::json!({ "path": too_long }), "path"),
+                (
+                    "create-file",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                (
+                    "create-dir",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                (
+                    "write",
+                    serde_json::json!({ "path": too_long, "content": "x" }),
+                    "path",
+                ),
+                ("info", serde_json::json!({ "path": too_long }), "path"),
+                ("delete", serde_json::json!({ "path": too_long }), "path"),
+                (
+                    "rename",
+                    serde_json::json!({ "from": too_long, "to": "dst.txt" }),
+                    "from",
+                ),
+                (
+                    "rename",
+                    serde_json::json!({ "from": "hello.txt", "to": too_long }),
+                    "to",
+                ),
+                ("tree", serde_json::json!({ "dir": too_long }), "dir"),
+                (
+                    "open-in-editor",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                ("read", serde_json::json!({ "path": "bad\0name" }), "path"),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{route} ({field})");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("invalid"),
+                    "{route} ({field})"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::client::stated::FIELD_HEADER),
+                    Some(field),
+                    "{route} ({field})"
+                );
+                assert_eq!(
+                    body_json(resp).await["error"],
+                    "invalid",
+                    "{route} ({field})"
+                );
+            }
+
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/v1/sessions/s1/files/raw?path={too_long}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
             );
             assert_eq!(body_json(resp).await["error"], "invalid");
         }

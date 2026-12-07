@@ -997,6 +997,34 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Identifies which end of [`rename_entry`] a failure belongs to while keeping the
+/// underlying error on the `source` chain.
+#[derive(Debug)]
+pub struct RenamePathError {
+    /// True when the failure was on the destination path (`to`), false for the source (`from`).
+    pub is_destination: bool,
+    source: anyhow::Error,
+}
+
+impl std::fmt::Display for RenamePathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.source, f)
+    }
+}
+
+impl std::error::Error for RenamePathError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+fn on_destination(err: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::new(RenamePathError {
+        is_destination: true,
+        source: err,
+    })
+}
+
 /// Rename or move `from_rel` to `to_rel`, refusing a missing source and an existing
 /// destination; the source is resolved without following it, the destination through it.
 ///
@@ -1014,7 +1042,7 @@ pub fn rename_entry<'c>(
     clear: impl FnOnce() -> Result<crate::destructive::Cleared<'c>, crate::destructive::Refused>,
 ) -> anyhow::Result<()> {
     let src = entry_literal_path(worktree, from_rel)?;
-    let dst = resolve_worktree_path(worktree, to_rel)?;
+    let dst = resolve_worktree_path(worktree, to_rel).map_err(on_destination)?;
     src.symlink_metadata().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             anyhow::Error::new(EntryMissing(from_rel.to_string()))
@@ -1024,18 +1052,28 @@ pub fn rename_entry<'c>(
     })?;
     check_entry_parent_contained(worktree, &src, from_rel)?;
     let dst_parent = dst.parent().unwrap_or(worktree);
-    check_parent_contained(worktree, dst_parent, to_rel)?;
+    check_parent_contained(worktree, dst_parent, to_rel).map_err(on_destination)?;
     // A link too: moving one leaves its target where it is, but an agent's
     // folder or a project's repository can be the link itself.
     let cleared = clear().map_err(anyhow::Error::new)?;
     cleared.require(&src)?;
     cleared.require(&dst)?;
     rename_no_replace(&src, &dst).map_err(|e| match e {
-        RenameNoReplaceError::DestinationExists => anyhow::Error::new(EntryExists {
+        RenameNoReplaceError::DestinationExists => on_destination(anyhow::Error::new(EntryExists {
             path: to_rel.to_string(),
-        }),
+        })),
         RenameNoReplaceError::Failed(err) => {
-            anyhow::Error::new(err).context(format!("cannot rename {from_rel} to {to_rel}"))
+            let is_dest_name = matches!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidFilename
+            );
+            let wrapped =
+                anyhow::Error::new(err).context(format!("cannot rename {from_rel} to {to_rel}"));
+            if is_dest_name {
+                on_destination(wrapped)
+            } else {
+                wrapped
+            }
         }
     })
 }
