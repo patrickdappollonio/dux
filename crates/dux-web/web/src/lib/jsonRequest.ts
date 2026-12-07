@@ -152,6 +152,19 @@ function serializeJsonBody(body: unknown): string | undefined {
   return body === undefined ? undefined : JSON.stringify(body)
 }
 
+/** Serializes `body` as JSON, throwing `onError` with the unbuilt sentence if
+ * serialization fails so no request goes out. */
+export function serializeJsonBodyOr(
+  body: unknown,
+  onError: (message: string, read: AnswerRead) => Error,
+): string | undefined {
+  try {
+    return serializeJsonBody(body)
+  } catch {
+    throw onError(UNBUILT, { ...answerRead(null), said: UNBUILT })
+  }
+}
+
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
   return refusedReplyError(outcome, (failed) => {
@@ -178,16 +191,9 @@ export function createJsonRequest(
       headers["content-type"] = "application/json"
     }
 
-    let payload: string | undefined
-    if (mapSerializationErrors) {
-      try {
-        payload = serializeJsonBody(body)
-      } catch {
-        throw createError(UNBUILT, 0, "", { ...answerRead(null), said: UNBUILT })
-      }
-    } else {
-      payload = serializeJsonBody(body)
-    }
+    const payload = mapSerializationErrors
+      ? serializeJsonBodyOr(body, (message, read) => createError(message, 0, "", read))
+      : serializeJsonBody(body)
 
     const outcome = await send<T>(method, path, {
       change: requestOptions.read !== true,
