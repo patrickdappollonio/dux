@@ -26,7 +26,7 @@ use dux_core::file_drop::{DropDirError, DropNameError, DropSaveError, TreeDirErr
 use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{Answer, from_io_with_field, task_failed};
+use crate::answer::{Answer, from_io_at, task_failed};
 use crate::rest_common::{
     DuxQuery, RouteRejection, hold_paths_answered, hold_refusal_answer, id_within_bound,
 };
@@ -127,10 +127,12 @@ fn unknown_pane(pane_id: &str) -> Answer {
     if pane_id.chars().nth(SHOWN).is_some() {
         shown.push('…');
     }
+    // Lower-case and clause-shaped because the browser places it after
+    // "Could not save <file>: ".
     Answer::prose(
         Reason::Unknown,
         Prose::new()
-            .text("Nothing on this server answers to ")
+            .text("nothing on this server answers to ")
             .name(shown)
             .text(
                 ", so there was nowhere to put the file. The pane may have been closed or \
@@ -315,8 +317,15 @@ enum DropBlockingError {
 
 fn drop_dir_error_answer(err: &DropDirError, dir_field: Option<&str>) -> Answer {
     match err {
-        DropDirError::Io { err, .. } => {
-            from_io_with_field(err, Subject::Folder, "open the destination folder", dir_field)
+        DropDirError::Io { folder, err } => {
+            let folder_label = folder.as_deref().map(dux_core::home_path::shorten_home);
+            from_io_at(
+                err,
+                Subject::Folder,
+                "open the destination folder",
+                folder_label.as_deref(),
+                dir_field,
+            )
         }
         DropDirError::Unreportable(why) => Answer::new(
             Reason::Refused,
@@ -385,7 +394,7 @@ fn drop_dir_error_answer(err: &DropDirError, dir_field: Option<&str>) -> Answer 
     }
 }
 
-fn drop_save_error_answer(err: &DropSaveError) -> Answer {
+fn drop_save_error_answer(err: &DropSaveError, filename: &str) -> Answer {
     match err {
         DropSaveError::Name(name_err) => {
             let answer = match name_err {
@@ -434,13 +443,21 @@ fn drop_save_error_answer(err: &DropSaveError) -> Answer {
             "dux could not find a free name for this file in that folder, so nothing was saved. \
              Rename the file or clear old files there, then try again.",
         ),
-        DropSaveError::Io(io_err) => {
-            from_io_with_field(io_err, Subject::File, "save the dropped file", Some("filename"))
-        }
+        DropSaveError::Io(io_err) => from_io_at(
+            io_err,
+            Subject::File,
+            "save the dropped file",
+            Some(filename),
+            Some("filename"),
+        ),
     }
 }
 
-fn unsaved_drop_response(err: &DropBlockingError, dir_field: Option<&str>) -> Response {
+fn unsaved_drop_response(
+    err: &DropBlockingError,
+    dir_field: Option<&str>,
+    filename: &str,
+) -> Response {
     match err {
         DropBlockingError::Dir(err) => drop_dir_error_answer(err, dir_field).into_response(),
         DropBlockingError::Driven(sentence) => {
@@ -449,7 +466,7 @@ fn unsaved_drop_response(err: &DropBlockingError, dir_field: Option<&str>) -> Re
         DropBlockingError::Held(refused) => {
             hold_refusal_answer(refused, "save the dropped file").into_response()
         }
-        DropBlockingError::Save(err) => drop_save_error_answer(err).into_response(),
+        DropBlockingError::Save(err) => drop_save_error_answer(err, filename).into_response(),
     }
 }
 
@@ -578,7 +595,7 @@ async fn upload_dropped_file(State(state): State<AppState>, request: Request) ->
             };
             axum::Json(body).into_response()
         }
-        Ok(Err(e)) => unsaved_drop_response(&e, query.dir.as_ref().map(|_| "dir")),
+        Ok(Err(e)) => unsaved_drop_response(&e, query.dir.as_ref().map(|_| "dir"), &query.filename),
         Err(e) => task_failed("save the dropped file", &e).into_response(),
     }
 }
@@ -1593,6 +1610,18 @@ mod tests {
             header(&resp, dux_core::answer::SUBJECT_HEADER),
             Some("terminal")
         );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
+        assert!(
+            msg.starts_with("nothing on this server answers to "),
+            "unknown_pane follows 'Could not save <file>: ' and must start lower-case: {msg}"
+        );
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "nobody")),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -2355,7 +2384,51 @@ mod tests {
             header(&resp, dux_core::answer::REASON_HEADER),
             Some("failed")
         );
-        assert_eq!(body_json(resp).await["error"], "failed");
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "failed");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "shot.png")),
+            "disk failure must name the file as a chip: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drop_dir_io_failure_names_the_folder_as_a_chip_and_logs_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let (_tmp, wt, app) = router();
+        let blocked = wt.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let expected_chip = dux_core::home_path::shorten_home(&blocked);
+
+        let resp = app
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&dir=blocked",
+                b"png".to_vec(),
+            ))
+            .await
+            .unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "failed");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected_chip)),
+            "folder open failure must name {expected_chip} as a chip: {body}"
+        );
     }
 
     #[tokio::test]

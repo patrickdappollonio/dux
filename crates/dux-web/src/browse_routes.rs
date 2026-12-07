@@ -26,7 +26,7 @@ use dux_core::answer::{Reason, Subject};
 use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{Answer, from_io_with_field, task_failed};
+use crate::answer::{Answer, from_io_at, task_failed};
 use crate::rest_common::{DuxJson, DuxQuery, refuse_landing_answered};
 use crate::server::AppState;
 
@@ -265,6 +265,7 @@ async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>)
         return refused.into_response();
     }
 
+    let target_label = dux_core::home_path::shorten_home(&target);
     // Filesystem write off the reactor (the browse precedent). `create_dir`, not
     // `create_dir_all`: the picker only navigates existing directories.
     let result = tokio::task::spawn_blocking(move || {
@@ -305,8 +306,14 @@ async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>)
                 } else {
                     "name"
                 };
-                from_io_with_field(&err, Subject::Folder, "create the folder", Some(field))
-                    .into_response()
+                from_io_at(
+                    &err,
+                    Subject::Folder,
+                    "create the folder",
+                    Some(&target_label),
+                    Some(field),
+                )
+                .into_response()
             }
         },
         Err(e) => task_failed("create the folder", &e).into_response(),
@@ -840,6 +847,13 @@ mod tests {
         );
         let body = read_json(resp).await;
         assert_eq!(body["error"], "failed");
+        let expected_chip = dux_core::home_path::shorten_home(&locked.join("child"));
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected_chip)),
+            "mkdir disk failure must name {expected_chip} as a chip: {body}"
+        );
     }
 
     #[tokio::test]

@@ -367,39 +367,48 @@ pub fn task_failed(what: &str, error: &tokio::task::JoinError) -> Answer {
 /// is 400, and anything else is dux's own failure. The sentence carries the
 /// system's reason without its error number.
 pub fn from_io(error: &std::io::Error, subject: Subject, doing: &str) -> Answer {
-    from_io_with_field(error, subject, doing, None)
+    from_io_at(error, subject, doing, None, None)
 }
 
-/// [`from_io`] for a request that named a path or filename in `field`, so a
-/// `400 invalid` answer carries `x-dux-field`.
-pub fn from_io_with_field(
+/// [`from_io`] naming `path` as a chip (and in the log line) when present, and
+/// setting `x-dux-field` to `field` when the disk rejected the name (`400 invalid`).
+pub fn from_io_at(
     error: &std::io::Error,
     subject: Subject,
     doing: &str,
+    path: Option<&str>,
     field: Option<&str>,
 ) -> Answer {
     use std::io::ErrorKind;
+    let target = path.filter(|p| !p.is_empty());
     let why = system_reason(error);
-    let sentence = |next: &str| format!("dux could not {doing}: {why}. {next}");
+    let build = |reason: Reason, next: &str| match target {
+        Some(name) => Answer::prose(
+            reason,
+            Prose::new()
+                .text(format!("dux could not {doing} "))
+                .name(name)
+                .text(format!(": {why}. {next}")),
+        ),
+        None => Answer::new(reason, format!("dux could not {doing}: {why}. {next}")),
+    };
     match error.kind() {
-        ErrorKind::NotFound => Answer::new(
+        ErrorKind::NotFound => build(
             Reason::Unknown,
-            sentence("Check that it is still there and try again."),
+            "Check that it is still there and try again.",
         )
         .subject(subject),
         ErrorKind::AlreadyExists
         | ErrorKind::IsADirectory
         | ErrorKind::NotADirectory
-        | ErrorKind::DirectoryNotEmpty => Answer::new(
+        | ErrorKind::DirectoryNotEmpty => build(
             Reason::Refused,
-            sentence(
-                "Choose another name or location, or clear what is in the way, then try again.",
-            ),
+            "Choose another name or location, or clear what is in the way, then try again.",
         ),
         ErrorKind::InvalidInput | ErrorKind::InvalidFilename => {
-            let mut answer = Answer::new(
+            let mut answer = build(
                 Reason::Invalid,
-                sentence("Fix the name or the value and send it again."),
+                "Fix the name or the value and send it again.",
             );
             if let Some(field) = field {
                 answer = answer.field(field);
@@ -407,8 +416,17 @@ pub fn from_io_with_field(
             answer
         }
         _ => {
-            dux_core::logger::error(&format!("could not {doing}: {error} ({:?})", error.kind()));
-            Answer::new(Reason::Failed, sentence("dux's log has the details."))
+            match target {
+                Some(name) => dux_core::logger::error(&format!(
+                    "could not {doing} {name}: {error} ({:?})",
+                    error.kind()
+                )),
+                None => dux_core::logger::error(&format!(
+                    "could not {doing}: {error} ({:?})",
+                    error.kind()
+                )),
+            }
+            build(Reason::Failed, "dux's log has the details.")
         }
     }
 }
@@ -781,6 +799,36 @@ mod tests {
         assert!(
             lines[0].starts_with("ERROR could not read the file: its task stopped: "),
             "{lines:?}"
+        );
+
+        let error = std::io::Error::new(ErrorKind::PermissionDenied, "permission denied");
+        let (answer, lines) = dux_core::logger::capture_for_test(|| {
+            from_io_at(
+                &error,
+                Subject::File,
+                "save the file",
+                Some("locked/new.txt"),
+                Some("path"),
+            )
+        });
+        assert_eq!(
+            lines,
+            ["ERROR could not save the file locked/new.txt: permission denied (PermissionDenied)"]
+        );
+        assert_eq!(
+            answer.message,
+            "dux could not save the file locked/new.txt: permission denied. dux's log has the \
+             details."
+        );
+        assert!(
+            answer
+                .segments
+                .as_deref()
+                .is_some_and(|segs| segs.iter().any(|s| matches!(
+                    s,
+                    ProseSegment::Name { name, .. } if name == "locked/new.txt"
+                ))),
+            "{answer:?}"
         );
     }
 

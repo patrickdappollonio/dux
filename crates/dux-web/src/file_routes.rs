@@ -81,7 +81,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{head}...")
+        format!("{head}…")
     } else {
         head
     }
@@ -370,16 +370,36 @@ fn worktree_file_error_response(
         return worktree_file_refused_answer(refused, path, field, doing).into_response();
     }
     if let Some(io_err) = find_in_chain::<std::io::Error>(err) {
-        return crate::answer::from_io_with_field(io_err, subject, doing, field).into_response();
+        return crate::answer::from_io_at(
+            io_err,
+            subject,
+            doing,
+            (!path.is_empty()).then_some(path),
+            field,
+        )
+        .into_response();
     }
-    dux_core::logger::error(&format!("could not {doing}: {err:#}"));
-    Answer::new(
-        Reason::Failed,
-        format!(
-            "dux could not {doing}. Try again; if it keeps happening, dux's log has the details."
-        ),
-    )
-    .into_response()
+    if path.is_empty() {
+        dux_core::logger::error(&format!("could not {doing}: {err:#}"));
+        Answer::new(
+            Reason::Failed,
+            format!(
+                "dux could not {doing}. Try again; if it keeps happening, dux's log has the \
+                 details."
+            ),
+        )
+        .into_response()
+    } else {
+        dux_core::logger::error(&format!("could not {doing} {path}: {err:#}"));
+        Answer::prose(
+            Reason::Failed,
+            Prose::new()
+                .text(format!("dux could not {doing} "))
+                .name(path)
+                .text(". Try again; if it keeps happening, dux's log has the details."),
+        )
+        .into_response()
+    }
 }
 
 #[derive(Deserialize)]
@@ -748,10 +768,11 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
         )
         .field(refusal.field)
         .into_response(),
-        MarkerProtectionError::Io(err) => crate::answer::from_io_with_field(
+        MarkerProtectionError::Io(err) => crate::answer::from_io_at(
             err,
             Subject::File,
-            "check dux's folder mark",
+            "check dux's folder mark for",
+            Some(&refusal.path),
             Some(refusal.field),
         )
         .into_response(),
@@ -830,6 +851,7 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
         Err(resp) => return resp.into_response(),
     };
     let worktree = root.path().to_path_buf();
+    let folder_for_err = dux_core::home_path::shorten_home(&worktree);
     let max_files = state.live_limits.search_index_max_files();
     match tokio::task::spawn_blocking(move || R::search_walk(&worktree, max_files)).await {
         Ok(Ok(listing)) => Json(FileList {
@@ -837,9 +859,13 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
             truncated: listing.truncated,
         })
         .into_response(),
-        Ok(Err(e)) => {
-            worktree_file_error_response(&e, "", None, Subject::Folder, "list the folder")
-        }
+        Ok(Err(e)) => worktree_file_error_response(
+            &e,
+            &folder_for_err,
+            None,
+            Subject::Folder,
+            "list the folder",
+        ),
         Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
@@ -884,6 +910,7 @@ async fn list_tree<R: EditorRoot>(
     DuxJson(op): DuxJson<TreeOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
+    let root_for_err = dux_core::home_path::shorten_home(&worktree);
     let _permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
@@ -905,13 +932,20 @@ async fn list_tree<R: EditorRoot>(
         })
         .into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&dir_echo, "dir", "opened"),
-        Ok(Err((e, false))) => worktree_file_error_response(
-            &e,
-            &dir_echo,
-            Some("dir"),
-            Subject::Folder,
-            "list the folder",
-        ),
+        Ok(Err((e, false))) => {
+            let path_for_err = if dir_echo.is_empty() {
+                root_for_err.as_str()
+            } else {
+                dir_echo.as_str()
+            };
+            worktree_file_error_response(
+                &e,
+                path_for_err,
+                Some("dir"),
+                Subject::Folder,
+                "list the folder",
+            )
+        }
         Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
@@ -1164,10 +1198,14 @@ fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiff
             )),
         )
         .into_response(),
-        PlainFileDiffError::Io(err) => {
-            crate::answer::from_io_with_field(&err, Subject::File, "read the file", Some("path"))
-                .into_response()
-        }
+        PlainFileDiffError::Io(err) => crate::answer::from_io_at(
+            &err,
+            Subject::File,
+            "read the file",
+            Some(path),
+            Some("path"),
+        )
+        .into_response(),
     }
 }
 
@@ -3642,15 +3680,21 @@ mod tests {
             std::fs::create_dir(&locked).unwrap();
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-            for (route, payload) in [
+            for (route, payload, expected_path) in [
                 (
                     "create-file",
                     serde_json::json!({ "path": "locked/new.txt" }),
+                    "locked/new.txt",
                 ),
-                ("create-dir", serde_json::json!({ "path": "locked/sub" })),
+                (
+                    "create-dir",
+                    serde_json::json!({ "path": "locked/sub" }),
+                    "locked/sub",
+                ),
                 (
                     "write",
                     serde_json::json!({ "path": "locked/new.txt", "content": "x" }),
+                    "locked/new.txt",
                 ),
             ] {
                 let resp = app
@@ -3671,6 +3715,12 @@ mod tests {
                 assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{route}: {body}");
                 assert_eq!(reason.as_deref(), Some("failed"), "{route}: {body}");
                 assert_eq!(body["error"], "failed", "{route}: {body}");
+                assert!(
+                    body["segments"]
+                        .as_array()
+                        .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected_path)),
+                    "{route}: disk failure must name {expected_path} as a chip: {body}"
+                );
             }
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -4146,6 +4196,36 @@ mod tests {
                     .unwrap()
                     .contains("leaves this folder"),
                 "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn overlong_unknown_encoding_name_is_shortened_with_ellipsis() {
+            let (_tmp, _wt, app) = router_with_session();
+            let long_label = "x".repeat(80);
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/read",
+                    &serde_json::json!({ "path": "hello.txt", "encoding": long_label }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("encoding")
+            );
+            let body = body_json(resp).await;
+            let expected = format!("{}…", "x".repeat(64));
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected)),
+                "shortened encoding label must end with '…': {body}"
             );
         }
     }
