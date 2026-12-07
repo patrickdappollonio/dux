@@ -809,7 +809,7 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
     expect(store.getSnapshot().providersDraft?.items[1].argsText).toBe("--watch-files")
     expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
-    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
     expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
     // dux's own status for the record it named is not a second telling.
     expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-7")
@@ -843,7 +843,7 @@ describe("store providers dialog", () => {
     await saving
 
     expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
-    expect(notifySpies.notifyWarning).toHaveBeenCalledWith([sentence])
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith([sentence], { sticky: true })
     expect(notifySpies.notifyError).not.toHaveBeenCalled()
     expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-7")
 
@@ -928,7 +928,7 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersSaving).toBe(false)
     expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
     expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
-    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
     expect(notifySpies.notifyError).not.toHaveBeenCalled()
     expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
     expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
@@ -959,7 +959,7 @@ describe("store providers dialog", () => {
     await saving
 
     expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
-    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
     expect(notifySpies.notifyError).not.toHaveBeenCalled()
     expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
 

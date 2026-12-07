@@ -652,7 +652,11 @@ describe("a refusal dux answers", () => {
     sessionPatchAnswer = duxAnswer(
       400,
       { "x-dux-reason": "invalid", "x-dux-field": "provider" },
-      ["Provider ", { name: "nope", quoted: true }, " has no command. Configure it, then pick it again."],
+      [
+        "Provider ",
+        { name: "nope", quoted: true },
+        " is not configured. Pick one of the configured providers.",
+      ],
     )
 
     const answer = await mod.changeAgentProvider("s1", "nope")
@@ -665,7 +669,7 @@ describe("a refusal dux answers", () => {
     )
     expect(html).toMatch(/<code data-slot="inline-code"[^>]*>nope<\/code>/)
     expect(html).not.toContain("&quot;nope&quot;")
-    expect(html).toContain("has no command. Configure it, then pick it again.")
+    expect(html).toContain("is not configured. Pick one of the configured providers.")
   })
 
   it("tells dux's sentence once for an agent provider change it took without a record", async () => {
@@ -750,7 +754,11 @@ describe("a refusal dux answers", () => {
     sessionPatchAnswer = duxAnswer(
       400,
       { "x-dux-reason": "invalid", "x-dux-field": "provider" },
-      ["Provider ", { name: "nope", quoted: true }, " has no command."],
+      [
+        "Provider ",
+        { name: "nope", quoted: true },
+        " is not configured. Pick one of the configured providers.",
+      ],
     )
 
     expect(await mod.retargetTab("s1", "b2", "nope")).toBe(false)

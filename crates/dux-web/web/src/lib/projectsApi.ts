@@ -38,11 +38,14 @@ const request = createJsonRequest(
   (message, status, _responseText, read) => new ProjectsApiError(message, status, read),
 )
 
-/** What became of a settings save dux took: saved; still being written entirely,
- * whose end dux tells in its own status; or stopped while still writing one
- * field, which `field` names, with the fields in `done` written and the ones in
- * `notTried` never attempted, and `said`, dux's sentence from the save's record,
- * telling it. */
+/** What became of a settings save dux took: `saved`; `still-writing`, whose
+ * end dux tells in its own status; `unrecorded`, whose sentence `said` gives;
+ * or `stopped-writing`, with dux's sentence in `said` (null when the record
+ * gave none), the field it stopped at in `field` (null when it named none),
+ * the fields it wrote in `done`, the ones it never attempted in `notTried`,
+ * the record dux's status would end in `operation` (null when none), and
+ * `endedPartly` true when that record has already ended with only part of the
+ * save made. */
 export type ProjectSaveTaken =
   | { kind: "saved" }
   | { kind: "still-writing" }
@@ -71,11 +74,15 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
     )
   }
   if (outcome.kind === "done") return { kind: "saved" }
-  const endedPartly = outcome.record?.state === "partial"
+  const wroteStoppedField = outcome.record?.state === "succeeded"
+  const endedPartly =
+    outcome.record?.state === "succeeded" || outcome.record?.state === "partial"
+  const done = outcome.stopped?.done ?? []
   const stopped = {
     said: outcome.message.trim() === "" ? null : outcome.prose,
     field: outcome.field,
-    done: outcome.stopped?.done ?? [],
+    done:
+      wroteStoppedField && outcome.field !== null ? [...done, outcome.field] : done,
     notTried: outcome.stopped?.notTried ?? [],
     operation: endedPartly ? outcome.operation : null,
     endedPartly,

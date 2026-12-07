@@ -465,6 +465,28 @@ describe("store write actions route to REST", () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
+  it("updateProjectSettings counts the field a 202 record already wrote as saved and suppresses its status", async () => {
+    const mod = await loadStore()
+    actionAnswer = () =>
+      acceptedWith(
+        record("succeeded", { id: "op-8", kind: "config.write", message: "Saved the startup command." }),
+        { "x-dux-field": "startup_command", "x-dux-not-tried": "env" },
+      )
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("warning")
+    expect(String(result.said)).toBe("Saved the startup command.")
+    expect(result.field).toBe("startup_command")
+    expect(result.done).toEqual(["startup_command"])
+    expect(result.notTried).toEqual(["env"])
+    expect(result.sticky).toBe(true)
+    expect(raised).toEqual([])
+    expect(alerts).toEqual([{ tone: "dismissed", text: "", id: "op-8" }])
+  })
+
   it("updateProjectSettings tells dux's sentence once for a 202 without a record", async () => {
     const mod = await loadStore()
     actionAnswer = withoutRecord
@@ -512,6 +534,26 @@ describe("store write actions route to REST", () => {
       "dux is still writing part of the settings for project web to config.toml, and did not try to save the rest. Look at them, then save again.",
     )
     expect(result.notTried).toEqual(["env"])
+  })
+
+  it("updateProjectSettings says a record that ended partly made only part of the save when it gives no sentence", async () => {
+    const mod = await loadStore()
+    actionAnswer = () =>
+      acceptedWith(
+        record("partial", { id: "op-9", kind: "config.write", message: "" }),
+        { "x-dux-field": "env", "x-dux-done": "startup_command" },
+      )
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(typeof result.said === "string" ? result.said : proseText(result.said)).toBe(
+      "dux ended the save of the settings for project web with only part of it made, and did not try to save the rest. Look at them, then save again.",
+    )
+    expect(result.done).toEqual(["startup_command"])
+    expect(result.notTried).toEqual([])
+    expect(result.sticky).toBe(true)
   })
 
   it("updateProjectSettings hands an unreadable-request refusal (400 invalid) to its dialog and never claims it saved", async () => {

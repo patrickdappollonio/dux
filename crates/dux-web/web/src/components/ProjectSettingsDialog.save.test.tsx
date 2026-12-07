@@ -231,6 +231,55 @@ describe("ProjectSettingsDialog saves through projectsApi and the store", () => 
     expect(patchBodies[1]).toEqual({ env: { FOO: "1" } })
   })
 
+  it("counts the field a 202 succeeded record wrote as saved and tells its end once", async () => {
+    await openDialog()
+    editStartupAndEnv()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(held).toHaveLength(1))
+
+    const sentence = "Saved the startup command. Not attempted: the environment."
+    await act(async () =>
+      held[0](
+        new Response(
+          JSON.stringify({
+            id: "op-8",
+            state: "succeeded",
+            kind: "config.write",
+            message: sentence,
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": "op-8",
+              "x-dux-field": "startup_command",
+              "x-dux-not-tried": "env",
+            },
+          },
+        ),
+      ),
+    )
+
+    expect((await screen.findByRole("status")).textContent).toContain(sentence)
+    expect(dismissed).toContain("op-8")
+    expect(warnings).toEqual([])
+    expect(errors).toEqual([])
+
+    act(() =>
+      store.eventsSocket.onEvent({
+        event: "status",
+        key: "op-8",
+        tone: "success",
+        message: sentence,
+      }),
+    )
+    expect(statuses).toEqual([])
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(held).toHaveLength(2))
+    expect(patchBodies[1]).toEqual({ env: { FOO: "1" } })
+  })
+
   it("keeps a 202 partial record on screen until dismissed after Close while saving, and tells it once", async () => {
     await openDialog()
     editStartupAndEnv()

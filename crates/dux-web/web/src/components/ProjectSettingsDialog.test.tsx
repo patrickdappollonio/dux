@@ -85,7 +85,11 @@ describe("ProjectSettingsDialog", () => {
     vi.mocked(store.updateProjectSettings).mockResolvedValue({
       kind: "stopped",
       tone: "error",
-      said: ["Provider ", { name: "codex", quoted: true }, " has no command."],
+      said: [
+        "Provider ",
+        { name: "codex", quoted: true },
+        " is not configured. Pick one of the configured providers. Not attempted: the startup command.",
+      ],
       field: "provider",
       done: [],
       notTried: ["startup_command"],
@@ -103,7 +107,9 @@ describe("ProjectSettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
     const alert = await screen.findByRole("alert")
-    expect(alert.textContent).toContain("Provider codex has no command.")
+    expect(alert.textContent).toContain(
+      "Provider codex is not configured. Pick one of the configured providers. Not attempted: the startup command.",
+    )
     expect(alert.querySelector("code")?.textContent).toBe("codex")
     // Beside the provider control, not at the bottom of the form.
     expect(alert.previousElementSibling?.textContent).toContain("Default provider")

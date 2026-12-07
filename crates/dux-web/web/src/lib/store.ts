@@ -6556,7 +6556,9 @@ export async function updateProjectSettings(
       tone: "warning",
       said:
         taken.said ??
-        prose`dux is still writing part of the ${subject} for project ${chip(projectName)} to config.toml, and did not try to save the rest. Look at them, then save again.`,
+        (taken.endedPartly
+          ? prose`dux ended the save of the ${subject} for project ${chip(projectName)} with only part of it made, and did not try to save the rest. Look at them, then save again.`
+          : prose`dux is still writing part of the ${subject} for project ${chip(projectName)} to config.toml, and did not try to save the rest. Look at them, then save again.`),
       field: taken.field,
       done: taken.done,
       notTried: taken.notTried,
@@ -8283,7 +8285,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     // closed; an open dialog reloads so it shows the list as dux holds it.
     if (e instanceof ReplyError && (e.reason === "half-saved" || e.kind === "partly-done")) {
       if (e.operation !== null) tellingOperation(e.operation)
-      notifyWarning(errorNotice(e, "Could not save the providers."))
+      notifyWarning(errorNotice(e, "Could not save the providers."), { sticky: true })
       if (left()) return
       if (saveEpoch !== providersSaveEpoch) return
       setState({ providersSaving: false })
