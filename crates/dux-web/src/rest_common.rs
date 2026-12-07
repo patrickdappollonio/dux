@@ -240,16 +240,26 @@ pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> R
     crate::answer::Answer::from(failure.into()).into_response()
 }
 
-/// The refusal a create or delete whose outcome came back as an error status
-/// rather than an engine error stands for, said in the status's sentence, by
-/// why the engine says it was not made. One it gives no why for is a failure.
+/// The refusal a change whose outcome came back as a status saying it was not
+/// made, rather than an engine error, stands for, said in the status's
+/// sentence, by why the engine says it was not made. One it gives no why for
+/// is a failure.
 pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::WireError {
     use dux_core::answer::Reason;
     use dux_core::wire::NotMade;
     let mut operation = None;
+    let mut subject = None;
     let reason = match outcome.not_made {
         Some(NotMade::Refused) => Reason::Refused,
         Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::HeldBy { operation: holder }) => {
+            operation = Some(holder);
+            Reason::InTheWay
+        }
+        Some(NotMade::ListChanged) => {
+            subject = Some(dux_core::answer::Subject::List);
+            Reason::Changed
+        }
         Some(NotMade::CreateInFlight { operation: holder }) => {
             operation = holder;
             Reason::CreateInFlight
@@ -272,14 +282,15 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
         .map_or_default(|status| (status.message, status.segments));
     crate::engine_actor::WireError {
         reason,
+        subject,
         operation,
         segments: segments.map(Vec::into_boxed_slice),
         ..message.into()
     }
 }
 
-/// The answer to a delete whose outcome came back as an error status rather
-/// than an engine error: see [`not_made`].
+/// The answer to a change whose outcome came back as a status saying it was
+/// not made rather than an engine error: see [`not_made`].
 pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
     refusal(not_made(outcome))
 }
@@ -297,6 +308,66 @@ pub(crate) fn delete_answer(
         Ok(guarded) => settled_or_accepted(guarded.record.as_ref(), |_| {
             StatusCode::NO_CONTENT.into_response()
         }),
+        Err(failure) => refusal(failure),
+    }
+}
+
+/// The answer to a change dispatched under its record: the refusal when the
+/// engine declined it, whose record goes and is not named; `202` with the
+/// record when the client follows it; otherwise `done` when the record ended
+/// succeeded at dispatch, and `202` with the record while it runs or when it
+/// ended in a way only the record states.
+pub(crate) fn recorded_answer(
+    state: &crate::server::AppState,
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
+    recorded_answer_applying(state, result, operation, None, done)
+}
+
+/// [`recorded_answer`] for a change that, answered half-saved, names
+/// `applied` in `x-dux-done` as the part of the request that took effect.
+pub(crate) fn recorded_answer_applying(
+    state: &crate::server::AppState,
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
+    applied: Option<&str>,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
+    match result {
+        Ok(mut outcome) if outcome.not_made.is_some() => {
+            if let Some(record) = &outcome.operation_id {
+                state.engine.operations().discard(record);
+            }
+            // The answer names no record it discarded.
+            outcome.operation = None;
+            let error = not_made(outcome);
+            let half_saved = error.reason == dux_core::answer::Reason::HalfSaved;
+            let answer = crate::answer::Answer::from(crate::engine_actor::WireFailure::from(error));
+            match applied.filter(|_| half_saved) {
+                Some(applied) => answer.done([applied]).into_response(),
+                None => answer.into_response(),
+            }
+        }
+        Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
+        Ok(outcome) => {
+            let record = outcome.operation.clone();
+            settled_or_accepted(record.as_deref(), |_| done(outcome))
+        }
+        Err(failure) => refusal(failure),
+    }
+}
+
+/// The answer to a change dispatched with no record: `done` when it was made,
+/// and the refusal by why the engine declined it when it says it was not.
+pub(crate) fn unrecorded_answer(
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
+    match result {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+        Ok(outcome) => done(outcome),
         Err(failure) => refusal(failure),
     }
 }
@@ -432,18 +503,6 @@ pub(crate) async fn dispatch_guarded(
     .await
 }
 
-/// [`dispatch_guarded`] for a change that keeps no record: the same refusal and
-/// force, held for as long as the engine decides.
-pub(crate) async fn dispatch_guarded_unrecorded(
-    state: &crate::server::AppState,
-    command: dux_core::wire::WireCommand,
-    headers: &HeaderMap,
-    force: &ForceConnectedQuery,
-    client: &crate::server::SocketClient,
-) -> Result<Result<Guarded, crate::engine_actor::WireFailure>, RouteRejection> {
-    dispatch_under_guard(state, command, headers, None, force, client).await
-}
-
 /// A change the client asked to follow (`?operation=1`) whose work outlives the
 /// request: `202` with the record its final ends, or the refusal.
 pub(crate) async fn followed_change(
@@ -511,14 +570,6 @@ pub(crate) struct Guarded {
     /// The change's record when it was dispatched under one and the record can
     /// be found.
     pub(crate) record: Option<OperationView>,
-}
-
-impl Guarded {
-    /// The outcome with its record, as a followed change answers it through
-    /// [`operation_accepted`]: `None` when the record cannot be found.
-    pub(crate) fn followed(self) -> (WireCommandOutcome, Option<OperationView>) {
-        (self.outcome, self.record)
-    }
 }
 
 /// A boxed error arm for helpers whose failure is a ready-made axum [`Response`];
@@ -1040,6 +1091,42 @@ mod tests {
         assert_eq!(typed.headers()[dux_core::answer::REASON_HEADER], "changed");
     }
 
+    /// A change something running holds is answered in the way, naming the
+    /// record of what holds it when the engine names one.
+    #[test]
+    fn a_change_held_by_a_running_change_names_its_record() {
+        let held = |not_made| {
+            error_outcome(WireCommandOutcome {
+                status: Some(dux_core::wire::WireStatus::new(
+                    "warning",
+                    "Pull already in progress for this worktree.",
+                )),
+                not_made: Some(not_made),
+                ..WireCommandOutcome::default()
+            })
+        };
+        let named = held(dux_core::wire::NotMade::HeldBy {
+            operation: "op-7".to_string(),
+        });
+        assert_eq!(named.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            named.headers()[dux_core::answer::REASON_HEADER],
+            "in-the-way"
+        );
+        assert_eq!(
+            named.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        let unnamed = held(dux_core::wire::NotMade::InTheWay);
+        assert_eq!(unnamed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            unnamed
+                .headers()
+                .get(dux_core::client::stated::OPERATION_HEADER),
+            None
+        );
+    }
+
     /// A change dux accepted whose record cannot be found is accepted without
     /// it, as the configuration routes answer it, never as dux's failure; one
     /// whose record is there is accepted with it, named in `x-dux-operation`.
@@ -1048,14 +1135,8 @@ mod tests {
         use dux_core::client::stated::{
             ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER,
         };
-        let followed = |record: Option<dux_core::operations::OperationView>| {
-            let (_, record) = Guarded {
-                outcome: WireCommandOutcome::default(),
-                record,
-            }
-            .followed();
-            operation_accepted(&record)
-        };
+        let followed =
+            |record: Option<dux_core::operations::OperationView>| operation_accepted(&record);
         for missing in [ticket_accepted(&std::sync::OnceLock::new()), followed(None)] {
             assert_eq!(missing.status(), StatusCode::ACCEPTED);
             assert_eq!(missing.headers()[ACCEPTED_HEADER], ACCEPTED_WITHOUT_RECORD);

@@ -232,9 +232,30 @@ async fn post_tabs_creates_and_returns_an_attachable_id() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 201);
+    let location = resp.headers()["location"].to_str().unwrap().to_string();
+    let start = resp
+        .headers()
+        .get("x-dux-operation")
+        .map(|value| value.to_str().unwrap().to_string())
+        .expect("the record of the start that continues");
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_ne!(body["tab_id"].as_str().unwrap(), "");
+    let tab_id = body["tab_id"].as_str().unwrap();
+    assert_ne!(tab_id, "");
     assert_eq!(body["provider"], "claude");
+    assert_eq!(location, format!("/api/v1/sessions/s1/tabs/{tab_id}"));
+    let record: serde_json::Value = client
+        .get(format!(
+            "http://{addr}/api/v1/operations/{start}?wait_seconds=20"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(record["kind"], "tab.create", "{record}");
+    assert_eq!(record["created"][0], tab_id, "{record}");
+    assert_eq!(record["state"], "succeeded", "{record}");
 
     // Followed as an operation, the create ends when the tab's launch reports,
     // on the launch's own sentence, and names the tab.
@@ -611,7 +632,8 @@ async fn make_first_moves_the_pin_to_a_running_tab_without_reordering() {
 
 /// A reorder names every tab of the agent. The strip the spine publishes then
 /// follows it with the slot tab anywhere, the slot pointer stays where it was,
-/// and a list that is not the exact set is refused.
+/// and a list that is not the exact set is answered as one sent against a strip
+/// that changed.
 #[tokio::test]
 async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
     let (addr, _tmp) = boot().await;
@@ -662,7 +684,52 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
         .send()
         .await
         .unwrap();
-    assert_eq!(partial.status(), 422);
+    assert_eq!(partial.status(), 409);
+    assert_eq!(
+        partial.headers()[dux_core::answer::REASON_HEADER],
+        "changed"
+    );
+    assert_eq!(partial.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+
+    for (body, said) in [
+        (
+            serde_json::json!({ "tab_ids": [slot.clone(), slot.clone()] }),
+            "duplicate ids",
+        ),
+        (serde_json::json!({ "tab_ids": [] }), "got 0"),
+    ] {
+        let resp = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(resp.status(), 400, "{body}");
+        assert_eq!(
+            resp.headers()[dux_core::answer::REASON_HEADER],
+            "invalid",
+            "{body}"
+        );
+        assert!(
+            !resp
+                .headers()
+                .contains_key(dux_core::answer::SUBJECT_HEADER),
+            "{body}"
+        );
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(answer["error"], "invalid", "{body}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{body}: {message}");
+    }
+
+    // A malformed order is told what is wrong with it even when it also names
+    // a strip that has moved.
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "tab_ids": [slot.clone(), slot.clone()],
+            "expected_tab_ids": ["a-tab-that-is-gone"],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "invalid");
 }
 
 /// The agent's ONLY tab still cannot be closed: an agent always has a slot, and
@@ -922,7 +989,11 @@ async fn patch_tab_retargets_to_a_valid_provider() {
         .send()
         .await
         .unwrap();
-    assert_eq!(kill_resp.status(), 200);
+    assert_eq!(
+        kill_resp.status(),
+        202,
+        "a stop still shutting tabs down answers its record"
+    );
     wait_for_session(&client, addr, "s1", |s| !tab_has_live_process(s, &tab)).await;
 
     let resp = client
@@ -1425,8 +1496,8 @@ async fn a_failed_launch_is_published_and_an_explicit_start_tries_again() {
 
     assert_eq!(
         start().await.unwrap().status(),
-        200,
-        "the press is accepted"
+        202,
+        "the press is accepted, with the record of the launch it started"
     );
     let session = wait_for_session(&client, addr, "s1", |s| {
         s["tabs"][0]["last_run_failed"] == true
@@ -1441,7 +1512,7 @@ async fn a_failed_launch_is_published_and_an_explicit_start_tries_again() {
     // The press is the way past the verdict: it is accepted again (the passive
     // socket path is what refuses), and the launch it dispatches fails again,
     // so the verdict comes back rather than being lost.
-    assert_eq!(start().await.unwrap().status(), 200);
+    assert_eq!(start().await.unwrap().status(), 202);
     let session = wait_for_session(&client, addr, "s1", |s| {
         s["tabs"][0]["last_run_failed"] == true
     })

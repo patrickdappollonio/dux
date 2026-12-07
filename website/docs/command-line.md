@@ -150,8 +150,8 @@ links are what `dux agents prs ls -q` prints, so its output feeds the other comm
 - `move` takes `top`, `up`, `down` or a position counted from 1, and moves only a pull
   request the agent shows: one you hid, or a position past the ones it shows, is refused
   before anything is asked. One dux hid because it is finished is not refused up front:
-  the move is asked about like any other, then dux warns that it is hidden because it is
-  finished, and the command exits 1.
+  the move is asked about like any other, then dux refuses it, saying it is hidden because
+  it is finished, and the command exits 1. So does `unhide` of one hidden that way.
 - A move while the order is automatic switches to your own order, starting from the order
   you were looking at, and replaces any order you had saved; `sort <agent> manual` without
   a move brings a saved order back.

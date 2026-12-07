@@ -375,7 +375,16 @@ impl Engine {
     ) -> StatusUpdate {
         match self.commit_pr_change(session_id, &change.agent, change.rows, change.prefs) {
             Ok(()) => done,
-            Err(failure) => StatusUpdate::error(failure),
+            Err(failure) => {
+                // With the integration on, memory holds the change the store
+                // could not take.
+                self.declined = Some(if self.github_integration_enabled {
+                    crate::wire::NotMade::HalfSaved
+                } else {
+                    crate::wire::NotMade::Failed
+                });
+                StatusUpdate::error(failure)
+            }
         }
     }
 
@@ -491,6 +500,7 @@ impl Engine {
         let index = change.index_of(key)?;
         let label = change.label(index);
         if change.hidden_as_finished(index) {
+            self.declined = Some(crate::wire::NotMade::Refused);
             return Ok(StatusUpdate::warning(crate::status_text![
                 n(label),
                 " on ",
@@ -635,13 +645,16 @@ impl Engine {
                 q(agent),
                 "."
             ])),
-            ArrangeOutcome::Stale if as_finished => Ok(StatusUpdate::warning(crate::status_text![
-                n(label),
-                " on ",
-                q(agent),
-                HIDDEN_AS_FINISHED,
-                "move it."
-            ])),
+            ArrangeOutcome::Stale if as_finished => {
+                self.declined = Some(crate::wire::NotMade::Refused);
+                Ok(StatusUpdate::warning(crate::status_text![
+                    n(label),
+                    " on ",
+                    q(agent),
+                    HIDDEN_AS_FINISHED,
+                    "move it."
+                ]))
+            }
             ArrangeOutcome::Stale => anyhow::bail!(hidden_move_refusal(&label, &agent)),
             ArrangeOutcome::OutOfRange { .. } => {
                 anyhow::bail!(position_out_of_range_refusal(&agent, visible))
@@ -720,6 +733,7 @@ impl Engine {
                 " are already in that order; nothing changed."
             ])),
             ArrangeOutcome::Stale | ArrangeOutcome::OutOfRange { .. } => {
+                self.declined = Some(crate::wire::NotMade::ListChanged);
                 Ok(StatusUpdate::warning(crate::status_text![
                     "The pull requests on ",
                     q(agent),

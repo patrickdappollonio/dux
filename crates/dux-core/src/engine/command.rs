@@ -1358,6 +1358,7 @@ impl Engine {
         {
             Ok(hold) => hold,
             Err(refused) => {
+                self.declined = Some(crate::wire::NotMade::InTheWay);
                 return EventReaction::Status(StatusUpdate::error(
                     refused.sentence("push from it"),
                 ));
@@ -1719,15 +1720,24 @@ impl Engine {
         };
         // A session pull holds its worktree until its completion lands, so a
         // removal that begins meanwhile waits; one already begun takes no pull.
+        let already_running = self.is_in_flight(&in_flight_key);
         if matches!(target, PullTarget::Session)
-            && !self.is_in_flight(&in_flight_key)
+            && !already_running
             && let Err(refused) = self.hold_path_for_in_flight(
                 &in_flight_key,
                 &repo_path,
                 crate::worktree_ops::WorktreeOpKind::Pull,
             )
         {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return EventReaction::Status(StatusUpdate::warning(refused.sentence("pull into it")));
+        }
+        // The worker below answers a pull already running with its
+        // already-running status and starts nothing.
+        if already_running {
+            self.declined = Some(self.declined_behind(&in_flight_key));
+        } else if matches!(target, PullTarget::Session) {
+            self.hold_on_dispatched_record(&in_flight_key);
         }
         let repo_key_for_panic = repo_key.clone();
         let target_for_panic = target.clone();
@@ -1794,6 +1804,26 @@ impl Engine {
                 });
             },
         )
+    }
+
+    /// Why a change is declined behind the running one that holds `key`:
+    /// naming that change's record when one holds the key.
+    fn declined_behind(&self, key: &InFlightKey) -> crate::wire::NotMade {
+        match self.operations.holder_of(key) {
+            Some(holder) => crate::wire::NotMade::HeldBy {
+                operation: holder.id,
+            },
+            None => crate::wire::NotMade::InTheWay,
+        }
+    }
+
+    /// Hold `key` on the record of the change being dispatched, when it has
+    /// one, so a change declined behind it can name that record.
+    fn hold_on_dispatched_record(&self, key: &InFlightKey) {
+        if let Some(record) = &self.operation_in_dispatch {
+            self.operations
+                .hold(record, &crate::operations::Hold::exclusive(key.clone()));
+        }
     }
 
     fn remove_project_keep_worktrees(
@@ -2053,9 +2083,20 @@ impl Engine {
     /// complete set of sessions; the store is written first, then memory.
     fn reorder_agents(&mut self, session_ids: &[String]) -> anyhow::Result<()> {
         let current: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        validate_reorder(&current, session_ids, "agent")?;
+        if let Err(problem) = validate_reorder(&current, session_ids, "agent") {
+            return Err(problem
+                .refused_for_list("The agents changed while you were moving one; try again.")
+                .into());
+        }
 
-        self.session_store.set_global_session_order(session_ids)?;
+        self.session_store
+            .set_global_session_order(session_ids)
+            .map_err(|error| {
+                crate::answer::Failed(anyhow::anyhow!(
+                    "dux could not save the new order of the agents, so nothing moved: \
+                     {error:#}. Try again."
+                ))
+            })?;
 
         let new_pos: std::collections::HashMap<&str, usize> = session_ids
             .iter()
@@ -2071,7 +2112,11 @@ impl Engine {
     /// `sort_order` is stamped to its index, with no storage write.
     fn reorder_terminals(&mut self, terminal_ids: &[String]) -> anyhow::Result<()> {
         let current: Vec<String> = self.companion_terminals.keys().cloned().collect();
-        validate_reorder(&current, terminal_ids, "terminal")?;
+        if let Err(problem) = validate_reorder(&current, terminal_ids, "terminal") {
+            return Err(problem
+                .refused_for_list("The terminals changed while you were moving one; try again.")
+                .into());
+        }
 
         for (index, id) in terminal_ids.iter().enumerate() {
             let sort_order = u64::try_from(index).expect("a terminal list index fits in u64");
@@ -2118,7 +2163,13 @@ impl Engine {
             )
             .into());
         };
-        validate_reorder(&row.tabs, terminal_ids, "tab")?;
+        if let Err(problem) = validate_reorder(&row.tabs, terminal_ids, "tab") {
+            return Err(problem
+                .refused_for_list(
+                    "The terminal's tabs changed while you were moving one; try again.",
+                )
+                .into());
+        }
         row.tabs = terminal_ids.to_vec();
         Ok(())
     }
@@ -2162,20 +2213,23 @@ impl Engine {
             .into_iter()
             .map(TabId::into_string)
             .collect();
-        if let Err(detail) = validate_reorder(&current, tab_ids, "tab") {
-            // The strip moved under the one that asked: a tab arrived or closed
-            // on another screen. The reason is for the log; the sentence is for
-            // the person.
+        if let Err(problem) = validate_reorder(&current, tab_ids, "tab") {
+            // A malformed order, or a strip that moved under the one that asked:
+            // the reason is for the log; the sentence is for the person.
             crate::logger::warn(&format!(
-                "refused a tab reorder for agent {session_id}: {detail}"
+                "refused a tab reorder for agent {session_id}: {problem}"
             ));
-            anyhow::bail!("The agent's tabs changed while you were moving one; try again.");
+            return Err(problem
+                .refused_for_list("The agent's tabs changed while you were moving one; try again.")
+                .into());
         }
         if current == tab_ids {
             return Ok(());
         }
 
-        self.session_store.set_tab_positions(session_id, tab_ids)?;
+        self.session_store
+            .set_tab_positions(session_id, tab_ids)
+            .map_err(|error| tab_order_save_failure(&error))?;
 
         for (index, id) in tab_ids.iter().enumerate() {
             let position = i64::try_from(index).expect("a tab index fits in i64");
@@ -2235,6 +2289,13 @@ impl Engine {
             .into_iter()
             .map(TabId::into_string)
             .collect();
+        // A repeated or empty order cannot be the order of any strip, so it is
+        // told what is wrong with it even when the expected strip is stale.
+        if let Err(problem) = validate_reorder(&current, tab_ids, "tab")
+            && problem.is_malformed()
+        {
+            return Err(crate::answer::Refused::invalid(None, problem.to_string()).into());
+        }
         if current != expected {
             anyhow::bail!(crate::wire::StaleOrder);
         }
@@ -2385,24 +2446,120 @@ fn unknown_agent_tabs(session_id: &str) -> anyhow::Error {
     .into()
 }
 
+/// Why a requested order is not the list dux holds.
+#[derive(Debug)]
+enum ReorderProblem {
+    /// The order names the same id more than once.
+    DuplicateIds { noun: &'static str },
+    /// The order names no ids while the list has some.
+    NoIds { noun: &'static str, expected: usize },
+    /// The order is a real order of a different list.
+    DifferentSet {
+        noun: &'static str,
+        expected: usize,
+        got: usize,
+    },
+}
+
+impl ReorderProblem {
+    /// A repeated or empty order cannot be the order of any list, so it is
+    /// malformed in itself rather than a sign that the list moved.
+    fn is_malformed(&self) -> bool {
+        matches!(
+            self,
+            ReorderProblem::DuplicateIds { .. } | ReorderProblem::NoIds { .. }
+        )
+    }
+
+    /// The refusal a list reorder answers with: a malformed order is invalid,
+    /// and one that is a real order of another list is changed.
+    fn refused_for_list(&self, changed: &str) -> crate::answer::Refused {
+        if self.is_malformed() {
+            crate::answer::Refused::invalid(None, self.to_string())
+        } else {
+            crate::answer::Refused::changed(crate::answer::Subject::List, changed)
+        }
+    }
+}
+
+impl std::fmt::Display for ReorderProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReorderProblem::DuplicateIds { noun } => {
+                write!(
+                    f,
+                    "Cannot reorder {noun}s: the new order contains duplicate ids."
+                )
+            }
+            ReorderProblem::NoIds { noun, expected } => write!(
+                f,
+                "Cannot reorder {noun}s: the new order must list exactly the current {noun}s \
+                 (expected {expected} ids, got 0)."
+            ),
+            ReorderProblem::DifferentSet {
+                noun,
+                expected,
+                got,
+            } => write!(
+                f,
+                "Cannot reorder {noun}s: the new order must list exactly the current {noun}s \
+                 (expected {expected} ids, got {got})."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReorderProblem {}
+
 /// Strict reorder validation: `requested` must be a permutation of `current`,
 /// with no missing, extra or duplicate elements. `noun` names the entity.
-fn validate_reorder(current: &[String], requested: &[String], noun: &str) -> anyhow::Result<()> {
+fn validate_reorder(
+    current: &[String],
+    requested: &[String],
+    noun: &'static str,
+) -> Result<(), ReorderProblem> {
     use std::collections::HashSet;
     let current_set: HashSet<&str> = current.iter().map(String::as_str).collect();
     let requested_set: HashSet<&str> = requested.iter().map(String::as_str).collect();
 
     if requested.len() != requested_set.len() {
-        anyhow::bail!("Cannot reorder {noun}s: the new order contains duplicate ids.");
+        return Err(ReorderProblem::DuplicateIds { noun });
+    }
+    if requested.is_empty() && !current.is_empty() {
+        return Err(ReorderProblem::NoIds {
+            noun,
+            expected: current.len(),
+        });
     }
     if requested_set != current_set {
-        anyhow::bail!(
-            "Cannot reorder {noun}s: the new order must list exactly the current {noun}s (expected {} ids, got {}).",
-            current.len(),
-            requested.len(),
-        );
+        return Err(ReorderProblem::DifferentSet {
+            noun,
+            expected: current.len(),
+            got: requested.len(),
+        });
     }
     Ok(())
+}
+
+/// The failure of an agent's tab order the session database would not save.
+/// Its records disagreeing about which tabs the agent has cannot be fixed by
+/// sending the same order again, so that answer says what to do instead.
+fn tab_order_save_failure(error: &anyhow::Error) -> crate::answer::Failed {
+    if error
+        .downcast_ref::<crate::storage::TabNotOfAgent>()
+        .is_some()
+    {
+        return crate::answer::Failed(anyhow::anyhow!(
+            "dux could not save the new order of the agent's tabs because its own records \
+             disagree about which tabs the agent has, so nothing moved. Restart dux so it \
+             reads the agent's tabs again."
+        ));
+    }
+    let detail = format!("{error:#}");
+    crate::answer::Failed(anyhow::anyhow!(
+        "dux could not save the new order of the agent's tabs, so nothing moved: {detail}. \
+         Try again."
+    ))
 }
 
 /// Re-sort `items` so elements with a position are ordered by it among
@@ -3527,10 +3684,16 @@ mod tests {
             })
             .map(|_| ())
             .expect_err("incomplete set must error");
-        assert!(
-            err.to_string().contains("exactly the current"),
-            "err: {err}"
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Changed,
+                Some(crate::answer::Subject::List)
+            ),
+            "{err}"
         );
+        assert!(err.to_string().contains("agents changed"), "err: {err}");
     }
 
     #[test]
@@ -3543,9 +3706,14 @@ mod tests {
             })
             .map(|_| ())
             .expect_err("extra id must error");
-        assert!(
-            err.to_string().contains("exactly the current"),
-            "err: {err}"
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Changed,
+                Some(crate::answer::Subject::List)
+            ),
+            "{err}"
         );
     }
 
@@ -3561,7 +3729,34 @@ mod tests {
             })
             .map(|_| ())
             .expect_err("duplicate id must error");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (crate::answer::Reason::Invalid, None),
+            "{err}"
+        );
         assert!(err.to_string().contains("duplicate"), "err: {err}");
+    }
+
+    #[test]
+    fn reorder_agents_rejects_no_ids_as_invalid() {
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            engine.sessions.push(sample_session(id, "p1", id));
+        }
+        let err = engine
+            .apply(Command::ReorderAgents {
+                session_ids: Vec::new(),
+            })
+            .map(|_| ())
+            .expect_err("no ids must error");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (crate::answer::Reason::Invalid, None),
+            "{err}"
+        );
+        assert!(err.to_string().contains("got 0"), "err: {err}");
     }
 
     #[test]
@@ -3727,6 +3922,66 @@ mod tests {
             .map(TabId::into_string)
             .collect();
         assert_eq!(tabs, vec!["s1-slot"]);
+    }
+
+    #[test]
+    fn reorder_agent_tabs_tells_a_malformed_order_from_a_changed_list() {
+        use crate::answer::{Reason, Subject};
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(sample_session("s1", "p1", "feat"));
+
+        for tab_ids in [vec!["s1-slot".into(), "s1-slot".into()], Vec::new()] {
+            let err = engine
+                .apply(Command::ReorderAgentTabs {
+                    session_id: "s1".into(),
+                    tab_ids,
+                })
+                .map(|_| ())
+                .expect_err("a malformed order must error");
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (Reason::Invalid, None),
+                "{err}"
+            );
+        }
+
+        let err = engine
+            .apply(Command::ReorderAgentTabs {
+                session_id: "s1".into(),
+                tab_ids: vec!["a-tab-that-is-gone".into()],
+            })
+            .map(|_| ())
+            .expect_err("an order of another strip must error");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (Reason::Changed, Some(Subject::List)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_tab_order_save_failure_reads_its_kind_not_its_words() {
+        let said = tab_order_save_failure(&anyhow::anyhow!(
+            "tab t2 is not a tab of agent s1, so it cannot be placed"
+        ))
+        .to_string();
+        assert!(said.ends_with("Try again."), "{said}");
+        assert!(!said.contains("records disagree"), "{said}");
+
+        let disagreed =
+            tab_order_save_failure(&anyhow::Error::new(crate::storage::TabNotOfAgent {
+                tab_id: "t2".into(),
+                session_id: "s1".into(),
+            }))
+            .to_string();
+        assert!(disagreed.contains("records disagree"), "{disagreed}");
+        assert!(
+            disagreed.contains("Restart dux so it reads the agent's tabs again."),
+            "{disagreed}"
+        );
+        assert!(!disagreed.contains("Try again."), "{disagreed}");
     }
 
     /// A tab order sent with the strip it was read from, for an agent that is
@@ -4333,13 +4588,87 @@ mod tests {
             })
             .map(|_| ())
             .expect_err("incomplete set must error");
-        assert!(
-            err.to_string().contains("exactly the current"),
-            "err: {err}"
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Changed,
+                Some(crate::answer::Subject::List)
+            ),
+            "{err}"
         );
         // The rejected reorder left the stored order untouched.
         assert_eq!(engine.companion_terminals["term-1"].sort_order, 0);
         assert_eq!(engine.companion_terminals["term-2"].sort_order, 1);
+    }
+
+    #[test]
+    fn reorder_terminals_rejects_duplicate_or_no_ids_as_invalid() {
+        let (mut engine, _tmp) = test_engine();
+        insert_terminal(&mut engine, "term-1", 0);
+        insert_terminal(&mut engine, "term-2", 1);
+
+        for terminal_ids in [vec!["term-1".into(), "term-1".into()], Vec::new()] {
+            let err = engine
+                .apply(Command::ReorderTerminals { terminal_ids })
+                .map(|_| ())
+                .expect_err("a malformed order must error");
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (crate::answer::Reason::Invalid, None),
+                "{err}"
+            );
+        }
+        assert_eq!(engine.companion_terminals["term-1"].sort_order, 0);
+        assert_eq!(engine.companion_terminals["term-2"].sort_order, 1);
+    }
+
+    #[test]
+    fn reorder_terminal_row_tabs_tells_a_malformed_order_from_a_changed_list() {
+        use crate::answer::{Reason, Subject};
+        let (mut engine, _tmp) = test_engine();
+        let row = engine.terminal_rows.open(
+            crate::model::TerminalOwner::Project("p1".to_string()),
+            "term-1",
+            0,
+            None,
+        );
+        engine
+            .terminal_rows
+            .get_mut(&row)
+            .expect("the row is open")
+            .tabs = vec!["term-1".into(), "term-2".into()];
+
+        for terminal_ids in [vec!["term-1".into(), "term-1".into()], Vec::new()] {
+            let err = engine
+                .apply(Command::ReorderTerminalRowTabs {
+                    row_id: row.clone(),
+                    terminal_ids,
+                })
+                .map(|_| ())
+                .expect_err("a malformed order must error");
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (Reason::Invalid, None),
+                "{err}"
+            );
+        }
+
+        let err = engine
+            .apply(Command::ReorderTerminalRowTabs {
+                row_id: row.clone(),
+                terminal_ids: vec!["term-1".into()],
+            })
+            .map(|_| ())
+            .expect_err("an order of another list must error");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (Reason::Changed, Some(Subject::List)),
+            "{err}"
+        );
     }
 
     #[test]

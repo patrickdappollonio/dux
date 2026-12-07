@@ -53,6 +53,12 @@ pub enum OperationKind {
     /// Running a project's startup command again in an agent's worktree.
     #[serde(rename = "agent.startup_rerun")]
     StartupRerun,
+    /// Pushing an agent's branch to its remote.
+    #[serde(rename = "agent.push")]
+    AgentPush,
+    /// Pulling an agent's branch from its remote.
+    #[serde(rename = "agent.pull")]
+    AgentPull,
     /// Opening a tab.
     #[serde(rename = "tab.create")]
     TabCreate,
@@ -143,6 +149,8 @@ impl OperationKind {
             Self::AgentStart => "starting an agent",
             Self::AgentRecreate => "recreating an agent's working copy",
             Self::StartupRerun => "rerunning a startup command",
+            Self::AgentPush => "pushing an agent's branch",
+            Self::AgentPull => "pulling an agent's branch",
             Self::TabCreate => "opening a tab",
             Self::TabClose => "closing a tab",
             Self::TabStart => "starting a tab",

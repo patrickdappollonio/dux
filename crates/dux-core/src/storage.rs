@@ -51,6 +51,28 @@ const INSTANCE_ID_KEY: &str = "instance_id";
 /// The `app_state` key recording that the one-time tab position migration ran.
 const TAB_POSITIONS_KEY: &str = "tab_positions_renumbered";
 
+/// The failure of [`SessionStore::set_tab_positions`] when an id in the order
+/// is not a tab of the agent: dux's records disagree about which tabs it has.
+#[derive(Debug)]
+pub(crate) struct TabNotOfAgent {
+    /// The id that is not one of the agent's tabs.
+    pub tab_id: String,
+    /// The agent whose tabs were being reordered.
+    pub session_id: String,
+}
+
+impl std::fmt::Display for TabNotOfAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "tab {} is not a tab of agent {}, so it cannot be placed",
+            self.tab_id, self.session_id
+        )
+    }
+}
+
+impl std::error::Error for TabNotOfAgent {}
+
 /// The open session database: the one connection dux reads and writes `sessions.sqlite3` through.
 #[derive(Debug)]
 pub struct SessionStore {
@@ -1288,7 +1310,8 @@ impl SessionStore {
     }
 
     /// Rewrites one session's tab positions to `0..n` in `ordered_tab_ids` order, in
-    /// one transaction; an id that is not a tab of `session_id` rolls it all back.
+    /// one transaction; an id that is not a tab of `session_id` rolls it all back
+    /// with [`TabNotOfAgent`].
     pub(crate) fn set_tab_positions(
         &self,
         session_id: &str,
@@ -1305,9 +1328,11 @@ impl SessionStore {
                 ],
             )?;
             if changed == 0 {
-                anyhow::bail!(
-                    "tab {tab_id} is not a tab of agent {session_id}, so it cannot be placed"
-                );
+                return Err(TabNotOfAgent {
+                    tab_id: tab_id.clone(),
+                    session_id: session_id.to_string(),
+                }
+                .into());
             }
         }
         tx.commit()

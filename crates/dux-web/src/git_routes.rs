@@ -25,11 +25,13 @@ use axum::{
     routing::post,
 };
 use dux_core::engine::RowChange;
+use dux_core::operations::OperationKind;
 use dux_core::wire::WireCommand;
 use serde::Deserialize;
 
 use crate::rest_common::{
-    RouteRejection, blocking_failed, id_within_bound, scope_from_headers, unknown_session,
+    DuxQuery, OperationQuery, RouteRejection, blocking_failed, id_within_bound, scope_from_headers,
+    unknown_session,
 };
 use crate::server::AppState;
 
@@ -1112,55 +1114,73 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
 }
 
 // push and pull apply the engine's wire command rather than running raw git, keeping
-// the in-flight dedup, leading-branch resolution and busy/done status. A 200 means accepted.
+// the in-flight dedup, leading-branch resolution and busy/done status.
 
 async fn push(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !id_within_bound(&id) {
-        return unknown_session();
-    }
-    apply_wire_response(
-        state
-            .engine
-            .apply_wire_scoped(
-                WireCommand::Push { session_id: id },
-                scope_from_headers(&headers, &state.connections),
-            )
-            .await,
+    branch_action(
+        &state,
+        &headers,
+        &operation,
+        id,
+        |session_id| WireCommand::Push { session_id },
+        OperationKind::AgentPush,
     )
+    .await
 }
 
 async fn pull(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
+) -> Response {
+    branch_action(
+        &state,
+        &headers,
+        &operation,
+        id,
+        |session_id| WireCommand::Pull { session_id },
+        OperationKind::AgentPull,
+    )
+    .await
+}
+
+/// A push or pull of agent `id`'s branch under a record of `kind` that ends
+/// with the push's or pull's own final: `202` with the record while it runs,
+/// `200` when it ended succeeded at dispatch, `409` when something holds the
+/// branch, naming in `x-dux-operation` the record of a pull already running
+/// under one, and a refusal by its reason (a standalone agent has no branch).
+async fn branch_action(
+    state: &AppState,
+    headers: &HeaderMap,
+    operation: &OperationQuery,
+    id: String,
+    command: impl FnOnce(String) -> WireCommand,
+    kind: OperationKind,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    apply_wire_response(
+    let scope = scope_from_headers(headers, &state.connections);
+    let dispatched = if operation.asked() {
         state
             .engine
-            .apply_wire_scoped(
-                WireCommand::Pull { session_id: id },
-                scope_from_headers(&headers, &state.connections),
-            )
-            .await,
-    )
-}
-
-/// Map an `apply_wire` result to an HTTP response: `Ok` is accepted, with its status
-/// and completion arriving over the WS broadcast; `Err` is a synchronous refusal.
-fn apply_wire_response(
-    result: Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure>,
-) -> Response {
-    match result {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => crate::rest_common::refusal(e),
-    }
+            .apply_wire_asked(command(id), scope, kind)
+            .await
+    } else {
+        state
+            .engine
+            .apply_wire_recorded(command(id), scope, kind)
+            .await
+    };
+    crate::rest_common::recorded_answer(state, dispatched, operation, |_| {
+        StatusCode::OK.into_response()
+    })
 }
 
 /// The refusal when every file the browser named has left its section, naming the
@@ -1442,6 +1462,70 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A push and a pull answer `202` with a record of their own kind, followed
+    /// or not, and the record ends with the push's or the pull's own final: here
+    /// a failure, since the repository has no remote. A standalone agent has no
+    /// branch to push or pull, so both are refused.
+    #[tokio::test]
+    async fn push_and_pull_answer_a_record_that_ends_with_their_own_final() {
+        let (_tmp, app, _state) = router_with_session_and_state().await;
+        for (verb, kind, failed) in [
+            ("push", "agent.push", "Push to remote failed"),
+            ("pull", "agent.pull", "Pull from remote failed"),
+        ] {
+            for query in ["", "?operation=1"] {
+                let uri = format!("/api/v1/sessions/s1/git/{verb}{query}");
+                let resp = app
+                    .clone()
+                    .oneshot(json_req("POST", &uri, ""))
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let operation = resp
+                    .headers()
+                    .get(dux_core::client::stated::OPERATION_HEADER)
+                    .map(|value| value.to_str().unwrap().to_string());
+                let text = body_text(resp).await;
+                assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {text}");
+                let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(record["kind"], kind, "{uri}: {record}");
+                let id = record["id"].as_str().unwrap().to_string();
+                assert_eq!(operation.as_deref(), Some(id.as_str()), "{uri}");
+
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        "GET",
+                        &format!("/api/v1/operations/{id}?wait_seconds=20"),
+                        "",
+                    ))
+                    .await
+                    .unwrap();
+                let record: serde_json::Value =
+                    serde_json::from_str(&body_text(resp).await).unwrap();
+                assert_eq!(record["state"], "failed", "{uri}: {record}");
+                assert!(
+                    record["message"]
+                        .as_str()
+                        .is_some_and(|message| message.starts_with(failed)),
+                    "{uri}: {record}"
+                );
+            }
+            let uri = format!("/api/v1/sessions/sa1/git/{verb}");
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", &uri, ""))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "refused",
+                "{uri}"
+            );
+        }
     }
 
     /// An over-long id is refused before any lookup, exactly like stage/unstage.

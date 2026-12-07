@@ -111,6 +111,36 @@ async fn send(
     (status, location, response.text().await.unwrap_or_default())
 }
 
+/// Send a reorder, answering its status, reason and subject headers, and body.
+async fn reorder_answer(
+    addr: SocketAddr,
+    path: &str,
+    body: Value,
+) -> (u16, Option<String>, Option<String>, String) {
+    let response = reqwest::Client::new()
+        .post(format!("http://{addr}{path}"))
+        .json(&body)
+        .send()
+        .await
+        .expect("send the reorder");
+    let status = response.status().as_u16();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let reason = header(dux_core::answer::REASON_HEADER);
+    let subject = header(dux_core::answer::SUBJECT_HEADER);
+    (
+        status,
+        reason,
+        subject,
+        response.text().await.unwrap_or_default(),
+    )
+}
+
 /// A terminal create or a tab add that must succeed: its answer as JSON, and
 /// its `Location`.
 async fn created(addr: SocketAddr, path: &str) -> (Value, String) {
@@ -301,6 +331,76 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
     )
     .await;
     assert_eq!(status, 404, "a closed row cannot close again: {body}");
+}
+
+/// A reorder that repeats an id or names none is malformed on both terminal
+/// lists, and one that names a list that moved is changed.
+#[tokio::test]
+async fn terminal_reorders_tell_a_malformed_order_from_a_changed_list() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = created(addr, "/api/v1/projects/p1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row id").to_string();
+    let first = id_of(&first);
+    let (second, _) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    let second = id_of(&second);
+
+    let row_path = format!("/api/v1/terminal-rows/{row}/reorder");
+    for (ids, said) in [
+        (vec![first.clone(), first.clone()], "duplicate ids"),
+        (Vec::new(), "got 0"),
+    ] {
+        let (status, reason, subject, body) =
+            reorder_answer(addr, &row_path, json!({ "terminal_ids": ids })).await;
+        assert_eq!(status, 400, "{ids:?}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
+        assert_eq!(subject, None, "{ids:?}: {body}");
+        let answer: Value = serde_json::from_str(&body).expect("an answer");
+        assert_eq!(answer["error"], "invalid", "{ids:?}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{ids:?}: {message}");
+    }
+    let (status, reason, subject, body) =
+        reorder_answer(addr, &row_path, json!({ "terminal_ids": [first] })).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(reason.as_deref(), Some("changed"), "{body}");
+    assert_eq!(subject.as_deref(), Some("list"), "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("an answer");
+    assert_eq!(answer["error"], "changed", "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("changed while you were moving")),
+        "{answer}"
+    );
+
+    let list_path = "/api/v1/terminals/reorder";
+    for (ids, said) in [
+        (vec![second.clone(), second.clone()], "duplicate ids"),
+        (Vec::new(), "got 0"),
+    ] {
+        let (status, reason, subject, body) =
+            reorder_answer(addr, list_path, json!({ "terminal_ids": ids })).await;
+        assert_eq!(status, 400, "{ids:?}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
+        assert_eq!(subject, None, "{ids:?}: {body}");
+        let answer: Value = serde_json::from_str(&body).expect("an answer");
+        assert_eq!(answer["error"], "invalid", "{ids:?}: {answer}");
+        let message = answer["message"].as_str().expect("a sentence");
+        assert!(message.contains(said), "{ids:?}: {message}");
+    }
+    let (status, reason, subject, body) =
+        reorder_answer(addr, list_path, json!({ "terminal_ids": [second] })).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(reason.as_deref(), Some("changed"), "{body}");
+    assert_eq!(subject.as_deref(), Some("list"), "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("an answer");
+    assert_eq!(answer["error"], "changed", "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("changed while you were moving")),
+        "{answer}"
+    );
 }
 
 /// The answer to a row reorder names the first workspace revision sure to

@@ -780,7 +780,11 @@ async fn a_new_connection_is_told_about_work_in_flight_and_about_the_outcome_it_
         .send()
         .await
         .expect("POST rerun-startup-command");
-    assert_eq!(resp.status().as_u16(), 200, "the command is accepted");
+    assert_eq!(
+        resp.status().as_u16(),
+        202,
+        "the command is accepted, with the record of the run still going"
+    );
 
     // The operation is now parked on the FIFO, so the busy is provably still in
     // flight for the rest of this block.
@@ -4174,7 +4178,11 @@ async fn tearing_down_agent_pty_closes_its_attached_socket() {
         .send()
         .await
         .unwrap();
-    assert_eq!(killed.status().as_u16(), 200, "kill → 200");
+    assert_eq!(
+        killed.status().as_u16(),
+        202,
+        "kill → 202 with the record of the stop still running"
+    );
 
     // The socket must close on its own (Close frame or stream end) well within
     // the liveness-ping window, not merely go quiet.

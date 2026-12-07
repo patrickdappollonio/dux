@@ -4548,10 +4548,9 @@ fn handle_apply_wire_request(
     let _ = reply.send(result);
 }
 
-/// The status of a create, delete, project removal or project folder action the
-/// engine declined, when
-/// it is meant for the connection `asker` alone: the route answers that
-/// connection with the same sentence, so its stream is not told it again.
+/// The status of a change the engine declined, when it is meant for the
+/// connection `asker` alone: the route answers that connection with the same
+/// sentence, so its stream is not told it again.
 /// `asker` is that connection only while it is still up.
 fn answered_to_asker<'a>(
     outcome: &'a WireCommandOutcome,

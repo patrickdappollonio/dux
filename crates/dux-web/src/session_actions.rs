@@ -38,9 +38,9 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
-    dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
-    operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
-    unknown_session,
+    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    recorded_answer, refusal, require_configured_provider, scope_from_headers, unknown_session,
+    unrecorded_answer,
 };
 use crate::server::AppState;
 
@@ -1248,11 +1248,11 @@ struct ReconnectBody {
 async fn reconnect_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
-    body: Option<Json<ReconnectBody>>,
+    body: Option<DuxJson<ReconnectBody>>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -1260,7 +1260,7 @@ async fn reconnect_session(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    let force = body.is_some_and(|Json(b)| b.force);
+    let force = body.is_some_and(|DuxJson(b)| b.force);
     let command = WireCommand::ReconnectSession {
         session_id: id,
         force,
@@ -1280,22 +1280,23 @@ async fn reconnect_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    match result.map(|guarded| operation.asked().then(|| guarded.followed().1)) {
-        Ok(Some(op)) => operation_accepted(&op),
-        Ok(None) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 // ── Rerun startup command ────────────────────────────────────────────────────
 
-/// Re-run the agent's project startup command in its worktree; a missing session
-/// or project, or an absent command, is a 400. Followed, the record ends with the run.
+/// Re-run the agent's project startup command in its worktree; a missing
+/// project or command is refused. The record ends with the run.
 async fn rerun_startup_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -1305,29 +1306,26 @@ async fn rerun_startup_command(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    if operation.asked() {
-        return followed_change(
-            &state,
-            WireCommand::RerunStartupCommand { session_id: id },
-            &headers,
-            OperationKind::StartupRerun,
-            &operation,
-            &force_connected,
-            &client,
-        )
-        .await;
-    }
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::RerunStartupCommand { session_id: id },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
+    let result = match dispatch_guarded(
+        &state,
+        WireCommand::RerunStartupCommand { session_id: id },
+        &headers,
+        OperationKind::StartupRerun,
+        &operation,
+        &force_connected,
+        &client,
+    )
+    .await
     {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+        Ok(result) => result,
+        Err(refused) => return refused.into_response(),
+    };
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 // ── Kill (detach a running agent) ────────────────────────────────────────────
@@ -1348,18 +1346,18 @@ struct KillSessionBody {
 async fn kill_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
-    body: Option<Json<KillSessionBody>>,
+    body: Option<DuxJson<KillSessionBody>>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
     // Absent body means the polite path, which is what every per-agent gesture
     // sends; only the panic button asks for `force`.
-    let force = body.is_some_and(|Json(b)| b.force);
+    let force = body.is_some_and(|DuxJson(b)| b.force);
     let command = WireCommand::DetachAgent {
         session_id: id,
         force,
@@ -1378,12 +1376,12 @@ async fn kill_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
-    match result {
-        Ok(Some(op)) => operation_accepted(&op),
-        Ok(None) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// Body of `POST /api/v1/sessions/:id/recreate-working-copy`. Optional: no body
@@ -1399,23 +1397,24 @@ struct RecreateWorkingCopyBody {
 /// Check a managed agent's branch out again at the path its working copy used to
 /// occupy. Like the kill route it calls no `resolve_worktree`: a gone directory is
 /// the case this exists for. A restart stops tabs, so it goes through the guard.
-/// Followed, the record ends with the checkout, or with the restart it asked for.
+/// The record ends with the checkout, or with the restart it asked for.
 async fn recreate_working_copy(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
-    body: Option<Json<RecreateWorkingCopyBody>>,
+    body: Option<DuxJson<RecreateWorkingCopyBody>>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let restart_tabs = body.is_some_and(|Json(body)| body.restart_tabs);
+    let restart_tabs = body.is_some_and(|DuxJson(body)| body.restart_tabs);
     if operation.asked() {
-        // The other followed agent changes answer an unknown id at their
-        // `resolve_worktree`, which this route cannot call.
+        // A followed recreate asks first whether dux knows the agent; the
+        // engine refuses an unknown id with the same 404 when the change is
+        // not followed.
         match state.engine.session(id.clone()).await {
             Err(unanswered) => return unanswered.into_response(),
             Ok(None) => return unknown_session(),
@@ -1426,29 +1425,26 @@ async fn recreate_working_copy(
         session_id: id,
         restart_tabs,
     };
-    if operation.asked() {
-        return followed_change(
-            &state,
-            command,
-            &headers,
-            OperationKind::AgentRecreate,
-            &operation,
-            &force_connected,
-            &client,
-        )
-        .await;
-    }
-    let result =
-        match dispatch_guarded_unrecorded(&state, command, &headers, &force_connected, &client)
-            .await
-        {
-            Ok(result) => result,
-            Err(refused) => return refused.into_response(),
-        };
-    match result {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    let result = match dispatch_guarded(
+        &state,
+        command,
+        &headers,
+        OperationKind::AgentRecreate,
+        &operation,
+        &force_connected,
+        &client,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(refused) => return refused.into_response(),
+    };
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// How long a look at an agent's folder may take before the answer says dux
@@ -1566,7 +1562,9 @@ async fn attach_pull_request(
 }
 
 /// Run one synchronous pull-request change: `200` with its status, or with
-/// `?operation=1` the `202` and the record it finished inside the call.
+/// `?operation=1` the `202` and the record it finished inside the call; a
+/// change dux did not make is answered by why, and one it holds without having
+/// saved it names `change`, the route's last path segment, in `x-dux-done`.
 async fn change_pull_requests(
     state: &AppState,
     headers: &HeaderMap,
@@ -1574,21 +1572,24 @@ async fn change_pull_requests(
     id: &str,
     command: WireCommand,
     kind: OperationKind,
+    change: &'static str,
 ) -> Response {
     if !id_within_bound(id) {
         return unknown_session();
     }
     let scope = scope_from_headers(headers, &state.connections);
-    if operation.asked() {
-        return match state.engine.apply_wire_asked(command, scope, kind).await {
-            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
-            Err(e) => refusal(e),
-        };
-    }
-    match state.engine.apply_wire_recorded(command, scope, kind).await {
-        Ok(outcome) => Json(outcome.status).into_response(),
-        Err(e) => refusal(e),
-    }
+    let dispatched = if operation.asked() {
+        state.engine.apply_wire_asked(command, scope, kind).await
+    } else {
+        state.engine.apply_wire_recorded(command, scope, kind).await
+    };
+    crate::rest_common::recorded_answer_applying(
+        state,
+        dispatched,
+        operation,
+        Some(change),
+        |outcome| Json(outcome.status).into_response(),
+    )
 }
 
 /// Body of the routes that change one pull request: which one.
@@ -1599,9 +1600,9 @@ type PullRequestBody = dux_core::viewmodel::PrKeyView;
 async fn detach_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(pr): Json<PullRequestBody>,
+    DuxJson(pr): DuxJson<PullRequestBody>,
 ) -> Response {
     let command = WireCommand::DetachPullRequest {
         session_id: id.clone(),
@@ -1614,6 +1615,7 @@ async fn detach_pull_request(
         &id,
         command,
         OperationKind::PrDetach,
+        "detach",
     )
     .await
 }
@@ -1623,9 +1625,9 @@ async fn detach_pull_request(
 async fn hide_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(pr): Json<PullRequestBody>,
+    DuxJson(pr): DuxJson<PullRequestBody>,
 ) -> Response {
     let command = WireCommand::HidePullRequest {
         session_id: id.clone(),
@@ -1638,6 +1640,7 @@ async fn hide_pull_request(
         &id,
         command,
         OperationKind::PrHide,
+        "hide",
     )
     .await
 }
@@ -1647,9 +1650,9 @@ async fn hide_pull_request(
 async fn show_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(pr): Json<PullRequestBody>,
+    DuxJson(pr): DuxJson<PullRequestBody>,
 ) -> Response {
     let command = WireCommand::ShowPullRequest {
         session_id: id.clone(),
@@ -1662,6 +1665,7 @@ async fn show_pull_request(
         &id,
         command,
         OperationKind::PrShow,
+        "show",
     )
     .await
 }
@@ -1677,9 +1681,9 @@ struct PullRequestSortBody {
 async fn set_pull_request_sort(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<PullRequestSortBody>,
+    DuxJson(body): DuxJson<PullRequestSortBody>,
 ) -> Response {
     let command = WireCommand::SetPullRequestSort {
         session_id: id.clone(),
@@ -1692,6 +1696,7 @@ async fn set_pull_request_sort(
         &id,
         command,
         OperationKind::PrSort,
+        "sort",
     )
     .await
 }
@@ -1708,9 +1713,9 @@ struct MovePullRequestBody {
 async fn move_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<MovePullRequestBody>,
+    DuxJson(body): DuxJson<MovePullRequestBody>,
 ) -> Response {
     let command = WireCommand::MovePullRequest {
         session_id: id.clone(),
@@ -1724,6 +1729,7 @@ async fn move_pull_request(
         &id,
         command,
         OperationKind::PrMove,
+        "move",
     )
     .await
 }
@@ -1738,9 +1744,9 @@ struct ReorderPullRequestsBody {
 async fn reorder_pull_requests(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<ReorderPullRequestsBody>,
+    DuxJson(body): DuxJson<ReorderPullRequestsBody>,
 ) -> Response {
     let command = WireCommand::ReorderPullRequests {
         session_id: id.clone(),
@@ -1753,6 +1759,7 @@ async fn reorder_pull_requests(
         &id,
         command,
         OperationKind::PrMove,
+        "order",
     )
     .await
 }
@@ -1785,21 +1792,20 @@ struct ReorderGlobalBody {
 async fn reorder_agents(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ReorderGlobalBody>,
+    DuxJson(body): DuxJson<ReorderGlobalBody>,
 ) -> Response {
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::ReorderAgents {
-                session_ids: body.session_ids,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    unrecorded_answer(
+        state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::ReorderAgents {
+                    session_ids: body.session_ids,
+                },
+                scope_from_headers(&headers, &state.connections),
+            )
+            .await,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// `POST /api/v1/sidebar/order`. Place a row in the sidebar in one step: the
@@ -1807,26 +1813,26 @@ async fn reorder_agents(
 /// the sort, all refused whole when any list is no longer the one sent.
 async fn apply_sidebar_order(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(order): Json<dux_core::wire::SidebarOrder>,
+    DuxJson(order): DuxJson<dux_core::wire::SidebarOrder>,
 ) -> Response {
     let command = WireCommand::ApplySidebarOrder { order };
     let scope = scope_from_headers(&headers, &state.connections);
     if operation.asked() {
-        return match state
-            .engine
-            .apply_wire_asked(command, scope, OperationKind::SidebarMove)
-            .await
-        {
-            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
-            Err(e) => refusal(e),
-        };
+        return recorded_answer(
+            &state,
+            state
+                .engine
+                .apply_wire_asked(command, scope, OperationKind::SidebarMove)
+                .await,
+            &operation,
+            |_| StatusCode::OK.into_response(),
+        );
     }
-    match state.engine.apply_wire_scoped(command, scope).await {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    unrecorded_answer(state.engine.apply_wire_scoped(command, scope).await, |_| {
+        StatusCode::OK.into_response()
+    })
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -2059,6 +2065,323 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// Send `request` and read its status, its `x-dux-operation` and its body
+    /// as JSON.
+    async fn answer_of(
+        app: &axum::Router,
+        request: Request<axum::body::Body>,
+    ) -> (StatusCode, Option<String>, serde_json::Value) {
+        let resp = app.clone().oneshot(request).await.unwrap();
+        let status = resp.status();
+        let operation = resp
+            .headers()
+            .get(dux_core::client::stated::OPERATION_HEADER)
+            .map(|value| value.to_str().unwrap().to_string());
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+        (status, operation, body)
+    }
+
+    /// A stop of an agent whose tab is still shutting down, and a rerun of its
+    /// startup command, answer `202` with the record that follows the work
+    /// still running, though the client did not ask to follow it.
+    #[tokio::test]
+    async fn a_stop_or_rerun_still_running_answers_its_record() {
+        fn running_agent(engine: &mut dux_core::engine::Engine, dir: &std::path::Path) {
+            let running = dux_core::pty::PtyClient::spawn(
+                "/bin/sh",
+                &["-c".to_string(), "trap '' TERM; sleep 30".to_string()],
+                dir,
+                24,
+                80,
+                100,
+            )
+            .expect("spawn the running tab");
+            engine
+                .providers
+                .insert(dux_core::ids::TabId::new("s1-slot"), running);
+            engine.projects.push(dux_core::model::Project {
+                id: "p1".to_string(),
+                name: "p1".to_string(),
+                path: dir.to_string_lossy().into_owned(),
+                explicit_default_provider: None,
+                default_provider: dux_core::model::ProviderKind::new("claude"),
+                leading_branch: Some("main".to_string()),
+                auto_reopen_agents: None,
+                startup_command: Some("sleep 30".to_string()),
+                env: std::collections::BTreeMap::default(),
+                current_branch: "main".to_string(),
+                branch_status: dux_core::model::ProjectBranchStatus::Leading,
+                path_missing: false,
+                created_at: None,
+            });
+        }
+        for (uri, kind) in [
+            ("/api/v1/sessions/s1/kill", "agent.stop"),
+            (
+                "/api/v1/sessions/s1/rerun-startup-command",
+                "agent.startup_rerun",
+            ),
+        ] {
+            let (tmp, app) = router_with_seeded_session_prepared("s1", running_agent);
+            let (status, operation, record) = answer_of(
+                &app,
+                Request::post(uri).body(axum::body::Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {record}");
+            assert_eq!(record["kind"], kind, "{uri}: {record}");
+            assert_eq!(record["state"], "running", "{uri}: {record}");
+            assert_eq!(operation.as_deref(), record["id"].as_str(), "{uri}");
+            drop(tmp);
+        }
+    }
+
+    /// A body or a query no route of an agent, its tabs, its terminals or its
+    /// pull requests can read is answered 400 `invalid` in the envelope.
+    #[tokio::test]
+    async fn every_action_answers_a_request_it_cannot_read_as_invalid() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let pr = "/api/v1/sessions/s1/pull-requests";
+        let posts = [
+            "/api/v1/sessions/s1/reconnect".to_string(),
+            "/api/v1/sessions/s1/kill".to_string(),
+            "/api/v1/sessions/s1/recreate-working-copy".to_string(),
+            format!("{pr}/detach"),
+            format!("{pr}/hide"),
+            format!("{pr}/show"),
+            format!("{pr}/move"),
+            "/api/v1/sessions/reorder-global".to_string(),
+            "/api/v1/sidebar/order".to_string(),
+            "/api/v1/sessions/s1/tabs/reorder".to_string(),
+            "/api/v1/terminals/reorder".to_string(),
+            "/api/v1/terminals/place".to_string(),
+        ];
+        let puts = [
+            format!("{pr}/sort"),
+            format!("{pr}/order"),
+            "/api/v1/sessions/s1/focused-tab".to_string(),
+        ];
+        let mut requests: Vec<(&str, String, &str)> = Vec::new();
+        requests.extend(posts.iter().map(|uri| ("POST", uri.clone(), "{")));
+        requests.extend(puts.iter().map(|uri| ("PUT", uri.clone(), "{")));
+        for uri in [
+            "/api/v1/sessions/s1/kill?operation=yes",
+            "/api/v1/sessions/s1/reconnect?force_connected=1&force_connected=2",
+            "/api/v1/sessions/s1/rerun-startup-command?operation=yes",
+            "/api/v1/sessions/s1/git/push?operation=yes",
+            "/api/v1/sessions/s1/git/pull?operation=yes",
+            "/api/v1/sessions/s1/tabs/s1-slot/start?operation=yes",
+            "/api/v1/sessions/s1/terminals?operation=yes",
+            "/api/v1/terminals?operation=yes",
+        ] {
+            requests.push(("POST", uri.to_string(), ""));
+        }
+        for (method, uri, body) in requests {
+            let mut request = Request::builder().method(method).uri(&uri);
+            if !body.is_empty() {
+                request = request.header("content-type", "application/json");
+            }
+            let resp = app
+                .clone()
+                .oneshot(
+                    request
+                        .body(axum::body::Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let reason = resp
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .map(|value| value.to_str().unwrap().to_string());
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                (status, reason.as_deref()),
+                (StatusCode::BAD_REQUEST, Some("invalid")),
+                "{method} {uri}: {text}"
+            );
+            assert!(
+                text.contains(r#""error":"invalid""#),
+                "{method} {uri}: {text}"
+            );
+        }
+    }
+
+    /// A reorder of every agent the session database cannot save is dux's own
+    /// failure, answered 500 with its sentence.
+    #[tokio::test]
+    async fn a_global_reorder_the_store_cannot_save_is_dux_failure() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let mut second = crate::test_support::sample_agent("s2");
+            second.workspace = engine.sessions[0].workspace.clone();
+            engine.session_store.create_session(&second).unwrap();
+            engine.sessions.push(second);
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("DROP TABLE agent_sessions", [])
+                .unwrap();
+        });
+        let (status, _, body) = answer_of(
+            &app,
+            Request::post("/api/v1/sessions/reorder-global")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "session_ids": ["s2", "s1"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["error"], "failed", "{body}");
+    }
+
+    /// A global reorder answers a malformed order as invalid and one that names
+    /// another list as changed.
+    #[tokio::test]
+    async fn a_global_reorder_tells_a_malformed_order_from_a_changed_list() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let mut second = crate::test_support::sample_agent("s2");
+            second.workspace = engine.sessions[0].workspace.clone();
+            engine.session_store.create_session(&second).unwrap();
+            engine.sessions.push(second);
+        });
+        let url = "/api/v1/sessions/reorder-global";
+        for (ids, said) in [(vec!["s1", "s1"], "duplicate ids"), (Vec::new(), "got 0")] {
+            let resp = send_json(
+                &app,
+                "POST",
+                url,
+                Some(serde_json::json!({ "session_ids": ids })),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{ids:?}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "invalid",
+                "{ids:?}"
+            );
+            assert!(
+                !resp
+                    .headers()
+                    .contains_key(dux_core::answer::SUBJECT_HEADER),
+                "{ids:?}"
+            );
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "invalid", "{body}");
+            let message = body["message"].as_str().expect("a sentence");
+            assert!(message.contains(said), "{body}");
+        }
+
+        let resp = send_json(
+            &app,
+            "POST",
+            url,
+            Some(serde_json::json!({ "session_ids": ["s1"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("agents changed")),
+            "{body}"
+        );
+    }
+
+    /// A tab order the session database cannot save is dux's own failure,
+    /// answered 500 with a sentence saying nothing moved.
+    #[tokio::test]
+    async fn a_tab_order_the_store_cannot_save_is_dux_failure() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let tab = dux_core::model::AgentTab {
+                id: "t2".to_string(),
+                session_id: "s1".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            };
+            engine.session_store.insert_agent_tab(&tab).unwrap();
+            engine
+                .agent_tabs
+                .insert(dux_core::ids::TabId::new("t2".to_string()), tab);
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("DROP TABLE agent_tabs", [])
+                .unwrap();
+        });
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/s1/tabs/reorder",
+            Some(serde_json::json!({ "tab_ids": ["t2", "s1-slot"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "failed", "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|message| {
+                message.starts_with("dux could not save the new order of the agent's tabs")
+                    && message.ends_with("Try again.")
+            }),
+            "{body}"
+        );
+    }
+
+    /// A tab order the store refuses because its own records disagree about the
+    /// agent's tabs says so, and does not tell the user to send it again.
+    #[tokio::test]
+    async fn a_tab_order_the_store_disagrees_with_says_so() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let tab = dux_core::model::AgentTab {
+                id: "t2".to_string(),
+                session_id: "s1".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            };
+            engine.session_store.insert_agent_tab(&tab).unwrap();
+            engine
+                .agent_tabs
+                .insert(dux_core::ids::TabId::new("t2".to_string()), tab);
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("delete from agent_tabs where id = 't2'", [])
+                .unwrap();
+        });
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/s1/tabs/reorder",
+            Some(serde_json::json!({ "tab_ids": ["t2", "s1-slot"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "failed", "{body}");
+        let message = body["message"].as_str().expect("a sentence");
+        assert!(message.contains("records disagree"), "{body}");
+        assert!(
+            message.contains("Restart dux so it reads the agent's tabs again."),
+            "{body}"
+        );
+        assert!(!message.contains("Try again."), "{body}");
     }
 
     /// The router over an engine where a followed stop holds `s1`, a followed
@@ -2413,7 +2736,7 @@ mod tests {
                 StatusCode::CONFLICT,
                 r#""address":"10.1.2.3""#,
             ),
-            ("", StatusCode::OK, ""),
+            ("", StatusCode::ACCEPTED, r#""kind":"agent.recreate""#),
         ] {
             let mut request = Request::builder()
                 .method("POST")
@@ -3829,7 +4152,16 @@ mod tests {
             Some(serde_json::json!({ "host": "github.com", "owner_repo": "o/r", "number": 11 })),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("hidden because it is finished")),
+            "{body}"
+        );
         assert_eq!(numbers(&session(app.clone()).await["prs_hidden"]), vec![11]);
 
         send_json(
@@ -3840,6 +4172,107 @@ mod tests {
         )
         .await;
         assert_eq!(numbers(&session(app.clone()).await["prs"]), vec![12, 11]);
+    }
+
+    /// A pull-request change that took effect in memory and could not be
+    /// saved is answered half-saved with dux's sentence and the change it
+    /// applied, and the agent shows the change afterwards; a drop onto a list
+    /// that changed under it is refused; neither is a 200 with the error inside.
+    #[tokio::test]
+    async fn a_pull_request_change_dux_did_not_make_is_not_answered_as_done() {
+        let seeded = |engine: &mut dux_core::engine::Engine| {
+            engine.github_integration_enabled = true;
+            let mut found = dux_core::model::AgentPr::found(
+                &dux_core::model::PrInfo {
+                    number: 12,
+                    host: "github.com".to_string(),
+                    owner_repo: "o/r".to_string(),
+                    title: "Found".to_string(),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            );
+            found.head_branch = Some("feat".to_string());
+            engine
+                .session_store
+                .replace_agent_prs("s1", &[found], &dux_core::model::PrPrefs::default())
+                .unwrap();
+            engine.seed_pull_requests_from_store();
+        };
+        let pr = serde_json::json!({ "host": "github.com", "owner_repo": "o/r", "number": 12 });
+
+        for query in ["", "?operation=1"] {
+            let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+                seeded(engine);
+                rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                    .unwrap()
+                    .execute("DROP TABLE session_pull_requests", [])
+                    .unwrap();
+            });
+            let resp = send_json(
+                &app,
+                "POST",
+                &format!("/api/v1/sessions/s1/pull-requests/hide{query}"),
+                Some(pr.clone()),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{query}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "half-saved",
+                "{query}"
+            );
+            assert_eq!(
+                resp.headers()[dux_core::client::stated::DONE_HEADER],
+                "hide",
+                "{query}"
+            );
+            // The change's record is discarded with the answer, so the answer
+            // names none.
+            assert_eq!(
+                resp.headers()
+                    .get(dux_core::client::stated::OPERATION_HEADER),
+                None,
+                "{query}"
+            );
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "half-saved", "{query}: {body}");
+            assert!(
+                body["message"].as_str().is_some_and(|message| {
+                    message.starts_with("Could not save the change")
+                        && message.ends_with("It holds until dux restarts.")
+                }),
+                "{query}: {body}"
+            );
+            let resp = send_json(&app, "GET", "/api/v1/sessions/s1", None).await;
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let session: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(session["prs_hidden"][0]["number"], 12, "{query}: {session}");
+        }
+
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| seeded(engine));
+        let stale = serde_json::json!({
+            "order": [{ "host": "github.com", "owner_repo": "o/r", "number": 99 }]
+        });
+        let resp = send_json(
+            &app,
+            "PUT",
+            "/api/v1/sessions/s1/pull-requests/order",
+            Some(stale),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("changed while you were dragging")),
+            "{body}"
+        );
     }
 
     /// While an attach is resolving for the agent, every one of its

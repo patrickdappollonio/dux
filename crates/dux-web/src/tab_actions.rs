@@ -5,8 +5,13 @@
 //! Every tab of `:id` is addressable at `.../tabs/:tab`, the session-slot tab
 //! included. Closing the slot tab promotes the leftmost other tab into it, a
 //! pointer move that leaves the successor's own id, row, process and sockets
-//! alone; closing an agent's only tab is refused with a 400, because that
-//! gesture is the agent's detach.
+//! alone; closing an agent's only tab is refused, because that gesture is the
+//! agent's detach.
+//!
+//! A change that started work still running when it answers (a close, start,
+//! stop or move of the first tab) answers `202` with its operation record; a
+//! tab create answers `201` naming in `x-dux-operation` the record its start
+//! continues under.
 //!
 //! `stop` ends one tab's process and keeps the tab; `make-first` moves the
 //! pointer; `start` is the only start that gets past a recorded launch failure;
@@ -15,7 +20,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, patch, post, put},
@@ -29,7 +34,8 @@ use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound,
-    operation_accepted, refusal, scope_from_headers, ticket_accepted, unknown_session,
+    recorded_answer, refusal, scope_from_headers, settled_or_accepted, ticket_accepted,
+    unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 use std::sync::Arc;
@@ -101,25 +107,35 @@ async fn create_tab(
         return resp.into_response();
     }
     let provider = body.and_then(|DuxJson(body)| body.provider);
-    // Recorded whether or not the client follows it; the answer is the
-    // record only when it asked.
+    // Recorded whether or not the client follows it: the answer is the record
+    // when it asked, and otherwise names the record its start continues under.
     let ticket = OperationTicket::new(OperationKind::TabCreate);
-    let followed = operation.asked().then(|| Arc::clone(&ticket.record));
+    let record = Arc::clone(&ticket.record);
     let ticket = Some(ticket);
     match state
         .engine
         .create_agent_tab(id.clone(), provider, ticket)
         .await
     {
-        Ok(_) if let Some(record) = &followed => ticket_accepted(record),
+        Ok(_) if operation.asked() => ticket_accepted(&record),
         Ok((tab_id, provider)) => {
             let location = format!("/api/v1/sessions/{id}/tabs/{tab_id}");
-            (
+            let mut response = (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
                 Json(CreatedTab { tab_id, provider }),
             )
-                .into_response()
+                .into_response();
+            if let Some(value) = record
+                .get()
+                .and_then(|record| header::HeaderValue::from_str(&record.id).ok())
+            {
+                response.headers_mut().insert(
+                    header::HeaderName::from_static(dux_core::client::stated::OPERATION_HEADER),
+                    value,
+                );
+            }
+            response
         }
         Err(e) => refusal(e),
     }
@@ -148,9 +164,9 @@ struct ReorderedTabs {
 async fn reorder_tabs(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<ReorderTabsBody>,
+    DuxJson(body): DuxJson<ReorderTabsBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -165,30 +181,28 @@ async fn reorder_tabs(
     };
     let scope = scope_from_headers(&headers, &state.connections);
     if operation.asked() {
-        return match state
-            .engine
-            .apply_wire_asked(command, scope, OperationKind::TabMove)
-            .await
-        {
-            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
-            Err(e) => refusal(e),
-        };
-    }
-    match state.engine.apply_wire_scoped(command, scope).await {
-        Ok(_) => {
-            let published = state
+        return recorded_answer(
+            &state,
+            state
                 .engine
-                .workspace_docs()
-                .borrow()
-                .as_ref()
-                .map_or(0, |doc| doc.rev);
-            Json(ReorderedTabs {
-                min_workspace_rev: published.saturating_add(1),
-            })
-            .into_response()
-        }
-        Err(e) => refusal(e),
+                .apply_wire_asked(command, scope, OperationKind::TabMove)
+                .await,
+            &operation,
+            |_| StatusCode::OK.into_response(),
+        );
     }
+    unrecorded_answer(state.engine.apply_wire_scoped(command, scope).await, |_| {
+        let published = state
+            .engine
+            .workspace_docs()
+            .borrow()
+            .as_ref()
+            .map_or(0, |doc| doc.rev);
+        Json(ReorderedTabs {
+            min_workspace_rev: published.saturating_add(1),
+        })
+        .into_response()
+    })
 }
 
 /// Resolve a `.../tabs/:tab` address: `:id` must be a live session and `:tab`
@@ -225,8 +239,8 @@ async fn resolve_tab_of_session(
 async fn delete_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -251,19 +265,13 @@ async fn delete_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.map(|guarded| {
-        if operation.asked() {
-            let (outcome, op) = guarded.followed();
-            (outcome, Some(op))
-        } else {
-            (guarded.outcome, None)
-        }
-    });
-    match result {
-        Ok((_, Some(op))) => operation_accepted(&op),
-        // The close detaches the agent when this was its last live tab; consume
-        // that outcome rather than `has_live_process`, which misses a sibling launch.
-        Ok((outcome, None)) => {
+    // The close detaches the agent when this was its last live tab; consume
+    // that outcome rather than `has_live_process`, which misses a sibling launch.
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |outcome| {
             let detached = outcome.detached.unwrap_or(true);
             (
                 StatusCode::OK,
@@ -273,9 +281,8 @@ async fn delete_tab(
                 }),
             )
                 .into_response()
-        }
-        Err(e) => refusal(e),
-    }
+        },
+    )
 }
 
 /// `POST /api/v1/sessions/:id/tabs/:tab/start` - start a dormant tab; the slot
@@ -283,18 +290,18 @@ async fn delete_tab(
 async fn start_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
 ) -> Response {
     if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
         return *resp;
     }
     // Recorded whether or not the client follows it, as a tab create is.
     let ticket = OperationTicket::new(OperationKind::TabStart);
-    let followed = operation.asked().then(|| Arc::clone(&ticket.record));
+    let record = Arc::clone(&ticket.record);
     let ticket = Some(ticket);
     match state.engine.start_agent_tab(tab, ticket).await {
-        Ok(()) if let Some(record) = &followed => ticket_accepted(record),
-        Ok(()) => StatusCode::OK.into_response(),
+        Ok(()) if operation.asked() => ticket_accepted(&record),
+        Ok(()) => settled_or_accepted(record.get(), |_| StatusCode::OK.into_response()),
         Err(e) => refusal(e),
     }
 }
@@ -304,8 +311,8 @@ async fn start_tab(
 async fn stop_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -330,12 +337,12 @@ async fn stop_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
-    match result {
-        Ok(Some(op)) => operation_accepted(&op),
-        Ok(None) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// `POST /api/v1/sessions/:id/tabs/:tab/make-first` - make `:tab` the agent's
@@ -343,8 +350,8 @@ async fn stop_tab(
 async fn make_tab_first(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -369,12 +376,12 @@ async fn make_tab_first(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
-    match result {
-        Ok(Some(op)) => operation_accepted(&op),
-        Ok(None) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// `PATCH /api/v1/sessions/:id/tabs/:tab` - retarget the tab's provider,
@@ -423,7 +430,7 @@ async fn set_focused_tab_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<SetFocusedTabBody>,
+    DuxJson(body): DuxJson<SetFocusedTabBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -431,20 +438,19 @@ async fn set_focused_tab_route(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::SetLastFocusedTab {
-                session_id: id,
-                tab_id: body.tab_id,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    unrecorded_answer(
+        state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::SetLastFocusedTab {
+                    session_id: id,
+                    tab_id: body.tab_id,
+                },
+                scope_from_headers(&headers, &state.connections),
+            )
+            .await,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 fn unknown_tab() -> Response {
