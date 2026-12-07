@@ -895,14 +895,14 @@ the AI runs in a plain folder. Just want to talk to an agent? Give it a name and
 creates a folder for it. Or pick a folder you already have: a scratch directory, a notes
 folder, a pile of downloads to sort, or a repository you want worked on in place.
 
-This is the browser.
+This is the browser, with a standalone agent in a folder you chose that has no git repository.
 
-![A standalone agent in the sidebar showing the folder it runs in, with the changes panel saying the folder has no git repository.](/screens/sidebar-standalone.png)
+![A standalone agent in the browser sidebar showing a chosen folder it runs in, with the changes panel saying the folder has no git repository.](/screens/sidebar-standalone.png)
 
 And this is the terminal UI, where the star and the folder replace the project a managed
-agent would name, and the changes panel says why it has nothing to show.
+agent would name, and the changes panel stays quiet for a chosen folder with no git repository.
 
-![The terminal UI with a standalone agent selected: its row carries a star over the folder path, and the changes panel says the folder has no git repository.](/screens/tui-standalone-star.png)
+![The terminal UI with a standalone agent in a chosen folder selected: its row carries a star over the folder path, and the changes panel says the folder has no git repository.](/screens/tui-standalone-star.png)
 
 Every way in asks first for one thing, the agent's name:
 
@@ -1094,18 +1094,37 @@ itself a git repository's top level, the panel works as it does anywhere: change
 diffs, staging, committing. Pushing stays out, because it publishes a branch. A commit
 made from the panel runs that repository's own git hooks.
 
-When the folder is not a repository the panel is quiet, and it says which quiet it is:
+When **dux created the folder** and it has no git repository, the Changes pane on both the
+browser and the terminal UI lists the folder's files and folders under one **Files** group,
+drawn the same way new files appear in the git list:
 
-- The folder has no git repository at all.
+- **Folders stay folded** and are read one level at a time only when you open them.
+- **Symbolic links** show up as a single row and are never followed.
+- **`.dux-agent-folder`** is hidden from the list and cannot be deleted from it.
+- **Opening a file** shows it as newly added on both surfaces (and in the browser, you can
+  also open it in the code editor from its row menu).
+- **Discard** asks for confirmation and then permanently deletes the file, folder, or
+  symbolic link from disk (unlinking a link never touches what it points at).
+- **Git-only actions** (stage, unstage, commit, push, pull) are absent, not disabled, on
+  both surfaces.
+- **Refreshing runs only while the pane is on screen.** While that agent's Changes pane is
+  visible, the list and any open folders refresh on their own; when the pane is hidden, dux
+  does not read the folder. If the folder becomes a git repository later, the pane switches
+  to the git changes list on its next refresh.
+
+When **you chose a folder** that is not a repository, or when any standalone folder cannot
+be used as a git repository for another reason, the panel is quiet and says which quiet it is:
+
+- The folder you chose has no git repository at all.
 - The folder sits **inside** a repository rooted somewhere else.
 - dux could not consult git. Nothing is guessed and no change is written.
 
-A quiet panel keeps its header and its `⋯` menu, so you can still hide it or open the
-folder in the editor. Its git items stay in that menu greyed out with the reason, because
-they are the folder's own and come back once it is a repository. Pushing and pulling are
-not among them: they stay absent, as above.
+In the browser, a quiet panel keeps its header and its `⋯` menu, so you can still hide it or
+open the folder in the editor. Its git items stay in that menu greyed out with the reason,
+because they are the folder's own and come back once it is a repository. Pushing and pulling
+are not among them: they stay absent, as above.
 
-![The Changes pane of a standalone agent whose folder has no git repository, its menu open: Commit and Refresh changes greyed out under a line saying the folder has no git repository, and Hide Changes pane still available.](/screens/changes-quiet-menu.png)
+![The Changes pane of a standalone agent in a chosen folder with no git repository, its menu open: Commit and Refresh changes greyed out under a line saying the folder has no git repository, and Hide Changes pane still available.](/screens/changes-quiet-menu.png)
 
 > [!WARNING]
 > The middle case is quiet on purpose. Git answers questions by walking up parent
@@ -1113,7 +1132,8 @@ not among them: they stay absent, as above.
 > repository. Point an agent at the repository's top level, or add it as a project, to
 > work with its changes.
 
-A folder that becomes a repository later is noticed the next time the panel opens.
+A folder that becomes a repository later is noticed on the next refresh (or the next time
+the panel opens).
 
 ### One standalone agent per folder
 

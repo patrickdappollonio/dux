@@ -150,9 +150,10 @@ The changes pane's header carries two controls: an **Editor** button that takes 
 - A button appears on the right of the header to bring it back at a sensible width, reading the agent's count of changed files and the word, such as "1 file" or "27 files", so you can still see at a glance how much has moved.
 - The **Show the Changes pane** row in **Preferences** is the other way in, since hiding the pane takes this menu with it.
 
-**The header stays in every state the pane can be in:** while the changes load, when they fail to, and when the pane has nothing to show because a standalone agent's folder has no repository or an agent's directory is gone.
+**The header stays in every state the pane can be in:** while the changes load, when they fail to, when the pane lists files in a dux-created standalone folder with no git repository, and when the pane is quiet because a chosen standalone folder has no repository or an agent's directory is gone.
 
-- **Commit…** and **Refresh changes** stay in the menu greyed out, with a line above them saying why. They come back on their own once the folder holds a repository again; there is nothing to press, because dux looks at the folder again within about ten seconds while the agent is selected.
+- **In a standalone folder dux created with no git repository**, both the browser and the terminal UI list the folder's files and folders under one **Files** group, drawn like new files, with folders folded until opened, symbolic links shown as one row and never followed, and `.dux-agent-folder` hidden. **Discard** asks first and then permanently deletes the file, folder, or link from disk; git-only actions (stage, unstage, commit, push, pull) are absent rather than disabled. In the browser, the pane header keeps **Editor**, **Refresh changes**, and **Hide Changes pane**.
+- **In a quiet pane** (a folder you chose with no git repository, a folder sitting inside another repository, or a gone directory), the browser keeps **Commit…** and **Refresh changes** in the menu greyed out with a line above them saying why. They come back on their own once the folder holds a repository again; there is nothing to press, because dux looks at the folder again within about ten seconds while the agent is selected.
 - **Push** and **Pull** are greyed out the same way when a managed agent's working copy is gone. A [standalone agent](/docs/creating-agents) never has them, so they are absent from its menu rather than greyed out.
 - **Hide Changes pane** and the **Editor** button keep working, except that the button is greyed out too when the directory itself is gone.
 
@@ -336,7 +337,7 @@ There is no file watcher behind the Changes pane.
 
 The pane updates the moment dux itself changes a file: a stage, an unstage, a discard, a commit, a file saved in the editor, and a file you drop onto a pane once it lands somewhere git is watching.
 
-Everything else is noticed within a couple of seconds while any agent or terminal is running, and within ten seconds when none is: an agent writing files in its worktree just as much as a file you delete from a companion terminal. Coming back to the browser tab or focusing its window refreshes the on-screen agent's changes at once rather than waiting for the next check.
+Everything else is noticed within a couple of seconds while any agent or terminal is running, and within ten seconds when none is: an agent writing files in its worktree just as much as a file you delete from a companion terminal. Coming back to the browser tab or focusing its window refreshes the on-screen agent's changes at once rather than waiting for the next check. For a standalone agent in a plain folder dux created with no git repository, both the browser and the terminal UI read the folder (and any expanded subfolders) only while that agent's Changes pane is on screen, and switch to the git list on the next refresh if the folder becomes a git repository.
 
 > [!IMPORTANT]
 > A change dux did not make is never invisible, it is just up to ten seconds late while the tab stays open and idle. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
