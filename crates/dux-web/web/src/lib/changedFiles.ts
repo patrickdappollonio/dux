@@ -77,9 +77,9 @@ export function isSymlinkRow(file: ChangedFileView): boolean {
   return file.kind === "symlink"
 }
 
-// File count represented by one row (a folded folder counts its contained files; a lazy folder or nested repo counts as 1).
+// File count represented by one row (a folded folder counts its contained files; an unread lazy folder counts as 0).
 export function changedFileCount(file: ChangedFileView): number {
-  return file.kind === "directory" ? (file.file_count ?? 1) : 1
+  return file.kind === "directory" ? (file.file_count ?? 0) : 1
 }
 
 // Human count label for folded/nested rows, or null for ordinary files and unread lazy folders; mirrors dux-core's `folder_count_label`.
@@ -126,17 +126,18 @@ export function countWords(count: number, one: string, many: string): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`
 }
 
-// Human count label for a plain folder's direct loaded children once opened.
-export function plainFolderChildrenLabel(children: readonly ChangedFileView[]): string {
+// Number of non-folder entries directly inside a loaded plain folder.
+export function plainFolderDirectFileCount(children: readonly ChangedFileView[]): number {
   let files = 0
-  let folders = 0
   for (const child of children) {
-    if (isFolderRow(child)) folders += 1
-    else files += 1
+    if (!isFolderRow(child)) files += 1
   }
-  if (folders === 0) return countWords(files, "file", "files")
-  if (files === 0) return countWords(folders, "folder", "folders")
-  return `${countWords(files, "file", "files")}, ${countWords(folders, "folder", "folders")}`
+  return files
+}
+
+// Human count label for a plain folder's direct loaded files once opened (matches the git pane's wording).
+export function plainFolderChildrenLabel(children: readonly ChangedFileView[]): string {
+  return countWords(plainFolderDirectFileCount(children), "file", "files")
 }
 
 // False for linked worktrees (managed by the worktree manager) and git folders holding

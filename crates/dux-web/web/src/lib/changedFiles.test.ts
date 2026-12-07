@@ -543,20 +543,20 @@ describe("lazy plain-folder rows", () => {
     expect(isFolderRow(lazyDir)).toBe(true)
     expect(isFolderRow(file("notes.md", "?"))).toBe(false)
     expect(folderCountLabel(lazyDir)).toBeNull()
-    expect(changedFileCount(lazyDir)).toBe(1)
+    expect(changedFileCount(lazyDir)).toBe(0)
     expect(discardActsOn(lazyDir)).toBe(true)
   })
 
-  it("summarizes loaded plain-folder children by files and folders", () => {
+  it("summarizes loaded plain-folder children using the git pane's N files wording", () => {
     expect(plainFolderChildrenLabel([])).toBe("0 files")
     expect(plainFolderChildrenLabel([file("a.txt", "?"), file("b.txt", "?")])).toBe("2 files")
-    expect(plainFolderChildrenLabel([lazyDir])).toBe("1 folder")
+    expect(plainFolderChildrenLabel([lazyDir])).toBe("0 files")
     expect(
       plainFolderChildrenLabel([
         file("a.txt", "?"),
         lazyDir,
         { ...lazyDir, path: "scripts" },
       ]),
-    ).toBe("1 file, 2 folders")
+    ).toBe("1 file")
   })
 })

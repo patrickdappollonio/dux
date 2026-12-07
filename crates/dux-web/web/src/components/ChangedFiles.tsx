@@ -1217,6 +1217,51 @@ interface ChangesListProps {
   writeBlocked: string | null
 }
 
+function summarizePlainFolder(
+  sessionId: string,
+  section: ChangesSection,
+  rows: readonly ChangedFileView[],
+  expansions: Expansions,
+): ChangedFilesRecap {
+  const summary: ChangedFilesRecap = {
+    count: 0,
+    additions: 0,
+    deletions: 0,
+    binaryCount: 0,
+    diffExcludedCount: 0,
+  }
+  const visit = (list: readonly ChangedFileView[]) => {
+    for (const file of list) {
+      if (file.kind === "directory" && file.file_count === undefined) {
+        const node = expansions.get(folderKey(section, file.path))
+        if (node?.children !== null && node?.children !== undefined) {
+          visit(node.children)
+        } else {
+          const opened = openedFolderSummary(sessionId, section, file)
+          if (opened) {
+            summary.count += opened.fileCount
+            summary.additions += opened.additions
+          }
+        }
+        continue
+      }
+      summary.count += changedFileCount(file)
+      if (file.binary) {
+        summary.binaryCount += 1
+        continue
+      }
+      if (file.diff_excluded) {
+        summary.diffExcludedCount += 1
+        continue
+      }
+      summary.additions += file.additions
+      summary.deletions += file.deletions
+    }
+  }
+  visit(rows)
+  return summary
+}
+
 function ChangesList({
   expansions,
   changed,
@@ -1538,19 +1583,11 @@ function ChangesList({
     if (item.kind === "header") {
       const heading = plainFolder ? "Files" : section === "staged" ? "Staged" : "Unstaged"
       const headerRecap = plainFolder
-        ? {
-            ...recap[section],
-            additions:
-              recap[section].additions +
-              filtered[section].reduce(
-                (sum, file) =>
-                  file.kind === "directory" && file.file_count === undefined
-                    ? sum + (openedFolderSummary(sessionId, section, file)?.additions ?? 0)
-                    : sum,
-                0,
-              ),
-          }
+        ? summarizePlainFolder(sessionId, section, filtered[section], expansions)
         : recap[section]
+      const total = plainFolder
+        ? summarizePlainFolder(sessionId, section, changed[section], expansions).count
+        : changed[section].reduce((sum, file) => sum + changedFileCount(file), 0)
       return (
         <div
           role="row"
@@ -1563,7 +1600,7 @@ function ChangesList({
             <GroupHeader
               heading={heading}
               shown={headerRecap.count}
-              total={changed[section].reduce((sum, file) => sum + changedFileCount(file), 0)}
+              total={total}
               recap={headerRecap}
               filtering={filtering}
               open={open[section]}

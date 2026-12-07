@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react"
 
 import { ChangesFetchAborted, fetchFolderChildren } from "./changesApi"
-import { plainFolderChildrenLabel } from "./changedFiles"
+import { plainFolderChildrenLabel, plainFolderDirectFileCount } from "./changedFiles"
 import {
   NO_EXPANSIONS,
   collapseFolder,
@@ -22,6 +22,7 @@ import type { ChangedFileView } from "./types"
 
 export interface OpenedFolderSummary {
   signature: string
+  fileCount: number
   countLabel: string
   additions: number
 }
@@ -56,9 +57,75 @@ function recordOpenedSummary(
   )
   openedSummaries.set(requestKey(sessionId, folderKey(section, path)), {
     signature,
+    fileCount: plainFolderDirectFileCount(children),
     countLabel: plainFolderChildrenLabel(children),
     additions,
   })
+}
+
+function folderExistsInTree(
+  section: ChangesSection,
+  path: string,
+  topLevel: readonly ChangedFileView[],
+  expansions: Expansions,
+): boolean {
+  const segments = path.split("/")
+  let rows: readonly ChangedFileView[] = topLevel
+  let prefix = ""
+  for (let i = 0; i < segments.length; i++) {
+    prefix = i === 0 ? segments[i]! : `${prefix}/${segments[i]!}`
+    const row = rows.find((item) => item.kind === "directory" && item.path === prefix)
+    if (!row) return false
+    if (i === segments.length - 1) return true
+    const node = expansions.get(folderKey(section, prefix))
+    if (!node || node.children === null) return true
+    rows = node.children
+  }
+  return false
+}
+
+function pruneOpenedSummaries(
+  sessionId: string,
+  staged: readonly ChangedFileView[],
+  unstaged: readonly ChangedFileView[],
+  expansions: Expansions,
+): boolean {
+  const prefix = `${sessionId}|`
+  let pruned = false
+  for (const key of [...openedSummaries.keys()]) {
+    if (!key.startsWith(prefix)) continue
+    const rest = key.slice(prefix.length)
+    const cut = rest.indexOf(":")
+    if (cut < 0) continue
+    const section = rest.slice(0, cut) as ChangesSection
+    const path = rest.slice(cut + 1)
+    const topLevel = section === "staged" ? staged : unstaged
+    if (!folderExistsInTree(section, path, topLevel, expansions)) {
+      openedSummaries.delete(key)
+      pruned = true
+    }
+  }
+  return pruned
+}
+
+function pruneChildSummaries(
+  sessionId: string,
+  section: ChangesSection,
+  parentPath: string,
+  children: readonly ChangedFileView[],
+): void {
+  const childDirs = new Set(
+    children.filter((item) => item.kind === "directory").map((item) => item.path),
+  )
+  const prefix = `${requestKey(sessionId, folderKey(section, parentPath))}/`
+  for (const key of [...openedSummaries.keys()]) {
+    if (!key.startsWith(prefix)) continue
+    const tail = key.slice(prefix.length)
+    const slash = tail.indexOf("/")
+    const directChild =
+      slash < 0 ? `${parentPath}/${tail}` : `${parentPath}/${tail.slice(0, slash)}`
+    if (!childDirs.has(directChild)) openedSummaries.delete(key)
+  }
 }
 
 export function expansionsFor(sessionId: string): Expansions {
@@ -124,6 +191,7 @@ function request(
       const current = expansionsFor(sessionId)
       const node = current.get(key)
       if (node) recordOpenedSummary(sessionId, section, path, node.signature, answer.children)
+      pruneChildSummaries(sessionId, section, path, answer.children)
       const { next, refetch } = settleFolderAndReconcile(
         current,
         section,
@@ -178,12 +246,22 @@ export function reconcileFolders(
   { refetchAll = false }: { refetchAll?: boolean } = {},
 ): void {
   const current = expansionsFor(sessionId)
-  if (current.size === 0) return
+  if (current.size === 0) {
+    if (pruneOpenedSummaries(sessionId, staged, unstaged, current)) {
+      for (const listener of listeners) listener()
+    }
+    return
+  }
   const { next, refetch } = reconcileExpansions(current, staged, unstaged, { refetchAll })
+  const pruned = pruneOpenedSummaries(sessionId, staged, unstaged, next)
   for (const key of current.keys()) {
     if (!next.has(key)) abortRequest(sessionId, key)
   }
+  const changed = next !== current
   publish(sessionId, next)
+  if (!changed && pruned) {
+    for (const listener of listeners) listener()
+  }
   for (const { section, path } of refetch) {
     request(sessionId, section, path, { cascade: refetchAll })
   }

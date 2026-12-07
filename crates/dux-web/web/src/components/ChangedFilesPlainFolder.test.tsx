@@ -507,4 +507,90 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(within(nestedAfterRemove).getByText("1 file")).toBeTruthy()
     expect(within(nestedAfterRemove).getByText("+4")).toBeTruthy()
   })
+
+  it("counts direct files in opened folders, forgets counts of gone folders, and tallies listed files in the Files heading", async () => {
+    fetchFolderChildren.mockImplementation(async (_id: string, dir: string) => {
+      if (dir === "data") {
+        return {
+          dir: "data",
+          side: "unstaged",
+          children: [
+            makeFile("data/only.csv", 3),
+            makeFolder("data/sub1", "fp-sub1"),
+            makeFolder("data/sub2", "fp-sub2"),
+          ],
+        }
+      }
+      if (dir === "data/sub1") {
+        return {
+          dir: "data/sub1",
+          side: "unstaged",
+          children: [makeFile("data/sub1/deep.txt", 5)],
+        }
+      }
+      throw new Error(`unexpected dir ${dir}`)
+    })
+
+    const topNotes = makeFile("notes.md", 10)
+    const topData = makeFolder("data", "fp-data")
+    mockState = plainFolderState([topNotes, topData])
+    render(<ChangedFiles />)
+
+    // Before opening `data/`: unopened folder shows no count, and Files heading counts only `notes.md` (1).
+    const headerRow = () => screen.getByText("Files").closest('[role="row"]') as HTMLElement
+    expect(within(headerRow()).getByText("1")).toBeTruthy()
+    expect(within(headerRow()).getByText("+10")).toBeTruthy()
+    const unopenedData = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    expect(unopenedData.textContent).not.toMatch(/file|folder/)
+
+    // Selecting an unopened folder still offers Discard 1… in the bulk toolbar.
+    fireEvent.click(screen.getByLabelText("Select data"))
+    fireEvent.click(screen.getByRole("button", { name: "1 selected" }))
+    const bulkMenu = within(await screen.findByRole("menu"))
+    expect(bulkMenu.getByRole("menuitem", { name: "Discard 1…" }).getAttribute("aria-disabled")).not.toBe("true")
+    fireEvent.keyDown(document, { key: "Escape" })
+    fireEvent.click(screen.getByLabelText("Select data"))
+
+    // Open `data/`: shows "1 file" (not "1 file, 2 folders"), and Files heading counts 2 listed files (+13).
+    fireEvent.click(within(unopenedData).getByRole("button", { name: /^data\// }))
+    await waitFor(() => expect(screen.getByText("only.csv")).toBeTruthy())
+    const openedData = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    expect(within(openedData).getByText("1 file")).toBeTruthy()
+    expect(openedData.textContent).not.toContain("folder")
+    expect(within(headerRow()).getByText("2")).toBeTruthy()
+    expect(within(headerRow()).getByText("+13")).toBeTruthy()
+
+    // Open `data/sub1/`: Files heading includes its listed file (3, +18) while `data/` still says "1 file".
+    const sub1Row = screen.getByText("sub1/").closest('[role="row"]') as HTMLElement
+    fireEvent.click(within(sub1Row).getByRole("button", { name: /^sub1\// }))
+    await waitFor(() => expect(screen.getByText("deep.txt")).toBeTruthy())
+    expect(within(headerRow()).getByText("3")).toBeTruthy()
+    expect(within(headerRow()).getByText("+18")).toBeTruthy()
+    expect(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByText("1 file")).toBeTruthy()
+
+    // Collapse `data/`: count stays remembered while `data/` still exists.
+    fireEvent.click(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByRole("button", { name: /^data\// }))
+    await waitFor(() => expect(screen.queryByText("only.csv")).toBeNull())
+    expect(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByText("1 file")).toBeTruthy()
+
+    // `data/` disappears from disk, then a brand-new `data/` appears later with the same fingerprint:
+    // the gone folder's count must have been forgotten.
+    mockState = {
+      ...plainFolderState([topNotes]),
+      changes: { ...plainFolderState([topNotes]).changes, rev: 2 },
+    }
+    publishMockState()
+    await waitFor(() => expect(screen.queryByText("data/")).toBeNull())
+    expect(within(headerRow()).getByText("1")).toBeTruthy()
+
+    mockState = {
+      ...plainFolderState([topNotes, topData]),
+      changes: { ...plainFolderState([topNotes, topData]).changes, rev: 3 },
+    }
+    publishMockState()
+    await waitFor(() => expect(screen.getByText("data/")).toBeTruthy())
+    const rebornData = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    expect(rebornData.textContent).not.toMatch(/file|folder/)
+    expect(within(headerRow()).getByText("1")).toBeTruthy()
+  })
 })
