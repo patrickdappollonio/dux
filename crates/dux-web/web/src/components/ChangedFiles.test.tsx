@@ -1566,9 +1566,12 @@ describe("the multi-file discard confirm", () => {
     mockState = withFiles([], [["a.ts", "M"]])
     publishMockState()
 
-    const dialog = within(screen.getByRole("dialog"))
-    expect(dialog.getByText(/1 file/)).toBeTruthy()
-    fireEvent.click(dialog.getByRole("button", { name: "Discard" }))
+    // The one survivor is named the way the row's own menu names it.
+    const dialog = screen.getByRole("dialog")
+    const text = (dialog.textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard changes to a.ts?")
+    expect(text).toContain("All changes to a.ts will be restored to its last committed state.")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }))
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
 
     expect(discardMany).toHaveBeenCalledWith("s1", ["a.ts"], {})
@@ -2409,9 +2412,12 @@ describe("a folded folder row", () => {
     render(<ChangedFiles />)
     fireEvent.click(screen.getByLabelText("Select node_modules"))
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 28,747…" }))
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Discard" }),
+    // One ticked entry uses the single-row copy, which deletes a folder.
+    const dialog = screen.getByRole("dialog")
+    expect((dialog.textContent ?? "").replace(/\s+/g, " ")).toContain(
+      "Delete the untracked folder node_modules/?",
     )
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
     expect(discardMany).toHaveBeenCalledWith("s1", ["node_modules"], {
       node_modules: { kind: "directory", files: 28747 },
