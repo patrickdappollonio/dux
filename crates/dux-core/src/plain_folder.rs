@@ -27,6 +27,11 @@ use crate::prose::Prose;
 /// Upper bound on cached directories held in [`LineCountCache`].
 const MAX_CACHED_DIRS: usize = 512;
 
+/// The refusal a git-only action (stage, unstage, commit, a diff) gives for a
+/// dux-created folder with no git repository, whose files the pane still lists.
+pub const GIT_ONLY_ACTION_REFUSAL: &str = "This folder has no git repository, so that action is \
+     not available here. Run git init in it and dux will track its changes.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
     dev: u64,

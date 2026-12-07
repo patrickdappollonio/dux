@@ -732,21 +732,36 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
         );
     }
 
-    // 5. Reaching git-only actions by key refuses each with a sentence (no silent no-op).
+    // 5. Reaching git-only actions by key refuses each with the shared words, and
+    // never with the "no changes to show" a git-empty pane would use.
     fx.app.focus = FocusPane::Files;
     fx.app.files_index = 1; // notes.md
+    let plain_refusal = "This folder has no git repository, so that action is not available here. \
+                        Run git init in it and dux will track its changes.";
     for action in [
         Action::StageUnstage,
         Action::CommitChanges,
         Action::EngageCommitInput,
-        Action::PushToRemote,
-        Action::PullFromRemote,
     ] {
         fx.app.status =
             crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
         let ev = first_bound_key(action);
         fx.app.handle_key(ev).unwrap();
         assert_eq!(fx.app.input_target, InputTarget::None);
+        let msg = fx.app.status.text();
+        assert_eq!(
+            msg, plain_refusal,
+            "reaching {action:?} on a plain folder must refuse with the shared sentence"
+        );
+        assert!(
+            !msg.to_lowercase().contains("no changes to show"),
+            "a plain folder's files are on screen, so {action:?} must not say there are none: {msg:?}"
+        );
+    }
+    for action in [Action::PushToRemote, Action::PullFromRemote] {
+        fx.app.status =
+            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+        fx.app.handle_key(first_bound_key(action)).unwrap();
         let msg = fx.app.status.text();
         assert!(
             !msg.is_empty() && msg.ends_with('.'),

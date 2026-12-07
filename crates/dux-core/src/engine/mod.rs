@@ -6105,7 +6105,7 @@ impl Engine {
                     {
                         SessionGitAccess::PlainFolder {
                             directory,
-                            quiet_reason,
+                            quiet_reason: crate::plain_folder::GIT_ONLY_ACTION_REFUSAL.to_string(),
                         }
                     } else {
                         SessionGitAccess::NoRepository {
