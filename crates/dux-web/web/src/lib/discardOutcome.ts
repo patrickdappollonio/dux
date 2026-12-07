@@ -147,6 +147,79 @@ export function plainDiscardDone(target: PlainDiscardTarget): Prose {
   return prose`Deleted ${plainTargetsWords(target.files, target.folders)} from disk.`
 }
 
+/** Title, body prose, and confirm button label for discarding a single entry by name. */
+export function singleDiscardCopy(
+  row: ChangedFileView,
+  options: { plainFolder: boolean; untracked?: boolean },
+): { title: Prose; body: Prose; confirmLabel: "Delete" | "Discard" } {
+  const path = row.path
+  const kind = row.kind
+  if (options.plainFolder) {
+    const name = isFolderRow(row) ? `${path}/` : path
+    return {
+      title: plainDiscardTitle({ kind: "one", name }),
+      body: plainDiscardBody({ kind: "one", name }),
+      confirmLabel: "Discard",
+    }
+  }
+  const untracked = options.untracked ?? fileStatusMeta(row.status).kind === "untracked"
+  const confirmLabel = kind ? "Delete" : "Discard"
+  if (kind === "directory") {
+    const parts: Prose[] = [
+      prose`The ${countWords(deletableFileCount(row), "file", "files")} inside ${chip(`${path}/`)} will be permanently DELETED from disk. Files the repository ignores inside it are kept.`,
+    ]
+    const bareKept = bareRepositoriesKept(
+      row.bare_repositories ?? [],
+      row.files_in_bare_repositories ?? 0,
+      "it",
+    )
+    if (bareKept) parts.push(bareKept)
+    if ((row.nested_repositories ?? 0) > 0) {
+      parts.push(
+        prose`The ${countWords(
+          row.nested_repositories ?? 0,
+          "nested repository",
+          "nested repositories",
+        )} inside it ${row.nested_repositories === 1 ? "is" : "are"} kept.`,
+      )
+    }
+    if ((row.linked_worktrees ?? 0) > 0) {
+      parts.push(
+        prose`The ${countWords(
+          row.linked_worktrees ?? 0,
+          "worktree of this repository",
+          "worktrees of this repository",
+        )} inside it ${row.linked_worktrees === 1 ? "is" : "are"} kept.`,
+      )
+    }
+    parts.push(prose`This action cannot be undone.`)
+    return {
+      title: prose`Delete the untracked folder ${chip(`${path}/`)}?`,
+      body: joinProse(parts, " "),
+      confirmLabel,
+    }
+  }
+  if (kind === "nested_repository") {
+    return {
+      title: prose`Delete ${chip(`${path}/`)}?`,
+      body: prose`${chip(`${path}/`)} is a repository of its own. Deleting it removes the whole repository, including its history and any commits not pushed anywhere else. This action cannot be undone.`,
+      confirmLabel,
+    }
+  }
+  if (untracked) {
+    return {
+      title: prose`Discard changes to ${chip(path)}?`,
+      body: prose`${chip(path)} is untracked and will be permanently DELETED from disk. This action cannot be undone.`,
+      confirmLabel,
+    }
+  }
+  return {
+    title: prose`Discard changes to ${chip(path)}?`,
+    body: prose`All changes to ${chip(path)} will be restored to its last committed state. This action cannot be undone.`,
+    confirmLabel,
+  }
+}
+
 /** The refusal for a discard asked of a folder the pane does not list, mirrored in dux-core. */
 export function plainDiscardRefusal(): Prose {
   return prose`dux only discards files from this pane in a standalone folder it created that has no git repository.`

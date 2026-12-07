@@ -490,7 +490,7 @@ describe("the bulk discard dialog", () => {
     // Fewer files is still the folder the user meant: the dialog stays, and
     // the server reports what actually went.
     rerender(dialog([{ ...folder, file_count: 5 }]))
-    expect(dialogText()).toContain("28,747 untracked files")
+    expect(dialogText()).toContain("28,747 files inside node_modules/")
   })
 
   it("counts the files inside a folder rather than one for it", () => {
@@ -507,5 +507,117 @@ describe("the bulk discard dialog", () => {
     expect(dialogText()).toContain(
       "including its history and any commits not pushed anywhere else",
     )
+  })
+
+  it("asks about a single ticked git entry by name, matching the single-row dialog", () => {
+    const tracked: ChangedFileView = {
+      path: "src/app.ts",
+      status: " M",
+      additions: 3,
+      deletions: 1,
+      binary: false,
+      diff_excluded: false,
+    }
+    const { rerender } = render(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["src/app.ts"]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    let text = dialogText()
+    expect(text).toContain("Discard changes to src/app.ts?")
+    expect(text).toContain(
+      "All changes to src/app.ts will be restored to its last committed state. This action cannot be undone.",
+    )
+    expect(
+      screen.getAllByText("src/app.ts").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy()
+
+    // Close and reopen on a single untracked file.
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open={false}
+        sessionId="s1"
+        paths={[]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["notes.md"]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    text = dialogText()
+    expect(text).toContain("Discard changes to notes.md?")
+    expect(text).toContain(
+      "notes.md is untracked and will be permanently DELETED from disk. This action cannot be undone.",
+    )
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy()
+
+    // Close and reopen on a single untracked directory.
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open={false}
+        sessionId="s1"
+        paths={[]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["node_modules"]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    text = dialogText()
+    expect(text).toContain("Delete the untracked folder node_modules/?")
+    expect(text).toContain(
+      "The 28,747 files inside node_modules/ will be permanently DELETED from disk.",
+    )
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy()
+
+    // Close and reopen on a single nested repository.
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open={false}
+        sessionId="s1"
+        paths={[]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["vendor/lib"]}
+        unstaged={[tracked, plain, folder, nested]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    text = dialogText()
+    expect(text).toContain("Delete vendor/lib/?")
+    expect(text).toContain("vendor/lib/ is a repository of its own.")
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy()
   })
 })

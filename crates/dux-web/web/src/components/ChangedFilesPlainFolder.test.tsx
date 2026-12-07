@@ -417,6 +417,61 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(text).not.toMatch(/untracked|changes/i)
   })
 
+  it("bulk discard dialog for a single ticked plain-folder entry names it with a chip", () => {
+    const { rerender } = render(
+      <ConfirmDiscardFilesDialog
+        open
+        plainFolder
+        sessionId="made"
+        paths={["notes.md"]}
+        unstaged={[makeFile("notes.md", 5), makeFolder("data")]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    let text = (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard notes.md?")
+    expect(text).toContain(
+      "notes.md will be permanently DELETED from disk. This action cannot be undone.",
+    )
+    expect(text).not.toContain("Discard 1 file?")
+    expect(
+      screen.getAllByText("notes.md").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open={false}
+        plainFolder
+        sessionId="made"
+        paths={[]}
+        unstaged={[makeFile("notes.md", 5), makeFolder("data")]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    rerender(
+      <ConfirmDiscardFilesDialog
+        open
+        plainFolder
+        sessionId="made"
+        paths={["data"]}
+        unstaged={[makeFile("notes.md", 5), makeFolder("data")]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    text = (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard data/?")
+    expect(text).toContain(
+      "data/ will be permanently DELETED from disk. This action cannot be undone.",
+    )
+    expect(text).not.toContain("Discard 1 folder?")
+    expect(
+      screen.getAllByText("data/").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+  })
+
   it("renders a symlink row without line counts or Edit, refuses opening with a sentence, and lists non-UTF-8 entries without Edit", async () => {
     const linkRow = makeFile("link-dir", 0, { kind: "symlink" })
     const badUtf8Row = makeFile("bad\uFFFDname.txt", 2, { non_utf8_name: true })
