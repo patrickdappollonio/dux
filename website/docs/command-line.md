@@ -368,8 +368,9 @@ is refused, exit 3, while dux is reloading its configuration, and a rename or re
 while dux is in the middle of another change to an agent, a tab or a project; nothing is
 saved, and the same command works again shortly. A provider save that could not be
 written to `config.toml`, or was written there but could not be recorded in dux's session
-database, prints dux's sentence and exits 1; the sentence says whether the change is in
-use and whether it holds until dux restarts.
+database, prints dux's sentence and exits 1; when recording it failed it says what stayed
+in `config.toml`, whether dux reloaded it, and asks you to check each agent's provider
+before starting it again.
 Renaming or removing a provider asks first, naming every project, agent and tab that uses
 it, and is refused, exit 3, while another device drives an agent that uses it, unless you
 add `--dangerously-ignore-connected`. With dux stopped, the file holds only the projects:

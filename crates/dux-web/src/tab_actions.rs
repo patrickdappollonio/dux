@@ -409,9 +409,9 @@ async fn retarget_tab(
     else {
         return StatusCode::OK.into_response();
     };
-    // Only a refusal of what was asked blames the provider; a tab that is not
-    // there, a dux that could not be reached, something in the way and dux's
-    // own failure do not.
+    // A refusal or an invalid value, and an engine that never answered the
+    // request it took or never received it, blame the provider; a tab that is
+    // not there, something in the way and dux's own failure do not.
     provider_change_answer(failure)
 }
 
