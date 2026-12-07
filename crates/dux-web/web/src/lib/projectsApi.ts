@@ -193,13 +193,13 @@ export const projectsApi = {
       undefined,
       { read: true },
     ),
-  // Server returns 404 if not a managed worktree, 409 if held by an agent; reply reports whether `git branch -D` succeeded.
+  // 200 when removed; non-2xx with x-dux-done when partly made (e.g. branch refused or folder left).
   deleteWorktree: (id: string, worktreePath: string, deleteBranch: boolean) =>
     request<DeleteWorktreeReply>(
       "DELETE",
       `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
     ),
-  // Decided outcomes (including refusals) return 200 with details; 404/400 carries a plain reason.
+  // 200 when removed; non-2xx with x-dux-done when partly made, else a structured refusal or failure.
   deleteLeftoverFolder: (id: string, path: string, deleteBranches: string[]) =>
     request<DeleteLeftoverFolderReply>(
       "POST",

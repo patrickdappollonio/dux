@@ -9,9 +9,10 @@ import {
   waitFor,
 } from "@testing-library/react"
 
+import { chip } from "@/lib/prose"
 import type { DuxState } from "@/lib/store"
 import { holdCloseAnimations } from "@/test/closeAnimation"
-import { goneAnswer } from "@/test/duxAnswer"
+import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import type { Spine } from "@/lib/types"
 
 // Journeys through "Change base branch…" with the REAL store and dialog: only
@@ -30,7 +31,7 @@ type Call = { url: string; method: string; body: string | undefined }
 let calls: Call[] = []
 // What the branch listing route answers, and when: a test that wants to see
 // the loading state holds the reply until it releases it.
-let listing: { status: number; body: unknown }
+let listing: { status: number; body: unknown; response?: Response }
 let hold: Promise<void> = Promise.resolve()
 // When set, each listing request takes the next of these in turn instead,
 // each answering whenever its own `hold` settles.
@@ -59,6 +60,7 @@ function installStubs() {
           return new Response(JSON.stringify(next.body), { status: 200 })
         }
         await hold
+        if (listing.response) return listing.response
         const text =
           typeof listing.body === "string"
             ? listing.body
@@ -230,6 +232,25 @@ describe("ChangeBaseBranchDialog", () => {
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toBe('Couldn\'t list the branches of project "acme": boom')
     expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+  })
+
+  it("shows dux's 500 failed sentence with project chip and never an empty branch list on 503", async () => {
+    listing = {
+      status: 500,
+      body: null,
+      response: duxAnswer(
+        500,
+        { "x-dux-reason": "failed" },
+        ["dux could not list the branches of ", chip("acme"), ": git broke."],
+      ),
+    }
+    seedSpine()
+    render(<ChangeBaseBranchDialog />)
+    act(() => store.openChangeBaseBranch("p1"))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("dux could not list the branches of acme: git broke.")
+    expect(alert.querySelector("code")?.textContent).toBe("acme")
+    expect(screen.queryByText(/no branches to switch to/i)).toBeNull()
   })
 
   it("narrows the branches by search", async () => {

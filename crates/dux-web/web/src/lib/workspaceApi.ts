@@ -10,6 +10,7 @@ import type {
   SidebarModel,
   TerminalView,
 } from "./types"
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
 
 export interface Spine {
@@ -34,13 +35,10 @@ export interface Spine {
 }
 
 /** Failed spine fetch (`status` is the HTTP status, or `0` on transport failure). */
-export class WorkspaceFetchError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
+export class WorkspaceFetchError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead = answerRead(null)) {
+    super(message, status, read)
     this.name = "WorkspaceFetchError"
-    this.status = status
   }
 }
 
@@ -48,7 +46,7 @@ export async function fetchWorkspace(): Promise<Spine> {
   const outcome = await send<RawWorkspace>("GET", "/api/v1/workspace", { change: false })
   const raw = jsonBodyOr(
     outcome,
-    (failed) => new WorkspaceFetchError(failed.message, failed.reply.status),
+    (failed) => new WorkspaceFetchError(failed.message, failed.reply.status, answerRead(failed)),
   )
   const workspace = normalizeWorkspace(raw)
   return withClock(

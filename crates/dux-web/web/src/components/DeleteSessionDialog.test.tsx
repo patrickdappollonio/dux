@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import { answerRead } from "@/lib/jsonRequest"
+import { chip } from "@/lib/prose"
+import { SessionsApiError } from "@/lib/sessionsApi"
 import type { DuxState } from "@/lib/store"
 import { installBrowserHistory } from "@/test/browserHistory"
 import { installBootStubs } from "@/test/bootStubs"
@@ -238,6 +241,38 @@ describe("DeleteSessionDialog", () => {
       null,
         null,
     )
+  })
+
+  it("wraps a failed branch-unpushed reply with dux's sentence and chips in both the pill and the worktree note", async () => {
+    const failed = [
+      "dux could not check branches for ",
+      chip("quacky-mallard"),
+      ": engine stopped.",
+    ]
+    branchUnpushed.mockRejectedValue(
+      new SessionsApiError("dux could not check branches for quacky-mallard: engine stopped.", 503, null, {
+        ...answerRead(null),
+        kind: "no-answer",
+        reason: "not-sent",
+        said: failed,
+      }),
+    )
+    seed("s1", [session1])
+    render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    const pill = screen.getByRole("status")
+    expect(pill.textContent).toBe(
+      "dux could not check the branches (dux could not check branches for quacky-mallard: engine stopped.), so they will be kept.",
+    )
+    expect(chipsIn(pill)).toEqual(["quacky-mallard"])
+    const noteText =
+      "dux could not look for uncommitted files in quacky-mallard (dux could not check branches for quacky-mallard: engine stopped.); check it before deleting it."
+    const note = screen
+      .getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
+      .at(-1)!
+    expect(chipsIn(note)).toEqual(["quacky-mallard", "quacky-mallard"])
+    expect(note.closest("[role='alert'],[role='status']")).toBeNull()
   })
 
   it("fails the first box alone when git could not read the current branch", async () => {
@@ -1148,6 +1183,41 @@ describe("DeleteSessionDialog", () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("checkbox", { name: /Also delete its folder/ }))
     expect(screen.queryByText(/The folder holds/)).toBeNull()
+  })
+
+  it("shows a failed folder-files read with dux's sentence and chips once instead of ignoring it", async () => {
+    const failed = [
+      "dux could not inspect ",
+      chip("~/.config/dux/agents/talk-to-me"),
+      ": engine stopped.",
+    ]
+    folderFiles.mockRejectedValue(
+      new SessionsApiError(
+        "dux could not inspect ~/.config/dux/agents/talk-to-me: engine stopped.",
+        503,
+        null,
+        {
+          ...answerRead(null),
+          kind: "no-answer",
+          reason: "not-sent",
+          said: failed,
+        },
+      ),
+    )
+    seed("sa2", [madeFolder])
+    render(<DeleteSessionDialog />)
+    const text = "dux could not inspect ~/.config/dux/agents/talk-to-me: engine stopped."
+    const block = await waitFor(() => {
+      const matches = screen.getAllByText(
+        (_, el) => el?.textContent === text && el.querySelector("svg") !== null,
+      )
+      expect(matches.length).toBeGreaterThan(0)
+      return matches.at(-1)!
+    })
+    expect(chipsIn(block)).toEqual(["~/.config/dux/agents/talk-to-me"])
+    expect(block.querySelector("svg")?.getAttribute("class")).toContain("lucide-circle-alert")
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also delete its folder/ }))
+    expect(screen.queryByText((_, el) => el?.textContent === text)).toBeNull()
   })
 
   it("offers no folder box for a folder the user chose, and says it stays", () => {

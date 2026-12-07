@@ -40,7 +40,13 @@ import {
   type TaskRow,
   type TaskRowKind,
 } from "@/lib/resourceRows"
-import { resourcesApi, type ResourceStatsView } from "@/lib/resourcesApi"
+import {
+  ResourcesFetchError,
+  resourcesApi,
+  type ResourceStatsView,
+} from "@/lib/resourcesApi"
+import { errorNotice, isServerNoAnswer } from "@/lib/jsonRequest"
+import type { Notice } from "@/lib/notify"
 import {
   providerMarkForSession,
   providerMarkForTab,
@@ -91,6 +97,7 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
   const [stats, setStats] = useState<ResourceStatsView[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null)
+  const [pollError, setPollError] = useState<Notice | null>(null)
   // Stored as state rather than read at render time so a failing poll triggers a re-render.
   const [now, setNow] = useState<number | null>(null)
 
@@ -150,10 +157,18 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
         if (!cancelled) {
           setStats(resp.rows)
           setLastSuccessAt(Date.now())
+          setPollError(null)
         }
-      } catch {
-        // A failed sample raises no toast: the next tick recovers, and a run of
-        // failures surfaces through the staleness indicator instead.
+      } catch (e) {
+        // Server no-answer and failed replies surface right away so stale or empty
+        // stats never read as live; transport drops stay on the staleness timer.
+        if (
+          !cancelled &&
+          e instanceof ResourcesFetchError &&
+          (isServerNoAnswer(e) || e.kind === "failed")
+        ) {
+          setPollError(errorNotice(e, "dux could not read the live resource stats."))
+        }
       }
       if (!cancelled) setNow(Date.now())
       if (cancelled) return
@@ -228,7 +243,17 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
       title="Task Manager"
       description="What's running, what it costs, and how to stop it. Agents detach and can be reconnected; terminals are destroyed."
       toolbar={
-        stale ? (
+        pollError !== null ? (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+            <span>
+              {typeof pollError === "string" ? pollError : renderProse(pollError)}
+              {lastSuccessAt !== null
+                ? " Showing the last sample, not live numbers."
+                : ""}
+            </span>
+          </p>
+        ) : stale ? (
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
             Stats stalled: showing the last successful sample, not live numbers.
@@ -304,7 +329,7 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
           </div>
         ) : null}
 
-        {empty ? (
+        {empty && pollError === null ? (
           <EmptyState size="compact" title="Nothing is running." />
         ) : null}
       </div>

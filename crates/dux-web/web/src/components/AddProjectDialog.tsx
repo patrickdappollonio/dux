@@ -310,6 +310,7 @@ interface SelectionDetailsProps extends InspectionMessagesProps {
   selected: string
   name: string
   inspecting: boolean
+  inspectError: NoticeText | null
   setName: (name: string) => void
 }
 
@@ -317,6 +318,7 @@ function SelectionDetails({
   selected,
   name,
   inspecting,
+  inspectError,
   setName,
   ...messages
 }: SelectionDetailsProps) {
@@ -330,6 +332,11 @@ function SelectionDetails({
         <LoadingSentence spinner="glyph" size="xs">
           Checking the folder…
         </LoadingSentence>
+      ) : null}
+      {inspectError !== null ? (
+        <ErrorLine shape="block">
+          {typeof inspectError === "string" ? inspectError : renderProse(inspectError)}
+        </ErrorLine>
       ) : null}
       <InspectionMessages {...messages} />
     </div>
@@ -548,6 +555,7 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
             selected={selected}
             name={name}
             inspecting={inspecting}
+            inspectError={inspection?.error ?? null}
             setName={setName}
             init={init}
             blocked={blocked}

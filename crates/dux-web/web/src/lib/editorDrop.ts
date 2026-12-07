@@ -6,6 +6,7 @@ import {
   NOT_SENT_SAME_REASON,
   dragCarriesFiles,
   dropRefusalReason,
+  preDropRefusal,
   refusedReasonList,
 } from "./fileDrop"
 import type { DropToast } from "./fileDrop"
@@ -154,10 +155,12 @@ export interface TreeDropDeps {
   refreshSearchIndex: () => Promise<void>
   reportBusy: (message: Prose) => void
   reportFinal: (toast: DropToast) => void
+  // Published `[server] file_drop_max_bytes` limit; omitted skips browser pre-check.
+  maxBytes?: number
 }
 
 // Uploads sequentially to preserve drop order and server permits, stopping early
-// only when a refusal is about the terminal itself.
+// only when a refusal applies to the whole row or terminal.
 export async function performTreeDrop(
   dir: string,
   dropped: DroppedItems,
@@ -186,6 +189,15 @@ export async function performTreeDrop(
   // slow or multi-file drops.
   const total = files.length
   for (const [i, file] of files.entries()) {
+    const preRefusal = preDropRefusal(file, deps.maxBytes)
+    if (preRefusal !== null) {
+      outcomes.push({
+        kind: "refused",
+        requestedName: file.name,
+        reason: preRefusal,
+      })
+      continue
+    }
     deps.reportBusy(
       total === 1
         ? prose`Saving ${chip(file.name)} to ${where}…`

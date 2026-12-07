@@ -124,7 +124,11 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
             </LoadingSentence>
           </ListLine>
         ) : listing.kind === "failed" ? (
-          <ErrorLine shape="block">{listing.message}</ErrorLine>
+          <ErrorLine shape="block">
+            {typeof listing.message === "string"
+              ? listing.message
+              : renderProse(listing.message)}
+          </ErrorLine>
         ) : filtered.length === 0 ? (
           <EmptyState
             size="compact"

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Copy, FileWarning, FolderGit2, FolderX, Trash2 } from "lucide-react"
 
 import { Spinner } from "@/components/Spinner"
+import { ErrorLine } from "@/components/ErrorLine"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import {
@@ -127,15 +128,19 @@ function ConfirmDeleteWorktree() {
     )
   const entry = target?.entry
   const branch = entry?.branch ?? null
+  const wait = useConfirmWait(open, targetPath)
 
-  function handleConfirm() {
-    if (!deleteWorktreeTarget) return
-    deleteProjectWorktree(
-      deleteWorktreeTarget.projectId,
-      deleteWorktreeTarget.entry.worktree_path,
-      branch !== null && deleteBranch,
-    )
-    closeDeleteWorktree()
+  async function handleConfirm() {
+    if (!deleteWorktreeTarget || wait.pending) return
+    const { projectId, entry: targetEntry } = deleteWorktreeTarget
+    const withBranch = branch !== null && deleteBranch
+    if (
+      await wait.confirm(() =>
+        deleteProjectWorktree(projectId, targetEntry.worktree_path, withBranch),
+      )
+    ) {
+      closeDeleteWorktree()
+    }
   }
 
   return (
@@ -151,7 +156,12 @@ function ConfirmDeleteWorktree() {
         </>
       }
       cancelLabel="Cancel"
-      confirm={{ label: "Delete worktree", tone: "destructive", onSelect: handleConfirm }}
+      confirm={{
+        label: "Delete worktree",
+        tone: "destructive",
+        busy: wait.pending,
+        onSelect: () => void handleConfirm(),
+      }}
     >
       <div
         data-testid="delete-worktree-confirm"
@@ -190,12 +200,14 @@ function ConfirmDeleteWorktree() {
         <CheckboxRow
           id="delete-worktree-branch"
           checked={deleteBranch}
+          disabled={wait.pending}
           onCheckedChange={setDeleteBranch}
         >
           Also delete the branch{" "}
           <InlineCode>{branch}</InlineCode>
         </CheckboxRow>
       ) : null}
+      <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
   )
 }
@@ -327,15 +339,19 @@ function ConfirmDeleteLeftoverFolder() {
     branches.length > 0 && provenance !== null
       ? predatesSentence(provenance, branches)
       : null
+  const wait = useConfirmWait(open, folder?.path ?? null)
 
-  function handleConfirm() {
-    if (!deleteLeftoverTarget) return
-    deleteLeftoverFolder(
-      deleteLeftoverTarget.projectId,
-      deleteLeftoverTarget.folder.path,
-      deleteBranches ? branches : [],
-    )
-    closeDeleteLeftover()
+  async function handleConfirm() {
+    if (!deleteLeftoverTarget || wait.pending) return
+    const { projectId, folder: targetFolder } = deleteLeftoverTarget
+    const selectedBranches = deleteBranches ? branches : []
+    if (
+      await wait.confirm(() =>
+        deleteLeftoverFolder(projectId, targetFolder.path, selectedBranches),
+      )
+    ) {
+      closeDeleteLeftover()
+    }
   }
 
   return (
@@ -354,7 +370,8 @@ function ConfirmDeleteLeftoverFolder() {
             ? "Delete branch"
             : "Delete branches",
         tone: "destructive",
-        onSelect: handleConfirm,
+        busy: wait.pending,
+        onSelect: () => void handleConfirm(),
       }}
     >
       <div
@@ -396,6 +413,7 @@ function ConfirmDeleteLeftoverFolder() {
             <CheckboxRow
               id="delete-leftover-branches"
               checked={deleteBranches}
+              disabled={wait.pending}
               onCheckedChange={(ticked) => {
                 if (folder) setAnswer({ path: folder.path, ticked })
               }}
@@ -413,6 +431,7 @@ function ConfirmDeleteLeftoverFolder() {
           ) : null}
         </div>
       ) : null}
+      <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
   )
 }
@@ -425,6 +444,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const attachWorktreeEntries = useHeldWhileClosed(open, state.attachWorktreeEntries)
   const attachWorktreeLeftovers = useHeldWhileClosed(open, state.attachWorktreeLeftovers)
   const attachWorktreeLoading = useHeldWhileClosed(open, state.attachWorktreeLoading)
+  const attachWorktreeError = useHeldWhileClosed(open, state.attachWorktreeError) ?? null
   const attachWorktreeFromPicker = useHeldWhileClosed(open, state.attachWorktreeFromPicker)
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
@@ -523,15 +543,38 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             beingRemoved.length === 0 &&
             attachWorktreeLeftovers.length === 0 ? (
             // The spinner's box, so the dialog keeps its height when the list
-            // turns out empty.
-            <div className="flex h-64 items-center justify-center max-md:h-40">
-              <EmptyState
-                size="compact"
-                title="This project has no worktrees dux manages yet. Create an agent and one appears here."
-              />
+            // turns out empty or failed to load.
+            <div
+              className={
+                attachWorktreeError !== null
+                  ? "flex h-64 items-center justify-center px-3 max-md:h-40"
+                  : "flex h-64 items-center justify-center max-md:h-40"
+              }
+            >
+              {attachWorktreeError !== null ? (
+                <ErrorLine shape="block">
+                  {typeof attachWorktreeError === "string"
+                    ? attachWorktreeError
+                    : renderProse(attachWorktreeError)}
+                </ErrorLine>
+              ) : (
+                <EmptyState
+                  size="compact"
+                  title="This project has no worktrees dux manages yet. Create an agent and one appears here."
+                />
+              )}
             </div>
           ) : (
             <ScrollListRows gap="none" semantics="none">
+              {attachWorktreeError !== null ? (
+                <div className="p-2">
+                  <ErrorLine shape="block">
+                    {typeof attachWorktreeError === "string"
+                      ? attachWorktreeError
+                      : renderProse(attachWorktreeError)}
+                  </ErrorLine>
+                </div>
+              ) : null}
               {adoptable.map((entry) => {
                 const isSelected = selected === entry.worktree_path
                 return (

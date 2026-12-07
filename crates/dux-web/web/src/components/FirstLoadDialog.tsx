@@ -3,6 +3,7 @@ import { FolderGit2, ExternalLink } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { IconTile } from "@/components/IconTile"
 import { ErrorLine } from "@/components/ErrorLine"
+import { RetryButton } from "@/components/ui/retry-button"
 import {
   Modal,
   useHeldWhileClosed,
@@ -13,10 +14,12 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import {
   closeFirstLoad,
   openAddProject,
+  openReleaseNotes,
   useDux,
   type FirstLoadDialogState,
 } from "@/lib/store"
 import type { WelcomeScreenView } from "@/lib/bootstrapApi"
+import { renderProse } from "@/lib/prose"
 import { hasRenderableBody, NO_NOTES_EXPLANATION } from "@/lib/releaseNotes"
 
 // Renders the first-run welcome and post-upgrade what's-new screens from server-projected plain prose.
@@ -205,10 +208,22 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
           Fetching the release notes from GitHub…
         </p>
       ) : state.error !== null ? (
-        // Silent because the failed fetch already announced itself via a toast.
-        <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
-          {state.error}
-        </ErrorLine>
+        state.errorKind === "missing" ? (
+          <p data-testid="whats-new-missing" className="text-sm text-muted-foreground">
+            {typeof state.error === "string" ? state.error : renderProse(state.error)}
+          </p>
+        ) : (
+          <>
+            <ErrorLine shape="block" data-testid="whats-new-error">
+              {typeof state.error === "string" ? state.error : renderProse(state.error)}
+            </ErrorLine>
+            {state.errorKind === "retryable" ? (
+              <div className="self-start">
+                <RetryButton onRetry={() => openReleaseNotes()} />
+              </div>
+            ) : null}
+          </>
+        )
       ) : notes && !hasRenderableBody(notes) ? (
         <p className="text-sm text-muted-foreground">{NO_NOTES_EXPLANATION}</p>
       ) : notes ? (

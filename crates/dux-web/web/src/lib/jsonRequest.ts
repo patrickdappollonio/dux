@@ -8,6 +8,7 @@ import {
   type Subject,
   type Unanswered,
   bodyOr,
+  isUnansweredReason,
   send,
   statedMessage,
   unansweredOutcome,
@@ -91,6 +92,11 @@ export class ReplyError extends Error {
     this.said = read.said
     this.unsure = read.unsure
   }
+}
+
+/** True when the server answered `no-answer`, excluding client-side transport drops. */
+export function isServerNoAnswer(error: ReplyError): boolean {
+  return error.kind === "no-answer" && !isUnansweredReason(error.reason)
 }
 
 /** dux's own sentence (with its names as chips) when `error` carries one,

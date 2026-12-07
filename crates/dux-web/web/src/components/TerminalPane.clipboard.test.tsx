@@ -306,7 +306,7 @@ function makeState(): DuxState {
       status_clear_seconds: 6,
       compose_bar: "auto",
       mobile_accessory_bar: true,
-      file_drop_max_bytes: 1024,
+      file_drop_max_bytes: 1024 * 1024,
       upload_pasted_text_chars: 1000,
       provider_drop_paste: {
         claude: { form: "bare", command_name: "claude" },
