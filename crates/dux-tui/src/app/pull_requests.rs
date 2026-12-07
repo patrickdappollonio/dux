@@ -98,12 +98,6 @@ impl App {
         };
         let session_id = session.id.clone();
         let agent = session.display_label();
-        if session.workspace.as_managed().is_none() {
-            self.set_info(format!(
-                "\"{agent}\" is a standalone agent; it has no branch for pull requests."
-            ));
-            return;
-        }
         let (count, from) = self
             .band_pr(&session_id)
             .map_or((0, 0), |band| (band.count, band.index));
@@ -134,13 +128,6 @@ impl App {
             self.set_error("No agent selected. Select an agent to see its pull requests.");
             return;
         };
-        if session.workspace.as_managed().is_none() {
-            let agent = session.display_label();
-            self.set_info(format!(
-                "\"{agent}\" is a standalone agent; it has no branch for pull requests."
-            ));
-            return;
-        }
         let session_id = session.id.clone();
         self.input_target = super::InputTarget::None;
         self.fullscreen_overlay = super::FullscreenOverlay::None;
@@ -154,6 +141,13 @@ impl App {
             "Choose a pull request to open in your browser. A hidden one stays off the band and \
              the row until you show it again.",
         );
+    }
+
+    /// Whether `session_id` has a branch history (false for standalone agents).
+    fn pull_requests_has_branches(&self, session_id: &str) -> bool {
+        self.engine
+            .session_by_id(session_id)
+            .is_some_and(crate::model::AgentSession::supports_branch_git)
     }
 
     /// The branch list the Branches view reads, or nothing for an agent the
@@ -276,6 +270,9 @@ impl App {
             Some(Action::Confirm) => self.open_selected_pull_request(),
             Some(Action::PullRequestsAttach) => self.open_attach_pull_request_prompt(prompt),
             Some(Action::PullRequestsToggleView) => {
+                if !self.pull_requests_has_branches(&prompt.session_id) {
+                    return Some(false);
+                }
                 let view = match prompt.view {
                     PullRequestsView::PullRequests => PullRequestsView::Branches,
                     PullRequestsView::Branches => PullRequestsView::PullRequests,
@@ -566,9 +563,13 @@ impl App {
             .fg(self.theme.title_focused)
             .add_modifier(Modifier::BOLD);
         let ordered = self.ordered_prs(&prompt.session_id);
-        let branch_count = self
-            .pull_request_branches(&prompt.session_id)
-            .map_or(0, |view| view.branches.len());
+        let has_branches = self.pull_requests_has_branches(&prompt.session_id);
+        let branch_count = if has_branches {
+            self.pull_request_branches(&prompt.session_id)
+                .map_or(0, |view| view.branches.len())
+        } else {
+            0
+        };
         let (prs_style, branches_style) = match prompt.view {
             PullRequestsView::PullRequests => (on, label),
             PullRequestsView::Branches => (label, on),
@@ -578,18 +579,24 @@ impl App {
             PrSortMode::Manual => "your own",
         };
         let agent = self.pull_requests_agent_name(&prompt.session_id);
+        let mut view_spans = vec![
+            Span::styled(" View:   ", label),
+            Span::styled(
+                format!("Pull requests ({})", ordered.visible.len()),
+                prs_style,
+            ),
+        ];
+        if has_branches {
+            view_spans.push(Span::styled("   ", label));
+            view_spans.push(Span::styled(
+                format!("Branches ({branch_count})"),
+                branches_style,
+            ));
+        }
+        view_spans.push(Span::styled(format!("   Order: {order}"), label));
         let lines = vec![
             labelled_name(" Agent:  ", &agent, label, &self.theme),
-            Line::from(vec![
-                Span::styled(" View:   ", label),
-                Span::styled(
-                    format!("Pull requests ({})", ordered.visible.len()),
-                    prs_style,
-                ),
-                Span::styled("   ", label),
-                Span::styled(format!("Branches ({branch_count})"), branches_style),
-                Span::styled(format!("   Order: {order}"), label),
-            ]),
+            Line::from(view_spans),
         ];
         let hints = self.pull_requests_hints(prompt, selected);
         Paragraph::new(lines).block(
@@ -654,7 +661,9 @@ impl App {
                         hidden_word,
                     ));
                 }
-                hints.push(Hint::key(key(Action::PullRequestsToggleView), "branches"));
+                if self.pull_requests_has_branches(&prompt.session_id) {
+                    hints.push(Hint::key(key(Action::PullRequestsToggleView), "branches"));
+                }
                 hints.push(Hint::key(key(Action::PullRequestsToggleSort), "order"));
                 if row.is_some_and(|row| !row.hidden) && !as_finished {
                     hints.push(Hint::keys(
@@ -1309,5 +1318,95 @@ mod tests {
         for pr in [" #418 ", "acme/infra#77", " #415 "] {
             assert!(shown.find(pr).is_some_and(|at| at > apart), "{pr}: {shown}");
         }
+    }
+
+    #[test]
+    fn standalone_agent_opens_pull_requests_without_branches_refuses_bare_number_and_steps_band() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].title = Some("notes".to_string());
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen("/tmp/notes".to_string()),
+        );
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = crate::model::GhStatus::Available;
+        let mut first = found_pr("acme/infra", 77, PrState::Open, "First");
+        first.found = false;
+        first.attached = true;
+        let mut second = found_pr("acme/api", 88, PrState::Draft, "Second");
+        second.found = false;
+        second.attached = true;
+        app.engine
+            .agent_prs
+            .insert("session-1".to_string(), vec![first, second]);
+
+        // Palette offers pull-requests and open-current-pr for the standalone agent.
+        let actions: Vec<Action> = app
+            .filtered_palette_commands("")
+            .into_iter()
+            .map(|b| b.action)
+            .collect();
+        assert!(
+            actions.contains(&Action::PullRequests),
+            "standalone agent must offer pull-requests in palette"
+        );
+        assert!(
+            actions.contains(&Action::OpenCurrentPullRequest),
+            "standalone agent with attached PR must offer open-current-pr"
+        );
+
+        // Stepping the band steps between attached PRs.
+        assert_eq!(app.band_pr("session-1").map(|b| b.pr.number), Some(77));
+        app.step_pull_request();
+        assert_eq!(app.band_pr("session-1").map(|b| b.pr.number), Some(88));
+
+        // Modal opens, shows attached PRs, and omits the Branches view and hint.
+        open_modal(&mut app);
+        let shown = screen(&draw(&mut app, 140, 40));
+        assert!(shown.contains("acme/infra#77"), "{shown}");
+        assert!(shown.contains("acme/api#88"), "{shown}");
+        assert!(!shown.contains("Branches"), "no Branches tab for standalone: {shown}");
+        assert!(!shown.contains("branches"), "no branches hint for standalone: {shown}");
+
+        // Pressing the view-toggle key keeps the modal on PullRequests.
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        let PromptState::PullRequests(prompt) = &app.prompt else {
+            panic!("modal stays open");
+        };
+        assert_eq!(prompt.view, PullRequestsView::PullRequests);
+
+        // Attach prompt omits bare numbers from its label and refuses `123` with chips.
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        let attach_screen = screen(&draw(&mut app, 140, 40));
+        assert!(
+            attach_screen.contains("PR URL or owner/repo#123")
+                && !attach_screen.contains("#123, or 123"),
+            "{attach_screen}"
+        );
+        if let PromptState::AttachPullRequestInput { input, .. } = &mut app.prompt {
+            input.text = "123".to_string();
+        }
+        app.confirm_attach_pull_request_input();
+        assert!(
+            app.status.message().contains("standalone agent")
+                && app.status.message().contains("no repository of its own")
+                && app.status.message().contains("owner/repo#123"),
+            "got {:?}",
+            app.status.message()
+        );
+        assert!(
+            app.status.snapshot().iter().any(|entry| {
+                entry.segments.as_deref().is_some_and(|parts| {
+                    parts.contains(&dux_core::prose::ProseSegment::Name {
+                        name: "notes".to_string(),
+                        quoted: true,
+                    }) && parts.contains(&dux_core::prose::ProseSegment::Name {
+                        name: "owner/repo#123".to_string(),
+                        quoted: false,
+                    })
+                })
+            }),
+            "TUI status line must carry prose segments for chips: {:?}",
+            app.status.snapshot()
+        );
     }
 }

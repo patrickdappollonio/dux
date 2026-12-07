@@ -909,8 +909,6 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
         Action::PullFromRemote,
         Action::ForkAgent,
         Action::RerunStartupCommandOnAgent,
-        Action::PullRequests,
-        Action::OpenCurrentPullRequest,
         Action::RecreateWorkingCopy,
     ] {
         assert!(

@@ -11532,6 +11532,10 @@ impl App {
             return;
         };
         let (lead, agent) = self.attach_pull_request_lead(session_id);
+        let has_own_repo = self
+            .engine
+            .session_by_id(session_id)
+            .is_none_or(crate::model::AgentSession::has_own_pr_repository);
         let PromptState::AttachPullRequestInput { input, .. } = &self.prompt else {
             return;
         };
@@ -11553,6 +11557,11 @@ impl App {
             .areas(inner);
 
         let hint = Style::default().fg(self.theme.hint_desc_fg);
+        let prompt_label = if has_own_repo {
+            " Enter a PR URL, owner/repo#123, #123, or 123:"
+        } else {
+            " Enter a PR URL or owner/repo#123:"
+        };
         let labels = vec![
             Line::from(vec![
                 Span::styled(format!(" {lead}"), hint),
@@ -11560,7 +11569,7 @@ impl App {
                 Span::styled(".", hint),
             ]),
             Line::from(Span::styled(
-                " Enter a PR URL, owner/repo#123, #123, or 123:",
+                prompt_label,
                 Style::default().fg(self.theme.input_label_fg),
             )),
             Line::from(Span::styled(
