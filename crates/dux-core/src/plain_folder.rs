@@ -289,23 +289,14 @@ fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
 }
 
 /// Validate that `rel_path` names a deletable entry inside `folder` without
-/// traversing symlinks or touching `.dux-agent-folder`. Returns `Ok(true)` when
-/// the target itself is a symbolic link (which is unlinked without following).
+/// traversing symlinks or touching `.dux-agent-folder`.
 ///
 /// # Errors
 ///
 /// Fails with [`PlainFolderDeleteError`] when the path is invalid, protected,
 /// traverses a symlink, escapes the folder, is non-UTF-8, or is missing.
-pub fn validate_delete_target(
-    folder: &Path,
-    rel_path: &str,
-) -> Result<bool, PlainFolderDeleteError> {
-    inspect_delete_target(folder, rel_path).map(|inspected| {
-        matches!(
-            inspected.kind,
-            DeleteKind::NonDirectory { is_symlink: true }
-        )
-    })
+pub fn validate_delete_target(folder: &Path, rel_path: &str) -> Result<(), PlainFolderDeleteError> {
+    inspect_delete_target(folder, rel_path).map(|_| ())
 }
 
 struct InspectedDelete {
@@ -317,7 +308,7 @@ struct InspectedDelete {
 }
 
 enum DeleteKind {
-    NonDirectory { is_symlink: bool },
+    NonDirectory,
     Directory(OwnedFd),
 }
 
@@ -444,9 +435,7 @@ fn inspect_delete_target(
         }
         DeleteKind::Directory(dir_fd)
     } else {
-        DeleteKind::NonDirectory {
-            is_symlink: leaf_ft == FileType::Symlink,
-        }
+        DeleteKind::NonDirectory
     };
 
     Ok(InspectedDelete {
@@ -578,7 +567,7 @@ pub fn delete_entry<'c>(
 
     verify_unchanged()?;
     match inspected.kind {
-        DeleteKind::NonDirectory { .. } => {
+        DeleteKind::NonDirectory => {
             unlinkat(&inspected.parent_fd, &inspected.leaf, AtFlags::empty())
                 .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
         }

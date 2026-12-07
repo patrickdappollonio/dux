@@ -841,6 +841,104 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
     assert!(!made_path.join("notes.md").exists());
 }
 
+#[tokio::test]
+async fn discard_refuses_symlink_sitting_in_folder_driven_by_another_device() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path();
+    let paths = paths_in(root);
+    let agents_dir = root.join("agents");
+    let made = dux_core::agent_folders::create_agent_folder(&agents_dir, "made").expect("made");
+    let nested_dir = made.path.join("sub");
+    std::fs::create_dir(&nested_dir).expect("create sub");
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).expect("create outside");
+    std::fs::write(outside.join("target.txt"), "outside\n").expect("write outside");
+    std::fs::write(nested_dir.join("file.txt"), "hello\n").expect("write file");
+    std::os::unix::fs::symlink(outside.join("target.txt"), nested_dir.join("link.txt"))
+        .expect("create symlink");
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    let mut made_session = standalone_session(
+        "made",
+        dux_core::model::FolderWorkspace {
+            folder_path: made.path.to_string_lossy().into_owned(),
+            origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
+        },
+    );
+    made_session.desired_running = true;
+    store.create_session(&made_session).expect("create made");
+    let mut nested_session = standalone_session(
+        "nested",
+        dux_core::model::FolderWorkspace::chosen(nested_dir.to_string_lossy().into_owned()),
+    );
+    nested_session.desired_running = true;
+    store
+        .create_session(&nested_session)
+        .expect("create nested");
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        dux_core::config::ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(
+        handle,
+        Router::<AppState>::new(),
+        RouterParams::plain_http(),
+    );
+    let addr = serve_on_loopback(app).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let made_view = get_json(addr, "/api/v1/sessions/made").await.1;
+        if made_view["workspace"]["repo_status"] == "no_repo" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "probe never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Drive `nested` (whose folder is `made/sub`) from a phone page while `made` is undriven.
+    let phone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
+                    (KHTML, like Gecko) Version/18_0 Mobile/15E148 Safari/604.1";
+    let (_events, hello) = open_ws_with_ua(addr, "/ws/events", phone_ua).await;
+    let events_id = hello["id"].as_str().unwrap().to_string();
+    let page_phone = "00000000000000000000000000000001";
+    let _pty = take_over_session(addr, "nested", &events_id, page_phone, phone_ua).await;
+    wait_driving_count(addr, &events_id, 1).await;
+
+    // Discarding a regular file in `made/sub` through `made` is refused with 423 driven.
+    let (file_status, file_reason, _, file_body) = post_answer(
+        addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "sub/file.txt" }),
+    )
+    .await;
+    assert_eq!(file_status, 423, "file in driven folder: {file_body}");
+    assert_eq!(file_reason.as_deref(), Some("driven"));
+    assert!(nested_dir.join("file.txt").exists());
+
+    // Discarding a symlink sitting in `made/sub` through `made` must get the same 423 driven.
+    let (link_status, link_reason, _, link_body) = post_answer(
+        addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "sub/link.txt" }),
+    )
+    .await;
+    assert_eq!(link_status, 423, "link in driven folder: {link_body}");
+    assert_eq!(link_reason.as_deref(), Some("driven"));
+    assert!(
+        std::fs::symlink_metadata(nested_dir.join("link.txt")).is_ok(),
+        "symlink in a folder driven by another device must not be deleted"
+    );
+}
+
 async fn get_answer(
     addr: SocketAddr,
     path: &str,

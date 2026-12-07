@@ -320,19 +320,17 @@ async fn discard_plain_folder_entry(
     }
     let folder_for_check = folder.clone();
     let path_for_check = path.clone();
-    let is_symlink = match tokio::task::spawn_blocking(move || {
+    match tokio::task::spawn_blocking(move || {
         dux_core::plain_folder::validate_delete_target(&folder_for_check, &path_for_check)
     })
     .await
     {
-        Ok(Ok(is_symlink)) => is_symlink,
+        Ok(Ok(())) => {}
         Ok(Err(err)) => return plain_discard_error_response(&path, err),
         Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
-    };
+    }
     let target = folder.join(&path);
-    if !is_symlink
-        && let Err(refusal) = refuse_landing(folders, vec![target.clone()], Landing::Taking).await
-    {
+    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], Landing::Taking).await {
         return refusal.into_response();
     }
 
