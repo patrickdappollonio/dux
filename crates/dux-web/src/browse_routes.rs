@@ -69,38 +69,61 @@ struct BrowseReply {
     entries: Vec<DirEntryView>,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static ASSERT_OFF_EVENT_LOOP: ();
+}
+
+fn resolve_browse_start_dir(raw: String) -> String {
+    #[cfg(test)]
+    assert!(
+        ASSERT_OFF_EVENT_LOOP.try_with(|()| ()).is_err(),
+        "resolve_browse_start_dir must run off the async event loop"
+    );
+    std::path::absolute(&raw)
+        .map(|abs| dux_core::project_browser::canonical_or_original(&abs))
+        .map(|abs| abs.to_string_lossy().into_owned())
+        .unwrap_or(raw)
+}
+
+fn browse_path_too_long() -> Response {
+    Answer::new(
+        Reason::Invalid,
+        format!(
+            "That path is longer than the {MAX_PATH_LEN} character limit. \
+             Choose a shorter path and try again."
+        ),
+    )
+    .field("path")
+    .into_response()
+}
+
 async fn browse(State(state): State<AppState>, DuxQuery(query): DuxQuery<BrowseQuery>) -> Response {
     // Absent or empty means the configured default, read from the live engine
     // config so a reload is reflected.
-    let dir = if let Some(p) = query.path.filter(|p| !p.is_empty()) {
-        p
+    let (raw_dir, resolve_default) = if let Some(p) = query.path.filter(|p| !p.is_empty()) {
+        if p.chars().count() > MAX_PATH_LEN {
+            return browse_path_too_long();
+        }
+        (p, false)
     } else {
-        let dir = match state.engine.browse_start_dir().await {
-            Ok(dir) => dir,
+        match state.engine.browse_start_dir().await {
+            Ok(dir) => (dir, true),
             Err(unanswered) => return unanswered.into_response(),
-        };
-        // A configured start folder may be relative; the answer is the
-        // folder it means, so a client can join onto it.
-        std::path::absolute(&dir)
-            .map(|abs| dux_core::project_browser::canonical_or_original(&abs))
-            .map(|abs| abs.to_string_lossy().into_owned())
-            .unwrap_or(dir)
+        }
     };
 
-    if dir.chars().count() > MAX_PATH_LEN {
-        return Answer::new(
-            Reason::Invalid,
-            format!(
-                "That path is longer than the {MAX_PATH_LEN} character limit. \
-                 Choose a shorter path and try again."
-            ),
-        )
-        .field("path")
-        .into_response();
-    }
-
-    // Filesystem read off the reactor (the `browse_dir` precedent).
+    // Resolving a relative start directory and reading directory entries both
+    // touch the filesystem, so both run off the reactor.
     let result = tokio::task::spawn_blocking(move || {
+        let dir = if resolve_default {
+            resolve_browse_start_dir(raw_dir)
+        } else {
+            raw_dir
+        };
+        if dir.chars().count() > MAX_PATH_LEN {
+            return Err(());
+        }
         let p = std::path::Path::new(&dir);
         let entries = dux_core::project_browser::browser_entries(p)
             .into_iter()
@@ -111,12 +134,13 @@ async fn browse(State(state): State<AppState>, DuxQuery(query): DuxQuery<BrowseQ
                 is_parent: e.is_parent,
             })
             .collect::<Vec<_>>();
-        (dir, entries)
+        Ok((dir, entries))
     })
     .await;
 
     match result {
-        Ok((path, entries)) => Json(BrowseReply { path, entries }).into_response(),
+        Ok(Ok((path, entries))) => Json(BrowseReply { path, entries }).into_response(),
+        Ok(Err(())) => browse_path_too_long(),
         Err(e) => task_failed("list the folder", &e).into_response(),
     }
 }
@@ -440,12 +464,15 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/browse")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
+        let resp = ASSERT_OFF_EVENT_LOOP
+            .scope(
+                (),
+                app.oneshot(
+                    Request::builder()
+                        .uri("/api/v1/browse")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                ),
             )
             .await
             .unwrap();
