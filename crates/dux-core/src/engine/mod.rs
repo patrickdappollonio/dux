@@ -5759,10 +5759,9 @@ impl Engine {
                     .map(|entry| crate::worker::PrSyncBranch {
                         name: entry.name.clone(),
                         former_names: entry.former_names.clone(),
-                        identity_at: entry
-                            .identity
-                            .as_ref()
-                            .and_then(|identity| chrono::DateTime::from_timestamp(identity.unix, 0)),
+                        identity_at: entry.identity.as_ref().and_then(|identity| {
+                            chrono::DateTime::from_timestamp(identity.unix, 0)
+                        }),
                         tip: entry.tip.clone(),
                         last_ask: last_ask(&entry.name),
                     })
@@ -8755,7 +8754,10 @@ mod tests {
 
         let key = crate::model::PrKey::new("github.com", "o/r", 1);
         for (what, err) in [
-            ("detach", engine.detach_pull_request("sa1", &key).unwrap_err()),
+            (
+                "detach",
+                engine.detach_pull_request("sa1", &key).unwrap_err(),
+            ),
             ("hide", engine.hide_pull_request("sa1", &key).unwrap_err()),
             ("show", engine.show_pull_request("sa1", &key).unwrap_err()),
             (
@@ -8922,8 +8924,8 @@ mod tests {
             .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
             .expect("dispatch standalone attach");
         assert!(engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
-        let reaction = engine.process_worker_event(
-            crate::worker::WorkerEvent::PullRequestAttachResolved {
+        let reaction =
+            engine.process_worker_event(crate::worker::WorkerEvent::PullRequestAttachResolved {
                 session_id: "sa1".to_string(),
                 result: Ok(crate::worker::ResolvedAttachPullRequest {
                     host: "github.com".to_string(),
@@ -8934,8 +8936,7 @@ mod tests {
                     project_remote: None,
                 }),
                 status_op_id: Some(op_id),
-            },
-        );
+            });
         assert!(
             !engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())),
             "resolved attach clears in-flight"
@@ -9010,8 +9011,12 @@ mod tests {
         );
 
         // Detaching both removes the standalone agent from background PR sync again.
-        engine.detach_pull_request("sa1", &key77).expect("detach 77");
-        engine.detach_pull_request("sa1", &key88).expect("detach 88");
+        engine
+            .detach_pull_request("sa1", &key77)
+            .expect("detach 77");
+        engine
+            .detach_pull_request("sa1", &key88)
+            .expect("detach 88");
         assert!(
             !engine
                 .pr_sync_sessions

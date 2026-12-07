@@ -1364,8 +1364,14 @@ mod tests {
         let shown = screen(&draw(&mut app, 140, 40));
         assert!(shown.contains("acme/infra#77"), "{shown}");
         assert!(shown.contains("acme/api#88"), "{shown}");
-        assert!(!shown.contains("Branches"), "no Branches tab for standalone: {shown}");
-        assert!(!shown.contains("branches"), "no branches hint for standalone: {shown}");
+        assert!(
+            !shown.contains("Branches"),
+            "no Branches tab for standalone: {shown}"
+        );
+        assert!(
+            !shown.contains("branches"),
+            "no branches hint for standalone: {shown}"
+        );
 
         // Pressing the view-toggle key keeps the modal on PullRequests.
         press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);

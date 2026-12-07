@@ -4097,12 +4097,9 @@ mod tests {
             project_name: "proj",
             resolution: &resolution,
         };
-        let lookup = parse_attach_pull_request_lookup(
-            "forker/Hello-World#7",
-            &ctx,
-            &legacy_policy(),
-        )
-        .expect("host-less repo references are accepted");
+        let lookup =
+            parse_attach_pull_request_lookup("forker/Hello-World#7", &ctx, &legacy_policy())
+                .expect("host-less repo references are accepted");
         assert_eq!(lookup.host, "github.example.com");
         assert_eq!(lookup.owner_repo, "forker/Hello-World");
         assert_eq!(lookup.number, 7);
@@ -4419,7 +4416,8 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
     #[test]
     fn every_earlier_branch_is_asked_within_a_bounded_number_of_cycles() {
         let mut entry = sync_entry();
-        discovery_mut(&mut entry).history = (1..=9).map(|n| sync_branch(&format!("b{n}"))).collect();
+        discovery_mut(&mut entry).history =
+            (1..=9).map(|n| sync_branch(&format!("b{n}"))).collect();
         discovery_mut(&mut entry).history_per_cycle = 2;
         let mut now = at(NOON);
         let mut asked: Vec<String> = Vec::new();
@@ -5222,7 +5220,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
 
     #[test]
     fn a_standalone_sync_entry_never_reads_a_remote_or_discovers_branches_but_refreshes_attached_prs()
-    {
+     {
         let mut attached = known_row(77, PrState::Open, "acme/infra", None);
         attached.found = false;
         attached.attached = true;

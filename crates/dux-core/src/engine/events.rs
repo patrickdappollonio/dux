@@ -9160,7 +9160,10 @@ mod tests {
         ]));
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        assert_eq!(live.discovery.as_ref().unwrap().history[0].last_ask, Some(record));
+        assert_eq!(
+            live.discovery.as_ref().unwrap().history[0].last_ask,
+            Some(record)
+        );
     }
 
     #[test]

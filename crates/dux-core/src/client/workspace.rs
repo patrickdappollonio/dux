@@ -6856,13 +6856,20 @@ mod pull_request_tests {
             "/api/v1/sessions/sa1/pull-requests/detach"
         );
         assert_eq!(
-            prs_sort(&client, "sa1", PullRequestSort::Manual).unwrap().path,
+            prs_sort(&client, "sa1", PullRequestSort::Manual)
+                .unwrap()
+                .path,
             "/api/v1/sessions/sa1/pull-requests/sort"
         );
         assert_eq!(
-            prs_move(&client, "sa1", "acme/api#88", PullRequestMove::Named(PullRequestMoveNamed::Top))
-                .unwrap()
-                .path,
+            prs_move(
+                &client,
+                "sa1",
+                "acme/api#88",
+                PullRequestMove::Named(PullRequestMoveNamed::Top)
+            )
+            .unwrap()
+            .path,
             "/api/v1/sessions/sa1/pull-requests/move"
         );
 
@@ -6870,7 +6877,11 @@ mod pull_request_tests {
         let err = prs_branches(&client, "sa1", Shape::Table).unwrap_err();
         assert_eq!(err.exit, Exit::Usage);
         assert!(err.message.contains("standalone agent"), "{}", err.message);
-        assert!(err.message.contains("a folder you chose"), "{}", err.message);
+        assert!(
+            err.message.contains("a folder you chose"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -6928,11 +6939,34 @@ mod pull_request_tests {
             ("chosen", "a folder you chose"),
         ] {
             let refusals = [
-                ("recreate", agents_recreate(&client, id, RestartTabs::Leave, IfAttached::Refuse).map(|_| ())),
-                ("startup_rerun", agents_startup_rerun(&client, id, IfAttached::Refuse).map(|_| ())),
-                ("startup_logs", agents_startup_logs(&client, id, LogPick::Newest).map(|_| ())),
-                ("rename_branch", agents_rename(&client, id, "next", crate::engine::BranchRename::AlsoTheBranch, IfAttached::Refuse).map(|_| ())),
-                ("prs_branches", prs_branches(&client, id, Shape::Table).map(|_| ())),
+                (
+                    "recreate",
+                    agents_recreate(&client, id, RestartTabs::Leave, IfAttached::Refuse)
+                        .map(|_| ()),
+                ),
+                (
+                    "startup_rerun",
+                    agents_startup_rerun(&client, id, IfAttached::Refuse).map(|_| ()),
+                ),
+                (
+                    "startup_logs",
+                    agents_startup_logs(&client, id, LogPick::Newest).map(|_| ()),
+                ),
+                (
+                    "rename_branch",
+                    agents_rename(
+                        &client,
+                        id,
+                        "next",
+                        crate::engine::BranchRename::AlsoTheBranch,
+                        IfAttached::Refuse,
+                    )
+                    .map(|_| ()),
+                ),
+                (
+                    "prs_branches",
+                    prs_branches(&client, id, Shape::Table).map(|_| ()),
+                ),
             ];
             for (what, result) in refusals {
                 let err = result.unwrap_err();
