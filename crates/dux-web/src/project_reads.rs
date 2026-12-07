@@ -13,9 +13,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use dux_core::answer::Reason;
+use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::rest_common::{id_within_bound, unknown_project};
+use crate::answer::{self, Answer};
+use crate::rest_common::{DuxQuery, id_within_bound, unknown_project};
 use crate::server::AppState;
 
 /// Upper bound on the `?path=` query value before any filesystem touch (matches
@@ -67,7 +70,7 @@ struct BranchesReply {
 }
 
 /// `GET /api/v1/projects/{id}/branches`: every branch the project folder could
-/// switch to; `200` even on a failed fetch, `404` unknown project, `409` no folder,
+/// switch to; `200` even on a failed fetch, `404` unknown project, `422` no folder,
 /// and `500` when git cannot list.
 async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     if !id_within_bound(&id) {
@@ -81,13 +84,17 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
         return unknown_project();
     };
     let missing = || {
-        (
-            StatusCode::CONFLICT,
-            dux_core::engine::change_base_branch_path_missing_message(&project.name)
-                .message()
-                .to_string(),
+        Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .text("dux cannot list branches for ")
+                .name(&project.name)
+                .text(
+                    " because its folder is missing. Restore the folder or remove the project, \
+                     then try again.",
+                ),
         )
-            .into_response()
+        .into_response()
     };
     if project.path_missing {
         return missing();
@@ -126,19 +133,23 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
                 .collect(),
         })
         .into_response(),
-        Ok(Some(Err(error))) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "Couldn't list the branches of project \"{}\": {error}",
+        Ok(Some(Err(error))) => {
+            dux_core::logger::warn(&format!(
+                "could not list branches for {}: {error}",
                 project.name
-            ),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("branch listing failed: {error}"),
-        )
-            .into_response(),
+            ));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new()
+                    .text("dux could not list the branches of ")
+                    .name(&project.name)
+                    .text(format!(
+                        ": {error}. Check the repository and try again; dux's log has the details."
+                    )),
+            )
+            .into_response()
+        }
+        Err(error) => answer::task_failed("list branches", &error).into_response(),
     }
 }
 
@@ -238,6 +249,7 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
         Err(unanswered) => unanswered.into_response(),
         Ok(None) => unknown_project(),
         Ok(Some(inputs)) => {
+            let project_name = inputs.project.name.clone();
             let ops = state.engine.worktree_ops().clone();
             match tokio::task::spawn_blocking(move || {
                 classify_managed_worktrees(&inputs, &ops)
@@ -248,12 +260,23 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
                 Ok(Ok((entries, leftovers))) => {
                     Json(WorktreesReply { entries, leftovers }).into_response()
                 }
-                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("worktree listing failed: {e}"),
-                )
-                    .into_response(),
+                Ok(Err(error)) => {
+                    dux_core::logger::warn(&format!(
+                        "could not list worktrees for {project_name}: {error}"
+                    ));
+                    Answer::prose(
+                        Reason::Failed,
+                        Prose::new()
+                            .text("dux could not list worktrees for ")
+                            .name(&project_name)
+                            .text(format!(
+                                ": {error}. Check the project folder and try again; dux's log has \
+                                 the details."
+                            )),
+                    )
+                    .into_response()
+                }
+                Err(error) => answer::task_failed("list worktrees", &error).into_response(),
             }
         }
     }
@@ -389,11 +412,7 @@ async fn list_worktree_counts(State(state): State<AppState>) -> Response {
     .await
     {
         Ok(counts) => Json(WorktreeCountsReply { counts }).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("worktree counting failed: {e}"),
-        )
-            .into_response(),
+        Err(error) => answer::task_failed("count worktrees", &error).into_response(),
     }
 }
 
@@ -575,23 +594,42 @@ struct InspectReply {
 
 async fn inspect_path(
     State(_state): State<AppState>,
-    Query(query): Query<InspectQuery>,
+    DuxQuery(query): DuxQuery<InspectQuery>,
 ) -> Response {
     let path = query.path;
     // The path is inspected straight off the filesystem (it is not a registered
-    // project yet), so it must be an absolute path. Reject empty/relative with 400.
+    // project yet), so it must be an absolute path.
     if path.is_empty() {
-        return (StatusCode::BAD_REQUEST, "path is required").into_response();
+        return Answer::new(
+            Reason::Invalid,
+            "Choose a folder path to inspect before continuing.",
+        )
+        .field("path")
+        .into_response();
     }
     if !Path::new(&path).is_absolute() {
-        return (StatusCode::BAD_REQUEST, "path must be absolute").into_response();
+        return Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text("The path ")
+                .name(&path)
+                .text(" is relative; enter an absolute path starting from the root folder."),
+        )
+        .field("path")
+        .into_response();
     }
     if path.chars().count() > MAX_PATH_LEN {
-        return (StatusCode::BAD_REQUEST, "path is too long").into_response();
+        return Answer::new(
+            Reason::Invalid,
+            format!("That path is longer than {MAX_PATH_LEN} characters. Choose a shorter path."),
+        )
+        .field("path")
+        .into_response();
     }
 
+    let path_for_error = path.clone();
     // Bounded git plumbing reads with no working-tree writes, off the reactor; a
-    // detached HEAD yields a null branch and no warning, and a non-repo path is a 400.
+    // detached HEAD yields a null branch and no warning.
     let result = tokio::task::spawn_blocking(move || {
         let repo = Path::new(&path);
         // Classify first so the add flow can tell a plain folder from a repo subfolder,
@@ -677,12 +715,20 @@ async fn inspect_path(
 
     match result {
         Ok(Ok(reply)) => Json(reply).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("inspection failed: {e}"),
-        )
-            .into_response(),
+        Ok(Err(error)) => {
+            dux_core::logger::warn(&format!("could not inspect {path_for_error}: {error}"));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new()
+                    .text("dux could not inspect ")
+                    .name(&path_for_error)
+                    .text(format!(
+                        ": {error}. Check the repository and try again; dux's log has the details."
+                    )),
+            )
+            .into_response()
+        }
+        Err(error) => answer::task_failed("inspect the folder", &error).into_response(),
     }
 }
 
@@ -740,34 +786,107 @@ mod tests {
         assert!(value["warning"].is_null());
     }
 
+    async fn get_answer(
+        app: axum::Router,
+        uri: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let resp = app
+            .oneshot(Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            panic!(
+                "expected JSON answer from {uri} (status {status}), got {:?}: {err}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, headers, body)
+    }
+
+    fn header_str<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
     #[tokio::test]
     async fn inspect_rejects_empty_path_with_400() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/projects/inspect?path=")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let (status, headers, body) = get_answer(app, "/api/v1/projects/inspect?path=").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
+            Some("path")
+        );
+        assert_eq!(body["error"], "invalid");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
     }
 
     #[tokio::test]
     async fn inspect_rejects_relative_path_with_400() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/projects/inspect?path=relative/dir")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let (status, headers, body) =
+            get_answer(app, "/api/v1/projects/inspect?path=relative/dir").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
+            Some("path")
+        );
+        assert_eq!(body["error"], "invalid");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "relative/dir")),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_rejects_too_long_path_and_answers_git_failure_with_500_failed() {
+        let (_tmp, app) = router_no_auth();
+        let long_path = format!("/{}", "a".repeat(MAX_PATH_LEN + 1));
+        let (status, headers, body) =
+            get_answer(app.clone(), &format!("/api/v1/projects/inspect?path={long_path}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
+            Some("path")
+        );
+        assert_eq!(body["error"], "invalid");
+
+        // A valid git dir whose HEAD names an invalid ref passes `rev-parse --git-dir`
+        // and fails `symbolic-ref --quiet --short HEAD` with exit 128.
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+        std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/a..b\n").unwrap();
+        let repo_path = repo.path().to_string_lossy().to_string();
+        let (status, headers, body) =
+            get_answer(app, &format!("/api/v1/projects/inspect?path={repo_path}")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        assert_eq!(body["error"], "failed");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == repo_path)),
+            "{body}"
+        );
     }
 
     /// Build a detached-HEAD repo: init on `main`, commit once, then detach.
@@ -981,16 +1100,119 @@ mod tests {
     #[tokio::test]
     async fn worktrees_404_for_unknown_project() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/projects/nope/worktrees")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let (status, headers, body) = get_answer(app, "/api/v1/projects/nope/worktrees").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("project")
+        );
+        assert_eq!(body["error"], "unknown");
+    }
+
+    fn app_with_project(
+        state_root: &Path,
+        project_id: &str,
+        project_name: &str,
+        project_path: &Path,
+    ) -> axum::Router {
+        let mut engine = crate::test_support::unstarted_test_engine(state_root);
+        engine.projects.push(dux_core::model::Project {
+            id: project_id.to_string(),
+            name: project_name.to_string(),
+            path: project_path.to_string_lossy().into_owned(),
+            explicit_default_provider: None,
+            default_provider: dux_core::model::ProviderKind::new("claude"),
+            leading_branch: Some("main".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::new(),
+            current_branch: "main".to_string(),
+            branch_status: dux_core::model::ProjectBranchStatus::Leading,
+            path_missing: false,
+            created_at: None,
+        });
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        crate::server::router(handle)
+    }
+
+    #[tokio::test]
+    async fn worktrees_listing_failure_answers_500_failed_with_project_chip() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let not_a_repo = tmp.path().join("plain");
+        std::fs::create_dir_all(&not_a_repo).unwrap();
+        let app = app_with_project(&tmp.path().join("state"), "p1", "alpha", &not_a_repo);
+
+        let (status, headers, body) = get_answer(app, "/api/v1/projects/p1/worktrees").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        assert_eq!(body["error"], "failed");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "alpha")),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn branches_answers_unknown_refused_missing_folder_and_failed_git() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let missing = tmp.path().join("gone");
+        let app = app_with_project(&tmp.path().join("state1"), "p1", "alpha", &missing);
+
+        let (status, headers, body) =
+            get_answer(app.clone(), "/api/v1/projects/nope/branches").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("project")
+        );
+        assert_eq!(body["error"], "unknown");
+
+        let (status, headers, body) = get_answer(app, "/api/v1/projects/p1/branches").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
+        assert_eq!(body["error"], "refused");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "alpha")),
+            "{body}"
+        );
+
+        let not_a_repo = tmp.path().join("plain");
+        std::fs::create_dir_all(&not_a_repo).unwrap();
+        let app2 = app_with_project(&tmp.path().join("state2"), "p2", "beta", &not_a_repo);
+        let (status, headers, body) = get_answer(app2, "/api/v1/projects/p2/branches").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        assert_eq!(body["error"], "failed");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "beta")),
+            "{body}"
+        );
     }
 }
 
