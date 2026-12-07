@@ -1991,6 +1991,12 @@ impl EngineHandle {
             .await
     }
 
+    /// Whether the engine request channel is already closed, so no question can
+    /// reach it.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.req_tx.is_closed()
+    }
+
     /// SIGTERM the agent and terminal children so CLIs can save state, then stop the
     /// engine thread. A thread that is already gone means shutdown already happened.
     pub async fn shutdown(&self) {

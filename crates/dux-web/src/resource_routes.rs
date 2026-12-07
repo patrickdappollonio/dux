@@ -39,6 +39,8 @@ struct Cached {
     rows: Vec<ResourceStatsView>,
 }
 
+type SampleResult = Result<Vec<ResourceStatsView>, Answer>;
+
 /// The resource-monitor sampler behind `GET /api/v1/resources`, with a
 /// single-flight walk and a short cache.
 pub(crate) struct ResourceService {
@@ -49,13 +51,10 @@ pub(crate) struct ResourceService {
     cache: Mutex<Option<Cached>>,
     /// Single-flight slot: `Some` while a walk is in progress. Late callers clone
     /// the receiver and await it rather than starting a second walk.
-    inflight: Mutex<Option<watch::Receiver<bool>>>,
+    inflight: Mutex<Option<watch::Receiver<Option<SampleResult>>>>,
     /// Total sysinfo walks run. Test instrumentation for the single-flight and
     /// TTL tests.
     collect_count: AtomicUsize,
-    /// Why the last sample stored nothing: the engine gave no targets, or the
-    /// walk failed. `None` once a sample got as far as the engine's targets.
-    missed: Mutex<Option<Answer>>,
     /// Test instrumentation: make the sysinfo walk panic.
     #[cfg(test)]
     walk_panics: std::sync::atomic::AtomicBool,
@@ -69,21 +68,23 @@ impl ResourceService {
             cache: Mutex::new(None),
             inflight: Mutex::new(None),
             collect_count: AtomicUsize::new(0),
-            missed: Mutex::new(None),
             #[cfg(test)]
             walk_panics: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// Serve the current sample, taking a fresh one under single-flight when the
-    /// cache is cold or stale. `None` means the sample stored nothing, and
-    /// [`Self::missed`] says why.
-    pub(crate) async fn get(self: &Arc<Self>) -> Option<Vec<ResourceStatsView>> {
-        if let Some(rows) = self.read_fresh() {
-            return Some(rows);
+    /// cache is cold or stale. Never serves cached data once the engine has
+    /// stopped or fails to answer.
+    pub(crate) async fn get(self: &Arc<Self>) -> SampleResult {
+        if self.engine.is_stopped() {
+            *lock(&self.cache) = None;
+            return Err(not_sent());
         }
-        self.sample_cached().await;
-        self.read_any()
+        if let Some(rows) = self.read_fresh() {
+            return Ok(rows);
+        }
+        self.sample_cached().await
     }
 
     /// The cached rows if the entry is younger than [`CACHE_TTL`].
@@ -95,48 +96,34 @@ impl ResourceService {
         }
     }
 
-    /// The answer for a read that got no rows: why the last sample stored
-    /// nothing, or that the request never reached the engine when it recorded
-    /// no reason (the sample that would have was cancelled).
-    fn missed(&self) -> Answer {
-        lock(&self.missed).clone().unwrap_or_else(not_sent)
-    }
-
-    /// The cached rows regardless of age; after a cancelled or failed sample this
-    /// is empty.
-    fn read_any(&self) -> Option<Vec<ResourceStatsView>> {
-        lock(&self.cache).as_ref().map(|c| c.rows.clone())
-    }
-
     /// Single-flight wrapper around [`Self::sample`]: one walk at a time; late
-    /// callers await the owner and re-elect if it was cancelled before storing.
-    async fn sample_cached(self: &Arc<Self>) {
+    /// callers await the owner and re-elect if it was cancelled before finishing.
+    async fn sample_cached(self: &Arc<Self>) -> SampleResult {
         loop {
             enum Role {
-                Owner(watch::Sender<bool>),
-                Waiter(watch::Receiver<bool>),
+                Owner(watch::Sender<Option<SampleResult>>),
+                Waiter(watch::Receiver<Option<SampleResult>>),
             }
             let role = {
                 let mut inflight = lock(&self.inflight);
                 if let Some(rx) = inflight.as_ref() {
                     Role::Waiter(rx.clone())
                 } else {
-                    let (tx, rx) = watch::channel(false);
+                    let (tx, rx) = watch::channel(None);
                     *inflight = Some(rx);
                     Role::Owner(tx)
                 }
             };
             match role {
-                Role::Owner(tx) => {
-                    self.run_owned_sample(tx).await;
-                    return;
-                }
+                Role::Owner(tx) => return self.run_owned_sample(tx).await,
                 Role::Waiter(mut rx) => {
-                    let _ = rx.wait_for(|done| *done).await;
-                    // Accept the owner's fresh entry; an absent or stale one means
-                    // it was cancelled before storing, so re-elect.
-                    if self.read_fresh().is_some() {
-                        return;
+                    let _ = rx.wait_for(Option::is_some).await;
+                    if let Some(result) = rx.borrow().clone() {
+                        return result;
+                    }
+                    if self.engine.is_stopped() {
+                        *lock(&self.cache) = None;
+                        return Err(not_sent());
                     }
                 }
             }
@@ -145,10 +132,12 @@ impl ResourceService {
 
     /// Run the walk as the single-flight owner. The drop guard clears the slot and
     /// wakes waiters on every exit path, cancellation at an `.await` included.
-    async fn run_owned_sample(self: &Arc<Self>, tx: watch::Sender<bool>) {
+    async fn run_owned_sample(
+        self: &Arc<Self>,
+        tx: watch::Sender<Option<SampleResult>>,
+    ) -> SampleResult {
         struct InflightGuard<'a> {
-            inflight: &'a Mutex<Option<watch::Receiver<bool>>>,
-            tx: watch::Sender<bool>,
+            inflight: &'a Mutex<Option<watch::Receiver<Option<SampleResult>>>>,
         }
         impl Drop for InflightGuard<'_> {
             fn drop(&mut self) {
@@ -156,35 +145,29 @@ impl ResourceService {
                     .inflight
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                let _ = self.tx.send(true);
             }
         }
         let _guard = InflightGuard {
             inflight: &self.inflight,
-            tx,
         };
 
-        self.sample().await;
+        let result = self.sample().await;
+        let _ = tx.send(Some(result.clone()));
+        result
     }
 
     /// Sample in two stages: ask the actor for live targets, then run the blocking
-    /// sysinfo walk in `spawn_blocking`; a gone engine or panicked walk stores nothing.
-    async fn sample(self: &Arc<Self>) {
-        // Stage 1: the target list, off the engine thread.
+    /// sysinfo walk in `spawn_blocking`; a gone engine or panicked walk clears the
+    /// cache and returns its failure.
+    async fn sample(self: &Arc<Self>) -> SampleResult {
         let targets = match self.engine.resource_targets().await {
-            Ok(targets) => {
-                *lock(&self.missed) = None;
-                targets
-            }
+            Ok(targets) => targets,
             Err(unanswered) => {
-                // Leave the cache alone so `get` reports it, and why.
-                *lock(&self.missed) = Some(Answer::from(unanswered));
-                return;
+                *lock(&self.cache) = None;
+                return Err(Answer::from(unanswered));
             }
         };
 
-        // Stage 2: the sysinfo walk, off the reactor. It is genuinely blocking: a
-        // full process-table refresh with up to `MINIMUM_CPU_UPDATE_INTERVAL` of sleep.
         self.collect_count.fetch_add(1, Ordering::SeqCst);
         let collector = Arc::clone(&self.collector);
         #[cfg(test)]
@@ -203,11 +186,13 @@ impl ResourceService {
                 let rows = ResourceStatsView::from_stats(rows);
                 *lock(&self.cache) = Some(Cached {
                     at: Instant::now(),
-                    rows,
+                    rows: rows.clone(),
                 });
+                Ok(rows)
             }
             Err(join_err) => {
-                *lock(&self.missed) = Some(task_failed("read the resource usage", &join_err));
+                *lock(&self.cache) = None;
+                Err(task_failed("read the resource usage", &join_err))
             }
         }
     }
@@ -231,8 +216,8 @@ async fn get_resources(State(state): State<AppState>) -> Response {
 
 async fn resources_response(resources: &Arc<ResourceService>) -> Response {
     match resources.get().await {
-        Some(rows) => Json(ResourcesResponseBody { rows }).into_response(),
-        None => resources.missed().into_response(),
+        Ok(rows) => Json(ResourcesResponseBody { rows }).into_response(),
+        Err(answer) => answer.into_response(),
     }
 }
 
@@ -303,6 +288,115 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "not-sent");
+    }
+
+    /// Even with a sample cached from before, stopping the engine makes
+    /// `/api/v1/resources` answer 503 `not-sent` rather than serve old data,
+    /// both while the cache is still within its TTL and once it has expired.
+    #[tokio::test]
+    async fn get_resources_answers_503_when_engine_stops_even_with_cached_sample() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let handle = test_engine_handle(tmp.path());
+        let router = crate::server::router(handle.clone());
+
+        let warm = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/resources")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(warm.status(), StatusCode::OK);
+
+        handle.shutdown().await;
+
+        let within_ttl = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/resources")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(within_ttl.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            within_ttl.headers()[dux_core::answer::REASON_HEADER],
+            "not-sent"
+        );
+        let json = body_json(within_ttl).await;
+        assert_eq!(json["error"], "not-sent");
+
+        tokio::time::sleep(CACHE_TTL + Duration::from_millis(100)).await;
+        let past_ttl = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/resources")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(past_ttl.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            past_ttl.headers()[dux_core::answer::REASON_HEADER],
+            "not-sent"
+        );
+        let json = body_json(past_ttl).await;
+        assert_eq!(json["error"], "not-sent");
+    }
+
+    /// When a cached sample expires and the engine takes the next target query
+    /// without answering, `/api/v1/resources` answers 503 `no-answer` rather
+    /// than serving the expired sample.
+    #[tokio::test]
+    async fn get_resources_answers_no_answer_when_refresh_drops_instead_of_stale_cache() {
+        use std::sync::atomic::AtomicBool;
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let drop_next = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&drop_next);
+        let handle = crate::engine_actor::passing_through(test_engine_handle(tmp.path()), move |_| {
+            if flag.load(Ordering::SeqCst) {
+                crate::engine_actor::Pass::Drop
+            } else {
+                crate::engine_actor::Pass::Forward
+            }
+        });
+        let router = crate::server::router(handle);
+
+        let warm = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/resources")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(warm.status(), StatusCode::OK);
+
+        drop_next.store(true, Ordering::SeqCst);
+        tokio::time::sleep(CACHE_TTL + Duration::from_millis(100)).await;
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/resources")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "no-answer");
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "no-answer");
     }
 
     #[tokio::test]
@@ -337,7 +431,7 @@ mod tests {
         let mut tasks = Vec::new();
         for _ in 0..16 {
             let svc = Arc::clone(&svc);
-            tasks.push(tokio::spawn(async move { svc.get().await.is_some() }));
+            tasks.push(tokio::spawn(async move { svc.get().await.is_ok() }));
         }
         for t in tasks {
             assert!(t.await.unwrap(), "every concurrent GET should be served");
@@ -354,13 +448,13 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let svc = ResourceService::new(test_engine_handle(tmp.path()));
 
-        assert!(svc.get().await.is_some());
+        assert!(svc.get().await.is_ok());
         let after_first = svc.collect_count();
         assert_eq!(after_first, 1);
 
         // Sequential GETs inside the TTL window are served from the cache.
-        assert!(svc.get().await.is_some());
-        assert!(svc.get().await.is_some());
+        assert!(svc.get().await.is_ok());
+        assert!(svc.get().await.is_ok());
         assert_eq!(
             svc.collect_count(),
             after_first,
@@ -373,11 +467,11 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let svc = ResourceService::new(test_engine_handle(tmp.path()));
 
-        assert!(svc.get().await.is_some());
+        assert!(svc.get().await.is_ok());
         assert_eq!(svc.collect_count(), 1);
 
         tokio::time::sleep(CACHE_TTL + Duration::from_millis(100)).await;
-        assert!(svc.get().await.is_some());
+        assert!(svc.get().await.is_ok());
         assert_eq!(
             svc.collect_count(),
             2,
