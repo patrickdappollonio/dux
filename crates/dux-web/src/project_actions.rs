@@ -768,7 +768,11 @@ fn save_answer(
         if let Some(attached) = attached {
             answer = answer.data("blockers", blockers_with_keys(&attached));
         }
-        return answer.field(field).done(done).not_tried(not_tried).into_response();
+        return answer
+            .field(field)
+            .done(done)
+            .not_tried(not_tried)
+            .into_response();
     }
     let record = operation.and_then(|key| {
         operations.say_with_closing(&key, &message, segments.as_deref(), &closing);
@@ -1134,8 +1138,8 @@ mod tests {
             .text("The project ")
             .name("p1")
             .text(" is not there; it may have been removed.");
-        let failure = crate::engine_actor::ProjectSaveFailure::NotSaved(
-            crate::engine_actor::WireError {
+        let failure =
+            crate::engine_actor::ProjectSaveFailure::NotSaved(crate::engine_actor::WireError {
                 message: sentence.to_string(),
                 segments: Some(prose.into_segments().into_boxed_slice()),
                 reason: Reason::Unknown,
@@ -1143,8 +1147,7 @@ mod tests {
                 field: None,
                 operation: Some("op-7".to_string()),
                 attached: None,
-            },
-        );
+            });
 
         let response = super::stopped_at(
             &dux_core::operations::Operations::default(),
@@ -1155,7 +1158,10 @@ mod tests {
         );
 
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
-        assert_eq!(response.headers()[dux_core::answer::REASON_HEADER], "unknown");
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "unknown"
+        );
         assert_eq!(
             response.headers()[dux_core::answer::SUBJECT_HEADER],
             "project"

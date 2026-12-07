@@ -2180,8 +2180,9 @@ impl Engine {
             &pin.state,
             "",
         ) {
-            Ok(crate::engine::PrAttachMade::Saved(_) | crate::engine::PrAttachMade::Held(_)) =>
-                Ok(crate::status_text!["It is linked to PR ", n(pr), "."]),
+            Ok(crate::engine::PrAttachMade::Saved(_) | crate::engine::PrAttachMade::Held(_)) => {
+                Ok(crate::status_text!["It is linked to PR ", n(pr), "."])
+            }
             Ok(crate::engine::PrAttachMade::NotSaved(err)) => {
                 let reason = format!("{err:#}");
                 logger::error(&format!(

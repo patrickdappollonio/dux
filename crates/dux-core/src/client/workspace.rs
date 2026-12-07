@@ -8136,10 +8136,7 @@ mod settings_tests {
                 422,
                 &[
                     (crate::answer::REASON_HEADER, "refused".to_string()),
-                    (
-                        crate::client::stated::DONE_HEADER,
-                        "provider".to_string(),
-                    ),
+                    (crate::client::stated::DONE_HEADER, "provider".to_string()),
                     (
                         crate::client::stated::NOT_TRIED_HEADER,
                         "startup_command".to_string(),
@@ -8195,7 +8192,6 @@ mod settings_tests {
         assert_eq!(partly.message, SAID);
     }
 
-
     /// What a route states for a change that stopped at `field`.
     fn stated(
         reason: &str,
@@ -8228,11 +8224,9 @@ mod settings_tests {
         const PROJECT_REFUSAL: &str = "The startup command for project \"app\" was not saved: the \
                                        session database could not be written: disk full";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
-                422,
-                &stated("refused", "provider", &[], &[]),
-                AGENT_REFUSAL,
-            ),
+            ("PATCH", "/api/v1/sessions/a1") => {
+                Reply::with_headers(422, &stated("refused", "provider", &[], &[]), AGENT_REFUSAL)
+            }
             ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
                 422,
                 &stated("refused", "startup_command", &[], &[]),
@@ -8478,7 +8472,8 @@ mod settings_tests {
             ("server error", 500, None, "Something broke."),
         ];
         for (what, status, reason, body) in replies {
-            let headers = reason.map_or_else(Vec::new, |reason| stated(reason, "provider", &[], &[]));
+            let headers =
+                reason.map_or_else(Vec::new, |reason| stated(reason, "provider", &[], &[]));
             let dux = dux(move |seen| match seen.method.as_str() {
                 "PATCH" => Reply::with_headers(status, &headers, body),
                 _ => Reply::json(404, "{}"),

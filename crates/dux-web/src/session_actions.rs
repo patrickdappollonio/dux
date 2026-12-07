@@ -1180,9 +1180,7 @@ async fn apply_session_fields(
         stopped_at(&fields, applied, &failure)
     };
 
-    if !branch_rename
-        && let Some(title) = body.title.clone()
-    {
+    if !branch_rename && let Some(title) = body.title.clone() {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
@@ -1238,9 +1236,7 @@ async fn apply_session_fields(
         applied += 1;
     }
 
-    if branch_rename
-        && let Some(title) = body.title.clone()
-    {
+    if branch_rename && let Some(title) = body.title.clone() {
         let command = WireCommand::RenameSession {
             session_id: id.to_string(),
             title,
@@ -1326,10 +1322,7 @@ fn stopped_at(
             answer = answer.operation(operation.clone());
         }
         if let Some(attached) = &error.attached {
-            answer = answer.data(
-                "blockers",
-                crate::rest_common::blockers_with_keys(attached),
-            );
+            answer = answer.data("blockers", crate::rest_common::blockers_with_keys(attached));
         }
     }
     answer
@@ -2013,7 +2006,10 @@ mod tests {
         );
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response.headers()[dux_core::answer::REASON_HEADER], "unknown");
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "unknown"
+        );
         assert_eq!(
             response.headers()[dux_core::answer::SUBJECT_HEADER],
             "session"

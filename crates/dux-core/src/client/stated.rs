@@ -275,11 +275,9 @@ fn header_list(reply: &Response, name: &str) -> Vec<String> {
 
 fn others_sentence_not_in(message: &str, done: &[String], not_tried: &[String]) -> String {
     let mut sentence = String::new();
-    let saved_said =
-        message.contains("Already saved before that:") || message.contains("Already changed before that:");
-    if !saved_said
-        && let Some(done) = the_fields(done)
-    {
+    let saved_said = message.contains("Already saved before that:")
+        || message.contains("Already changed before that:");
+    if !saved_said && let Some(done) = the_fields(done) {
         let _ = write!(sentence, " Already saved before that: {done}.");
     }
     if !message.contains("Not attempted:")

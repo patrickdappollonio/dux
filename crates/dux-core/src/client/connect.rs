@@ -1156,7 +1156,9 @@ mod tests {
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
-        use crate::client::stated::{DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER};
+        use crate::client::stated::{
+            DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER,
+        };
         let blocker = serde_json::json!({
             "surface": "browser",
             "device": null,

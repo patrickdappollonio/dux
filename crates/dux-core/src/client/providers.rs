@@ -788,10 +788,7 @@ mod tests {
         let (_fake, _lock, client) = running(dir.path(), |_| {
             Reply::with_headers(
                 409,
-                &[(
-                    crate::answer::REASON_HEADER,
-                    "in-the-way".to_string(),
-                )],
+                &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
                 r#"{"error":"changed","message":"Another write holds it."}"#,
             )
         });

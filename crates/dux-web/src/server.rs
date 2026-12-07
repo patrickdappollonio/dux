@@ -3939,9 +3939,7 @@ mod tests {
         let message = body["message"].as_str().unwrap_or_default();
         assert!(
             message.contains("not configured")
-                && message.ends_with(
-                    "Not attempted: the startup command and environment."
-                ),
+                && message.ends_with("Not attempted: the startup command and environment."),
             "{message}"
         );
     }
@@ -5043,9 +5041,8 @@ mod tests {
         let message = body["message"].as_str().unwrap_or_default();
         assert!(
             message.contains("not configured")
-                && message.ends_with(
-                    "Not attempted: the name and whether it reopens when dux starts."
-                ),
+                && message
+                    .ends_with("Not attempted: the name and whether it reopens when dux starts."),
             "{message}"
         );
     }

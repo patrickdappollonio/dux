@@ -2810,11 +2810,9 @@ impl Engine {
                     &url,
                 )?;
                 match made {
-                    crate::engine::PrAttachMade::Saved(message) => {
-                        Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                            WireStatus::new("info", message),
-                        )))
-                    }
+                    crate::engine::PrAttachMade::Saved(message) => Ok(WireDispatch::handled(
+                        WireCommandOutcome::with_status(WireStatus::new("info", message)),
+                    )),
                     crate::engine::PrAttachMade::Held(message) => {
                         self.declined = Some(NotMade::HalfSaved);
                         let update = StatusUpdate::error(message);
@@ -10108,11 +10106,7 @@ mod tests {
     #[test]
     fn an_attach_the_store_cannot_take_answers_by_whether_it_holds() {
         for (integration, not_made, holds) in [
-            (
-                true,
-                crate::wire::NotMade::HalfSaved,
-                true,
-            ),
+            (true, crate::wire::NotMade::HalfSaved, true),
             (false, crate::wire::NotMade::Failed, false),
         ] {
             let (mut engine, _tmp) = test_engine();
@@ -10139,7 +10133,11 @@ mod tests {
                 })
                 .expect("the dispatch answers rather than refusing");
 
-            assert_eq!(outcome.not_made, Some(not_made), "integration {integration}");
+            assert_eq!(
+                outcome.not_made,
+                Some(not_made),
+                "integration {integration}"
+            );
             let status = outcome.status.expect("the failure sentence");
             assert_eq!(status.tone, "error", "integration {integration}");
             assert!(
