@@ -1060,11 +1060,11 @@ fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
 async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     headers: HeaderMap,
     client: crate::server::SocketClient,
-    Json(body): Json<PatchSessionBody>,
+    DuxJson(body): DuxJson<PatchSessionBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -1074,25 +1074,37 @@ async fn patch_session(
     }
     // A branch rename outlives this answer, so the command follows it as an
     // operation like every other change that finishes later.
-    if operation.asked()
-        && body.provider.is_none()
+    if body.provider.is_none()
         && body.auto_reopen.is_none()
         && let Some(title) = body.title.clone()
     {
-        return followed_change(
-            &state,
-            WireCommand::RenameSession {
-                session_id: id.clone(),
-                title,
-                rename_branch: body.rename_branch,
-            },
-            &headers,
-            OperationKind::AgentRename,
-            &operation,
-            &force_connected,
-            &client,
-        )
-        .await;
+        let command = WireCommand::RenameSession {
+            session_id: id.clone(),
+            title,
+            rename_branch: body.rename_branch,
+        };
+        if operation.asked() {
+            return followed_change(
+                &state,
+                command,
+                &headers,
+                OperationKind::AgentRename,
+                &operation,
+                &force_connected,
+                &client,
+            )
+            .await;
+        }
+        if body.rename_branch {
+            let scope = scope_from_headers(&headers, &state.connections);
+            let result = state
+                .engine
+                .apply_wire_recorded(command, scope, OperationKind::AgentRename)
+                .await;
+            return crate::rest_common::recorded_answer(&state, result, &operation, |_| {
+                StatusCode::OK.into_response()
+            });
+        }
     }
     apply_session_fields(&state, &id, &headers, body).await
 }
@@ -1110,7 +1122,9 @@ async fn apply_session_fields(
     // Validate a provider before the independently applied fields so an invalid
     // value cannot leave earlier fields partially committed.
     if let Some(provider) = body.provider.as_deref()
-        && let Err(rejection) = require_configured_provider(&state.engine, provider).await
+        && let Err(rejection) =
+            require_configured_provider(&state.engine, provider, dux_core::answer::Reason::Invalid)
+                .await
     {
         return rejection.into_response();
     }
@@ -2168,6 +2182,12 @@ mod tests {
         let mut requests: Vec<(&str, String, &str)> = Vec::new();
         requests.extend(posts.iter().map(|uri| ("POST", uri.clone(), "{")));
         requests.extend(puts.iter().map(|uri| ("PUT", uri.clone(), "{")));
+        requests.push(("PATCH", "/api/v1/sessions/s1".to_string(), "{"));
+        requests.push((
+            "PATCH",
+            "/api/v1/sessions/s1?operation=yes".to_string(),
+            "{}",
+        ));
         for uri in [
             "/api/v1/sessions/s1/kill?operation=yes",
             "/api/v1/sessions/s1/reconnect?force_connected=1&force_connected=2",
@@ -3528,6 +3548,67 @@ mod tests {
             None => builder.body(axum::body::Body::empty()).unwrap(),
         };
         app.clone().oneshot(req).await.unwrap()
+    }
+
+    /// A title change that also renames the git branch goes on after the answer,
+    /// so the route answers `202` with its record even though the client did not
+    /// ask to follow it.
+    #[tokio::test]
+    async fn a_branch_rename_answers_its_record_without_being_asked_to_follow() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let (status, operation, record) = answer_of(
+            &app,
+            Request::patch("/api/v1/sessions/s1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "title": "renamed", "rename_branch": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(operation.is_some(), "the record was not named: {record}");
+        assert_eq!(record["kind"], "agent.rename", "{record}");
+    }
+
+    /// A provider no configured provider matches is answered `400 invalid`,
+    /// naming the field it stopped at, before any other field is applied.
+    #[tokio::test]
+    async fn an_agent_provider_that_is_not_configured_is_invalid_naming_the_field() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let resp = send_json(
+            &app,
+            "PATCH",
+            "/api/v1/sessions/s1",
+            Some(serde_json::json!({ "provider": "nope", "auto_reopen": true })),
+        )
+        .await;
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let field = resp
+            .headers()
+            .get(dux_core::client::stated::FIELD_HEADER)
+            .cloned();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            reason,
+            Some(axum::http::HeaderValue::from_static("invalid")),
+            "{body}"
+        );
+        assert_eq!(
+            field,
+            Some(axum::http::HeaderValue::from_static("provider")),
+            "{body}"
+        );
+        assert_eq!(body["error"], "invalid", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("is not configured")),
+            "{body}"
+        );
     }
 
     #[tokio::test]

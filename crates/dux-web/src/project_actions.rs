@@ -481,7 +481,7 @@ async fn patch_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<PatchProjectBody>,
+    DuxJson(body): DuxJson<PatchProjectBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
@@ -494,7 +494,8 @@ async fn patch_project(
     // Validate a provider before the independently applied fields, so an invalid
     // value cannot leave earlier fields partially committed.
     if let Patch::Set(provider) = &body.provider
-        && let Err(rejection) = require_configured_provider(&state.engine, provider).await
+        && let Err(rejection) =
+            require_configured_provider(&state.engine, provider, Reason::Refused).await
     {
         return rejection.into_response();
     }
@@ -2415,6 +2416,38 @@ mod tests {
         }
     }
 
+    /// A body a project PATCH cannot read answers `400 invalid` in the envelope,
+    /// never a 422 that means a change dux dispatched and did not make.
+    #[tokio::test]
+    async fn a_malformed_project_patch_body_is_a_400_not_a_422() {
+        let (_tmp, app) = router_no_auth();
+        for sent in [r#"{"provider":42}"#, "{not json"] {
+            let request = Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/projects/p1")
+                .header("content-type", "application/json")
+                .body(Body::from(sent))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{sent}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
+    }
+
     /// A query the create, add and project routes cannot read is answered
     /// invalid by the scheme, before anything else is looked at.
     #[tokio::test]
@@ -2713,6 +2746,57 @@ mod tests {
             commit_count(repo.path()),
             before,
             "a born repo must not gain a second commit"
+        );
+    }
+
+    /// A provider no configured provider matches is refused, naming the field
+    /// that stopped the save, before anything else is applied.
+    #[tokio::test]
+    async fn a_project_provider_that_is_not_configured_is_refused_naming_the_field() {
+        let (_tmp, app) = router_with_project_engine(|_| {});
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/projects/p1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "provider": "nope", "auto_reopen_agents": true })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let field = resp
+            .headers()
+            .get(dux_core::client::stated::FIELD_HEADER)
+            .cloned();
+        let body = json_body(resp).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+        assert_eq!(
+            reason,
+            Some(axum::http::HeaderValue::from_static("refused")),
+            "{body}"
+        );
+        assert_eq!(
+            field,
+            Some(axum::http::HeaderValue::from_static("provider")),
+            "{body}"
+        );
+        assert_eq!(body["error"], "refused", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("is not configured")),
+            "{body}"
         );
     }
 

@@ -695,35 +695,25 @@ where
 pub(crate) async fn require_configured_provider(
     engine: &EngineHandle,
     provider: &str,
-) -> Result<(), RouteRejection> {
+    reason: dux_core::answer::Reason,
+) -> Result<(), Box<crate::answer::Answer>> {
     match engine
         .bootstrap()
         .await
         .map(|bootstrap| bootstrap.available_providers.iter().any(|p| p == provider))
     {
         Ok(true) => Ok(()),
-        Ok(false) => Err((
-            StatusCode::BAD_REQUEST,
-            dux_core::provider::provider_not_configured(provider),
-        )
-            .into_response()
-            .into()),
-        Err(unanswered) => Err(unanswered.into_response().into()),
+        Ok(false) => Err(Box::new(
+            crate::answer::Answer::new(
+                reason,
+                dux_core::provider::provider_not_configured(provider),
+            )
+            .field("provider"),
+        )),
+        Err(unanswered) => Err(Box::new(
+            crate::answer::Answer::from(unanswered).field("provider"),
+        )),
     }
-}
-
-/// `response` carrying what came of a change it could not wholly make, in the
-/// headers a program reads; the body stays the sentence the browser shows.
-pub(crate) fn with_stated(
-    mut response: Response,
-    stated: &dux_core::client::stated::Stated,
-) -> Response {
-    for (name, value) in stated.headers() {
-        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
-            response.headers_mut().insert(name, value);
-        }
-    }
-    response
 }
 
 /// Read the optional `Idempotency-Key` request header, trimmed and non-empty.
@@ -740,26 +730,6 @@ pub fn idempotency_key(headers: &HeaderMap) -> Option<String> {
 /// bytes, so a multi-byte id is not rejected early by its UTF-8 length.
 pub fn id_within_bound(id: &str) -> bool {
     id.chars().count() <= MAX_ID_LEN
-}
-
-/// `response`, which should be a `202`, stating that the change's
-/// `config.toml` write is still running and naming the record that ends with it.
-pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Response {
-    let mut response = with_stated(
-        response,
-        &dux_core::client::stated::Stated {
-            failure: dux_core::client::stated::Failure::StillWriting,
-            field: None,
-            done: Vec::new(),
-            not_tried: Vec::new(),
-        },
-    );
-    if let Some(value) = record.and_then(|id| axum::http::HeaderValue::from_str(id).ok()) {
-        response
-            .headers_mut()
-            .insert(dux_core::client::stated::OPERATION_HEADER, value);
-    }
-    response
 }
 
 /// A `u32` count or limit from the config as a `usize`, exactly: every target
