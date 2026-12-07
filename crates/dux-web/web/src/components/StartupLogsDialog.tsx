@@ -36,14 +36,16 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
 
   return startupLogsError ? (
     // Match the spinner box height so loading, error, and empty states do not jump.
-    <div className="flex h-64 flex-col items-start justify-center gap-3">
+    <div className="flex h-64 flex-col justify-center">
       <ErrorLine shape="block">
         {typeof startupLogsError === "string"
           ? startupLogsError
           : renderProse(startupLogsError)}
       </ErrorLine>
       {startupLogsErrorKind === "retryable" ? (
-        <RetryButton onRetry={retryStartupLogs} />
+        <div className="mt-3 self-start">
+          <RetryButton onRetry={retryStartupLogs} />
+        </div>
       ) : null}
     </div>
   ) : !hasLogs && startupLogsLoading ? (

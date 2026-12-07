@@ -129,6 +129,12 @@ describe("StartupLogsDialog", () => {
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toBe("could not read the log directory")
     expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+    expect(alert.parentElement?.className.split(/\s+/)).toEqual([
+      "flex",
+      "h-64",
+      "flex-col",
+      "justify-center",
+    ])
     expect(screen.queryByText("install ok")).toBeNull()
   })
 
