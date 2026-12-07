@@ -1305,12 +1305,14 @@ async fn rename_entry<R: EditorRoot>(
         Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
-    let targets = [from.clone(), to.clone()];
+    let from_target = from.clone();
+    let to_target = to.clone();
     let outcome = destructive_editor_op(
         &state,
         &root.row(),
         root.path(),
-        &[&targets[0], &targets[1]],
+        &from_target,
+        Some(&to_target),
         "move",
         move |clear| {
             check_editor_marker(
@@ -1372,7 +1374,8 @@ async fn delete_entry<R: EditorRoot>(
         &state,
         &root.row(),
         root.path(),
-        &[&target],
+        &target,
+        None,
         "delete",
         move |clear| {
             check_editor_marker(
@@ -1395,14 +1398,15 @@ async fn delete_entry<R: EditorRoot>(
     StatusCode::OK.into_response()
 }
 
-/// Run an editor delete or move of `targets` behind the one gate every destructive file
-/// operation passes: removing a folder takes everything under it, so folders are claimed
-/// first. A refusal is a 409 with the sentence; a rejection by the operation is a 400.
+/// Run an editor delete or move of `source` (and optional `destination`) behind the
+/// one gate every destructive file operation passes: removing a folder takes everything
+/// under it, while removing or moving a link is judged at the link's own path.
 async fn destructive_editor_op(
     state: &AppState,
     row: &RowChange,
     root: &std::path::Path,
-    targets: &[&String],
+    source: &str,
+    destination: Option<&str>,
     what: &'static str,
     op: impl for<'c> FnOnce(
         &mut dyn FnMut()
@@ -1412,8 +1416,13 @@ async fn destructive_editor_op(
     + 'static,
 ) -> Result<(), crate::rest_common::RouteRejection> {
     let folders = state.engine.admit_write(row.clone()).await?;
-    let taken = targets.iter().map(|target| root.join(target)).collect();
-    crate::git_routes::refuse_landing(folders, taken, crate::git_routes::Landing::Taking).await?;
+    let source_path = root.join(source);
+    let dest_path = destination.map(|target| root.join(target));
+    refuse_destructive_landing(folders, source_path, dest_path).await?;
+    let mut targets: Vec<&str> = vec![source];
+    if let Some(dest) = destination {
+        targets.push(dest);
+    }
     // Off the async runtime: a claim may wait (bounded) for a removal
     // running inside the folder.
     let guard = {
@@ -1436,7 +1445,7 @@ async fn destructive_editor_op(
         .map_err(|e| crate::rest_common::RouteRejection::from(blocking_failed(what, &e)))??
     };
     let mut check: Option<dux_core::engine::DestructiveCheck> = None;
-    for target in targets {
+    for target in &targets {
         let one = state
             .engine
             .destructive_check(root.join(target))
@@ -1474,6 +1483,49 @@ async fn destructive_editor_op(
             }
         }
         Err(e) => Err(blocking_failed(what, &e).into()),
+    }
+}
+
+/// Judge a delete or move against folders another device drives: removing or moving
+/// a link is checked at the link's own path and its parent, never its target.
+async fn refuse_destructive_landing(
+    folders: dux_core::engine::DrivenFolders,
+    source: PathBuf,
+    destination: Option<PathBuf>,
+) -> Result<(), crate::rest_common::RouteRejection> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let refusal = tokio::task::spawn_blocking(move || {
+        let source_is_link =
+            std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.file_type().is_symlink());
+        let source_refusal = if source_is_link {
+            folders.refusal_unlinking_link(&source).or_else(|| {
+                source
+                    .parent()
+                    .and_then(|parent| folders.refusal_inside(parent))
+            })
+        } else {
+            folders.refusal_touching(&source)
+        };
+        source_refusal
+            .or_else(|| {
+                destination
+                    .as_deref()
+                    .and_then(|dest| folders.refusal_touching(dest))
+            })
+            .map(ToString::to_string)
+    })
+    .await;
+    match refusal {
+        Ok(None) => Ok(()),
+        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the check of where the write lands failed: {e}"),
+        )
+            .into_response()
+            .into()),
     }
 }
 

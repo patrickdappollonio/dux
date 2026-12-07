@@ -2467,3 +2467,178 @@ async fn a_provider_change_over_a_driver_does_not_blame_the_provider() {
         "the provider is not what was refused"
     );
 }
+
+/// Editor delete and rename judge a symbolic link at its own path as written:
+/// a link that only points at a folder another device drives can be removed or
+/// renamed, while a link that is or sits inside such a folder cannot.
+#[tokio::test]
+async fn editor_delete_and_rename_judge_a_link_at_its_own_path() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let driven = root.join("driven");
+    let outside = root.join("outside");
+    let agent_link_target = root.join("agent-link-target");
+    let agent_link = root.join("agent-link");
+    std::fs::create_dir_all(&driven).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&agent_link_target).unwrap();
+    std::fs::write(driven.join("keep.txt"), "keep\n").unwrap();
+    std::os::unix::fs::symlink(&driven, root.join("link-to-driven")).unwrap();
+    std::os::unix::fs::symlink(&driven, root.join("link-to-driven-2")).unwrap();
+    std::os::unix::fs::symlink(&outside, driven.join("inner-link")).unwrap();
+    std::os::unix::fs::symlink(&agent_link_target, &agent_link).unwrap();
+
+    let paths = paths_in(&root);
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: root.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::new(),
+            })
+            .expect("save project");
+        store
+            .create_session(&managed_agent("s1", "feat", &driven))
+            .expect("save s1");
+        let now = chrono::Utc::now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: "s_link".to_string(),
+                slot_tab_id: "s_link-slot".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: Some("linked-agent".to_string()),
+                started_providers: Vec::new(),
+                desired_running: true,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(
+                        agent_link.to_string_lossy().into_owned(),
+                    ),
+                ),
+            })
+            .expect("save s_link");
+    }
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = router(handle);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let mut driver = Page::open(addr, FIREFOX).await;
+    for agent in ["s1", "s_link"] {
+        let socket = driver
+            .show(addr, &format!("/ws/sessions/{agent}/pty"))
+            .await;
+        driver.type_into(socket).await;
+    }
+    wait_until_driving(addr, &driver.events, 2).await;
+
+    let tid = create_terminal(addr, "/api/v1/projects/p1/terminals").await;
+    let files = format!("/api/v1/projects/p1/terminals/{tid}/files");
+
+    // 1. Deleting a link that only points at the driven folder succeeds and leaves the target intact.
+    let (status, body) = send(
+        addr,
+        &Method::POST,
+        &format!("{files}/delete"),
+        Some(&json!({ "path": "link-to-driven" })),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(status, 200, "delete link pointing at driven folder: {body}");
+    assert!(std::fs::symlink_metadata(root.join("link-to-driven")).is_err());
+    assert!(driven.join("keep.txt").exists());
+
+    // 2. Renaming a link that only points at the driven folder succeeds and leaves the target intact.
+    let (status, body) = send(
+        addr,
+        &Method::POST,
+        &format!("{files}/rename"),
+        Some(&json!({ "from": "link-to-driven-2", "to": "link-renamed" })),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(status, 200, "rename link pointing at driven folder: {body}");
+    assert!(std::fs::symlink_metadata(root.join("link-to-driven-2")).is_err());
+    assert!(std::fs::symlink_metadata(root.join("link-renamed")).is_ok());
+    assert!(driven.join("keep.txt").exists());
+
+    // 3. Links inside the driven folder (direct or through a symlinked ancestor), a link that IS
+    // a driven agent's folder, and moving a link into the driven folder are all refused (423).
+    for (what, path, payload) in [
+        (
+            "delete link inside driven folder",
+            format!("{files}/delete"),
+            json!({ "path": "driven/inner-link" }),
+        ),
+        (
+            "rename link inside driven folder",
+            format!("{files}/rename"),
+            json!({ "from": "driven/inner-link", "to": "moved-inner" }),
+        ),
+        (
+            "delete link inside driven folder via symlink ancestor",
+            format!("{files}/delete"),
+            json!({ "path": "link-renamed/inner-link" }),
+        ),
+        (
+            "rename link inside driven folder via symlink ancestor",
+            format!("{files}/rename"),
+            json!({ "from": "link-renamed/inner-link", "to": "moved-inner" }),
+        ),
+        (
+            "delete link that is a driven agent folder",
+            format!("{files}/delete"),
+            json!({ "path": "agent-link" }),
+        ),
+        (
+            "rename link that is a driven agent folder",
+            format!("{files}/rename"),
+            json!({ "from": "agent-link", "to": "moved-agent-link" }),
+        ),
+        (
+            "rename link into driven folder",
+            format!("{files}/rename"),
+            json!({ "from": "link-renamed", "to": "driven/moved-into-driven" }),
+        ),
+    ] {
+        let answer = send(addr, &Method::POST, &path, Some(&payload), As::Nobody).await;
+        assert_refused(what, &answer);
+    }
+
+    assert!(std::fs::symlink_metadata(driven.join("inner-link")).is_ok());
+    assert!(std::fs::symlink_metadata(&agent_link).is_ok());
+    assert!(std::fs::symlink_metadata(root.join("link-renamed")).is_ok());
+    assert!(std::fs::symlink_metadata(driven.join("moved-into-driven")).is_err());
+}
