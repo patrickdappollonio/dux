@@ -4780,6 +4780,80 @@ mod tests {
         );
     }
 
+    /// A title-only rename asked with `?operation=1` answers `202` with its
+    /// `agent.rename` record even when `rename_branch` is false, as
+    /// `dux agents rename` asks for it.
+    #[tokio::test]
+    async fn followed_title_only_rename_answers_202_with_its_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed","rename_branch":false}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply.status,
+            202,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(reply.header(dux_core::answer::REASON_HEADER), None);
+        let id = reply
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("x-dux-operation")
+            .to_string();
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/api/v1/operations/{id}").as_str())
+        );
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["id"], id, "{body}");
+        assert_eq!(body["kind"], "agent.rename", "{body}");
+        assert_eq!(body["state"], "succeeded", "{body}");
+    }
+
+    /// A followed multi-field branch rename that stops at `title` after applying
+    /// an earlier field carries `x-dux-done`, `x-dux-field`, and the partial
+    /// sentence, as the unfollowed request does.
+    #[tokio::test]
+    async fn followed_multi_field_branch_rename_stopping_at_title_says_what_was_applied() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"provider":"claude","title":"  ","rename_branch":true}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply.status,
+            422,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Refused);
+        assert_eq!(answered.field.as_deref(), Some("title"));
+        assert_eq!(answered.done, vec!["provider".to_string()]);
+        assert_eq!(answered.not_tried, Vec::<String>::new());
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with(
+                "Only part of this request was applied. dux changed the provider and that stays \
+                 changed; it did not change the name. What stopped it: "
+            ),
+            "{message}"
+        );
+    }
+
     /// An unguarded action the engine never answered is 503 no-answer.
     #[tokio::test]
     async fn project_pull_the_engine_never_answers_is_unknown_to_a_program() {

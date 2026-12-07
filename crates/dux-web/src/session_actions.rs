@@ -38,9 +38,8 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
-    recorded_answer, refusal, require_configured_provider, scope_from_headers, unknown_session,
-    unrecorded_answer,
+    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, recorded_answer,
+    refusal, require_configured_provider, scope_from_headers, unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 
@@ -1105,8 +1104,8 @@ async fn patch_session(
 }
 
 /// [`patch_session`]'s independently applied fields, in the order they are
-/// applied: a branch rename outlives the answer, so it goes last and is answered
-/// with its record.
+/// applied: a branch rename, or a followed title-only rename, goes last and is
+/// answered with its record.
 async fn apply_session_fields(
     state: &AppState,
     id: &str,
@@ -1117,12 +1116,14 @@ async fn apply_session_fields(
     client: &crate::server::SocketClient,
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
-    let branch_rename = body.rename_branch && body.title.is_some();
+    let title_only = body.title.is_some() && body.auto_reopen.is_none() && body.provider.is_none();
+    let recorded_title =
+        body.title.is_some() && (body.rename_branch || (title_only && operation.asked()));
 
     // Asked once, before any field: each field is a command of its own, and
     // a request refused at its second would have applied its first.
     let mut fields: Vec<(&str, &str)> = Vec::new();
-    if !branch_rename && body.title.is_some() {
+    if !recorded_title && body.title.is_some() {
         fields.push(("the name", "title"));
     }
     if body.auto_reopen.is_some() {
@@ -1131,7 +1132,7 @@ async fn apply_session_fields(
     if body.provider.is_some() {
         fields.push(("the provider", "provider"));
     }
-    if branch_rename {
+    if recorded_title {
         fields.push(("the name", "title"));
     }
     if let Some(provider) = body.provider.as_deref()
@@ -1148,20 +1149,31 @@ async fn apply_session_fields(
     }
     // A take-over landing between two fields still refuses the later one,
     // and the answer then says which fields had been changed already.
-    let (applied, provider_change) =
-        match apply_early_session_fields(state, id, scope.clone(), &body).await {
-            Ok(done) => done,
-            Err((applied, failure)) => return stopped_at(&fields, applied, &failure),
-        };
+    let early_title = (!recorded_title)
+        .then(|| body.title.clone())
+        .flatten();
+    let (applied, provider_change) = match apply_early_session_fields(
+        state,
+        id,
+        scope.clone(),
+        early_title,
+        body.auto_reopen,
+        body.provider.as_deref(),
+    )
+    .await
+    {
+        Ok(done) => done,
+        Err((applied, failure)) => return stopped_at(&fields, applied, &failure),
+    };
 
-    if branch_rename && let Some(title) = body.title.clone() {
+    if recorded_title && let Some(title) = body.title {
         let command = WireCommand::RenameSession {
             session_id: id.to_string(),
             title,
             rename_branch: body.rename_branch,
         };
         if operation.asked() {
-            return followed_change(
+            return match dispatch_guarded(
                 state,
                 command,
                 headers,
@@ -1170,7 +1182,12 @@ async fn apply_session_fields(
                 force_connected,
                 client,
             )
-            .await;
+            .await
+            {
+                Ok(Ok(guarded)) => operation_accepted(&guarded.record),
+                Ok(Err(failure)) => stopped_at(&fields, applied, &failure),
+                Err(refused) => refused.into_response(),
+            };
         }
         let result = state
             .engine
@@ -1196,25 +1213,26 @@ async fn apply_session_fields(
         .into_response()
 }
 
-/// Applies the name (unless it renames the branch), the auto-reopen setting and
-/// the provider, in that order; returns how many were applied and the provider
+/// Applies the early name (when not recorded), auto-reopen setting and
+/// provider, in that order; returns how many were applied and the provider
 /// note, or how many had applied when one failed.
 async fn apply_early_session_fields(
     state: &AppState,
     id: &str,
     scope: dux_core::statusline::StatusScope,
-    body: &PatchSessionBody,
+    title: Option<String>,
+    auto_reopen: Option<bool>,
+    provider: Option<&str>,
 ) -> Result<(usize, Option<String>), (usize, Box<crate::engine_actor::WireFailure>)> {
-    let branch_rename = body.rename_branch && body.title.is_some();
     let mut applied = 0;
-    if !branch_rename && let Some(title) = body.title.clone() {
+    if let Some(title) = title {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
                 WireCommand::RenameSession {
                     session_id: id.to_string(),
                     title,
-                    rename_branch: body.rename_branch,
+                    rename_branch: false,
                 },
                 scope.clone(),
             )
@@ -1224,7 +1242,7 @@ async fn apply_early_session_fields(
         }
         applied += 1;
     }
-    if let Some(enabled) = body.auto_reopen {
+    if let Some(enabled) = auto_reopen {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
@@ -1241,7 +1259,7 @@ async fn apply_early_session_fields(
         applied += 1;
     }
     let mut provider_change = None;
-    if let Some(provider) = body.provider.as_deref() {
+    if let Some(provider) = provider {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
