@@ -1140,8 +1140,8 @@ mod tests {
         String,
     );
 
-    /// The exit code and sentence of every reason, and of every answer without
-    /// one that a dux gives today.
+    /// The exit code and sentence of every reason, of this dux's answers
+    /// without one, and of an older dux's answers without one.
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
@@ -1215,11 +1215,12 @@ mod tests {
             (remote, 503, vec![(REASON, "at-capacity")], envelope("at-capacity", "Full."), Exit::Refused, "Full.".into()),
             (remote, 503, vec![(REASON, "unavailable")], envelope("unavailable", "Git is slow."), Exit::Failed, "Git is slow.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], envelope("auth_config_invalid", "Broken."), Exit::Failed, "Broken.".into()),
-            // Answers a dux gives today, without a reason.
+            // Answers this dux gives, without a reason.
             (remote, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::PasswordNeeded, login.into()),
             (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "auth_required".into()),
             (remote, 409, vec![], attached_body("attached"), Exit::Refused, attached_message.clone()),
             (remote, 423, vec![], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
+            // Answers an older dux gives, which carry x-dux-failure.
             (remote, 400, vec![(FAILURE, "refused")], "No.".into(), Exit::Failed, "No.".into()),
             (remote, 500, vec![(FAILURE, "half-saved")], "Half.".into(), Exit::Failed, "Half.".into()),
             (remote, 503, vec![(FAILURE, "not-sent"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Failed, not_sent.into()),
