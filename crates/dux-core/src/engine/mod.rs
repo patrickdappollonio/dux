@@ -7709,13 +7709,21 @@ mod tests {
         engine.sessions.push(made);
 
         // Still unprobed: must stay quiet until probed.
-        assert!(!engine.session_git_access("made").unwrap().lists_plain_folder());
+        assert!(
+            !engine
+                .session_git_access("made")
+                .unwrap()
+                .lists_plain_folder()
+        );
 
         // Probed as NoRepo: dux-created folder gets PlainFolder; user-chosen stays NoRepository.
         assert!(engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
         assert!(!engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
         let access = engine.session_git_access("made").unwrap();
-        assert!(matches!(access, SessionGitAccess::PlainFolder { .. }), "{access:?}");
+        assert!(
+            matches!(access, SessionGitAccess::PlainFolder { .. }),
+            "{access:?}"
+        );
         assert!(access.lists_plain_folder());
         assert!(!access.changes_panel_works());
         assert!(!access.mutations_allowed());
@@ -7724,11 +7732,16 @@ mod tests {
             .folder_repo_statuses
             .insert("sa1".to_string(), crate::git::FolderRepoStatus::NoRepo);
         let chosen_access = engine.session_git_access("sa1").unwrap();
-        assert!(matches!(chosen_access, SessionGitAccess::NoRepository { .. }));
+        assert!(matches!(
+            chosen_access,
+            SessionGitAccess::NoRepository { .. }
+        ));
         assert!(!chosen_access.lists_plain_folder());
 
         // Once git init runs, WorkingRepo upgrades PlainFolder to ChangesOnly.
-        assert!(engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::WorkingRepo));
+        assert!(
+            engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::WorkingRepo)
+        );
         let git_access = engine.session_git_access("made").unwrap();
         assert!(matches!(git_access, SessionGitAccess::ChangesOnly { .. }));
         assert!(!git_access.lists_plain_folder());
@@ -7740,7 +7753,9 @@ mod tests {
             crate::git::FolderRepoStatus::InsideRepoRootedElsewhere,
             crate::git::FolderRepoStatus::Indeterminate,
         ] {
-            engine.folder_repo_statuses.insert("made".to_string(), status);
+            engine
+                .folder_repo_statuses
+                .insert("made".to_string(), status);
             let other = engine.session_git_access("made").unwrap();
             assert!(!other.lists_plain_folder(), "{status:?} -> {other:?}");
         }

@@ -407,7 +407,6 @@ pub(crate) fn guard_destructive_targets(
     Ok(guard)
 }
 
-
 /// Reject a path that is not a changed file git tracks in this worktree, so a route
 /// never acts on an arbitrary filesystem path. The `git status` read runs off-thread.
 async fn validate_changed_path(worktree: &Path, path: &str) -> Result<(), RouteRejection> {

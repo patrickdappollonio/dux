@@ -779,53 +779,12 @@ impl ChangesService {
         // An unknown session leaves no cache entry, so `get` can tell a 404 from a real git
         // error. A dux-created standalone folder with no repository reads its top level lazily;
         // every other non-repository folder stores an empty success.
-        let access = match self.engine.session_git_access(session_id.to_string()).await {
-            Ok(Some(access)) => access,
-            Ok(None) | Err(_) => return,
+        let Ok(Some(access)) = self.engine.session_git_access(session_id.to_string()).await else {
+            return;
         };
         if access.lists_plain_folder() {
-            let folder = access.directory().to_path_buf();
-            let listed = tokio::task::spawn_blocking(move || {
-                dux_core::plain_folder::list_level(&folder, "")
-            })
-            .await;
-            match listed {
-                Ok(Ok(raw)) => {
-                    let unstaged = sorted_views(&raw);
-                    self.store_ok_and_maybe_emit(
-                        session_id,
-                        generation,
-                        ListingKind::PlainFolder,
-                        Vec::new(),
-                        unstaged,
-                    )
-                    .await;
-                }
-                Ok(Err(dux_core::plain_folder::PlainFolderListError::NotADirectory(_))) => {
-                    self.store_ok_and_maybe_emit(
-                        session_id,
-                        generation,
-                        ListingKind::Quiet,
-                        Vec::new(),
-                        Vec::new(),
-                    )
-                    .await;
-                }
-                Ok(Err(err)) => {
-                    let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-                    dux_core::logger::error(&format!(
-                        "plain-folder read failed for session {session_id}: {err}"
-                    ));
-                    let _ = self.store_err(session_id, rev, generation, Failure::Real);
-                }
-                Err(join_err) => {
-                    let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-                    dux_core::logger::error(&format!(
-                        "plain-folder read task failed for session {session_id}: {join_err}"
-                    ));
-                    let _ = self.store_err(session_id, rev, generation, Failure::Real);
-                }
-            }
+            self.compute_plain_folder(session_id, generation, access.directory().to_path_buf())
+                .await;
             return;
         }
         if !access.changes_panel_works() {
@@ -882,6 +841,55 @@ impl ChangesService {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
                 dux_core::logger::error(&format!(
                     "changed-files compute task failed for session {session_id}: {join_err}"
+                ));
+                let _ = self.store_err(session_id, rev, generation, Failure::Real);
+            }
+        }
+    }
+
+    /// Read the top level of a dux-created non-repo folder off the reactor.
+    async fn compute_plain_folder(
+        self: &Arc<Self>,
+        session_id: &str,
+        generation: u64,
+        folder: std::path::PathBuf,
+    ) {
+        let listed =
+            tokio::task::spawn_blocking(move || dux_core::plain_folder::list_level(&folder, ""))
+                .await;
+        match listed {
+            Ok(Ok(raw)) => {
+                let unstaged = sorted_views(&raw);
+                self.store_ok_and_maybe_emit(
+                    session_id,
+                    generation,
+                    ListingKind::PlainFolder,
+                    Vec::new(),
+                    unstaged,
+                )
+                .await;
+            }
+            Ok(Err(dux_core::plain_folder::PlainFolderListError::NotADirectory(_))) => {
+                self.store_ok_and_maybe_emit(
+                    session_id,
+                    generation,
+                    ListingKind::Quiet,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await;
+            }
+            Ok(Err(err)) => {
+                let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                dux_core::logger::error(&format!(
+                    "plain-folder read failed for session {session_id}: {err}"
+                ));
+                let _ = self.store_err(session_id, rev, generation, Failure::Real);
+            }
+            Err(join_err) => {
+                let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                dux_core::logger::error(&format!(
+                    "plain-folder read task failed for session {session_id}: {join_err}"
                 ));
                 let _ = self.store_err(session_id, rev, generation, Failure::Real);
             }

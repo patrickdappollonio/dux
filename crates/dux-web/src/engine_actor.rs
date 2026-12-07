@@ -5008,10 +5008,7 @@ fn handle_request(
             );
         }
         EngineRequest::RecordFolderRepoStatus(session_id, status, reply) => {
-            answer(
-                reply,
-                engine.record_folder_repo_status(&session_id, status),
-            );
+            answer(reply, engine.record_folder_repo_status(&session_id, status));
         }
         EngineRequest::ProjectPath(project_id, reply) => {
             answer(reply, project_path(engine, &project_id));

@@ -201,8 +201,12 @@ async fn dux_created_folder_lists_files_and_folded_dirs_lazily_and_expands_on_de
     std::fs::write(locked.join("hidden.txt"), "x\n").unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let (refresh_status, _, _, _) =
-        post_answer(fx.addr, "/api/v1/sessions/made/git/refresh-changes", json!({})).await;
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/git/refresh-changes",
+        json!({}),
+    )
+    .await;
     let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -214,7 +218,10 @@ async fn dux_created_folder_lists_files_and_folded_dirs_lazily_and_expands_on_de
         .iter()
         .map(|row| row["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, vec!["data", "img.bin", "locked", "notes.md", "scripts"]);
+    assert_eq!(
+        paths,
+        vec!["data", "img.bin", "locked", "notes.md", "scripts"]
+    );
 
     assert_eq!(unstaged[0]["kind"], "directory");
     assert!(
@@ -287,7 +294,11 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
     assert!(fx.made.join(MARKER_FILE_NAME).exists());
 
     // Traversal and escaping symlinks are refused with x-dux-reason and name chips.
-    for bad in ["../outside/victim.txt", "escape-dir/victim.txt", "escape-file"] {
+    for bad in [
+        "../outside/victim.txt",
+        "escape-dir/victim.txt",
+        "escape-file",
+    ] {
         let (status, reason, _, body) = post_answer(
             fx.addr,
             "/api/v1/sessions/made/changes/discard",
@@ -402,8 +413,12 @@ async fn git_init_transitions_dux_created_folder_to_git_view_on_refresh() {
     run(&["init", "-q"]);
     run(&["add", "notes.md"]);
 
-    let (refresh_status, _, _, _) =
-        post_answer(fx.addr, "/api/v1/sessions/made/git/refresh-changes", json!({})).await;
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/git/refresh-changes",
+        json!({}),
+    )
+    .await;
     assert_eq!(refresh_status, 200);
 
     let (sess_status, sess_body) = get_json(fx.addr, "/api/v1/sessions/made").await;
@@ -483,7 +498,10 @@ async fn poller_refreshes_watched_plain_folder_on_create_and_delete() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        assert!(!remaining.is_zero(), "never saw session.changes for added.md");
+        assert!(
+            !remaining.is_zero(),
+            "never saw session.changes for added.md"
+        );
         if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
             && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
             && frame["event"] == "session.changes"

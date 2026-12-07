@@ -351,10 +351,6 @@ mod tests {
     use crate::model::ChangedFileKind;
     use std::os::unix::fs::PermissionsExt;
 
-    fn clear_always() -> Result<Cleared<'static>, Refused> {
-        Ok(Cleared::any_for_tests())
-    }
-
     #[test]
     fn empty_folder_holding_only_marker_lists_nothing() {
         let tmp = crate::test_scratch::ScratchDir::new();
@@ -388,7 +384,12 @@ mod tests {
             vec!["data", "img.bin", "notes.md", "plan.md", "scripts"],
             "entries must sort alphabetically with folders and files together, hiding marker"
         );
-        assert!(matches!(entries[0].kind, ChangedFileKind::LazyDirectory { fingerprint: Some(_) }));
+        assert!(matches!(
+            entries[0].kind,
+            ChangedFileKind::LazyDirectory {
+                fingerprint: Some(_)
+            }
+        ));
         assert_eq!(entries[0].status, "?");
         assert_eq!(entries[0].additions, 0);
 
@@ -401,7 +402,12 @@ mod tests {
         assert_eq!(entries[2].deletions, 0);
 
         assert_eq!(entries[3].additions, 6);
-        assert!(matches!(entries[4].kind, ChangedFileKind::LazyDirectory { fingerprint: Some(_) }));
+        assert!(matches!(
+            entries[4].kind,
+            ChangedFileKind::LazyDirectory {
+                fingerprint: Some(_)
+            }
+        ));
     }
 
     #[test]
@@ -421,7 +427,10 @@ mod tests {
         let entries = result.expect("listing top level must not read inside folded folders");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "huge-locked");
-        assert!(matches!(entries[0].kind, ChangedFileKind::LazyDirectory { .. }));
+        assert!(matches!(
+            entries[0].kind,
+            ChangedFileKind::LazyDirectory { .. }
+        ));
     }
 
     #[test]
@@ -437,7 +446,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
 
         let top = list_level(&root, "").expect("list root");
-        let escape_row = top.iter().find(|e| e.path == "escape").expect("symlink listed");
+        let escape_row = top
+            .iter()
+            .find(|e| e.path == "escape")
+            .expect("symlink listed");
         assert_eq!(
             escape_row.kind,
             ChangedFileKind::File,
@@ -448,7 +460,10 @@ mod tests {
         let paths: Vec<&str> = children.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["data/input.json", "data/nested"]);
         assert_eq!(children[0].additions, 2);
-        assert!(matches!(children[1].kind, ChangedFileKind::LazyDirectory { .. }));
+        assert!(matches!(
+            children[1].kind,
+            ChangedFileKind::LazyDirectory { .. }
+        ));
 
         assert!(matches!(
             list_level(&root, "../outside"),
@@ -486,7 +501,7 @@ mod tests {
 
         // Deleting the marker is always refused.
         assert!(matches!(
-            delete_entry(root, MARKER_FILE_NAME, clear_always),
+            delete_entry(root, MARKER_FILE_NAME, || Ok(Cleared::any_for_tests())),
             Err(PlainFolderDeleteError::ProtectedMarker)
         ));
         assert!(root.join(MARKER_FILE_NAME).exists());
@@ -495,25 +510,27 @@ mod tests {
         for bad in ["", ".", "..", "../outside/victim.txt", "/tmp/x", "a/../b"] {
             assert!(
                 matches!(
-                    delete_entry(root, bad, clear_always),
+                    delete_entry(root, bad, || Ok(Cleared::any_for_tests())),
                     Err(PlainFolderDeleteError::InvalidPath)
                 ),
                 "expected InvalidPath for {bad:?}"
             );
         }
         assert!(matches!(
-            delete_entry(root, "escape-dir/victim.txt", clear_always),
+            delete_entry(root, "escape-dir/victim.txt", || Ok(
+                Cleared::any_for_tests()
+            )),
             Err(PlainFolderDeleteError::EscapesFolder)
         ));
         assert!(matches!(
-            delete_entry(root, "escape-file", clear_always),
+            delete_entry(root, "escape-file", || Ok(Cleared::any_for_tests())),
             Err(PlainFolderDeleteError::EscapesFolder)
         ));
         assert!(victim.exists(), "outside file must never be deleted");
 
         // Deleting a missing file reports NotFound.
         assert!(matches!(
-            delete_entry(root, "no-such-file.txt", clear_always),
+            delete_entry(root, "no-such-file.txt", || Ok(Cleared::any_for_tests())),
             Err(PlainFolderDeleteError::NotFound)
         ));
 
@@ -525,9 +542,9 @@ mod tests {
         assert!(root.join("notes.md").exists());
 
         // Deleting a file and a folder succeed and remove them from disk.
-        delete_entry(root, "notes.md", clear_always).expect("delete file");
+        delete_entry(root, "notes.md", || Ok(Cleared::any_for_tests())).expect("delete file");
         assert!(!root.join("notes.md").exists());
-        delete_entry(root, "data", clear_always).expect("delete folder");
+        delete_entry(root, "data", || Ok(Cleared::any_for_tests())).expect("delete folder");
         assert!(!root.join("data").exists());
         assert!(root.join(MARKER_FILE_NAME).exists());
     }

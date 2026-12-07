@@ -368,7 +368,7 @@ impl App {
             return;
         };
         match self.selected_changed_file().map(|file| &file.kind) {
-            Some(ChangedFileKind::Directory { .. }) => {
+            Some(ChangedFileKind::Directory { .. } | ChangedFileKind::LazyDirectory { .. }) => {
                 let expanded = self.selected_folder_expanded().unwrap_or(false);
                 hints[position].1 = if expanded { "Collapse" } else { "Expand" };
             }
@@ -417,6 +417,7 @@ impl App {
                 ));
                 return true;
             }
+            ChangedFileKind::LazyDirectory { .. } => return true,
             ChangedFileKind::File => return false,
         };
         if expanded {
@@ -945,7 +946,9 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
         ChangedFileKind::Directory(contents) => git::ConfirmedEntry::Folder {
             files: contents.deletable_files(),
         },
-        ChangedFileKind::File | ChangedFileKind::LinkedWorktree => git::ConfirmedEntry::Folder {
+        ChangedFileKind::File
+        | ChangedFileKind::LinkedWorktree
+        | ChangedFileKind::LazyDirectory { .. } => git::ConfirmedEntry::Folder {
             files: folder.file_count(),
         },
     }
