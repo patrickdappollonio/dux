@@ -421,6 +421,93 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     mod.loadProjectWorktreeCounts()
     await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toBeNull())
   })
+
+  it("ignores a late worktree-counts reply or failure once a newer read has answered", async () => {
+    let resolveLateOk: (r: Response) => void = () => {}
+    let resolveLateFail: (r: Response) => void = () => {}
+    let call = 0
+    handler = (url) => {
+      if (!url.includes("/api/v1/projects/worktree-counts")) return null
+      call += 1
+      if (call === 1) return new Promise<Response>((r) => (resolveLateOk = r))
+      if (call === 2) {
+        return new Response(JSON.stringify({ counts: { p1: 5 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (call === 3) return new Promise<Response>((r) => (resolveLateFail = r))
+      return new Response(JSON.stringify({ counts: { p1: 7 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    const mod = await loadStore()
+    mod.loadProjectWorktreeCounts()
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 5 }))
+
+    resolveLateOk(
+      new Response(JSON.stringify({ counts: { p1: 1 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 5 })
+
+    mod.loadProjectWorktreeCounts()
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 7 }))
+
+    resolveLateFail(
+      duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."]),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 7 })
+  })
+
+  it("retries failed worktree counts when the app reconnects, and stops once they succeed", async () => {
+    let countsCalls = 0
+    let mode: "initial" | "fail" | "recover" = "initial"
+    handler = (url) => {
+      if (!url.includes("/api/v1/projects/worktree-counts")) return null
+      countsCalls += 1
+      if (mode === "initial") {
+        return new Response(JSON.stringify({ counts: { p1: 2 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (mode === "fail") {
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."])
+      }
+      return new Response(JSON.stringify({ counts: { p1: 4 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    const mod = await loadStore()
+    // Consume the initial socket open before testing a reconnect.
+    mod.eventsSocket.onOpen()
+
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 2 }))
+
+    mode = "fail"
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toBeNull())
+    expect(countsCalls).toBe(2)
+
+    mode = "recover"
+    mod.eventsSocket.onOpen()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 4 }))
+    expect(countsCalls).toBe(3)
+
+    mod.eventsSocket.onOpen()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(countsCalls).toBe(3)
+  })
 })
 
 describe("missing subjects vs passing failures", () => {

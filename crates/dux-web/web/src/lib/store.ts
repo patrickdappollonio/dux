@@ -1425,6 +1425,7 @@ eventsSocket.onOpen = () => {
       loadBootstrap()
       loadWorkspace()
       refreshChanges()
+      if (worktreeCountsFailed) loadProjectWorktreeCounts()
     }
     if (openedInstance() !== null) {
       // Hold frames and recovery until the identity probe confirms this is the same dux instance.
@@ -1457,6 +1458,7 @@ function resumeAfterSignIn(): void {
   loadBootstrap()
   loadWorkspace()
   refreshChanges()
+  if (worktreeCountsFailed) loadProjectWorktreeCounts()
 }
 
 function isDocumentVisible(): boolean {
@@ -6932,6 +6934,7 @@ function loadProjectWorktrees(projectId: string): void {
 }
 
 let worktreeCountsSeq = 0
+let worktreeCountsFailed = false
 
 /** Fetches per-project worktree counts for picker labels; failures clear stale counts to null. */
 export function loadProjectWorktreeCounts(): void {
@@ -6939,10 +6942,16 @@ export function loadProjectWorktreeCounts(): void {
   projectsApi
     .worktreeCounts()
     .then((res) => {
-      if (seq === worktreeCountsSeq) setState({ projectWorktreeCounts: res.counts })
+      if (seq === worktreeCountsSeq) {
+        worktreeCountsFailed = false
+        setState({ projectWorktreeCounts: res.counts })
+      }
     })
     .catch(() => {
-      if (seq === worktreeCountsSeq) setState({ projectWorktreeCounts: null })
+      if (seq === worktreeCountsSeq) {
+        worktreeCountsFailed = true
+        setState({ projectWorktreeCounts: null })
+      }
     })
 }
 
