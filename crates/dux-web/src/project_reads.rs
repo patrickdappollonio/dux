@@ -1428,6 +1428,19 @@ mod tests {
             if let Some(reason) = case.reason {
                 assert_eq!(body["error"], reason, "{label}: {body}");
                 assert!(body["segments"].is_array(), "{label}: {body}");
+                if case.done == Some("folder") && case.status != StatusCode::INTERNAL_SERVER_ERROR
+                    || (case.status == StatusCode::INTERNAL_SERVER_ERROR
+                        && header_str(&headers, dux_core::client::stated::FIELD_HEADER)
+                            == Some("delete_branches"))
+                {
+                    assert!(body["branch"].is_array(), "{label}: {body}");
+                    assert!(body.get("branches").is_none(), "{label}: {body}");
+                }
+            } else {
+                assert!(
+                    body["warning"].as_bool() == Some(false),
+                    "200 leftover reply must have warning:false: {label}: {body}"
+                );
             }
         }
     }
@@ -1593,19 +1606,28 @@ mod tests {
             ),
             LeftoverCase::new(
                 O::FolderAlreadyGone { branches: vec![] },
-                StatusCode::NOT_FOUND,
-                Some("unknown"),
-                Some("folder"),
+                StatusCode::OK,
+                None,
+                None,
                 None,
             ),
             LeftoverCase::new(
                 O::FolderAlreadyGone {
                     branches: br(BranchFate::Deleted),
                 },
-                StatusCode::NOT_FOUND,
-                Some("unknown"),
-                Some("folder"),
-                Some("branches"),
+                StatusCode::OK,
+                None,
+                None,
+                None,
+            ),
+            LeftoverCase::new(
+                O::FolderAlreadyGone {
+                    branches: br(BranchFate::AlreadyGone),
+                },
+                StatusCode::OK,
+                None,
+                None,
+                None,
             ),
             LeftoverCase::new(
                 O::FolderAlreadyGone {
@@ -1614,7 +1636,16 @@ mod tests {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("refused"),
                 None,
+                Some("folder"),
+            ),
+            LeftoverCase::new(
+                O::FolderAlreadyGone {
+                    branches: br(BranchFate::Moved),
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused"),
                 None,
+                Some("folder"),
             ),
             LeftoverCase::new(
                 O::FolderAlreadyGone {
@@ -1623,7 +1654,7 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed"),
                 None,
-                None,
+                Some("folder"),
             ),
         ];
         assert_leftover_cases(cases).await;
@@ -1710,7 +1741,7 @@ fn leftover_outcome_response(
     path: &str,
     outcome: dux_core::leftover_folders::LeftoverRemovalOutcome,
 ) -> Response {
-    use dux_core::leftover_folders::{BranchFate, LeftoverRemovalOutcome};
+    use dux_core::leftover_folders::LeftoverRemovalOutcome;
     let report = dux_core::leftover_folders::leftover_removal_report(path, &outcome);
     match outcome {
         LeftoverRemovalOutcome::NotManaged | LeftoverRemovalOutcome::NotLeftover => {
@@ -1739,41 +1770,23 @@ fn leftover_outcome_response(
             .data("leftovers", leftovers)
             .data("more", more)
             .into_response(),
-        LeftoverRemovalOutcome::Removed { branches } => {
-            if let Some(reason) = classify_leftover_branches(&branches) {
+        LeftoverRemovalOutcome::Removed { ref branches }
+        | LeftoverRemovalOutcome::FolderAlreadyGone { ref branches } => {
+            if let Some(reason) = classify_leftover_branches(branches) {
                 return answer_from_status_text(reason, report.message)
                     .done(["folder"])
                     .field("delete_branches")
-                    .data("branches", leftover_branch_views(&branches))
+                    .data("branch", leftover_branch_views(branches))
                     .into_response();
             }
             let (message, segments) = report.message.into_parts();
             Json(DeleteLeftoverFolderReply {
-                removed: true,
+                removed: matches!(outcome, LeftoverRemovalOutcome::Removed { .. }),
                 warning: report.warning,
                 message,
                 segments,
             })
             .into_response()
-        }
-        LeftoverRemovalOutcome::FolderAlreadyGone { branches } => {
-            let deleted_any = branches.iter().any(|b| b.fate == BranchFate::Deleted);
-            let mut answer = if let Some(reason) = classify_leftover_branches(&branches) {
-                answer_from_status_text(reason, report.message)
-                    .field("delete_branches")
-                    .data("branches", leftover_branch_views(&branches))
-            } else {
-                let mut answer = answer_from_status_text(Reason::Unknown, report.message)
-                    .subject(Subject::Folder);
-                if !branches.is_empty() {
-                    answer = answer.data("branches", leftover_branch_views(&branches));
-                }
-                answer
-            };
-            if deleted_any {
-                answer = answer.done(["branches"]);
-            }
-            answer.into_response()
         }
     }
 }

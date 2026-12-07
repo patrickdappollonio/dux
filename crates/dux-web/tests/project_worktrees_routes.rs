@@ -731,7 +731,7 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
 }
 
 #[tokio::test]
-async fn deleting_a_leftover_folder_that_is_already_gone_never_answers_200() {
+async fn deleting_a_leftover_folder_that_is_already_gone_answers_200() {
     use std::os::unix::fs::PermissionsExt;
     if rustix::process::geteuid().is_root() {
         eprintln!("SKIPPED: root can empty a directory with no write permission");
@@ -754,27 +754,75 @@ async fn deleting_a_leftover_folder_that_is_already_gone_never_answers_200() {
     std::fs::remove_dir_all(&path).unwrap();
 
     let (status, headers, body) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
-    assert_eq!(status, 404, "{body}");
+    assert_eq!(status, 200, "{body}");
     assert_eq!(
         header(&headers, dux_core::answer::REASON_HEADER),
-        Some("unknown")
-    );
-    assert_eq!(
-        header(&headers, dux_core::answer::SUBJECT_HEADER),
-        Some("folder")
+        None,
+        "{body}"
     );
     assert_eq!(
         header(&headers, dux_core::client::stated::DONE_HEADER),
-        Some("branches")
+        None,
+        "{body}"
     );
-    assert_eq!(body["error"], "unknown", "{body}");
+    assert_eq!(body["removed"], false, "{body}");
+    assert_eq!(body["warning"], false, "{body}");
     assert!(
         body["message"]
             .as_str()
             .is_some_and(|m| m.contains("was already gone")),
         "{body}"
     );
+    assert!(body["segments"].is_array(), "{body}");
     assert!(!branch_exists(&repo, "free"));
+    let (_, listing) = list(f.addr, "p1").await;
+    assert_eq!(listing["leftovers"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn deleting_an_already_gone_leftover_whose_branch_is_refused_is_422_with_folder_done_and_branch_data()
+{
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("SKIPPED: root can empty a directory with no write permission");
+        return;
+    }
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    let held = f.free.join(".astro");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("lock"), "x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (status, _, _) = delete_with_headers(f.addr, "p1", &f.free, "&delete_branch=true").await;
+    assert_eq!(status, 500);
+
+    let (_, listing) = list(f.addr, "p1").await;
+    let path = PathBuf::from(listing["leftovers"][0]["path"].as_str().unwrap());
+
+    // Remove the folder by hand and check out `free` in the repo so git refuses to delete it.
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    git(&repo, &["symbolic-ref", "HEAD", "refs/heads/free"]);
+
+    let (status, headers, body) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("refused")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::DONE_HEADER),
+        Some("folder")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::FIELD_HEADER),
+        Some("delete_branches")
+    );
+    assert_eq!(body["error"], "refused", "{body}");
+    assert_eq!(body["branch"][0]["name"], "free", "{body}");
+    assert_eq!(body["branch"][0]["outcome"], "refused", "{body}");
+    assert!(body.get("branches").is_none(), "{body}");
+    assert!(branch_exists(&repo, "free"));
 }
 
 #[tokio::test]

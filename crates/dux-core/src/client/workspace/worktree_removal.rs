@@ -1198,12 +1198,31 @@ mod tests {
     }
 
     /// Decision table over every answer `POST /projects/{id}/leftover-folders/delete`
-    /// can send: busy / being removed exits 3, declined / already gone / still
-    /// there / disk failure exits 1, engine stopped exits 4, unanswered exits 6.
+    /// can send: an already-gone folder with everything asked done exits 0, busy /
+    /// being removed exits 3, declined / refused branch / still there / disk failure
+    /// exits 1, engine stopped exits 4, unanswered exits 6.
     #[test]
     fn leftover_removal_answers_by_reason_and_exit_code() {
         use crate::answer::SUBJECT_HEADER;
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
+
+        let gone_ok = dux(|_| {
+            Reply::json(
+                200,
+                r#"{"removed":false,"warning":false,"message":"The left-over folder at /wt/app/gone was already gone. Deleted its branch was."}"#,
+            )
+        });
+        let planned_gone = leftovers_rm(
+            &gone_ok.client,
+            "app",
+            "gone",
+            &LeftoverBranches::Named(vec!["was".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            perform_leftover_removal(&gone_ok.client, &planned_gone).unwrap(),
+            "The left-over folder at /wt/app/gone was already gone. Deleted its branch was.\n"
+        );
 
         let cases = vec![
             reason_case(
@@ -1214,15 +1233,6 @@ mod tests {
                 "Nothing was deleted: dux has no record of a left-over folder at /wt/app/old.",
                 Exit::Failed,
                 "no record of a left-over folder",
-            ),
-            reason_case(
-                "404 already gone with branch deleted",
-                404,
-                "unknown",
-                &[(SUBJECT_HEADER, "folder"), (DONE_HEADER, "branches")],
-                "The left-over folder at /wt/app/old was already gone. Deleted its branch old.",
-                Exit::Failed,
-                "was already gone",
             ),
             reason_case(
                 "422 refused symlink",
