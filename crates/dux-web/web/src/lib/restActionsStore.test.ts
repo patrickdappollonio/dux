@@ -1523,6 +1523,43 @@ describe("an action dux took to run on under its record", () => {
     expect(operationCalls).toEqual([])
   })
 
+  it.each(actedOn)(
+    "%s still tells once a record that had already failed when dux's status for it comes first",
+    async (_, act, asks) => {
+      workspaceTerminals = [listedTerminal]
+      const mod = await loadStore()
+      let statusSent = false
+      beforeAnswer = () => {
+        if (statusSent) return
+        statusSent = true
+        mod.eventsSocket.onEvent({
+          event: "status",
+          key: "op-1",
+          tone: "error",
+          message: "dux's own words.",
+        })
+      }
+      actionAnswer = () => acceptedWith(record("failed", { message: "dux's own words." }))
+      const settled = await act(mod)
+      await settle()
+      // dux's status for the record is taken away when its answer names the same
+      // failed record, so only the one telling left is seen.
+      expect(alerts[0]).toEqual({ tone: "dismissed", text: "", id: "op-1" })
+      expect(vi.mocked(toast.error).mock.calls[0][0]).toBe("dux's own words.")
+      if (asks === "dialog") {
+        expect(settled).toEqual({ kind: "refused", message: "dux's own words.", notice: "error" })
+        expect(alerts).toHaveLength(1)
+        expect(toast.error).toHaveBeenCalledTimes(1)
+      } else {
+        expect(alerts[1]).toEqual({ tone: "error", text: "dux's own words.", id: undefined })
+        expect(alerts).toHaveLength(2)
+        expect(toast.error).toHaveBeenCalledTimes(2)
+      }
+      expect(raised).toEqual([])
+      expect(operationCalls).toEqual([])
+    },
+  )
+
   it.each(actedOn)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act, asks) => {
     workspaceTerminals = [listedTerminal]
     const mod = await loadStore()

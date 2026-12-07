@@ -1048,6 +1048,17 @@ describe("store agent-tab lifecycle", () => {
     expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b2" })
   })
 
+  it("keeps the started-dormant latch when dux answers a close with a failed record", async () => {
+    spineBody = spineWithExtraTab(false)
+    const mod = await loadStore()
+    await mod.startDormantTab("s1", "b2")
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
+    await withFailedRecord("/api/v1/sessions/s1/tabs/b2", async () => {
+      expect((await mod.closeTab("s1", "b2")).kind).toBe("refused")
+    })
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
+  })
+
   it("leaves the terminal view as it is when dux answers a reconnect with a failed record", async () => {
     spineBody = spineWithDormantSlot()
     const mod = await loadStore()
