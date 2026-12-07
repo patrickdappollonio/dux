@@ -751,9 +751,11 @@ pub(crate) async fn acquire_target_holds(
 fn answered_landing_error(err: LandingError) -> RouteRejection {
     match err {
         LandingError::Driven(sentence) => crate::row_asker::driven_refusal(&sentence),
-        LandingError::TaskFailed(e) => crate::answer::task_failed("check where the write lands", &e)
-            .into_response()
-            .into(),
+        LandingError::TaskFailed(e) => {
+            crate::answer::task_failed("check where the write lands", &e)
+                .into_response()
+                .into()
+        }
     }
 }
 

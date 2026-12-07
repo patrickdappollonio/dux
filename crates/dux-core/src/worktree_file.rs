@@ -1062,9 +1062,11 @@ pub fn rename_entry<'c>(
     cleared.require(&src)?;
     cleared.require(&dst)?;
     rename_no_replace(&src, &dst).map_err(|e| match e {
-        RenameNoReplaceError::DestinationExists => on_destination(anyhow::Error::new(EntryExists {
-            path: to_rel.to_string(),
-        })),
+        RenameNoReplaceError::DestinationExists => {
+            on_destination(anyhow::Error::new(EntryExists {
+                path: to_rel.to_string(),
+            }))
+        }
         RenameNoReplaceError::Failed(err) => {
             let is_dest_name = matches!(
                 err.kind(),

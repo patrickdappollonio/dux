@@ -6944,23 +6944,24 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                     check_canonical_under_worktree(worktree, &target, rel_path)?;
                 }
                 Ok(_) => {
-                    return Err(anyhow::Error::new(err)
-                        .context(format!("cannot resolve path {rel_path}")));
+                    return Err(
+                        anyhow::Error::new(err).context(format!("cannot resolve path {rel_path}"))
+                    );
                 }
                 Err(sym_err) if sym_err.kind() == std::io::ErrorKind::NotFound => {
                     // Neither the target nor a dangling link exists yet; create
                     // callers check parent containment separately.
                 }
                 Err(sym_err) => {
-                    return Err(anyhow::Error::new(sym_err)
-                        .context(format!("cannot inspect {rel_path}")));
+                    return Err(
+                        anyhow::Error::new(sym_err).context(format!("cannot inspect {rel_path}"))
+                    );
                 }
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-            // A symlink pointing into an unreadable outside directory (such as
-            // `/root/.ssh/...`) fails `canonicalize` with PermissionDenied; check
-            // its link target so escaping links are still refused as escaping.
+            // A symlink into an unreadable outside directory (such as `/root/.ssh/...`)
+            // fails with PermissionDenied; check its target so escapes stay refused.
             if std::fs::symlink_metadata(&joined).is_ok_and(|meta| meta.file_type().is_symlink())
                 && let Ok(target) = dangling_link_destination(&joined)
             {
@@ -6975,9 +6976,8 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
     Ok(joined)
 }
 
-/// Checks that a canonicalized `real_candidate` stays inside `worktree` and outside
-/// any `.git` directory, propagating a disk error from canonicalizing `worktree`
-/// instead of treating it as an escape.
+/// Checks that `real_candidate` stays inside `worktree` and outside `.git`,
+/// propagating any disk error from canonicalizing `worktree`.
 fn check_canonical_under_worktree(
     worktree: &Path,
     real_candidate: &Path,

@@ -211,9 +211,8 @@ async fn admit_drop(
         .await
 }
 
-/// Upper bound on how many bytes of a refused drop's body dux drains before
-/// answering: at least the default file-drop cap so oversized uploads still let
-/// the client read the refusal instead of hitting a reset.
+/// Maximum bytes drained from a refused drop so oversized uploads still let
+/// the client read the refusal instead of hitting a connection reset.
 fn drain_limit(max_bytes: usize) -> usize {
     max_bytes.max(dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES)
 }
@@ -238,9 +237,8 @@ enum ReadDropBodyError {
     Incomplete(String),
 }
 
-/// Read the upload body up to `max_bytes`; if it exceeds the limit, drop the
-/// buffered bytes immediately and drain the rest up to [`drain_limit`] so the
-/// client can read the `413 too-large` response cleanly.
+/// Buffer up to `max_bytes`; past the cap, drop the buffer and drain up to
+/// [`drain_limit`] so the client reads `413 too-large` instead of a reset.
 async fn read_drop_body(
     body: axum::body::Body,
     content_length: Option<usize>,
@@ -470,35 +468,43 @@ fn unsaved_drop_response(
     }
 }
 
-/// Takes the raw request so query, `drop_pty`, and size-limit refusals all drain the
-/// unread body before answering, and the ownership check runs again once the body is in.
-async fn upload_dropped_file(State(state): State<AppState>, request: Request) -> Response {
+async fn receive_drop_upload(
+    state: &AppState,
+    request: Request,
+) -> Result<(DropQuery, String, Bytes), RouteRejection> {
     let (mut parts, body) = request.into_parts();
     let limit = drain_limit(state.file_drop_max_bytes);
-    let DuxQuery(query) = match DuxQuery::<DropQuery>::from_request_parts(&mut parts, &state).await
-    {
+    let DuxQuery(query) = match DuxQuery::<DropQuery>::from_request_parts(&mut parts, state).await {
         Ok(query) => query,
         Err(refusal) => {
             drain_body(body, limit).await;
-            return refusal.into_response();
+            return Err(refusal.into_response().into());
         }
     };
-    let pty = match drop_pty(&state, &query).await {
+    let pty = match drop_pty(state, &query).await {
         Ok(pty) => pty,
         Err(refusal) => {
             drain_body(body, limit).await;
-            return refusal.into_response();
+            return Err(refusal);
         }
     };
-
     let content_length = parts
         .headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<usize>().ok());
-    let bytes = match read_drop_body(body, content_length, state.file_drop_max_bytes).await {
-        Ok(bytes) => bytes,
-        Err(err) => return body_refusal(&err, state.file_drop_max_bytes),
+    let bytes = read_drop_body(body, content_length, state.file_drop_max_bytes)
+        .await
+        .map_err(|err| RouteRejection::from(body_refusal(&err, state.file_drop_max_bytes)))?;
+    Ok((query, pty, bytes))
+}
+
+/// Takes the raw request so query, `drop_pty`, and size-limit refusals all drain the
+/// unread body before answering, and the ownership check runs again once the body is in.
+async fn upload_dropped_file(State(state): State<AppState>, request: Request) -> Response {
+    let (query, pty, bytes) = match receive_drop_upload(&state, request).await {
+        Ok(received) => received,
+        Err(refusal) => return refusal.into_response(),
     };
     let driven_folders = match admit_drop(&state, &pty, &query).await {
         Ok(folders) => folders,
@@ -2523,6 +2529,8 @@ mod tests {
 
     #[tokio::test]
     async fn early_refusals_over_tcp_drain_a_body_larger_than_socket_buffers() {
+        use tokio::io::AsyncWriteExt;
+
         // 16 MiB is larger than loopback TCP send+recv buffers on Linux and macOS, so
         // answering without draining resets the socket before the client finishes writing.
         const LARGE_BODY: usize = 16 * 1024 * 1024;
@@ -2558,7 +2566,6 @@ mod tests {
 
         // 3. Permit wait expired (503 at-capacity) over real TCP: a trickled upload
         // holds the only slot, then the clock pauses so PERMIT_WAIT expires cleanly.
-        use tokio::io::AsyncWriteExt;
         let mut holder = tokio::net::TcpStream::connect(addr).await.unwrap();
         holder
             .write_all(

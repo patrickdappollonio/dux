@@ -288,6 +288,30 @@ fn worktree_file_refused_answer(
     }
 }
 
+fn untyped_worktree_failure_response(err: &anyhow::Error, path: &str, doing: &str) -> Response {
+    if path.is_empty() {
+        dux_core::logger::error(&format!("could not {doing}: {err:#}"));
+        Answer::new(
+            Reason::Failed,
+            format!(
+                "dux could not {doing}. Try again; if it keeps happening, dux's log has the \
+                 details."
+            ),
+        )
+        .into_response()
+    } else {
+        dux_core::logger::error(&format!("could not {doing} {path}: {err:#}"));
+        Answer::prose(
+            Reason::Failed,
+            Prose::new()
+                .text(format!("dux could not {doing} "))
+                .name(path)
+                .text(". Try again; if it keeps happening, dux's log has the details."),
+        )
+        .into_response()
+    }
+}
+
 fn worktree_file_error_response(
     err: &anyhow::Error,
     path: &str,
@@ -379,27 +403,7 @@ fn worktree_file_error_response(
         )
         .into_response();
     }
-    if path.is_empty() {
-        dux_core::logger::error(&format!("could not {doing}: {err:#}"));
-        Answer::new(
-            Reason::Failed,
-            format!(
-                "dux could not {doing}. Try again; if it keeps happening, dux's log has the \
-                 details."
-            ),
-        )
-        .into_response()
-    } else {
-        dux_core::logger::error(&format!("could not {doing} {path}: {err:#}"));
-        Answer::prose(
-            Reason::Failed,
-            Prose::new()
-                .text(format!("dux could not {doing} "))
-                .name(path)
-                .text(". Try again; if it keeps happening, dux's log has the details."),
-        )
-        .into_response()
-    }
+    untyped_worktree_failure_response(err, path, doing)
 }
 
 #[derive(Deserialize)]
@@ -1216,6 +1220,40 @@ enum RawReadError {
     Other(anyhow::Error),
 }
 
+fn raw_read_error_response(err: &RawReadError, path: &str) -> Response {
+    match err {
+        RawReadError::Outside => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" leaves this folder, so dux will not serve it."),
+        )
+        .field("path")
+        .into_response(),
+        RawReadError::GitInternal => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is inside the ")
+                .name(".git")
+                .text(" directory, which dux will not serve as a raw asset."),
+        )
+        .field("path")
+        .into_response(),
+        RawReadError::TooLarge { size } => Answer::prose(
+            Reason::TooLarge,
+            Prose::new().name(path).text(format!(
+                " is too large to serve raw ({size} bytes; limit {} MB).",
+                MAX_RAW_BYTES / (1024 * 1024)
+            )),
+        )
+        .into_response(),
+        RawReadError::Other(e) => {
+            worktree_file_error_response(e, path, Some("path"), Subject::File, "read the file")
+        }
+    }
+}
+
 /// Serve a file's raw bytes for the markdown preview's relative-image proxy, bounded
 /// by the tree-list permit; containment is checked twice so nothing outside the root
 /// is served, and the Content-Type is guessed from the extension.
@@ -1309,39 +1347,7 @@ async fn read_raw<R: EditorRoot>(
         )
             .into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        Ok(Err((RawReadError::Outside, false))) => Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .name(&path_for_err)
-                .text(" leaves this folder, so dux will not serve it."),
-        )
-        .field("path")
-        .into_response(),
-        Ok(Err((RawReadError::GitInternal, false))) => Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .name(&path_for_err)
-                .text(" is inside the ")
-                .name(".git")
-                .text(" directory, which dux will not serve as a raw asset."),
-        )
-        .field("path")
-        .into_response(),
-        Ok(Err((RawReadError::TooLarge { size }, false))) => Answer::prose(
-            Reason::TooLarge,
-            Prose::new().name(&path_for_err).text(format!(
-                " is too large to serve raw ({size} bytes; limit {} MB).",
-                MAX_RAW_BYTES / (1024 * 1024)
-            )),
-        )
-        .into_response(),
-        Ok(Err((RawReadError::Other(e), false))) => worktree_file_error_response(
-            &e,
-            &path_for_err,
-            Some("path"),
-            Subject::File,
-            "read the file",
-        ),
+        Ok(Err((err, false))) => raw_read_error_response(&err, &path_for_err),
         Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
     }
 }
@@ -2230,7 +2236,10 @@ async fn open_in_editor<R: EditorRoot>(
                         .ok_or(OpenInEditorError::NoEditorAvailable)?,
                 };
                 #[cfg(test)]
-                if test_override.as_ref().is_some_and(|o| o.remove_before_launch) {
+                if test_override
+                    .as_ref()
+                    .is_some_and(|o| o.remove_before_launch)
+                {
                     let _ = std::fs::remove_file(&abs);
                 }
                 dux_core::editor::launch_editor(&choice, &abs).map_err(|error| {
@@ -3915,16 +3924,15 @@ mod tests {
                 config_key: "vscode",
                 command: non_exec.to_string_lossy().into_owned(),
             };
-            let resp =
-                crate::file_routes::with_detected_editors(vec![unrunnable_editor], async {
-                    app.oneshot(json_req(
-                        "/api/v1/sessions/s1/files/open-in-editor",
-                        &serde_json::json!({ "path": "hello.txt", "editor": "vscode" }),
-                    ))
-                    .await
-                    .unwrap()
-                })
-                .await;
+            let resp = crate::file_routes::with_detected_editors(vec![unrunnable_editor], async {
+                app.oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt", "editor": "vscode" }),
+                ))
+                .await
+                .unwrap()
+            })
+            .await;
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),
@@ -4133,11 +4141,7 @@ mod tests {
                     ))
                     .await
                     .unwrap();
-                assert_eq!(
-                    resp.status(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "{route}"
-                );
+                assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{route}");
                 assert_eq!(
                     header(&resp, dux_core::answer::REASON_HEADER),
                     Some("failed"),
