@@ -18,15 +18,21 @@
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, FromRequest, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use dux_core::answer::{Reason, Subject};
+use dux_core::engine::RowChange;
+use dux_core::file_drop::{DropDirError, DropNameError, DropSaveError, TreeDirError};
+use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
-use crate::rest_common::{blocking_failed, id_within_bound};
+use crate::answer::{Answer, from_io, task_failed};
+use crate::rest_common::{
+    DuxQuery, RouteRejection, hold_paths_answered, hold_refusal_answer, id_within_bound,
+};
 use crate::server::AppState;
-use dux_core::engine::RowChange;
 
 /// Query parameters of a file-drop upload; the bytes are the raw request body, one file
 /// per request, which is what the paste rule wants (a path is one attachment only as one token).
@@ -91,7 +97,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 const PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Hold one file-drop permit for the whole request, body included; the named binding keeps
-/// it alive. An expired wait answers 503.
+/// it alive. An expired wait answers `503 at-capacity` with `Retry-After`.
 async fn hold_a_file_drop_permit(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -107,54 +113,56 @@ async fn hold_a_file_drop_permit(
             "[server] /api/v1/file-drop refused: no upload slot came free within \
              the wait (file_drop_max_concurrency)",
         );
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The server is already handling as many dropped files as it \
-             allows at once. Try the drop again shortly.",
+        return Answer::new(
+            Reason::AtCapacity,
+            "The server is already handling as many dropped files as it allows at once. \
+             Try the drop again shortly.",
         )
-            .into_response();
+        .retry_after(2)
+        .into_response();
     };
     next.run(req).await
 }
 
-/// The refusal for a pane id nothing answers to, naming the id char-truncated so a
-/// refusal about a live pane is distinguishable from one about a missing agent.
-fn unknown_pane(pane_id: &str) -> String {
+/// The `404 unknown/terminal` answer for a pane id nothing answers to, char-truncated so
+/// a refusal about a live pane is distinguishable from one about a missing agent.
+fn unknown_pane(pane_id: &str) -> Answer {
     const SHOWN: usize = 64;
     let mut shown: String = pane_id.chars().take(SHOWN).collect();
     if pane_id.chars().nth(SHOWN).is_some() {
         shown.push('…');
     }
-    // Lower-case and clause-shaped, because the browser reads it as the reason
-    // half of "Could not save <file>: <reason>".
-    format!(
-        "nothing on this server answers to the id \"{shown}\", so there was \
-         nowhere to put it. The pane may have been closed or detached since the \
-         page loaded; reload and try the file again."
+    Answer::prose(
+        Reason::Unknown,
+        Prose::new()
+            .text("Nothing on this server answers to ")
+            .name(shown)
+            .text(
+                ", so there was nowhere to put the file. The pane may have been closed or \
+                 detached since the page loaded; reload and try the file again.",
+            ),
     )
+    .subject(Subject::Terminal)
 }
 
 /// The pty a drop is for, resolved from the pane's id, or the refusal that answers before
 /// the body is kept: file drop switched off, an unknown id, or a terminal another device drives.
-async fn drop_pty(
-    state: &AppState,
-    query: &DropQuery,
-) -> Result<String, crate::rest_common::RouteRejection> {
+async fn drop_pty(state: &AppState, query: &DropQuery) -> Result<String, RouteRejection> {
     if state.file_drop_max_bytes == 0 {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "File drop is switched off on this server. Set [server] \
-             file_drop_max_bytes in config.toml to a size in bytes and restart \
-             to turn it back on."
-                .to_string(),
+        return Err(Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .text("File drop is switched off on this server. Set ")
+                .name("[server] file_drop_max_bytes")
+                .text(" in ")
+                .name("config.toml")
+                .text(" to a size in bytes and restart to turn it back on."),
         )
-            .into_response()
-            .into());
+        .into_response()
+        .into());
     }
     if !id_within_bound(&query.pty) {
-        return Err((StatusCode::NOT_FOUND, unknown_pane(&query.pty))
-            .into_response()
-            .into());
+        return Err(unknown_pane(&query.pty).into_response().into());
     }
 
     // Canonicalized once, before anything is asked about it: a pane addresses its PTY by
@@ -162,11 +170,7 @@ async fn drop_pty(
     // real pty key rather than a placeholder that would find nothing and pass.
     let pty = match state.engine.pty_key_for_pane_id(query.pty.clone()).await {
         Ok(Some(pty)) => pty,
-        Ok(None) => {
-            return Err((StatusCode::NOT_FOUND, unknown_pane(&query.pty))
-                .into_response()
-                .into());
-        }
+        Ok(None) => return Err(unknown_pane(&query.pty).into_response().into()),
         Err(unanswered) => return Err(unanswered.into_response().into()),
     };
 
@@ -183,12 +187,12 @@ fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Resp
         && state.input_held_by_someone_else(pty, conn)
     {
         return Some(
-            (
-                StatusCode::CONFLICT,
-                "Another device is driving this terminal, so the path could not be \
-                 pasted. Take over input and drop the file again.",
+            Answer::new(
+                Reason::Driven,
+                "Another device is driving this terminal, so the path could not be pasted. \
+                 Take over input and drop the file again.",
             )
-                .into_response(),
+            .into_response(),
         );
     }
     None
@@ -200,7 +204,7 @@ async fn admit_drop(
     state: &AppState,
     pty: &str,
     query: &DropQuery,
-) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
+) -> Result<dux_core::engine::DrivenFolders, RouteRejection> {
     if let Some(refusal) = held_elsewhere(state, pty, query) {
         return Err(refusal.into());
     }
@@ -229,39 +233,177 @@ async fn drain_body(body: axum::body::Body, limit: usize) {
 /// and any other failure is a body that did not arrive in full.
 fn body_refusal(rejection: &BytesRejection, max_bytes: usize) -> Response {
     if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "That file is over the {max_bytes} byte limit for a dropped file. \
-                 Nothing was written. Raise [server] file_drop_max_bytes in \
-                 config.toml and restart to allow bigger files."
-            ),
+        return Answer::prose(
+            Reason::TooLarge,
+            Prose::new()
+                .text(format!(
+                    "That file is over the {max_bytes} byte limit for a dropped file. \
+                     Nothing was written. Raise "
+                ))
+                .name("[server] file_drop_max_bytes")
+                .text(" in ")
+                .name("config.toml")
+                .text(" and restart to allow bigger files."),
         )
-            .into_response();
+        .into_response();
     }
     dux_core::logger::warn(&format!(
         "[server] /api/v1/file-drop: the request body could not be read: {rejection}"
     ));
-    (
-        StatusCode::BAD_REQUEST,
+    Answer::new(
+        Reason::Invalid,
         "The file did not arrive in full, so nothing was written. Try the drop again.",
     )
-        .into_response()
+    .into_response()
 }
 
-/// The answer to a drop that was not saved: a refusal names its reason so the browser can
-/// put it in the toast; a folder being removed is a 409, and one inside the folder of an
-/// agent another device drives is the 423 every such change gets.
-fn unsaved_drop_response(e: &std::io::Error) -> Response {
-    if e.kind() == std::io::ErrorKind::ResourceBusy {
-        return (StatusCode::CONFLICT, e.to_string()).into_response();
+enum DropBlockingError {
+    Dir(DropDirError),
+    Driven(String),
+    Held(dux_core::worktree_ops::HoldRefused),
+    Save(DropSaveError),
+}
+
+fn drop_dir_error_answer(err: &DropDirError) -> Answer {
+    match err {
+        DropDirError::Io { err, .. } => {
+            from_io(err, Subject::Folder, "open the destination folder")
+        }
+        DropDirError::Unreportable(why) => Answer::new(
+            Reason::Refused,
+            format!(
+                "The file was not saved because {why}, so the path could not be sent to the \
+                 terminal. Move to another folder and try again."
+            ),
+        ),
+        DropDirError::UploadPathBlocked { component } => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text("The upload folder could not be created because ")
+                .name(component)
+                .text(" is a symlink, or a file rather than a folder. Remove it, or point ")
+                .name("[ui] upload_directory")
+                .text(" somewhere else."),
+        ),
+        DropDirError::TreeDirRefused(TreeDirError::Traversal) => Answer::new(
+            Reason::Invalid,
+            "That folder is not inside the worktree, so nothing was saved. Drop the file on a \
+             folder inside the worktree.",
+        )
+        .field("dir"),
+        DropDirError::TreeDirRefused(TreeDirError::GitDirectory) => Answer::new(
+            Reason::Invalid,
+            "dux will not save a file inside the git directory, so nothing was saved. Choose \
+             another folder and try again.",
+        )
+        .field("dir"),
+        DropDirError::TreePathBlocked { component } => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text("The file was not saved because ")
+                .name(component)
+                .text(" is a symlink, or a file rather than a folder. Drop the file on a folder instead."),
+        )
+        .field("dir"),
+        DropDirError::TreeDirMissing { component } => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .text("The folder ")
+                .name(component)
+                .text(
+                    " is not there any more, so nothing was saved. Refresh the file explorer \
+                     and drop it again.",
+                ),
+        )
+        .subject(Subject::Folder),
+        DropDirError::TreeDirVanished => Answer::new(
+            Reason::Unknown,
+            "That folder was removed while the file was being saved, so nothing was saved. \
+             Refresh the file explorer and drop it again.",
+        )
+        .subject(Subject::Folder),
+        DropDirError::ForeignMountNamespace => Answer::new(
+            Reason::Refused,
+            "That terminal runs in a different mount namespace, so dux cannot name the folder \
+             in a way the terminal would understand. Drop the file into a folder the terminal \
+             shares instead.",
+        ),
+        DropDirError::ForegroundGroupUnreadable => Answer::new(
+            Reason::Refused,
+            "The program running in that terminal has exited and dux could not tell where its \
+             replacement is, so nothing was saved. Try the drop again.",
+        ),
     }
-    let driven = e
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<dux_core::engine::RowDriven>());
-    match driven {
-        Some(driven) => crate::row_asker::driven_refusal(&driven.to_string()).into_response(),
-        None => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+}
+
+fn drop_save_error_answer(err: &DropSaveError) -> Answer {
+    match err {
+        DropSaveError::Name(name_err) => {
+            let answer = match name_err {
+                DropNameError::Empty => Answer::new(
+                    Reason::Invalid,
+                    "The dropped file has no name, so nothing was saved. Give it a name and try again.",
+                ),
+                DropNameError::DotSegment => Answer::prose(
+                    Reason::Invalid,
+                    Prose::new()
+                        .name(".")
+                        .text(" and ")
+                        .name("..")
+                        .text(" are not file names, so nothing was saved. Rename the file and try again."),
+                ),
+                DropNameError::Separator => Answer::new(
+                    Reason::Invalid,
+                    "A file name cannot contain a path separator, so nothing was saved. Rename the file and try again.",
+                ),
+                DropNameError::NullByte => Answer::new(
+                    Reason::Invalid,
+                    "The file name contains a null byte, so nothing was saved. Rename the file and try again.",
+                ),
+                DropNameError::Control => Answer::new(
+                    Reason::Invalid,
+                    "The file name contains a control character, so nothing was saved. Rename the file and try again.",
+                ),
+                DropNameError::TooLong { limit } => Answer::new(
+                    Reason::Invalid,
+                    format!(
+                        "The file name is longer than this filesystem allows ({limit} bytes), \
+                         so nothing was saved. Shorten the name and try again."
+                    ),
+                ),
+            };
+            answer.field("filename")
+        }
+        DropSaveError::Symlink { name } => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text("A symlink named ")
+                .name(name)
+                .text(
+                    " is already there, and dux will not write through it. Remove the link or \
+                     rename the file and try again.",
+                ),
+        )
+        .field("filename"),
+        DropSaveError::NoUsableName => Answer::new(
+            Reason::Refused,
+            "dux could not find a free name for this file in that folder, so nothing was saved. \
+             Rename the file or clear old files there, then try again.",
+        ),
+        DropSaveError::Io(io_err) => from_io(io_err, Subject::File, "save the dropped file"),
+    }
+}
+
+fn unsaved_drop_response(err: &DropBlockingError) -> Response {
+    match err {
+        DropBlockingError::Dir(err) => drop_dir_error_answer(err).into_response(),
+        DropBlockingError::Driven(sentence) => {
+            crate::row_asker::driven_refusal(sentence).into_response()
+        }
+        DropBlockingError::Held(refused) => {
+            hold_refusal_answer(refused, "save the dropped file").into_response()
+        }
+        DropBlockingError::Save(err) => drop_save_error_answer(err).into_response(),
     }
 }
 
@@ -270,7 +412,7 @@ fn unsaved_drop_response(e: &std::io::Error) -> Response {
 /// check is asked again once the body is in.
 async fn upload_dropped_file(
     State(state): State<AppState>,
-    Query(query): Query<DropQuery>,
+    DuxQuery(query): DuxQuery<DropQuery>,
     request: Request,
 ) -> Response {
     let pty = match drop_pty(&state, &query).await {
@@ -307,7 +449,7 @@ async fn upload_dropped_file(
     };
     let destination = match destination {
         Ok(Some(destination)) => destination,
-        Ok(None) => return (StatusCode::NOT_FOUND, unknown_pane(&query.pty)).into_response(),
+        Ok(None) => return unknown_pane(&query.pty).into_response(),
         Err(unanswered) => return unanswered.into_response(),
     };
 
@@ -322,7 +464,7 @@ async fn upload_dropped_file(
     // and a begun removal refuses the drop instead of creating the upload directory.
     let hold = match &worktree {
         // Who drives was asked just above, once the body was in.
-        Some(worktree) => match crate::git_routes::hold_paths(
+        Some(worktree) => match hold_paths_answered(
             &state,
             vec![worktree.clone()],
             dux_core::worktree_ops::WorktreeOpKind::Upload,
@@ -344,34 +486,27 @@ async fn upload_dropped_file(
         let _hold = hold;
         // A destination that cannot be used is a refusal in its own words: a path that
         // could not be sent, or a process dux cannot read, is not "could not write".
-        let dir = destination
-            .open()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let dir = destination.open().map_err(DropBlockingError::Dir)?;
         // Judged by where it lands: a shell can stand inside the folder of an
         // agent another device drives.
         if let Some(driven) = driven_folders.refusal_inside(dir.path()) {
-            return Err(std::io::Error::other(driven.clone()));
+            return Err(DropBlockingError::Driven(driven.to_string()));
         }
         // Hold the folder the file actually lands in too, whatever pane it came from: a
         // shell can stand inside an agent's worktree that is being removed.
         let _target_hold = ops
             .hold(dir.path(), dux_core::worktree_ops::WorktreeOpKind::Upload)
-            .map_err(|refused| {
-                std::io::Error::new(
-                    std::io::ErrorKind::ResourceBusy,
-                    refused.sentence("save the dropped file").to_string(),
-                )
-            })?;
+            .map_err(DropBlockingError::Held)?;
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
         let saved =
             dux_core::file_drop::save_drop(&dir, &filename, destination.naming(), &bytes, &stamp)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+                .map_err(DropBlockingError::Save)?;
         // On the final path, once it exists, with the worktree and the saved path both
         // resolved: a sibling whose path merely starts with the worktree's is not inside it.
         let inside = worktree
             .as_deref()
             .is_some_and(|w| dux_core::file_drop::saved_file_is_within(w, &saved.path));
-        Ok::<_, std::io::Error>((saved, dir.path().to_path_buf(), inside))
+        Ok::<_, DropBlockingError>((saved, dir.path().to_path_buf(), inside))
     })
     .await;
 
@@ -394,7 +529,7 @@ async fn upload_dropped_file(
             axum::Json(body).into_response()
         }
         Ok(Err(e)) => unsaved_drop_response(&e),
-        Err(e) => blocking_failed("file drop", &e),
+        Err(e) => task_failed("save the dropped file", &e).into_response(),
     }
 }
 
@@ -512,8 +647,18 @@ mod tests {
             .unwrap()
     }
 
+    fn header<'a>(resp: &'a axum::response::Response, name: &str) -> Option<&'a str> {
+        resp.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
     async fn body_text(resp: axum::response::Response) -> String {
         String::from_utf8_lossy(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).into_owned()
+    }
+
+    async fn body_json(resp: axum::response::Response) -> serde_json::Value {
+        let text = body_text(resp).await;
+        serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("expected JSON body ({e}): {text:?}"))
     }
 
     /// A workspace with agent `s1` at `<root>/wt`, project `p1` at `<root>`, and
@@ -680,7 +825,13 @@ mod tests {
         let _removal = world.handle.worktree_ops().announce_removal(&world.wt);
         let resp = world.drop_on("s1-slot", "shot.png").await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        assert!(body_text(resp).await.contains("removing the worktree"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("in-the-way")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "in-the-way");
+        assert!(body["message"].as_str().unwrap().contains("removing the worktree"));
         assert!(!world.wt.join(".dux").exists(), "nothing may be written");
     }
 
@@ -851,7 +1002,13 @@ mod tests {
 
         let resp = world.drop_on(&terminal, "shot.png").await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        assert!(body_text(resp).await.contains("removing the worktree"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("in-the-way")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "in-the-way");
+        assert!(body["message"].as_str().unwrap().contains("removing the worktree"));
         assert!(
             !world.wt.join("shot.png").exists(),
             "nothing may be written into a folder being removed"
@@ -885,6 +1042,14 @@ mod tests {
 
         let resp = world.drop_on("s1-slot", "..%2F..%2Fescaped.png").await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&resp, dux_core::client::stated::FIELD_HEADER),
+            Some("filename")
+        );
 
         let (generation_after, refreshes) = world.refreshes();
         assert_eq!(generation_after, generation);
@@ -1005,7 +1170,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert_eq!(resp.status(), StatusCode::LOCKED);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("driven")
+            );
             assert!(
                 !world.wt.join(".dux").exists(),
                 "a refused drop must write nothing"
@@ -1032,7 +1201,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert_eq!(resp.status(), StatusCode::LOCKED);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("driven")
+            );
             assert!(
                 !world.wt.join(".dux").exists(),
                 "a drop refused after its body arrived must write nothing"
@@ -1071,7 +1244,16 @@ mod tests {
         let long: String = std::iter::repeat_n('é', 4096).collect();
         let resp = world.drop_on(&long, "notes.md").await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        let msg = body_text(resp).await;
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER),
+            Some("terminal")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
         assert!(msg.contains('…'), "got: {msg}");
         assert!(msg.chars().count() < 300, "the whole id was echoed back");
     }
@@ -1212,7 +1394,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let msg = body_text(resp).await;
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&resp, dux_core::client::stated::FIELD_HEADER),
+            Some("filename")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
         assert!(
             msg.contains("path separator"),
             "the refusal must name its reason, got: {msg}"
@@ -1231,7 +1422,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let msg = body_text(resp).await;
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("too-large")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
         assert!(msg.contains("16 byte limit"), "got: {msg}");
         assert!(msg.contains("file_drop_max_bytes"), "got: {msg}");
         assert!(msg.contains("Nothing was written"), "got: {msg}");
@@ -1248,8 +1444,13 @@ mod tests {
             .oneshot(drop_req("pty=s1-slot&filename=shot.png", b"x".to_vec()))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let msg = body_text(resp).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
         assert!(msg.contains("switched off"), "got: {msg}");
         assert!(std::fs::read_dir(&wt).unwrap().next().is_none());
     }
@@ -1283,7 +1484,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
             finished.load(Ordering::SeqCst),
             "the refused body must be read to its end"
@@ -1307,7 +1508,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let msg = body_text(resp).await;
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().unwrap();
         assert!(!msg.contains("file_drop_max_bytes"), "got: {msg}");
         assert!(std::fs::read_dir(&wt).unwrap().next().is_none());
     }
@@ -1320,6 +1526,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER),
+            Some("terminal")
+        );
     }
 
     #[tokio::test]
@@ -1572,7 +1786,16 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let msg = body_text(resp).await;
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("dir")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
             assert!(msg.contains("not inside the worktree"), "got: {msg}");
             assert!(!tmp.path().join("escaped.png").exists());
             assert!(!wt.join("escaped.png").exists());
@@ -1587,7 +1810,16 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let msg = body_text(resp).await;
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("dir")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
             assert!(msg.contains("git directory"), "got: {msg}");
             assert!(!wt.join(".git/hooks/pre-commit").exists());
         }
@@ -1605,8 +1837,23 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let msg = body_text(resp).await;
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("dir")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
             assert!(msg.contains("README.md"), "the refusal must name it: {msg}");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "README.md")),
+                "{body}"
+            );
         }
 
         #[tokio::test]
@@ -1620,8 +1867,17 @@ mod tests {
                 .oneshot(tree_drop("s1-slot", "logo.png", "nope"))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let msg = body_text(resp).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("folder")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
             assert!(msg.contains("nope"), "the refusal must name it: {msg}");
             assert!(
                 msg.contains("not there any more") && msg.contains("nothing was saved"),
@@ -1630,6 +1886,12 @@ mod tests {
             assert!(
                 !msg.contains("os error"),
                 "an errno is not a sentence: {msg}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "nope")),
+                "{body}"
             );
             assert!(!wt.join("nope").exists());
         }
@@ -1691,7 +1953,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert_eq!(resp.status(), StatusCode::LOCKED);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("driven")
+            );
             let msg = body_text(resp).await;
             assert!(msg.contains("Take over input"), "got: {msg}");
             assert!(
@@ -1788,12 +2054,22 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-            let msg = body_text(resp).await;
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("terminal")
+            );
+            let body = body_json(resp).await;
             assert!(
-                msg.contains("\"nobody\""),
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "nobody")),
                 "the refusal has to name the id it was asked about, or a \
                  resolver bug about a LIVE pane reads as the truth about a \
-                 missing one: {msg}"
+                 missing one: {body}"
             );
         }
     }
@@ -1967,6 +2243,14 @@ mod tests {
             "a drop with no slot available must be refused once the wait expires, \
              not held open indefinitely"
         );
+        assert_eq!(
+            header(&second, dux_core::answer::REASON_HEADER),
+            Some("at-capacity")
+        );
+        assert!(
+            header(&second, "retry-after").is_some(),
+            "at-capacity must carry Retry-After"
+        );
         // Pin the refusal to PERMIT_WAIT itself. Virtual time, so this costs
         // nothing, but it still fails if the constant drifts or if the answer
         // came from somewhere other than the permit timeout.
@@ -1980,10 +2264,53 @@ mod tests {
             "the drop took {waited:?}, well past PERMIT_WAIT ({PERMIT_WAIT:?}): \
              something is waiting longer than the permit layer intends"
         );
-        let body = body_text(second).await;
+        let body = body_json(second).await;
+        assert_eq!(body["error"], "at-capacity");
+        let msg = body["message"].as_str().unwrap();
         assert!(
-            body.contains("Try the drop again"),
-            "the refusal must tell the user what to do: {body}"
+            msg.contains("Try the drop again"),
+            "the refusal must tell the user what to do: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_drop_into_a_read_only_folder_answers_500_failed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_tmp, wt, app) = router();
+        let locked = wt.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let resp = app
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&dir=locked",
+                b"png".to_vec(),
+            ))
+            .await
+            .unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        assert_eq!(body_json(resp).await["error"], "failed");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_drop_query_answers_400_invalid() {
+        let (_tmp, _wt, app) = router();
+        let resp = app
+            .oneshot(drop_req("pty=s1-slot&filename=shot.png&conn=abc", b"x".to_vec()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(body_json(resp).await["error"], "invalid");
     }
 }

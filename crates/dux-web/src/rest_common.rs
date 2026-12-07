@@ -634,6 +634,49 @@ where
     }
 }
 
+/// The `409 in-the-way` answer for a folder held by another worktree operation,
+/// keeping the path as a name chip.
+pub(crate) fn hold_refusal_answer(
+    refused: &dux_core::worktree_ops::HoldRefused,
+    what: &str,
+) -> crate::answer::Answer {
+    let text = refused.sentence(what);
+    match text.prose() {
+        Some(prose) => {
+            crate::answer::Answer::prose(dux_core::answer::Reason::InTheWay, prose.clone())
+        }
+        None => crate::answer::Answer::new(dux_core::answer::Reason::InTheWay, text.message()),
+    }
+}
+
+/// Hold every one of `paths` for a write, asking nothing about who drives, and
+/// answering refusals and task failures through [`crate::answer::Answer`].
+pub(crate) async fn hold_paths_answered(
+    state: &crate::server::AppState,
+    paths: Vec<std::path::PathBuf>,
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+    what: &str,
+) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
+    let ops = state.engine.worktree_ops().clone();
+    let what = what.to_string();
+    match tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|path| {
+                ops.hold(path, kind)
+                    .map_err(|refused| hold_refusal_answer(&refused, &what).into_response().into())
+            })
+            .collect::<Result<Vec<_>, RouteRejection>>()
+    })
+    .await
+    {
+        Ok(holds) => holds,
+        Err(e) => Err(crate::answer::task_failed("hold the folder", &e)
+            .into_response()
+            .into()),
+    }
+}
+
 /// Refuse a write to `paths` when one lands in the folder of an agent another device
 /// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
 pub(crate) async fn refuse_landing_answered(
