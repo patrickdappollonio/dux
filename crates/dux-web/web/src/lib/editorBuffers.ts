@@ -32,7 +32,7 @@ export interface ChangedRowView {
   additions: number
   deletions: number
   renamed_from?: string
-  kind?: "directory" | "nested_repository" | "linked_worktree"
+  kind?: "directory" | "nested_repository" | "linked_worktree" | "symlink"
   file_count?: number
   nested_repositories?: number
   linked_worktrees?: number

@@ -158,13 +158,15 @@ function whatItIs(file: ChangedFileView): string {
       return "a repository of its own, with a history"
     case "linked_worktree":
       return "a worktree of this repository"
+    case "symlink":
+      return "a symbolic link"
     case undefined:
       return "a file"
   }
 }
 
 export function changedWhileOpen(before: ChangedFileView, now: ChangedFileView): Prose {
-  const name = before.kind || now.kind ? `${before.path}/` : before.path
+  const name = isFolderRow(before) || isFolderRow(now) ? `${before.path}/` : before.path
   const what =
     now.kind === before.kind
       ? `it now holds ${countWords(deletableFileCount(now), "file", "files")}`
