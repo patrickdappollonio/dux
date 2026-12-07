@@ -158,7 +158,7 @@ pub(crate) async fn resolve_worktree(
     }
 }
 
-/// Resolve the directory the editor may root at for an agent. Refused with `409`
+/// Resolve the directory the editor may root at for an agent. Refused with `422`
 /// when the directory is gone, and deliberately not gated on the repository verdict.
 pub(crate) async fn resolve_editor_worktree(
     state: &AppState,
@@ -169,7 +169,13 @@ pub(crate) async fn resolve_editor_worktree(
         .session_missing_directory_reason(session_id.clone())
         .await
     {
-        Ok(Some(reason)) => return Err((StatusCode::CONFLICT, reason).into_response().into()),
+        Ok(Some(prose)) => {
+            return Err(
+                crate::answer::Answer::prose(dux_core::answer::Reason::Refused, prose)
+                    .into_response()
+                    .into(),
+            );
+        }
         Ok(None) => {}
         Err(unanswered) => return Err(unanswered.into_response().into()),
     }
@@ -370,12 +376,13 @@ pub(crate) fn guard_destructive_targets(
 ) -> Result<DestructiveGuard, RouteRejection> {
     let ops = state.engine.worktree_ops();
     let mut guard = DestructiveGuard {
-        _root: hold_path_blocking(
-            ops,
-            root,
-            dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
-            what,
-        )?,
+        _root: ops
+            .hold(root, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+            .map_err(|refused| {
+                RouteRejection::from(
+                    crate::rest_common::hold_refusal_answer(&refused, what).into_response(),
+                )
+            })?,
         claims: Vec::new(),
     };
     let root_key = dux_core::worktree_ops::lexical_key(root);
@@ -395,15 +402,15 @@ pub(crate) fn guard_destructive_targets(
         ) {
             Ok(claim) => guard.claims.push(claim),
             Err(reason) => {
-                return Err((
-                    StatusCode::CONFLICT,
-                    format!(
-                        "dux did not {what} {}: {reason}.",
-                        dux_core::home_path::shorten_home(&path)
-                    ),
+                return Err(crate::answer::Answer::prose(
+                    dux_core::answer::Reason::InTheWay,
+                    dux_core::prose::Prose::new()
+                        .text(format!("dux did not {what} "))
+                        .name(dux_core::home_path::shorten_home(&path))
+                        .text(format!(": {reason}.")),
                 )
-                    .into_response()
-                    .into());
+                .into_response()
+                .into());
             }
         }
     }

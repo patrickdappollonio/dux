@@ -200,7 +200,13 @@ async fn moving_onto_an_existing_file_is_refused_and_does_not_clobber_it() {
     let (addr, _tmp, wt) = boot().await;
     std::fs::write(wt.join("dest/moveme.txt"), "do not lose me\n").unwrap();
     let resp = do_move(addr, "src/moveme.txt", "dest/moveme.txt").await;
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 422);
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("refused")
+    );
     assert_eq!(
         std::fs::read_to_string(wt.join("dest/moveme.txt")).unwrap(),
         "do not lose me\n",

@@ -100,36 +100,46 @@ pub fn recreate_working_copy(
     }
 }
 
+/// Why the changes region is quiet for a MANAGED agent whose working copy is gone,
+/// with its path as a name chip.
+pub(crate) fn missing_working_copy_prose(worktree: &Path) -> Prose {
+    Prose::new()
+        .text("The working copy at ")
+        .name(shorten_home(worktree))
+        .text(
+            " no longer exists on disk, so dux cannot show this agent's changes. Anything still \
+             running in it keeps running in a directory that is gone, and this agent cannot \
+             restart or resume here until the working copy is recreated.",
+        )
+}
+
 /// Why the changes region is quiet for a MANAGED agent whose working copy is gone.
 pub(crate) fn missing_working_copy_reason(worktree: &Path) -> String {
-    format!(
-        "The working copy at {} no longer exists on disk, so dux cannot show this agent's \
-         changes. Anything still running in it keeps running in a directory that is gone, and \
-         this agent cannot restart or resume here until the working copy is recreated.",
-        shorten_home(worktree)
-    )
+    missing_working_copy_prose(worktree).plain()
 }
 
 /// Why the changes region is quiet for a managed agent whose working copy dux
-/// could not stat: unreadable is not the same fact as deleted.
-pub(crate) fn unreachable_working_copy_reason(worktree: &Path) -> String {
-    format!(
-        "dux could not read the working copy at {}, so it cannot say whether this agent has \
-         changes. Check that the path is readable and that whatever it lives on is mounted, then \
-         reopen this panel.",
-        shorten_home(worktree)
-    )
+/// could not stat, with its path as a name chip.
+pub(crate) fn unreachable_working_copy_prose(worktree: &Path) -> Prose {
+    Prose::new()
+        .text("dux could not read the working copy at ")
+        .name(shorten_home(worktree))
+        .text(
+            ", so it cannot say whether this agent has changes. Check that the path is readable \
+             and that whatever it lives on is mounted, then reopen this panel.",
+        )
 }
 
-/// The same fact for a STANDALONE agent, whose folder is the user's own: dux
-/// never creates, moves or removes it, so the remedy is the user's.
-pub(crate) fn missing_folder_reason(folder: &Path) -> String {
-    format!(
-        "The folder {} no longer exists on disk, so dux cannot show this agent's changes. \
-         Anything still running in it keeps running in a directory that is gone. Restore the \
-         folder, or delete this agent and create a new one pointing at the folder you want.",
-        shorten_home(folder)
-    )
+/// The same fact for a STANDALONE agent, with its folder path as a name chip.
+pub(crate) fn missing_folder_prose(folder: &Path) -> Prose {
+    Prose::new()
+        .text("The folder ")
+        .name(shorten_home(folder))
+        .text(
+            " no longer exists on disk, so dux cannot show this agent's changes. Anything still \
+             running in it keeps running in a directory that is gone. Restore the folder, or \
+             delete this agent and create a new one pointing at the folder you want.",
+        )
 }
 
 /// The short label the agent row and the info panel show, where there is room
@@ -146,6 +156,26 @@ pub const MISSING_WORKING_COPY_INFO_LINE: &str =
 pub const MISSING_FOLDER_INFO_LINE: &str =
     "The folder no longer exists on disk. Restore it, or delete this agent.";
 
+/// [`quiet_reason`] as prose segments so surfaces render paths as name chips.
+pub fn quiet_reason_prose(
+    status: crate::git::FolderRepoStatus,
+    directory: &Path,
+    kind: crate::model::AgentWorkspaceKind,
+) -> Option<Prose> {
+    if status.changes_panel_works() {
+        return None;
+    }
+    let managed = kind == crate::model::AgentWorkspaceKind::Managed;
+    Some(match status {
+        crate::git::FolderRepoStatus::Missing if managed => missing_working_copy_prose(directory),
+        crate::git::FolderRepoStatus::Missing => missing_folder_prose(directory),
+        crate::git::FolderRepoStatus::Indeterminate if managed => {
+            unreachable_working_copy_prose(directory)
+        }
+        other => Prose::new().text(other.quiet_reason()),
+    })
+}
+
 /// Why the changes region is quiet for one agent, or `None` when it is not: the
 /// one place both surfaces and the wire ask, so a gone directory reads the same.
 pub fn quiet_reason(
@@ -153,20 +183,7 @@ pub fn quiet_reason(
     directory: &Path,
     kind: crate::model::AgentWorkspaceKind,
 ) -> Option<String> {
-    if status.changes_panel_works() {
-        return None;
-    }
-    let managed = kind == crate::model::AgentWorkspaceKind::Managed;
-    Some(match status {
-        crate::git::FolderRepoStatus::Missing if managed => missing_working_copy_reason(directory),
-        crate::git::FolderRepoStatus::Missing => missing_folder_reason(directory),
-        // A managed working copy dux could not stat is not "dux could not
-        // consult git about this folder": nothing was asked of git at all.
-        crate::git::FolderRepoStatus::Indeterminate if managed => {
-            unreachable_working_copy_reason(directory)
-        }
-        other => other.quiet_reason().to_string(),
-    })
+    quiet_reason_prose(status, directory, kind).map(|prose| prose.plain())
 }
 
 /// The provider as a sentence names it: its own word with the first letter
@@ -741,7 +758,7 @@ mod tests {
 
     #[test]
     fn the_folder_reason_points_at_the_user_rather_than_a_button() {
-        let reason = missing_folder_reason(Path::new("/tmp/mine"));
+        let reason = missing_folder_prose(Path::new("/tmp/mine")).plain();
         assert!(reason.contains("/tmp/mine"), "{reason}");
         assert!(reason.contains("Restore the folder"), "{reason}");
         assert!(!reason.to_lowercase().contains("busy"), "{reason}");

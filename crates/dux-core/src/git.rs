@@ -4483,8 +4483,10 @@ pub fn list_dir(worktree: &Path, rel_dir: &str) -> Result<Vec<DirEntryInfo>> {
         let (abs, _is_git_dir, is_outside) =
             crate::worktree_file::resolve_worktree_path_for_read(worktree, rel_dir)?;
         if is_outside {
-            return Err(anyhow!(
-                "directory resolves outside the worktree: {rel_dir}"
+            return Err(anyhow::Error::new(
+                crate::worktree_file::WorktreePathError::EscapesWorktree {
+                    path: rel_dir.to_string(),
+                },
             ));
         }
         abs
@@ -6902,6 +6904,7 @@ pub fn is_under(base: &Path, candidate: &Path) -> bool {
 ///
 /// Fails when the path is malformed, escapes the worktree, or reaches into the git directory.
 pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf> {
+    use crate::worktree_file::WorktreePathError;
     let rp = Path::new(rel_path);
     if rp.as_os_str().is_empty()
         || rp.is_absolute()
@@ -6915,22 +6918,30 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
         // string instead, catching every `.` segment anywhere in the path.
         || rel_path.split('/').any(|seg| seg == ".")
     {
-        anyhow::bail!("invalid worktree path: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::Invalid {
+            path: rel_path.to_string(),
+        }));
     }
     // Never touch a git metadata directory: `.git` is rejected as ANY component,
     // because a nested repo's `.git` must be unreachable too; case-insensitively.
     if has_git_component(rp) {
-        anyhow::bail!("refusing to access the git directory: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+            path: rel_path.to_string(),
+        }));
     }
     let joined = worktree.join(rel_path);
     // A symlink inside the worktree could point outside it or into a `.git` dir, so
     // a path that exists is resolved and refused when its realpath escapes or lands there.
     if joined.exists() {
         if !is_under(worktree, &joined) {
-            anyhow::bail!("path escapes worktree: {rel_path}");
+            return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                path: rel_path.to_string(),
+            }));
         }
         if resolves_into_git_dir(worktree, &joined) {
-            anyhow::bail!("refusing to access the git directory: {rel_path}");
+            return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                path: rel_path.to_string(),
+            }));
         }
     } else if std::fs::symlink_metadata(&joined).is_ok_and(|m| m.file_type().is_symlink()) {
         // A DANGLING symlink: `exists()` follows the link and answers false, so the
@@ -6944,15 +6955,25 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                 match target.strip_prefix(&root) {
                     Ok(rel) => {
                         if has_git_component(rel) {
-                            anyhow::bail!("refusing to access the git directory: {rel_path}");
+                            return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                                path: rel_path.to_string(),
+                            }));
                         }
                     }
-                    Err(_) => anyhow::bail!("path escapes worktree: {rel_path}"),
+                    Err(_) => {
+                        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                            path: rel_path.to_string(),
+                        }));
+                    }
                 }
             }
             // The link or its directory cannot be resolved: refuse rather than answer
             // about a location that could not be established.
-            None => anyhow::bail!("path escapes worktree: {rel_path}"),
+            None => {
+                return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                    path: rel_path.to_string(),
+                }));
+            }
         }
     }
     Ok(joined)

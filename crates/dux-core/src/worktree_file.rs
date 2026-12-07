@@ -4,9 +4,205 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
 use serde::Serialize;
 
-use crate::git::{is_under, resolve_worktree_path, resolves_into_git_dir};
+use crate::git::resolve_worktree_path;
+
+/// Why a client-supplied path inside a worktree was refused before touching disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreePathError {
+    /// The path is empty, absolute, or walks out with `.` or `..`.
+    Invalid {
+        /// The path the request sent.
+        path: String,
+    },
+    /// The path, or a symlink along it, leaves the worktree.
+    EscapesWorktree {
+        /// The path the request sent.
+        path: String,
+    },
+    /// The path reaches into a `.git` directory.
+    GitDirectory {
+        /// The path the request sent.
+        path: String,
+    },
+    /// The path names the worktree root itself, which cannot be removed.
+    WorktreeRoot,
+}
+
+impl WorktreePathError {
+    /// The path the request sent, when the error names one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Invalid { path }
+            | Self::EscapesWorktree { path }
+            | Self::GitDirectory { path } => Some(path),
+            Self::WorktreeRoot => None,
+        }
+    }
+}
+
+impl std::fmt::Display for WorktreePathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid { path } => write!(f, "invalid worktree path: {path}"),
+            Self::EscapesWorktree { path } => write!(f, "path escapes worktree: {path}"),
+            Self::GitDirectory { path } => {
+                write!(f, "refusing to access the git directory: {path}")
+            }
+            Self::WorktreeRoot => f.write_str("refusing to delete the worktree root"),
+        }
+    }
+}
+
+impl std::error::Error for WorktreePathError {}
+
+/// A create or move refused because something already exists at the target path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryExists {
+    /// The relative path that already exists.
+    pub path: String,
+}
+
+impl std::fmt::Display for EntryExists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "entry already exists: {}", self.path)
+    }
+}
+
+impl std::error::Error for EntryExists {}
+
+/// A create or move refused because the target's parent directory does not exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentMissing {
+    /// The relative path whose parent directory is missing.
+    pub path: String,
+}
+
+impl std::fmt::Display for ParentMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "parent directory is missing: {}", self.path)
+    }
+}
+
+impl std::error::Error for ParentMissing {}
+
+/// A read refused because the file exceeds the editor's byte cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTooLarge {
+    /// The file's size on disk, in bytes.
+    pub size: u64,
+    /// The maximum allowed size, in bytes.
+    pub limit: u64,
+}
+
+impl std::fmt::Display for ReadTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "file too large to edit: {} bytes (limit {})",
+            self.size, self.limit
+        )
+    }
+}
+
+impl std::error::Error for ReadTooLarge {}
+
+/// Why an editor file read, diff, or save refused an entry whose path resolved cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeFileRefused {
+    /// The path is a symbolic link, which this operation does not follow.
+    Symlink {
+        /// The path refused.
+        path: String,
+    },
+    /// The entry is a directory, FIFO, socket, or device rather than a regular file.
+    NotRegularFile {
+        /// The path refused.
+        path: String,
+        /// Plain description of the entry kind (e.g. "a directory").
+        what: &'static str,
+    },
+    /// An unencoded save over bytes on disk that are not valid UTF-8.
+    NotUtf8OnDisk,
+    /// A save's stated read encoding does not decode the bytes on disk.
+    NotValidInReadEncoding {
+        /// The encoding the save claimed it was read in.
+        encoding: &'static encoding_rs::Encoding,
+    },
+}
+
+impl std::fmt::Display for WorktreeFileRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Symlink { path } => write!(f, "refusing to access through a symlink: {path}"),
+            Self::NotRegularFile { path, what } => write!(
+                f,
+                "not a regular file: {path} is {what}, which the editor never reads or writes; \
+                 nothing was read or written"
+            ),
+            Self::NotUtf8OnDisk => f.write_str(
+                "refusing to save: the file on disk is not UTF-8 text, so the editor never \
+                 showed its contents and saving would replace them; nothing was written",
+            ),
+            Self::NotValidInReadEncoding { encoding } => write!(
+                f,
+                "refusing to save: the file on disk is not valid {}, the encoding this save says \
+                 it was read in, so it was not shown as it is; nothing was written. Reopen it and \
+                 try again",
+                encoding.name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorktreeFileRefused {}
+
+fn file_type_label(kind: std::fs::FileType) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+    if kind.is_fifo() {
+        "a named pipe (FIFO)"
+    } else if kind.is_socket() {
+        "a socket"
+    } else if kind.is_char_device() || kind.is_block_device() {
+        "a device"
+    } else if kind.is_dir() {
+        "a directory"
+    } else {
+        "a special file"
+    }
+}
+
+fn check_parent_contained(worktree: &Path, parent: &Path, rel_path: &str) -> anyhow::Result<()> {
+    let real_worktree = std::fs::canonicalize(worktree)
+        .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    let real_parent = match std::fs::canonicalize(parent) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(anyhow::Error::new(ParentMissing {
+                path: rel_path.to_string(),
+            }));
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot inspect parent of {rel_path}"));
+        }
+    };
+    if !real_parent.starts_with(&real_worktree) {
+        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+            path: rel_path.to_string(),
+        }));
+    }
+    if real_parent
+        .strip_prefix(&real_worktree)
+        .is_ok_and(crate::git::has_git_component)
+    {
+        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+            path: rel_path.to_string(),
+        }));
+    }
+    Ok(())
+}
 
 /// Largest working copy the editor will load: beyond this Monaco bogs down and
 /// the file would be buffered whole into memory and a JSON response.
@@ -172,7 +368,9 @@ pub fn resolve_worktree_path_for_read(
             )
         })
     {
-        anyhow::bail!("invalid worktree path: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::Invalid {
+            path: rel_path.to_string(),
+        }));
     }
     let joined = worktree.join(rel_path);
 
@@ -184,16 +382,17 @@ pub fn resolve_worktree_path_for_read(
         // Leaf may not exist. Try canonicalizing the parent.
         let parent = joined.parent().unwrap_or(worktree);
         let real_parent = std::fs::canonicalize(parent)
-            .map_err(|e| anyhow::anyhow!("cannot resolve path {rel_path}: {e}"))?;
-        let leaf = joined
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("invalid path: {rel_path}"))?;
+            .with_context(|| format!("cannot resolve path {rel_path}"))?;
+        let leaf = joined.file_name().ok_or_else(|| {
+            anyhow::Error::new(WorktreePathError::Invalid {
+                path: rel_path.to_string(),
+            })
+        })?;
         real_parent.join(leaf)
     };
 
     // Containment check against the canonical worktree.
-    let real_worktree = std::fs::canonicalize(worktree)
-        .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
+    let real_worktree = std::fs::canonicalize(worktree).context("cannot canonicalize worktree")?;
     let is_outside = !real.starts_with(&real_worktree);
 
     // Check the literal `.git` component first: a not-yet-existing leaf resolves to
@@ -229,32 +428,19 @@ pub(crate) fn open_regular_nofollow(
     on_open_error: impl FnOnce(rustix::io::Errno) -> anyhow::Error,
 ) -> anyhow::Result<std::fs::File> {
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl, open as rustix_open};
-    use std::os::unix::fs::FileTypeExt;
 
     let fd = rustix_open(abs_path, flags | OFlags::NOFOLLOW | OFlags::NONBLOCK, mode)
         .map_err(on_open_error)?;
     let f = std::fs::File::from(fd);
     let kind = f.metadata()?.file_type();
     if !kind.is_file() {
-        let what = if kind.is_fifo() {
-            "a named pipe (FIFO)"
-        } else if kind.is_socket() {
-            "a socket"
-        } else if kind.is_char_device() || kind.is_block_device() {
-            "a device"
-        } else if kind.is_dir() {
-            "a directory"
-        } else {
-            "a special file"
-        };
-        anyhow::bail!(
-            "not a regular file: {} is {what}, which the editor never reads or writes; \
-             nothing was read or written",
-            abs_path.display()
-        );
+        return Err(anyhow::Error::new(WorktreeFileRefused::NotRegularFile {
+            path: abs_path.display().to_string(),
+            what: file_type_label(kind),
+        }));
     }
-    let now = fcntl_getfl(&f)?;
-    fcntl_setfl(&f, now - OFlags::NONBLOCK)?;
+    let now = fcntl_getfl(&f).map_err(std::io::Error::from)?;
+    fcntl_setfl(&f, now - OFlags::NONBLOCK).map_err(std::io::Error::from)?;
     Ok(f)
 }
 
@@ -266,7 +452,14 @@ pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, st
 
     // O_NOFOLLOW | O_RDONLY, and only ever a regular file.
     let mut f = open_regular_nofollow(abs_path, OFlags::RDONLY, Mode::empty(), |e| {
-        anyhow::anyhow!("open {}: {e}", abs_path.display())
+        if e == rustix::io::Errno::LOOP {
+            anyhow::Error::new(WorktreeFileRefused::Symlink {
+                path: abs_path.display().to_string(),
+            })
+        } else {
+            anyhow::Error::new(std::io::Error::from(e))
+                .context(format!("open {}", abs_path.display()))
+        }
     })?;
     let meta = f.metadata()?;
     let mut bytes = Vec::new();
@@ -312,10 +505,10 @@ pub fn read_file_as(
         // Stat the TARGET for the size check.
         let target_meta = std::fs::metadata(&target)?;
         if target_meta.len() > MAX_EDITABLE_BYTES {
-            anyhow::bail!(
-                "file too large to edit: {} bytes (limit {MAX_EDITABLE_BYTES})",
-                target_meta.len()
-            );
+            return Err(anyhow::Error::new(ReadTooLarge {
+                size: target_meta.len(),
+                limit: MAX_EDITABLE_BYTES,
+            }));
         }
 
         // Open the resolved target with O_NOFOLLOW: if it became a symlink in the
@@ -331,10 +524,10 @@ pub fn read_file_as(
         )
     } else {
         if meta.len() > MAX_EDITABLE_BYTES {
-            anyhow::bail!(
-                "file too large to edit: {} bytes (limit {MAX_EDITABLE_BYTES})",
-                meta.len()
-            );
+            return Err(anyhow::Error::new(ReadTooLarge {
+                size: meta.len(),
+                limit: MAX_EDITABLE_BYTES,
+            }));
         }
         // A regular entry inside the worktree: O_NOFOLLOW makes a swap to a symlink
         // between the stat and the open fail safely.
@@ -427,12 +620,12 @@ fn write_nofollow_bytes_stamped(abs_path: &Path, content: &[u8]) -> anyhow::Resu
 /// paths cannot drift on the one message a user actually sees.
 fn open_for_writing_error(e: rustix::io::Errno, abs_path: &Path) -> anyhow::Error {
     if e == rustix::io::Errno::LOOP {
-        anyhow::anyhow!(
-            "refusing to write through a symlink: {}",
-            abs_path.display()
-        )
+        anyhow::Error::new(WorktreeFileRefused::Symlink {
+            path: abs_path.display().to_string(),
+        })
     } else {
-        anyhow::anyhow!("open {} for writing: {e}", abs_path.display())
+        anyhow::Error::new(std::io::Error::from(e))
+            .context(format!("open {} for writing", abs_path.display()))
     }
 }
 
@@ -472,10 +665,9 @@ fn write_checked_existing(
         let mut existing = Vec::new();
         (&f).take(MAX_EDITABLE_BYTES).read_to_end(&mut existing)?;
         match encoding {
-            None if std::str::from_utf8(&existing).is_err() => anyhow::bail!(
-                "refusing to save: the file on disk is not UTF-8 text, so the editor never \
-                 showed its contents and saving would replace them; nothing was written"
-            ),
+            None if std::str::from_utf8(&existing).is_err() => {
+                return Err(anyhow::Error::new(WorktreeFileRefused::NotUtf8OnDisk));
+            }
             Some(save) => {
                 // In the encoding the file was read in, the same bytes must come back
                 // unchanged; another encoding is a whole-file conversion, judged by its read.
@@ -490,12 +682,9 @@ fn write_checked_existing(
                 if (conversion || save.read_as.is_some())
                     && crate::text_encoding::decode(&existing, Some(judge_in)).is_err()
                 {
-                    anyhow::bail!(
-                        "refusing to save: the file on disk is not valid {}, the encoding \
-                         this save says it was read in, so it was not shown as it is; \
-                         nothing was written. Reopen it and try again",
-                        judge_in.name()
-                    );
+                    return Err(anyhow::Error::new(
+                        WorktreeFileRefused::NotValidInReadEncoding { encoding: judge_in },
+                    ));
                 }
                 if conversion {
                     // The old bytes read honestly and are replaced whole.
@@ -637,44 +826,50 @@ pub fn write_file_encoded(
     // No-follow stat tells existing-file kind apart from "does not exist".
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            anyhow::bail!("refusing to write through a symlink: {rel_path}");
+            return Err(anyhow::Error::new(WorktreeFileRefused::Symlink {
+                path: rel_path.to_string(),
+            }));
         }
         Ok(meta) if meta.is_file() => {
             // Overwrite an existing regular file.
         }
-        Ok(_) => anyhow::bail!("not a regular file: {rel_path}"),
+        Ok(meta) => {
+            return Err(anyhow::Error::new(WorktreeFileRefused::NotRegularFile {
+                path: rel_path.to_string(),
+                what: file_type_label(meta.file_type()),
+            }));
+        }
         // With a token this is not a create: the file it read is gone, and
         // `write_checked_existing` opens without O_CREAT to report the deleted conflict.
-        Err(_) if expected.is_some() => {}
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && expected.is_some() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Creating: the parent must exist and resolve inside the worktree, with no
             // implicit `mkdir -p` and no symlinked or escaping parent.
             let parent = path.parent().unwrap_or(worktree);
-            if !is_under(worktree, parent) {
-                anyhow::bail!(
-                    "cannot create file: parent directory is missing or outside the worktree: {rel_path}"
-                );
-            }
-            // ...and must not resolve into a `.git` dir via a symlinked parent
-            // (the literal `.git` check in resolve_worktree_path can't see that).
-            if resolves_into_git_dir(worktree, parent) {
-                anyhow::bail!("refusing to create a file inside the git directory: {rel_path}");
-            }
+            check_parent_contained(worktree, parent, rel_path)?;
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot inspect {rel_path}"));
         }
     }
     match expected {
-        // A conflict must reach the caller as a `WriteConflict` (the HTTP layer
-        // downcasts it for the 409), so it is not re-wrapped with the path suffix.
-        Some(stamp) => write_checked_existing(&path, &bytes, stamp, encoding).map_err(|e| {
-            if e.downcast_ref::<WriteConflict>().is_some() {
-                e
-            } else {
-                anyhow::anyhow!("{e} (writing {rel_path})")
-            }
-        }),
+        Some(stamp) => write_checked_existing(&path, &bytes, stamp, encoding)
+            .map_err(|e| with_writing_context(e, rel_path)),
         None => write_nofollow_bytes_stamped(&path, &bytes)
-            .map_err(|e| anyhow::anyhow!("{e} (writing {rel_path})")),
+            .map_err(|e| with_writing_context(e, rel_path)),
     }
+}
+
+fn with_writing_context(e: anyhow::Error, rel_path: &str) -> anyhow::Error {
+    if e.downcast_ref::<WriteConflict>().is_some()
+        || e.downcast_ref::<WorktreeFileRefused>().is_some()
+        || e.downcast_ref::<crate::text_encoding::WouldRewriteUntouched>()
+            .is_some()
+    {
+        return e;
+    }
+    let msg = format!("{e} (writing {rel_path})");
+    e.context(msg)
 }
 
 /// Create a new EMPTY file at `rel_path`, refusing to overwrite an existing entry
@@ -689,20 +884,26 @@ pub fn write_file_encoded(
 /// git directory, or cannot be created.
 pub fn create_file(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     let path = resolve_worktree_path(worktree, rel_path)?;
-    if path.symlink_metadata().is_ok() {
-        anyhow::bail!("refusing to create file, entry already exists: {rel_path}");
+    match path.symlink_metadata() {
+        Ok(_) => {
+            return Err(anyhow::Error::new(EntryExists {
+                path: rel_path.to_string(),
+            }));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("cannot inspect {rel_path}")),
     }
     let parent = path.parent().unwrap_or(worktree);
-    if !is_under(worktree, parent) {
-        anyhow::bail!(
-            "cannot create file: parent directory is missing or outside the worktree: {rel_path}"
-        );
-    }
-    if resolves_into_git_dir(worktree, parent) {
-        anyhow::bail!("refusing to create a file inside the git directory: {rel_path}");
-    }
-    std::fs::File::create_new(&path)
-        .map_err(|e| anyhow::anyhow!("cannot create file {rel_path}: {e}"))?;
+    check_parent_contained(worktree, parent, rel_path)?;
+    std::fs::File::create_new(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::Error::new(EntryExists {
+                path: rel_path.to_string(),
+            })
+        } else {
+            anyhow::Error::new(e).context(format!("cannot create file {rel_path}"))
+        }
+    })?;
     Ok(())
 }
 
@@ -715,8 +916,14 @@ pub fn create_file(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
 /// directory, or cannot be created.
 pub fn create_dir(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     let path = resolve_worktree_path(worktree, rel_path)?;
-    if path.symlink_metadata().is_ok() {
-        anyhow::bail!("refusing to create directory, entry already exists: {rel_path}");
+    match path.symlink_metadata() {
+        Ok(_) => {
+            return Err(anyhow::Error::new(EntryExists {
+                path: rel_path.to_string(),
+            }));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("cannot inspect {rel_path}")),
     }
     // The target does not exist, so containment was not checked for it: walk up to
     // the nearest existing ancestor, since intermediates may be created as symlinks.
@@ -736,12 +943,7 @@ pub fn create_dir(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
             }
         }
     }
-    if !is_under(worktree, ancestor) {
-        anyhow::bail!("cannot create directory: outside the worktree: {rel_path}");
-    }
-    if resolves_into_git_dir(worktree, ancestor) {
-        anyhow::bail!("refusing to create a directory inside the git directory: {rel_path}");
-    }
+    check_parent_contained(worktree, ancestor, rel_path)?;
     create_dir_from_root(worktree, rel_path)
 }
 
@@ -755,10 +957,9 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
         Mode::empty(),
     )
     .map_err(|e| {
-        anyhow::anyhow!(
-            "cannot create directory {rel_path}: the folder it belongs in is gone ({e}). It may \
-             have been removed."
-        )
+        anyhow::Error::new(std::io::Error::from(e)).context(format!(
+            "cannot create directory {rel_path}: the folder it belongs in is gone"
+        ))
     })?;
     #[cfg(test)]
     tests::run_before_create_hook();
@@ -771,9 +972,14 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
             Ok(()) => {}
             Err(rustix::io::Errno::EXIST) if !last => {}
             Err(rustix::io::Errno::EXIST) => {
-                anyhow::bail!("refusing to create directory, entry already exists: {rel_path}")
+                return Err(anyhow::Error::new(EntryExists {
+                    path: rel_path.to_string(),
+                }));
             }
-            Err(e) => anyhow::bail!("cannot create directory {rel_path}: {e}"),
+            Err(e) => {
+                return Err(anyhow::Error::new(std::io::Error::from(e))
+                    .context(format!("cannot create directory {rel_path}")));
+            }
         }
         if !last {
             fd = rustix::fs::openat(
@@ -782,7 +988,10 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
             )
-            .map_err(|e| anyhow::anyhow!("cannot create directory {rel_path}: {e}"))?;
+            .map_err(|e| {
+                anyhow::Error::new(std::io::Error::from(e))
+                    .context(format!("cannot create directory {rel_path}"))
+            })?;
         }
     }
     Ok(())
@@ -806,29 +1015,27 @@ pub fn rename_entry<'c>(
 ) -> anyhow::Result<()> {
     let src = entry_literal_path(worktree, from_rel)?;
     let dst = resolve_worktree_path(worktree, to_rel)?;
-    src.symlink_metadata()
-        .map_err(|e| anyhow::anyhow!("rename source does not exist: {from_rel}: {e}"))?;
+    src.symlink_metadata().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow::Error::new(EntryMissing(from_rel.to_string()))
+        } else {
+            anyhow::Error::new(e).context(format!("cannot inspect {from_rel}"))
+        }
+    })?;
     check_entry_parent_contained(worktree, &src, from_rel)?;
     let dst_parent = dst.parent().unwrap_or(worktree);
-    if !is_under(worktree, dst_parent) {
-        anyhow::bail!(
-            "cannot rename: destination's parent directory is missing or outside the worktree: {to_rel}"
-        );
-    }
-    if resolves_into_git_dir(worktree, dst_parent) {
-        anyhow::bail!("refusing to rename into the git directory: {to_rel}");
-    }
+    check_parent_contained(worktree, dst_parent, to_rel)?;
     // A link too: moving one leaves its target where it is, but an agent's
     // folder or a project's repository can be the link itself.
     let cleared = clear().map_err(anyhow::Error::new)?;
     cleared.require(&src)?;
     cleared.require(&dst)?;
     rename_no_replace(&src, &dst).map_err(|e| match e {
-        RenameNoReplaceError::DestinationExists => {
-            anyhow::anyhow!("refusing to rename, destination already exists: {to_rel}")
-        }
+        RenameNoReplaceError::DestinationExists => anyhow::Error::new(EntryExists {
+            path: to_rel.to_string(),
+        }),
         RenameNoReplaceError::Failed(err) => {
-            anyhow::anyhow!("cannot rename {from_rel} to {to_rel}: {err}")
+            anyhow::Error::new(err).context(format!("cannot rename {from_rel} to {to_rel}"))
         }
     })
 }
@@ -914,10 +1121,14 @@ fn entry_literal_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf
         // trailing `.` resolves `symlink_metadata` and `parent()` through the symlink.
         || rel_path.split('/').any(|seg| seg == ".")
     {
-        anyhow::bail!("invalid worktree path: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::Invalid {
+            path: rel_path.to_string(),
+        }));
     }
     if crate::git::has_git_component(rp) {
-        anyhow::bail!("refusing to access the git directory: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+            path: rel_path.to_string(),
+        }));
     }
     Ok(worktree.join(rel_path))
 }
@@ -930,13 +1141,7 @@ fn check_entry_parent_contained(
     rel_path: &str,
 ) -> anyhow::Result<()> {
     let parent = path.parent().unwrap_or(worktree);
-    if !is_under(worktree, parent) {
-        anyhow::bail!("path escapes worktree: {rel_path}");
-    }
-    if resolves_into_git_dir(worktree, parent) {
-        anyhow::bail!("refusing to access the git directory: {rel_path}");
-    }
-    Ok(())
+    check_parent_contained(worktree, parent, rel_path)
 }
 
 /// Delete `rel_path`: a file or symlink with `remove_file` (the link, never its
@@ -957,27 +1162,29 @@ pub fn delete_entry<'c>(
     let path = entry_literal_path(worktree, rel_path)?;
     // No-follow stat on the literal path: existence and kind of the entry
     // ITSELF, never its symlink target.
-    let meta = path
-        .symlink_metadata()
-        .map_err(|e| anyhow::anyhow!("delete target does not exist: {rel_path}: {e}"))?;
+    let meta = path.symlink_metadata().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow::Error::new(EntryMissing(rel_path.to_string()))
+        } else {
+            anyhow::Error::new(e).context(format!("cannot inspect {rel_path}"))
+        }
+    })?;
     check_entry_parent_contained(worktree, &path, rel_path)?;
     let canon_worktree = worktree
         .canonicalize()
-        .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
+        .context("cannot canonicalize worktree")?;
     if let Ok(canon_path) = path.canonicalize()
         && canon_path == canon_worktree
     {
-        anyhow::bail!("refusing to delete the worktree root");
+        return Err(anyhow::Error::new(WorktreePathError::WorktreeRoot));
     }
     // A link too: deleting one leaves its target where it is, but an agent's
     // folder or a project's repository can be the link itself.
     clear().map_err(anyhow::Error::new)?.require(&path)?;
     if meta.file_type().is_symlink() || meta.is_file() {
-        std::fs::remove_file(&path)
-            .map_err(|e| anyhow::anyhow!("cannot delete {rel_path}: {e}"))?;
+        std::fs::remove_file(&path).with_context(|| format!("cannot delete {rel_path}"))?;
     } else {
-        std::fs::remove_dir_all(&path)
-            .map_err(|e| anyhow::anyhow!("cannot delete {rel_path}: {e}"))?;
+        std::fs::remove_dir_all(&path).with_context(|| format!("cannot delete {rel_path}"))?;
     }
     Ok(())
 }
@@ -1107,7 +1314,7 @@ pub fn entry_info(worktree: &Path, rel_path: &str) -> anyhow::Result<WorktreeEnt
         if e.kind() == std::io::ErrorKind::NotFound {
             anyhow::Error::new(EntryMissing(rel_path.to_string()))
         } else {
-            anyhow::anyhow!("cannot stat {rel_path}: {e}")
+            anyhow::Error::new(e).context(format!("cannot stat {rel_path}"))
         }
     })?;
     let ft = meta.file_type();

@@ -242,23 +242,43 @@ async fn a_terminal_rooted_editor_has_no_diff_route_at_all() {
         &format!("{prefix}/definitely-not-a-route"),
         serde_json::json!({}),
     )
-    .await
-    .status();
-    // A path that does not exist, so a registered handler answers 400 and the
-    // static fallback still answers whatever it answers for any other unrouted
-    // address.
+    .await;
+    let control_pair = (
+        control.status(),
+        control
+            .headers()
+            .get(dux_core::answer::SUBJECT_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+    );
+    // A path that does not exist: a registered handler answers 404 with subject
+    // `file`, while an unrouted address answers the same as the control route.
     let missing = serde_json::json!({ "path": "nothing-here.txt" });
-    let diff = post(h.addr, &format!("{prefix}/diff"), missing.clone())
-        .await
-        .status();
-    assert_eq!(diff, control, "diff must not be registered for a terminal");
-    let read = post(h.addr, &format!("{prefix}/read"), missing)
-        .await
-        .status();
+    let diff = post(h.addr, &format!("{prefix}/diff"), missing.clone()).await;
+    let diff_pair = (
+        diff.status(),
+        diff.headers()
+            .get(dux_core::answer::SUBJECT_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+    );
+    assert_eq!(
+        diff_pair, control_pair,
+        "diff must not be registered for a terminal"
+    );
+    let read = post(h.addr, &format!("{prefix}/read"), missing).await;
+    let read_pair = (
+        read.status(),
+        read.headers()
+            .get(dux_core::answer::SUBJECT_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+    );
     assert_ne!(
-        read, control,
+        read_pair, control_pair,
         "read must reach the handler, or the comparison above proves nothing"
     );
+    assert_eq!(read_pair.1.as_deref(), Some("file"));
 }
 
 #[tokio::test]

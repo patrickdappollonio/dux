@@ -649,6 +649,28 @@ pub(crate) fn hold_refusal_answer(
     }
 }
 
+/// Hold every path an editor operation touches, not its root, after refusing the
+/// write where another device drives the row or an agent whose folder a target lands in.
+pub(crate) async fn hold_targets_answered(
+    state: &crate::server::AppState,
+    row: &dux_core::engine::RowChange,
+    root: &std::path::Path,
+    targets: &[&str],
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+    what: &str,
+) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
+    let folders = state.engine.admit_write(row.clone()).await?;
+    let mut paths = vec![root.to_path_buf()];
+    paths.extend(targets.iter().map(|target| root.join(target)));
+    let landing = if targets.is_empty() {
+        paths.clone()
+    } else {
+        paths[1..].to_vec()
+    };
+    refuse_landing_answered(folders, landing, crate::git_routes::Landing::At).await?;
+    hold_paths_answered(state, paths, kind, what).await
+}
+
 /// Hold every one of `paths` for a write, asking nothing about who drives, and
 /// answering refusals and task failures through [`crate::answer::Answer`].
 pub(crate) async fn hold_paths_answered(
