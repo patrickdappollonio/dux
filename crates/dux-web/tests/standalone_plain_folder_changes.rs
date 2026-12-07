@@ -615,3 +615,228 @@ async fn poller_refreshes_watched_plain_folder_on_create_and_delete() {
         }
     }
 }
+
+async fn open_ws_with_ua(
+    addr: SocketAddr,
+    path: &str,
+    user_agent: &str,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    serde_json::Value,
+) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{addr}{path}")
+        .into_client_request()
+        .expect("build ws request");
+    request
+        .headers_mut()
+        .insert("user-agent", user_agent.parse().expect("valid ua"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("connect ws");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(Duration::from_millis(200), ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+            && frame["event"] == "connected"
+        {
+            return (ws, frame);
+        }
+    }
+    panic!("{path} never sent connected frame");
+}
+
+async fn wait_driving_count(addr: SocketAddr, events_id: &str, want: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let listed: serde_json::Value =
+            reqwest::get(format!("http://{addr}/api/v1/server/connections"))
+                .await
+                .expect("GET connections")
+                .json()
+                .await
+                .expect("connections json");
+        let driving = listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["id"] == events_id)
+            .flat_map(|entry| entry["attachments"].as_array().cloned().unwrap_or_default())
+            .filter(|att| att["driving"] == true)
+            .count();
+        if driving == want {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{events_id} drives {driving} panes, want {want}: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let paths = paths_in(&root);
+    let agents_dir = root.join("agents");
+    let made = dux_core::agent_folders::create_agent_folder(&agents_dir, "made").expect("made");
+    let other = dux_core::agent_folders::create_agent_folder(&agents_dir, "other").expect("other");
+    std::fs::write(made.path.join("notes.md"), "hello\n").unwrap();
+    std::fs::write(other.path.join("x"), "other\n").unwrap();
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    for (id, folder) in [("made", &made), ("other", &other)] {
+        let mut session = standalone_session(
+            id,
+            dux_core::model::FolderWorkspace {
+                folder_path: folder.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(folder.identity),
+            },
+        );
+        session.desired_running = true;
+        store.create_session(&session).expect("create session");
+    }
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        dux_core::config::ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(
+        handle,
+        Router::<AppState>::new(),
+        RouterParams::plain_http(),
+    );
+    let addr = serve_on_loopback(app).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let made_view = get_json(addr, "/api/v1/sessions/made").await.1;
+        let other_view = get_json(addr, "/api/v1/sessions/other").await.1;
+        if made_view["workspace"]["repo_status"] == "no_repo"
+            && other_view["workspace"]["repo_status"] == "no_repo"
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "probes never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Drive `other` from a phone page while `made` is undriven.
+    let phone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
+                    (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    let (_events_other, hello_other) = open_ws_with_ua(addr, "/ws/events", phone_ua).await;
+    let events_other_id = hello_other["id"].as_str().unwrap().to_string();
+    let page_other = "00000000000000000000000000000001";
+    let (mut pty_other, _) = open_ws_with_ua(
+        addr,
+        &format!("/ws/sessions/other/pty?events={events_other_id}&page={page_other}"),
+        phone_ua,
+    )
+    .await;
+    pty_other
+        .send(Message::Text(
+            r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
+        ))
+        .await
+        .expect("take over other");
+    wait_driving_count(addr, &events_other_id, 1).await;
+
+    // Invalid paths (including `/` and `../<other>/x`) must answer 400 invalid,
+    // never 423 driven about `other`.
+    let other_name = other.path.file_name().unwrap().to_str().unwrap();
+    let into_other = format!("../{other_name}/x");
+    for bad in ["/", "/x", "../other/x", into_other.as_str()] {
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
+            .json(&json!({ "path": bad }))
+            .send()
+            .await
+            .expect("POST discard");
+        let status = resp.status().as_u16();
+        let reason = resp
+            .headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let text = resp.text().await.unwrap_or_default();
+        assert_eq!(status, 400, "bad path {bad:?} got {status}: {text}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{bad:?}: {text}");
+        let body: serde_json::Value = serde_json::from_str(&text).expect("json body");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == bad)),
+            "expected chip for {bad:?}: {body}"
+        );
+    }
+
+    // Now drive `made` from the same phone page.
+    let (mut pty_made, _) = open_ws_with_ua(
+        addr,
+        &format!("/ws/sessions/made/pty?events={events_other_id}&page={page_other}"),
+        phone_ua,
+    )
+    .await;
+    pty_made
+        .send(Message::Text(
+            r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
+        ))
+        .await
+        .expect("take over made");
+    wait_driving_count(addr, &events_other_id, 2).await;
+
+    // A non-driver asking to discard a valid file gets 423 driven, and the file stays on disk.
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
+        .header("x-dux-page", "00000000000000000000000000000002")
+        .json(&json!({ "path": "notes.md" }))
+        .send()
+        .await
+        .expect("POST discard as non-driver");
+    let status = resp.status().as_u16();
+    let reason = resp
+        .headers()
+        .get("x-dux-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body_text = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 423, "non-driver must get 423: {body_text}");
+    assert_eq!(reason.as_deref(), Some("driven"), "{body_text}");
+    assert!(
+        made.path.join("notes.md").exists(),
+        "file must survive non-driver discard"
+    );
+
+    // Even while `made` is driven, invalid paths still answer 400 invalid first.
+    for bad in ["/", "/x", "../other/x"] {
+        let (status, reason, _, _) = post_answer(
+            addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": bad }),
+        )
+        .await;
+        assert_eq!(status, 400, "{bad:?}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{bad:?}");
+    }
+
+    // The driving page itself can discard `notes.md`.
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/sessions/made/changes/discard"))
+        .header("x-dux-page", page_other)
+        .json(&json!({ "path": "notes.md" }))
+        .send()
+        .await
+        .expect("POST discard as driver");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(!made.path.join("notes.md").exists());
+}

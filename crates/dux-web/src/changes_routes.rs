@@ -245,15 +245,17 @@ async fn discard_plain_folder_entry(
         Err(unanswered) => return unanswered.into_response(),
     };
     let folder = access.directory().to_path_buf();
+    let path = op.path;
+    if !dux_core::model::is_lexically_normal_path(&path) {
+        return invalid_plain_path(&path).into_response();
+    }
+    if path == dux_core::agent_folders::MARKER_FILE_NAME {
+        return protected_marker_answer().into_response();
+    }
     let folders = match state.engine.admit_write(RowChange::Agent(id.clone())).await {
         Ok(folders) => folders,
         Err(refusal) => return refusal.into_response(),
     };
-    if let Err(refusal) =
-        refuse_landing(folders, vec![folder.join(&op.path)], Landing::Taking).await
-    {
-        return refusal.into_response();
-    }
     if !access.lists_plain_folder() {
         return Answer::new(
             Reason::Refused,
@@ -262,14 +264,9 @@ async fn discard_plain_folder_entry(
         )
         .into_response();
     }
-
-    let path = op.path;
     let target = folder.join(&path);
-    if !dux_core::model::is_lexically_normal_path(&path) {
-        return invalid_plain_path(&path).into_response();
-    }
-    if path == dux_core::agent_folders::MARKER_FILE_NAME {
-        return protected_marker_answer().into_response();
+    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], Landing::Taking).await {
+        return refusal.into_response();
     }
 
     // Hold the folder root and claim the target path before checking occupancy and deleting.
