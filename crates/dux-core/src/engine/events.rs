@@ -2171,7 +2171,7 @@ impl Engine {
         pin: &crate::worker::PullRequestPin,
     ) -> Result<StatusText, StatusText> {
         let pr = format!("#{}", pin.number);
-        match self.apply_pr_attach(
+        let reason = match self.apply_pr_attach(
             session_id,
             &pin.host,
             &pin.owner_repo,
@@ -2180,40 +2180,27 @@ impl Engine {
             &pin.state,
             "",
         ) {
-            Ok(crate::engine::PrAttachMade::Saved(_) | crate::engine::PrAttachMade::Held(_)) => {
-                Ok(crate::status_text!["It is linked to PR ", n(pr), "."])
+            Ok(crate::engine::PrAttachMade::Saved(_)) => {
+                return Ok(crate::status_text!["It is linked to PR ", n(pr), "."]);
             }
-            Ok(crate::engine::PrAttachMade::NotSaved(err)) => {
-                let reason = format!("{err:#}");
-                logger::error(&format!(
-                    "could not pin agent {} to PR #{} of {}: {reason}",
-                    session_id, pin.number, pin.owner_repo
-                ));
-                Err(crate::status_text![
-                    "dux could not link it to PR ",
-                    n(pr),
-                    format!(
-                        ": {}. Attach the pull request to the agent by hand.",
-                        reason.trim_end_matches('.')
-                    )
-                ])
-            }
-            Err(err) => {
-                logger::error(&format!(
-                    "could not pin agent {} to PR #{} of {}: {err:#}",
-                    session_id, pin.number, pin.owner_repo
-                ));
-                let reason = format!("{err:#}");
-                Err(crate::status_text![
-                    "dux could not link it to PR ",
-                    n(pr),
-                    format!(
-                        ": {}. Attach the pull request to the agent by hand.",
-                        reason.trim_end_matches('.')
-                    )
-                ])
-            }
-        }
+            Ok(
+                crate::engine::PrAttachMade::Held(err)
+                | crate::engine::PrAttachMade::NotSaved(err),
+            ) => format!("{err:#}"),
+            Err(err) => format!("{err:#}"),
+        };
+        logger::error(&format!(
+            "could not pin agent {} to PR #{} of {}: {reason}",
+            session_id, pin.number, pin.owner_repo
+        ));
+        Err(crate::status_text![
+            "dux could not link it to PR ",
+            n(pr),
+            format!(
+                ": {}. Attach the pull request to the agent by hand.",
+                reason.trim_end_matches('.')
+            )
+        ])
     }
 
     /// A create whose session rows could not be written: the op fails with the
@@ -5005,6 +4992,17 @@ impl Engine {
                     crate::engine::PrAttachOutcome::Attached { .. }
                         | crate::engine::PrAttachOutcome::Held { .. }
                 );
+                if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
+                    (&status_op_id, &outcome)
+                {
+                    self.operations.finish_awaiting_as(
+                        id,
+                        crate::operations::OperationState::Partial,
+                        message.message(),
+                        message.segments(),
+                        std::time::Instant::now(),
+                    );
+                }
                 let final_reaction = if let Some(id) = status_op_id
                     && let Some(op) = self.pending_pr_attach_ops.remove(&id)
                 {
@@ -8565,6 +8563,72 @@ mod tests {
             ),
             "the agent's list is rebuilt, got {}",
             reaction_kind(&reaction)
+        );
+        // Simulate the status emitter's `finish_by_key` landing right after the
+        // reaction: the record must already be settled as `Partial`, not
+        // overwritten as `Failed`.
+        engine.operations.finish_by_key(
+            &op_id,
+            update.tone,
+            &update.message,
+            update.segments.as_deref(),
+            std::time::Instant::now(),
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the attach's operation record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Partial,
+            "{record:?}"
+        );
+        assert!(
+            record.message.contains("Could not save the change")
+                && record.message.contains("It holds until dux restarts."),
+            "{record:?}"
+        );
+    }
+
+    /// Creating an agent from a pull request whose pin fails to save with the
+    /// integration on still reports the save failure as a warning instead of
+    /// claiming the agent is linked.
+    #[test]
+    fn link_created_pull_request_whose_save_fails_with_integration_on_warns() {
+        let (mut engine, _tmp) = test_engine();
+        engine.github_integration_enabled = true;
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let session = sample_session("s1", "p1", "feat/x");
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+        let pin = crate::worker::PullRequestPin {
+            host: "github.com".into(),
+            owner_repo: "o/r".into(),
+            number: 42,
+            title: "Fix".into(),
+            state: "OPEN".into(),
+            busy_branch: "feat".into(),
+            new_branch: "feat/x".into(),
+        };
+
+        let warned = engine
+            .link_created_pull_request("s1", &pin)
+            .expect_err("a link that could not be saved must warn, not claim linked");
+        assert!(
+            warned.message().starts_with("dux could not link it to PR #42: ")
+                && warned.message().contains("Could not save the change")
+                && warned.message().contains("It holds until dux restarts.")
+                && warned
+                    .message()
+                    .ends_with(". Attach the pull request to the agent by hand."),
+            "{}",
+            warned.message()
         );
     }
 
