@@ -34,6 +34,8 @@ vi.mock("@/lib/notify", async (importOriginal) => {
 
 import { GitRequestError } from "@/lib/git"
 import { proseText } from "@/lib/prose"
+import { expansionsFor, resetExpansionsForTests, toggleFolder } from "@/lib/changesExpansion"
+import { folderKey } from "@/lib/changesTree"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 import { goneAnswer } from "@/test/duxAnswer"
 
@@ -44,6 +46,7 @@ const { ConfirmDiscardFilesDialog } = await import("./ConfirmDiscardFilesDialog"
 
 afterEach(() => {
   cleanup()
+  resetExpansionsForTests()
   vi.clearAllMocks()
 })
 
@@ -245,6 +248,63 @@ describe("the single discard dialog", () => {
     screen.getByRole("button", { name: "Discard" }).click()
     await vi.waitFor(() => expect(discard).toHaveBeenCalledTimes(1))
     expect(discard).toHaveBeenCalledWith("s1", "notes.md", { kind: "file" })
+  })
+
+  it("keeps the confirmation open for a file inside an opened git folder", async () => {
+    const insideFile: ChangedFileView = {
+      path: "node_modules/pkg/index.js",
+      status: "??",
+      additions: 4,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        if (String(input).includes("/changes/children")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              dir: "node_modules",
+              side: "unstaged",
+              children: [insideFile],
+            }),
+            text: async () => "",
+            headers: { get: () => "application/json" },
+          } as unknown as Response
+        }
+        throw new Error(`unexpected fetch: ${String(input)}`)
+      }),
+    )
+    toggleFolder("s1", "unstaged", folder)
+    await vi.waitFor(() => {
+      expect(expansionsFor("s1").get(folderKey("unstaged", "node_modules"))?.children).toEqual([
+        insideFile,
+      ])
+    })
+    mockState = {
+      discardTarget: {
+        sessionId: "s1",
+        path: insideFile.path,
+        untracked: true,
+        row: insideFile,
+      },
+      changes: {
+        sessionId: "s1",
+        phase: "loaded",
+        rev: 1,
+        staged: [],
+        unstaged: [folder],
+        error: null,
+      },
+    } as unknown as DuxState
+    render(<ConfirmDiscardFileDialog />)
+    expect(screen.getByRole("dialog")).toBeTruthy()
+    expect(dialogText()).toContain("node_modules/pkg/index.js")
+    expect(closeDiscard).not.toHaveBeenCalled()
+    installBootStubsAndMatchMedia()
   })
 })
 

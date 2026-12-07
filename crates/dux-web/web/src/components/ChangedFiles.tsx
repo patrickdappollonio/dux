@@ -597,11 +597,11 @@ const FileRow = memo(function FileRow({
                 <>
                   {showStageAction ? (
                     <DropdownMenuSeparator />
-                  ) : writeBlocked !== null ? (
-                    <MenuGroupReason reasons={[writeReason]} apart={showEdit} />
-                  ) : showEdit ? (
+                  ) : plainFolder && writeBlocked === null && showEdit ? (
                     <DropdownMenuSeparator />
-                  ) : null}
+                  ) : (
+                    <MenuGroupReason reasons={[writeReason]} apart={showEdit} />
+                  )}
                   <DropdownMenuItem
                     disabled={writeBlocked !== null}
                     aria-describedby={writeReason.describedBy}

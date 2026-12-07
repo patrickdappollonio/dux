@@ -53,6 +53,16 @@ const fetchMock = vi.fn(async (url: string, init?: { method?: string }) => {
   if (u.includes("/git/refresh-changes")) {
     return { ok: true, status: 200, text: async () => "" } as unknown as Response
   }
+  if (u.includes("/git/discard")) {
+    return okJson({ deleted: 1 }) as unknown as Response
+  }
+  if (u.includes("/changes/children")) {
+    return okJson({
+      dir: "build",
+      side: "unstaged",
+      children: [changedFile("build/out.js")],
+    }) as unknown as Response
+  }
   if (u.includes("/changes")) {
     return okJson({ rev: 7, staged: [], unstaged: [] }) as unknown as Response
   }
@@ -80,6 +90,8 @@ beforeEach(() => {
 afterEach(async () => {
   const store = await import("./store")
   store.eventsSocket.dispose()
+  const exp = await import("./changesExpansion")
+  exp.resetExpansionsForTests()
   vi.unstubAllGlobals()
 })
 
@@ -238,6 +250,57 @@ describe("forceRefreshChanges", () => {
     await expect(mod.forceRefreshChanges()).rejects.toThrow(/git exploded/)
     await vi.waitFor(() => {
       expect(calls.some((c) => c.url.endsWith("/changes"))).toBe(true)
+    })
+  })
+
+  it("refreshes opened folders in git mode on Refresh and on Discard", async () => {
+    const mod = await loadStore()
+    const exp = await import("./changesExpansion")
+    mod.selectSession("s1")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+    exp.toggleFolder("s1", "unstaged", {
+      status: "??",
+      path: "build",
+      additions: 0,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+      kind: "directory",
+      file_count: 1,
+    })
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.url.includes("/changes/children"))).toBe(true)
+    })
+
+    // Refresh brings opened git folders up to date.
+    calls = []
+    await mod.forceRefreshChanges()
+    await vi.waitFor(() => {
+      expect(
+        calls.some(
+          (c) => c.method === "GET" && c.url.includes("/changes/children?dir=build&side=unstaged"),
+        ),
+      ).toBe(true)
+    })
+
+    // Discarding a file inside an opened git folder brings that parent folder up to date.
+    calls = []
+    await mod.discardFile("s1", {
+      status: "??",
+      path: "build/out.js",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+    })
+    await vi.waitFor(() => {
+      expect(
+        calls.some(
+          (c) => c.method === "GET" && c.url.includes("/changes/children?dir=build&side=unstaged"),
+        ),
+      ).toBe(true)
     })
   })
 })
