@@ -6876,28 +6876,37 @@ export function closeDeleteWorktree(): void {
   setState({ deleteWorktreeTarget: null })
 }
 
+function refreshWorktreeManager(projectId: string): void {
+  if (state.attachWorktreeTarget === projectId) {
+    loadProjectWorktrees(projectId)
+  }
+  loadProjectWorktreeCounts()
+}
+
 /** Removes an adoptable worktree, reports the server's outcome, and refreshes the listing. */
 export function deleteProjectWorktree(
   projectId: string,
   worktreePath: string,
   deleteBranch: boolean,
-): void {
-  projectsApi
-    .deleteWorktree(projectId, worktreePath, deleteBranch)
-    .then((reply) => {
-      // Build the toast from the server reply rather than `deleteBranch`, since git can refuse branch deletion.
+): Promise<ConfirmAnswer> {
+  return projectsApi.deleteWorktree(projectId, worktreePath, deleteBranch).then(
+    (reply): ConfirmAnswer => {
       const report = worktreeDeleteReport(worktreePath, reply)
       notify(report.tone, report.message, { sticky: report.sticky })
-      if (state.attachWorktreeTarget === projectId) {
-        loadProjectWorktrees(projectId)
+      refreshWorktreeManager(projectId)
+      return { kind: "went" }
+    },
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof ReplyError && e.kind === "partly-done") {
+        notifyWarning(errorNotice(e, "The worktree was only partly removed."), {
+          sticky: e.reason !== "unknown",
+        })
+        refreshWorktreeManager(projectId)
+        return { kind: "went" }
       }
-      loadProjectWorktreeCounts()
-    })
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not remove the worktree."),
-      ),
-    )
+      return refusedChange(e, "remove the worktree", {})
+    },
+  )
 }
 
 export function openDeleteLeftover(
@@ -6916,24 +6925,26 @@ export function deleteLeftoverFolder(
   projectId: string,
   path: string,
   deleteBranches: string[],
-): void {
-  projectsApi
-    .deleteLeftoverFolder(projectId, path, deleteBranches)
-    .then((reply) => {
+): Promise<ConfirmAnswer> {
+  return projectsApi.deleteLeftoverFolder(projectId, path, deleteBranches).then(
+    (reply): ConfirmAnswer => {
       const report = leftoverDeleteReport(reply)
       notify(report.tone, report.message)
-      if (state.attachWorktreeTarget === projectId) {
-        loadProjectWorktrees(projectId)
+      refreshWorktreeManager(projectId)
+      return { kind: "went" }
+    },
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof ReplyError && e.kind === "partly-done") {
+        notifyWarning(
+          errorNotice(e, "The left-over folder was only partly deleted."),
+          { sticky: e.reason !== "unknown" },
+        )
+        refreshWorktreeManager(projectId)
+        return { kind: "went" }
       }
-      loadProjectWorktreeCounts()
-    })
-    .catch((e) =>
-      notifyError(
-        e instanceof Error && e.message
-          ? e.message
-          : "Could not delete the left-over folder.",
-      ),
-    )
+      return refusedChange(e, "delete the left-over folder", {})
+    },
+  )
 }
 
 export function closeAttachWorktree(): void {
