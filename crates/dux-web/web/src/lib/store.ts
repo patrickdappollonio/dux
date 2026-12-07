@@ -5534,13 +5534,19 @@ export function closeGlobalEnv(): void {
 // status for the same write is not shown again.
 const toldHere = new Set<string>()
 
+/** Takes away dux's status for a write whose record `operation` names, and
+ * keeps its end from showing, since the caller tells what became of it. */
+function tellingOperation(operation: string): void {
+  if (toldHere.size >= 20) toldHere.clear()
+  toldHere.add(operation)
+  dismissNotification(operation)
+}
+
 /** Takes away dux's status for a write whose already failed record `e` names,
  * and keeps its end from showing, since the caller tells that refusal. */
 function tellingFailedRecord(e: unknown): void {
   if (!(e instanceof RecordFailedError)) return
-  if (toldHere.size >= 20) toldHere.clear()
-  toldHere.add(e.operation)
-  dismissNotification(e.operation)
+  tellingOperation(e.operation)
 }
 
 /** Shows dux's sentence for a change it took but has no record of, which
@@ -8269,8 +8275,17 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
       })
       return
     }
+    // A save written to one place and not the other is told once; the dialog
+    // then shows the list as dux holds it, since the edits were only half kept.
+    if (e instanceof ReplyError && e.reason === "half-saved") {
+      if (e.operation !== null) tellingOperation(e.operation)
+      setState({ providersSaving: false })
+      notifyWarning(errorNotice(e, "Could not save the providers."))
+      await reloadProvidersDraft()
+      return
+    }
     setState({ providersSaving: false })
-    notifyError(errorText(e, "Could not save the providers."))
+    notifyError(errorNotice(e, "Could not save the providers."))
   } finally {
     providersSavesLeft.delete(saveEpoch)
   }

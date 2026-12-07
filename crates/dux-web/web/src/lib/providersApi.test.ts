@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { SetChangedError } from "./configApi"
+import { ReplyError } from "./jsonRequest"
 import { providersApi, type ProvidersSnapshot } from "./providersApi"
 import { isRowDriven } from "./rowDriven"
 
@@ -203,5 +204,53 @@ describe("providersApi.save", () => {
     expect(err).not.toBeInstanceOf(SetChangedError)
     expect(isRowDriven(err)).toBe(false)
     expect((err as Error).message).toBe('Provider "bad" has no command.')
+  })
+
+  it("reads a save dux could not write by its failed reason and dux's sentence", async () => {
+    const sentence = ["Could not save provider ", { name: "aider", quoted: false }, "."]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            error: "failed",
+            message: "Could not save provider aider.",
+            segments: sentence,
+          }),
+          {
+            status: 500,
+            headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+          },
+        ),
+      ),
+    )
+
+    const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ReplyError)
+    expect(err).toMatchObject({ status: 500, reason: "failed", said: sentence })
+  })
+
+  it("reads a save written to one place and not the other as half-saved with its record", async () => {
+    const sentence = "The providers were written to config.toml but not to the database."
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: "half-saved", message: sentence }),
+          {
+            status: 500,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "half-saved",
+              "x-dux-operation": "op-3",
+            },
+          },
+        ),
+      ),
+    )
+
+    const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ReplyError)
+    expect(err).toMatchObject({ status: 500, reason: "half-saved", operation: "op-3", said: sentence })
   })
 })

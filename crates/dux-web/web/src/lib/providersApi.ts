@@ -1,4 +1,5 @@
 import { SetChangedError } from "./configApi"
+import { ReplyError, answerRead } from "./jsonRequest"
 import type { ProseSegment } from "./prose"
 import {
   type Outcome,
@@ -85,20 +86,20 @@ export interface SaveProvidersResult {
   segments?: ProseSegment[]
 }
 
-type StatusError = Error & { status: number; reason: Outcome<unknown>["reason"] }
-
-function statusError(outcome: Outcome<unknown>): StatusError {
-  const err = new Error(outcome.message) as StatusError
-  err.status = outcome.reply.status
-  err.reason = outcome.reason
-  return err
+/** A provider-list save dux refused or could not finish, read by its reason
+ * and carrying the record a half-saved save names. */
+export class ProvidersApiError extends ReplyError {
+  constructor(message: string, status: number, read: ReturnType<typeof answerRead>) {
+    super(message, status, read)
+    this.name = "ProvidersApiError"
+  }
 }
 
 function failure(outcome: Outcome<unknown>): Error {
   if (unansweredOutcome(outcome)) return plainError(outcome)
   const message = statedMessage(outcome)
   if (outcome.reason === "changed" && message !== null) return new SetChangedError(message)
-  return statusError(outcome)
+  return new ProvidersApiError(outcome.message, outcome.reply.status, answerRead(outcome))
 }
 
 const DEADLINE_MS = 15_000
