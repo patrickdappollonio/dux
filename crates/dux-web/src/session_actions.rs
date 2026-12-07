@@ -829,12 +829,9 @@ async fn standalone_new_folder(
 ) -> Response {
     let typed = query.name.trim();
     if !typed.is_empty() && !dux_core::git::is_valid_agent_name(typed) {
-        return Answer::prose(
+        return Answer::new(
             Reason::Invalid,
-            Prose::new().text("Invalid agent name ").name(typed).text(
-                ". An agent name must be a name git accepts as a branch: no spaces, none of \
-                     ~ ^ : ? * [ \\, no .., and it cannot start with - or end with /, . or .lock.",
-            ),
+            dux_core::git::invalid_agent_name_refusal(typed),
         )
         .field("name")
         .into_response();
@@ -5049,38 +5046,156 @@ mod tests {
             Some("name")
         );
         assert_eq!(body["error"], "invalid");
-        assert!(
-            body["segments"]
-                .as_array()
-                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "..")),
+        assert_eq!(
+            body["message"],
+            dux_core::git::invalid_agent_name_refusal(".."),
             "{body}"
         );
     }
 
+    fn gh_app(
+        tmp: &std::path::Path,
+        enabled: bool,
+        status: dux_core::model::GhStatus,
+        script: Option<&str>,
+    ) -> axum::Router {
+        let mut engine = crate::test_support::unstarted_test_engine(tmp);
+        engine.github_integration_enabled = enabled;
+        engine.gh_status = status;
+        if let Some(body) = script {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = tmp.join("fake-gh");
+            std::fs::write(&bin, body).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            engine.gh_probe.program = bin.into_os_string();
+        }
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        crate::server::router(handle)
+    }
+
     #[tokio::test]
     async fn pull_request_reads_answer_by_scheme() {
+        let resolve_body = r#"{"reference":"https://github.com/acme/widget/pull/1"}"#;
+        let dest_body = r#"{"path":"/tmp/dest","host":"github.com","owner_repo":"acme/widget"}"#;
+
+        // GitHub integration switched off -> 422 refused (not 503 unavailable).
+        let tmp_off = dux_core::test_scratch::ScratchDir::new();
+        let app_off = gh_app(
+            tmp_off.path(),
+            false,
+            dux_core::model::GhStatus::NotInstalled,
+            None,
+        );
+        for (uri, payload) in [
+            ("/api/v1/pull-requests/resolve", resolve_body),
+            ("/api/v1/pull-requests/clone-destination", dest_body),
+        ] {
+            let (status, headers, body) =
+                send_json_read(app_off.clone(), "POST", uri, payload).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "refused", "{uri}: {body}");
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.chars().next().is_some_and(char::is_uppercase)
+                    && msg.ends_with('.')
+                    && msg.contains("GitHub integration"),
+                "{uri}: {body}"
+            );
+        }
+
+        // `gh` missing -> 422 refused with install advice and `gh` chip.
+        let tmp_missing = dux_core::test_scratch::ScratchDir::new();
+        let app_missing = gh_app(
+            tmp_missing.path(),
+            true,
+            dux_core::model::GhStatus::NotInstalled,
+            None,
+        );
+        for (uri, payload) in [
+            ("/api/v1/pull-requests/resolve", resolve_body),
+            ("/api/v1/pull-requests/clone-destination", dest_body),
+        ] {
+            let (status, headers, body) =
+                send_json_read(app_missing.clone(), "POST", uri, payload).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "refused", "{uri}: {body}");
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.chars().next().is_some_and(char::is_uppercase)
+                    && msg.ends_with('.')
+                    && msg.contains("Install"),
+                "{uri}: {body}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gh")),
+                "{uri}: {body}"
+            );
+        }
+
+        // `gh` not authenticated -> 422 refused with sign-in advice.
+        let tmp_unauth = dux_core::test_scratch::ScratchDir::new();
+        let app_unauth = gh_app(
+            tmp_unauth.path(),
+            true,
+            dux_core::model::GhStatus::NotAuthenticated,
+            Some("#!/bin/sh\necho 'You are not logged into any GitHub hosts.' >&2\nexit 1\n"),
+        );
+        for (uri, payload) in [
+            ("/api/v1/pull-requests/resolve", resolve_body),
+            ("/api/v1/pull-requests/clone-destination", dest_body),
+        ] {
+            let (status, headers, body) =
+                send_json_read(app_unauth.clone(), "POST", uri, payload).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "{uri}: {body}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gh auth login")),
+                "{uri}: {body}"
+            );
+        }
+
+        // Transiently unreachable `gh` -> 503 unavailable ("try again").
+        let tmp_unreach = dux_core::test_scratch::ScratchDir::new();
+        let app_unreach = gh_app(
+            tmp_unreach.path(),
+            true,
+            dux_core::model::GhStatus::Unreachable,
+            Some("#!/bin/sh\necho 'HTTP 503 Service Unavailable' >&2\nexit 1\n"),
+        );
+        for (uri, payload) in [
+            ("/api/v1/pull-requests/resolve", resolve_body),
+            ("/api/v1/pull-requests/clone-destination", dest_body),
+        ] {
+            let (status, headers, body) =
+                send_json_read(app_unreach.clone(), "POST", uri, payload).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("unavailable"),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "unavailable", "{uri}: {body}");
+        }
+
         let (_tmp, app) = router_no_auth();
-
-        let (status, headers, body) = send_json_read(
-            app.clone(),
-            "POST",
-            "/api/v1/pull-requests/resolve",
-            r#"{"reference":"https://github.com/acme/widget/pull/1"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        assert_eq!(
-            header_str(&headers, dux_core::answer::REASON_HEADER),
-            Some("unavailable")
-        );
-        assert_eq!(body["error"], "unavailable");
-        assert!(
-            body["segments"]
-                .as_array()
-                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gh")),
-            "{body}"
-        );
-
         let (status, headers, body) =
             send_json_read(app.clone(), "POST", "/api/v1/pull-requests/resolve", "{bad").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -5104,19 +5219,6 @@ mod tests {
         assert_eq!(
             header_str(&headers, dux_core::client::stated::FIELD_HEADER),
             Some("path")
-        );
-
-        let (status, headers, body) = send_json_read(
-            app.clone(),
-            "POST",
-            "/api/v1/pull-requests/clone-destination",
-            r#"{"path":"/tmp/dest","host":"github.com","owner_repo":"acme/widget"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        assert_eq!(
-            header_str(&headers, dux_core::answer::REASON_HEADER),
-            Some("unavailable")
         );
 
         let (status, headers, body) = send_json_read(
@@ -5175,17 +5277,59 @@ struct ResolvePullRequestReply {
     clone_unavailable: Option<String>,
 }
 
-fn gh_unavailable_answer() -> Response {
-    Answer::prose(
-        Reason::Unavailable,
-        Prose::new()
-            .text("GitHub pull request agent creation requires GitHub integration and an authenticated ")
-            .name("gh")
-            .text(" CLI. Enable GitHub integration and sign in with ")
-            .name("gh auth login")
-            .text(", then try again."),
-    )
-    .into_response()
+fn gh_gate_answer(
+    github_integration_enabled: bool,
+    gh_status: dux_core::model::GhStatus,
+) -> Option<Response> {
+    if !github_integration_enabled {
+        return Some(
+            Answer::new(
+                Reason::Refused,
+                "GitHub integration is turned off. Enable GitHub integration in settings, then \
+                 try again.",
+            )
+            .into_response(),
+        );
+    }
+    match gh_status {
+        dux_core::model::GhStatus::Available => None,
+        dux_core::model::GhStatus::NotInstalled => Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("GitHub pull request lookups require the ")
+                    .name("gh")
+                    .text(" CLI. Install ")
+                    .name("gh")
+                    .text(" and sign in with ")
+                    .name("gh auth login")
+                    .text(", then try again."),
+            )
+            .into_response(),
+        ),
+        dux_core::model::GhStatus::NotAuthenticated => Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("GitHub pull request lookups require an authenticated ")
+                    .name("gh")
+                    .text(" CLI. Sign in with ")
+                    .name("gh auth login")
+                    .text(", then try again."),
+            )
+            .into_response(),
+        ),
+        dux_core::model::GhStatus::Unreachable | dux_core::model::GhStatus::Unknown => Some(
+            Answer::prose(
+                Reason::Unavailable,
+                Prose::new()
+                    .text("Could not reach GitHub through ")
+                    .name("gh")
+                    .text(" right now. Wait a moment or recheck GitHub integration, then try again."),
+            )
+            .into_response(),
+        ),
+    }
 }
 
 /// Read a typed pull-request reference and match it against every project's
@@ -5229,27 +5373,20 @@ async fn resolve_pull_request_reference(
         policy,
         protocols,
         gh_program,
-        gh_available,
+        github_integration_enabled,
+        gh_status,
         ..
     } = inputs;
     // The same gate the create carries: a raw or stale client must not reach a
     // resolution the create would then refuse.
-    if !gh_available {
-        return gh_unavailable_answer();
+    if let Some(refusal) = gh_gate_answer(github_integration_enabled, gh_status) {
+        return refusal;
     }
     if let Some(host) = reference.host.as_deref()
         && !policy.allows(host)
     {
-        return Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .text("dux cannot look up pull requests on ")
-                .name(host)
-                .text(". Sign in to that host with ")
-                .name(format!("gh auth login --hostname {host}"))
-                .text(", or paste a reference from a host you are already signed in to."),
-        )
-        .into_response();
+        return Answer::status_text(Reason::Refused, dux_core::gh::host_not_signed_in(host))
+            .into_response();
     }
 
     let repository = reference.repository_label();
@@ -5352,8 +5489,8 @@ async fn check_pull_request_clone_destination(
         Ok(inputs) => inputs,
         Err(unanswered) => return unanswered.into_response(),
     };
-    if !inputs.gh_available {
-        return gh_unavailable_answer();
+    if let Some(refusal) = gh_gate_answer(inputs.github_integration_enabled, inputs.gh_status) {
+        return refusal;
     }
     let target = dux_core::pr_reference::PullRequestCloneTarget {
         host: body.host,
@@ -5403,14 +5540,7 @@ async fn check_pull_request_clone_destination(
             review_copy: check.review_copy,
         })
         .into_response(),
-        Ok(Err(refused)) => {
-            let (message, segments) = refused.into_parts();
-            let mut answer = Answer::new(Reason::Refused, message);
-            if let Some(segments) = segments {
-                answer = answer.segments(segments);
-            }
-            answer.into_response()
-        }
+        Ok(Err(refused)) => Answer::status_text(Reason::Refused, refused).into_response(),
         Err(error) => {
             answer::task_failed("check the clone destination folder", &error).into_response()
         }

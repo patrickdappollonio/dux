@@ -467,15 +467,6 @@ struct DeleteWorktreeReply {
     branch: Option<BranchOutcomeReply>,
 }
 
-fn answer_from_status_text(reason: Reason, text: dux_core::status_text::StatusText) -> Answer {
-    let (message, segments) = text.into_parts();
-    let mut answer = Answer::new(reason, message);
-    if let Some(segments) = segments {
-        answer = answer.segments(segments);
-    }
-    answer
-}
-
 fn delete_worktree_response(
     requested_path: &str,
     result: Result<
@@ -555,7 +546,7 @@ fn delete_worktree_response(
                     branch_outcome.name.clone(),
                     &branch_outcome.deletion,
                 );
-                return answer_from_status_text(Reason::Refused, report.message)
+                return Answer::status_text(Reason::Refused, report.message)
                     .done(["worktree"])
                     .field("delete_branch")
                     .data("branch", reply)
@@ -1774,7 +1765,7 @@ fn leftover_outcome_response(
     let report = dux_core::leftover_folders::leftover_removal_report(path, &outcome);
     match outcome {
         LeftoverRemovalOutcome::NotManaged | LeftoverRemovalOutcome::NotLeftover => {
-            answer_from_status_text(Reason::Unknown, report.message)
+            Answer::status_text(Reason::Unknown, report.message)
                 .subject(Subject::Folder)
                 .into_response()
         }
@@ -1782,19 +1773,19 @@ fn leftover_outcome_response(
         | LeftoverRemovalOutcome::Symlink
         | LeftoverRemovalOutcome::Registered
         | LeftoverRemovalOutcome::HoldsCheckout { .. } => {
-            answer_from_status_text(Reason::Refused, report.message).into_response()
+            Answer::status_text(Reason::Refused, report.message).into_response()
         }
         LeftoverRemovalOutcome::BeingRemoved | LeftoverRemovalOutcome::Busy { .. } => {
-            answer_from_status_text(Reason::InTheWay, report.message).into_response()
+            Answer::status_text(Reason::InTheWay, report.message).into_response()
         }
         LeftoverRemovalOutcome::Unreadable { .. }
         | LeftoverRemovalOutcome::GitUnknown { .. }
         | LeftoverRemovalOutcome::Unlookable { .. } => {
-            answer_from_status_text(Reason::Failed, report.message).into_response()
+            Answer::status_text(Reason::Failed, report.message).into_response()
         }
         LeftoverRemovalOutcome::StillThere {
             leftovers, more, ..
-        } => answer_from_status_text(Reason::Failed, report.message)
+        } => Answer::status_text(Reason::Failed, report.message)
             .done(["folder"])
             .data("leftovers", leftovers)
             .data("more", more)
@@ -1802,7 +1793,7 @@ fn leftover_outcome_response(
         LeftoverRemovalOutcome::Removed { ref branches }
         | LeftoverRemovalOutcome::FolderAlreadyGone { ref branches } => {
             if let Some(reason) = classify_leftover_branches(branches) {
-                return answer_from_status_text(reason, report.message)
+                return Answer::status_text(reason, report.message)
                     .done(["folder"])
                     .field("delete_branches")
                     .data("branch", leftover_branch_views(branches))

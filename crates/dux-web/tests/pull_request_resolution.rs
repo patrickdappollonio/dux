@@ -745,16 +745,12 @@ async fn a_host_dux_may_not_ask_about_is_refused_by_name() {
     );
     let value: serde_json::Value = serde_json::from_str(&body).expect("JSON answer");
     assert_eq!(value["error"], "refused");
-    assert!(
-        value["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("gitlab.com")),
-        "{body}"
-    );
-    assert!(
-        value["segments"]
-            .as_array()
-            .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gitlab.com")),
+    let (expected_message, expected_segments) =
+        dux_core::gh::host_not_signed_in("gitlab.com").into_parts();
+    assert_eq!(value["message"], expected_message, "{body}");
+    assert_eq!(
+        value["segments"],
+        serde_json::to_value(expected_segments.unwrap()).unwrap(),
         "{body}"
     );
 }
