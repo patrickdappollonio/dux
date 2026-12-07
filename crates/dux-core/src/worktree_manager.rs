@@ -297,16 +297,48 @@ fn classify_requested_removal(
         })
 }
 
+/// Why an admitted managed-worktree removal did not finish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemovalError {
+    /// Something is holding or running in the folder, so nothing was removed.
+    InTheWay(String),
+    /// Git unregistered the worktree, but its folder could not be removed and
+    /// was left behind on disk.
+    LeftoverFolder(String),
+    /// Listing worktrees, ending processes, checking the database, or git
+    /// removal itself failed.
+    Failed(String),
+}
+
+impl RemovalError {
+    /// The sentence describing why the removal did not finish.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::InTheWay(message) | Self::LeftoverFolder(message) | Self::Failed(message) => {
+                message
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RemovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for RemovalError {}
+
 /// The answer a removal gives at once for a classification it cannot act on, or
 /// `None` when the worktree is removable.
 fn removal_refusal(
     classified: Result<RemovalResolution, String>,
-) -> Option<Result<RemovalOutcome, String>> {
+) -> Option<Result<RemovalOutcome, RemovalError>> {
     match classified {
         Ok(RemovalResolution::Removable { .. }) => None,
         Ok(RemovalResolution::NotManaged) => Some(Ok(RemovalOutcome::NotManaged)),
         Ok(RemovalResolution::Attached) => Some(Ok(RemovalOutcome::Attached)),
-        Err(message) => Some(Err(message)),
+        Err(message) => Some(Err(RemovalError::Failed(message))),
     }
 }
 
@@ -316,15 +348,16 @@ fn end_processes_left_in(
     registry: &crate::process_sessions::AgentProcessRegistry,
     processes: &crate::engine::RemovalProcesses,
     requested: &str,
-) -> Result<(), String> {
+) -> Result<(), RemovalError> {
     // A standalone agent's processes are never ended; while any run here
     // the folder is kept, before anything else is ended.
     if let Some(message) = crate::engine::standalone_processes_keep(registry, requested)
         .or_else(|| crate::engine::cwd_keeps(registry, requested, processes))
     {
-        return Err(message);
+        return Err(RemovalError::InTheWay(message));
     }
     crate::engine::end_agent_processes_before_removal(processes, registry, requested)
+        .map_err(RemovalError::Failed)
 }
 
 /// A removal the engine admitted: decided against live sessions and the registry,
@@ -358,9 +391,10 @@ impl AdmittedRemoval {
     ///
     /// # Errors
     ///
-    /// Fails with the reason when operations in the worktree do not finish in time, its processes
-    /// cannot be ended, or the removal fails.
-    pub fn run(self) -> Result<RemovalOutcome, String> {
+    /// Fails with a typed [`RemovalError`] when operations in the worktree do
+    /// not finish in time, processes cannot be ended, git leaves the folder
+    /// behind, or the removal itself fails.
+    pub fn run(self) -> Result<RemovalOutcome, RemovalError> {
         let Self {
             ops,
             project,
@@ -396,7 +430,7 @@ impl AdmittedRemoval {
                 {
                     Ok(None) => None,
                     Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome())),
-                    Err(message) => Some(Err(message)),
+                    Err(message) => Some(Err(RemovalError::Failed(message))),
                 }
             });
         if let Some(refused) = refused {
@@ -411,14 +445,14 @@ impl AdmittedRemoval {
                 &describe_holders(&still),
             );
             lease.finish(Err(message.clone()));
-            return Err(message);
+            return Err(RemovalError::InTheWay(message));
         }
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
-        if let Err(message) = end_processes_left_in(&registry, &processes, &requested_text) {
-            lease.finish(Err(message.clone()));
-            return Err(message);
+        if let Err(error) = end_processes_left_in(&registry, &processes, &requested_text) {
+            lease.finish(Err(error.to_string()));
+            return Err(error);
         }
         let look = || {
             crate::engine::wait_then_last_look(
@@ -437,8 +471,9 @@ impl AdmittedRemoval {
                     )
                 },
             )
+            .map_err(RemovalError::InTheWay)
         };
-        let outcome = crate::engine::remove_after_last_look(look, || {
+        let attempt = || {
             remove_managed_worktree_once(
                 &project,
                 &paths,
@@ -459,14 +494,36 @@ impl AdmittedRemoval {
                     err,
                 )
             })
-        });
+        };
+        let classify_git_error = |err: anyhow::Error| {
+            if err.downcast_ref::<git::LeftoverWorktreeFolder>().is_some() {
+                RemovalError::LeftoverFolder(format!("{err:#}"))
+            } else {
+                RemovalError::Failed(format!("{err:#}"))
+            }
+        };
+        let outcome = match look() {
+            Err(error) => Err(error),
+            Ok(()) => match attempt() {
+                Err(err) if err.downcast_ref::<git::RemovalWorthRetrying>().is_some() => {
+                    std::thread::sleep(git::WORKTREE_REMOVAL_RETRY_PAUSE);
+                    match look() {
+                        Err(error) => Err(error),
+                        Ok(()) => attempt().map_err(classify_git_error),
+                    }
+                }
+                other => other.map_err(classify_git_error),
+            },
+        };
         lease.finish(lease_outcome(&outcome));
         outcome
     }
 }
 
 /// What a manager removal tells the removals that joined it.
-fn lease_outcome(outcome: &Result<RemovalOutcome, String>) -> crate::worktree_ops::RemovalResult {
+fn lease_outcome(
+    outcome: &Result<RemovalOutcome, RemovalError>,
+) -> crate::worktree_ops::RemovalResult {
     match outcome {
         Ok(RemovalOutcome::Removed {
             branch: Some(branch),
@@ -478,7 +535,7 @@ fn lease_outcome(outcome: &Result<RemovalOutcome, String>) -> crate::worktree_op
         Ok(_) => Ok(crate::engine::RemovedBranches::Kept(
             crate::model::BranchKeptReason::UserDeclined,
         )),
-        Err(message) => Err(message.clone()),
+        Err(error) => Err(error.to_string()),
     }
 }
 

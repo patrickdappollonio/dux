@@ -64,6 +64,7 @@ fn sample_session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
 struct Fixture {
     addr: SocketAddr,
     tmp: dux_core::test_scratch::ScratchDir,
+    worktree_ops: dux_core::worktree_ops::WorktreeOps,
     /// An adoptable, clean managed worktree.
     free: PathBuf,
     /// An adoptable managed worktree holding an untracked file.
@@ -77,6 +78,10 @@ struct Fixture {
 /// Boot a server over a real repo (project `p1`, name `repo`) with three managed
 /// worktrees plus one external one, and a single session holding `held`.
 async fn boot() -> Fixture {
+    boot_with_wait(None).await
+}
+
+async fn boot_with_wait(removal_wait_seconds: Option<u16>) -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -136,7 +141,11 @@ async fn boot() -> Fixture {
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
+    if let Some(secs) = removal_wait_seconds {
+        engine.config.removal_wait_seconds = secs;
+    }
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let worktree_ops = handle.worktree_ops().clone();
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -147,11 +156,35 @@ async fn boot() -> Fixture {
     Fixture {
         addr,
         tmp,
+        worktree_ops,
         free,
         dirty,
         held,
         external,
     }
+}
+
+fn header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+async fn delete_with_headers(
+    addr: SocketAddr,
+    project: &str,
+    path: &Path,
+    extra: &str,
+) -> (u16, reqwest::header::HeaderMap, String) {
+    let resp = reqwest::Client::new()
+        .delete(format!(
+            "http://{addr}/api/v1/projects/{project}/worktrees?path={}{extra}",
+            path.to_string_lossy()
+        ))
+        .send()
+        .await
+        .expect("send the request");
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    (status, headers, resp.text().await.unwrap_or_default())
 }
 
 async fn list(addr: SocketAddr, project: &str) -> (u16, serde_json::Value) {
@@ -320,10 +353,25 @@ async fn deleting_a_worktree_reports_a_branch_git_refused_to_delete() {
     let repo = f.tmp.path().join("repo");
     git(&repo, &["symbolic-ref", "HEAD", "refs/heads/free"]);
 
-    let (status, body) = delete_with(f.addr, "p1", &f.free, "&delete_branch=true").await;
+    let (status, headers, body) =
+        delete_with_headers(f.addr, "p1", &f.free, "&delete_branch=true").await;
 
-    assert_eq!(status, 200, "got {body}");
-    let branch = &reply(&body)["branch"];
+    assert_eq!(status, 422, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("refused")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::DONE_HEADER),
+        Some("worktree")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::FIELD_HEADER),
+        Some("delete_branch")
+    );
+    let parsed = reply(&body);
+    assert_eq!(parsed["error"], "refused", "got {body}");
+    let branch = &parsed["branch"];
     assert_eq!(branch["name"], "free", "got {body}");
     assert_eq!(branch["outcome"], "refused", "got {body}");
     assert!(
@@ -433,8 +481,14 @@ async fn deleting_an_attached_worktree_is_refused() {
     // route must refuse it too. Deleting a worktree from under a live agent
     // leaves a broken session; deleting the agent is the supported route.
     let f = boot().await;
-    let (status, body) = delete(f.addr, "p1", &f.held).await;
+    let (status, headers, body) = delete_with_headers(f.addr, "p1", &f.held, "").await;
     assert_eq!(status, 409, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("in-the-way")
+    );
+    let parsed = reply(&body);
+    assert_eq!(parsed["error"], "in-the-way", "got {body}");
     assert!(f.held.exists(), "the attached worktree must survive");
 }
 
@@ -443,20 +497,48 @@ async fn deleting_a_worktree_outside_the_project_is_refused() {
     let f = boot().await;
     // A real worktree of the same repo, but not under dux's managed root: not
     // dux's to remove.
-    let (status, body) = delete(f.addr, "p1", &f.external).await;
+    let (status, headers, body) = delete_with_headers(f.addr, "p1", &f.external, "").await;
     assert_eq!(status, 404, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&headers, dux_core::answer::SUBJECT_HEADER),
+        Some("worktree")
+    );
+    assert_eq!(reply(&body)["error"], "unknown", "got {body}");
     assert!(f.external.exists());
 
     // And a path that is not a worktree at all.
-    let (status, _) = delete(f.addr, "p1", Path::new("/tmp/definitely-not-a-worktree")).await;
-    assert_eq!(status, 404);
+    let (status, headers, body) =
+        delete_with_headers(f.addr, "p1", Path::new("/tmp/definitely-not-a-worktree"), "").await;
+    assert_eq!(status, 404, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&headers, dux_core::answer::SUBJECT_HEADER),
+        Some("worktree")
+    );
+    assert_eq!(reply(&body)["error"], "unknown", "got {body}");
 }
 
 #[tokio::test]
 async fn deleting_under_an_unknown_project_is_404() {
     let f = boot().await;
-    let (status, _) = delete(f.addr, "nope", &f.free).await;
-    assert_eq!(status, 404);
+    let (status, headers, body) = delete_with_headers(f.addr, "nope", &f.free, "").await;
+    assert_eq!(status, 404, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&headers, dux_core::answer::SUBJECT_HEADER),
+        Some("project")
+    );
+    assert_eq!(reply(&body)["error"], "unknown", "got {body}");
     assert!(f.free.exists());
 }
 
@@ -469,6 +551,50 @@ async fn deleting_without_a_path_is_400() {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 400);
+    assert_eq!(
+        header(resp.headers(), dux_core::answer::REASON_HEADER),
+        Some("invalid")
+    );
+    assert_eq!(
+        header(resp.headers(), dux_core::client::stated::FIELD_HEADER),
+        Some("path")
+    );
+    let body = resp.text().await.unwrap();
+    assert_eq!(reply(&body)["error"], "invalid", "got {body}");
+
+    let bad = reqwest::Client::new()
+        .delete(format!(
+            "http://{}/api/v1/projects/p1/worktrees?delete_branch=maybe",
+            f.addr
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+    assert_eq!(
+        header(bad.headers(), dux_core::answer::REASON_HEADER),
+        Some("invalid")
+    );
+    let bad_body = bad.text().await.unwrap();
+    assert_eq!(reply(&bad_body)["error"], "invalid", "got {bad_body}");
+}
+
+#[tokio::test]
+async fn deleting_a_worktree_held_past_the_wait_answers_409_in_the_way() {
+    let f = boot_with_wait(Some(1)).await;
+    let _hold = f
+        .worktree_ops
+        .hold(&f.free, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+        .expect("hold worktree");
+    let (status, headers, body) = delete_with_headers(f.addr, "p1", &f.free, "").await;
+    assert_eq!(status, 409, "got {body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("in-the-way")
+    );
+    let parsed = reply(&body);
+    assert_eq!(parsed["error"], "in-the-way", "got {body}");
+    assert!(f.free.exists(), "held worktree must survive");
 }
 
 #[tokio::test]
@@ -485,11 +611,11 @@ async fn worktree_counts_reports_every_project() {
     assert!(f.dirty.exists());
 }
 
-async fn delete_leftover(
+async fn delete_leftover_with_headers(
     addr: SocketAddr,
     path: &Path,
     branches: &[&str],
-) -> (u16, serde_json::Value) {
+) -> (u16, reqwest::header::HeaderMap, serde_json::Value) {
     let resp = reqwest::Client::new()
         .post(format!(
             "http://{addr}/api/v1/projects/p1/leftover-folders/delete"
@@ -502,7 +628,8 @@ async fn delete_leftover(
         .await
         .expect("send the request");
     let status = resp.status().as_u16();
-    (status, resp.json().await.unwrap_or(serde_json::Value::Null))
+    let headers = resp.headers().clone();
+    (status, headers, resp.json().await.unwrap_or(serde_json::Value::Null))
 }
 
 #[tokio::test]
@@ -520,9 +647,25 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     std::fs::create_dir_all(&held).unwrap();
     std::fs::write(held.join("lock"), "x").unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let (status, body) = delete_with(f.addr, "p1", &f.free, "&delete_branch=true").await;
+    let (status, headers, body) =
+        delete_with_headers(f.addr, "p1", &f.free, "&delete_branch=true").await;
     assert_eq!(status, 500, "the removal could not finish: {body}");
-    assert!(body.contains("worktree manager"), "{body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("failed")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::DONE_HEADER),
+        Some("registration")
+    );
+    let parsed = reply(&body);
+    assert_eq!(parsed["error"], "failed", "{body}");
+    assert!(
+        parsed["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("worktree manager")),
+        "{body}"
+    );
     assert!(
         branch_exists(&repo, "free"),
         "the branch is kept with the folder"
@@ -540,8 +683,24 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     assert_eq!(row["branch_provenance"], serde_json::Value::Null);
     let path = PathBuf::from(row["path"].as_str().unwrap());
 
+    // While the subfolder is still read-only, deleting the leftover folder fails
+    // with 500 failed + x-dux-done: folder + leftovers/more data, never 200.
+    let (status, headers, still) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
+    assert_eq!(status, 500, "{still}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("failed")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::DONE_HEADER),
+        Some("folder")
+    );
+    assert_eq!(still["error"], "failed", "{still}");
+    assert!(still["leftovers"].is_array(), "{still}");
+    assert!(still["more"].is_u64(), "{still}");
+
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (status, reply) = delete_leftover(f.addr, &path, &["free"]).await;
+    let (status, _headers, reply) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(reply["removed"], true, "{reply}");
     assert_eq!(reply["warning"], false, "{reply}");
@@ -563,12 +722,68 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
 }
 
 #[tokio::test]
+async fn deleting_a_leftover_folder_that_is_already_gone_never_answers_200() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("SKIPPED: root can empty a directory with no write permission");
+        return;
+    }
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    let held = f.free.join(".astro");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("lock"), "x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (status, _, _) = delete_with_headers(f.addr, "p1", &f.free, "&delete_branch=true").await;
+    assert_eq!(status, 500);
+
+    let (_, listing) = list(f.addr, "p1").await;
+    let path = PathBuf::from(listing["leftovers"][0]["path"].as_str().unwrap());
+
+    // Remove the folder by hand before asking dux to delete it.
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+
+    let (status, headers, body) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&headers, dux_core::answer::SUBJECT_HEADER),
+        Some("folder")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::DONE_HEADER),
+        Some("branches")
+    );
+    assert_eq!(body["error"], "unknown", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("was already gone")),
+        "{body}"
+    );
+    assert!(!branch_exists(&repo, "free"));
+}
+
+#[tokio::test]
 async fn deleting_a_folder_dux_has_no_record_of_is_refused_in_words() {
     let f = boot().await;
-    let (status, reply) = delete_leftover(f.addr, &f.free, &["free"]).await;
-    assert_eq!(status, 200, "{reply}");
-    assert_eq!(reply["removed"], false, "{reply}");
-    assert_eq!(reply["warning"], true, "{reply}");
+    let (status, headers, reply) =
+        delete_leftover_with_headers(f.addr, &f.free, &["free"]).await;
+    assert_eq!(status, 404, "{reply}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&headers, dux_core::answer::SUBJECT_HEADER),
+        Some("folder")
+    );
+    assert_eq!(reply["error"], "unknown", "{reply}");
+    assert!(reply["segments"].is_array(), "{reply}");
     assert!(f.free.exists());
     assert!(branch_exists(&f.tmp.path().join("repo"), "free"));
 }
