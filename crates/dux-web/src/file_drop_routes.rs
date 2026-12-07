@@ -91,7 +91,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 const PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Hold one file-drop permit for the whole request, body included; the named binding keeps
-/// it alive. An expired wait drains the body and answers `503 at-capacity` with `Retry-After`.
+/// it alive. An expired wait answers `503 at-capacity` with `Retry-After` and reads nothing.
 async fn hold_a_file_drop_permit(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -107,7 +107,6 @@ async fn hold_a_file_drop_permit(
             "[server] /api/v1/file-drop refused: no upload slot came free within \
              the wait (file_drop_max_concurrency)",
         );
-        drain_body(req.into_body(), drain_limit(state.file_drop_max_bytes)).await;
         return Answer::new(
             Reason::AtCapacity,
             "The server is already handling as many dropped files as it allows at once. \
@@ -211,25 +210,45 @@ async fn admit_drop(
         .await
 }
 
-/// Maximum bytes drained from a refused drop so oversized uploads still let
-/// the client read the refusal instead of hitting a connection reset.
+/// Maximum bytes discarded from a refused drop: `file_drop_max_bytes`, or the default
+/// when `0` switches file drop off and leaves no configured size cap.
 fn drain_limit(max_bytes: usize) -> usize {
-    max_bytes.max(dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES)
+    match max_bytes {
+        0 => dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES,
+        configured => configured,
+    }
 }
 
-/// Read and discard what is left of a refused drop's body, up to `limit` bytes, because
-/// answering with it unread makes the server close the connection under the client's upload.
-async fn drain_body(body: axum::body::Body, limit: usize) {
+fn declared_exceeds(
+    body: &axum::body::Body,
+    content_length: Option<usize>,
+    limit: usize,
+) -> bool {
+    use axum::body::HttpBody;
+
+    content_length.is_some_and(|len| len > limit)
+        || usize::try_from(body.size_hint().lower()).is_ok_and(|len| len > limit)
+}
+
+/// Read and discard what is left of a refused drop's body, bounded by `limit` bytes and
+/// `PERMIT_WAIT`, because answering with it unread closes the connection under the upload.
+async fn drain_body(body: axum::body::Body, content_length: Option<usize>, limit: usize) {
     use futures_util::StreamExt;
 
-    let mut seen = 0usize;
-    let mut stream = body.into_data_stream();
-    while let Some(Ok(chunk)) = stream.next().await {
-        seen = seen.saturating_add(chunk.len());
-        if seen > limit {
-            return;
-        }
+    if declared_exceeds(&body, content_length, limit) {
+        return;
     }
+    let _ = tokio::time::timeout(PERMIT_WAIT, async {
+        let mut seen = 0usize;
+        let mut stream = body.into_data_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            seen = seen.saturating_add(chunk.len());
+            if seen > limit {
+                return;
+            }
+        }
+    })
+    .await;
 }
 
 enum ReadDropBodyError {
@@ -237,8 +256,8 @@ enum ReadDropBodyError {
     Incomplete(String),
 }
 
-/// Buffer up to `max_bytes`; past the cap, drop the buffer and drain up to
-/// [`drain_limit`] so the client reads `413 too-large` instead of a reset.
+/// Buffer up to `max_bytes`, refusing an oversize declared length at once with nothing
+/// read and stopping as soon as streamed bytes exceed `max_bytes`.
 async fn read_drop_body(
     body: axum::body::Body,
     content_length: Option<usize>,
@@ -246,29 +265,18 @@ async fn read_drop_body(
 ) -> Result<Bytes, ReadDropBodyError> {
     use futures_util::StreamExt;
 
-    let drain_cap = drain_limit(max_bytes);
-    if content_length.is_some_and(|len| len > max_bytes) {
-        drain_body(body, drain_cap).await;
+    if declared_exceeds(&body, content_length, max_bytes) {
         return Err(ReadDropBodyError::TooLarge);
     }
 
     let mut buf = Vec::new();
-    let mut seen = 0usize;
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(err) => return Err(ReadDropBodyError::Incomplete(err.to_string())),
         };
-        seen = seen.saturating_add(chunk.len());
-        if seen > max_bytes {
-            drop(buf);
-            while seen <= drain_cap {
-                match stream.next().await {
-                    Some(Ok(extra)) => seen = seen.saturating_add(extra.len()),
-                    _ => break,
-                }
-            }
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(ReadDropBodyError::TooLarge);
         }
         buf.extend_from_slice(&chunk);
@@ -473,26 +481,26 @@ async fn receive_drop_upload(
     request: Request,
 ) -> Result<(DropQuery, String, Bytes), RouteRejection> {
     let (mut parts, body) = request.into_parts();
+    let content_length = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
     let limit = drain_limit(state.file_drop_max_bytes);
     let DuxQuery(query) = match DuxQuery::<DropQuery>::from_request_parts(&mut parts, state).await {
         Ok(query) => query,
         Err(refusal) => {
-            drain_body(body, limit).await;
+            drain_body(body, content_length, limit).await;
             return Err(refusal.into_response().into());
         }
     };
     let pty = match drop_pty(state, &query).await {
         Ok(pty) => pty,
         Err(refusal) => {
-            drain_body(body, limit).await;
+            drain_body(body, content_length, limit).await;
             return Err(refusal);
         }
     };
-    let content_length = parts
-        .headers
-        .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<usize>().ok());
     let bytes = read_drop_body(body, content_length, state.file_drop_max_bytes)
         .await
         .map_err(|err| RouteRejection::from(body_refusal(&err, state.file_drop_max_bytes)))?;
@@ -2528,14 +2536,257 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn early_refusals_over_tcp_drain_a_body_larger_than_socket_buffers() {
-        use tokio::io::AsyncWriteExt;
+    async fn a_declared_oversize_drop_answers_413_without_reading_the_body() {
+        use futures_util::StreamExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+        let (_tmp, _wt, app) = router_with_limits(16, 4);
+
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&polled);
+        let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 100]))
+        }));
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=s1-slot&filename=big.png")
+                    .header(axum::http::header::CONTENT_LENGTH, "100")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("too-large")
+        );
+        assert_eq!(body_json(resp).await["error"], "too-large");
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "a declared oversize drop must answer 413 without reading the body"
+        );
+
+        // Without Content-Length, streaming past max_bytes must stop at once rather than draining further.
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&bytes_read);
+        let chunks = futures_util::stream::iter(0..64).map(move |_| {
+            counter.fetch_add(16, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 16]))
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=s1-slot&filename=big.png")
+                    .body(axum::body::Body::from_stream(chunks))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("too-large")
+        );
+        assert!(
+            bytes_read.load(Ordering::SeqCst) <= 32,
+            "streaming past max_bytes must stop immediately, read {} bytes",
+            bytes_read.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn draining_a_refused_drop_is_capped_at_file_drop_max_bytes() {
+        use futures_util::StreamExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let (_tmp, _wt, app) = router_with_limits(1024, 4);
+
+        // Chunked body on an early refusal stops once file_drop_max_bytes is exceeded.
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&bytes_read);
+        let chunks = futures_util::stream::iter(0..64).map(move |_| {
+            counter.fetch_add(512, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 512]))
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=s1-slot&filename=shot.png&conn=abc")
+                    .body(axum::body::Body::from_stream(chunks))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert!(
+            bytes_read.load(Ordering::SeqCst) <= 1024 + 512,
+            "drain must stop at file_drop_max_bytes (1024), not a larger built-in cap; read {} bytes",
+            bytes_read.load(Ordering::SeqCst)
+        );
+
+        // Declared size over file_drop_max_bytes on an early refusal reads nothing at all.
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&polled);
+        let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 512]))
+        }));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=nobody&filename=shot.png")
+                    .header(axum::http::header::CONTENT_LENGTH, "4096")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER),
+            Some("terminal")
+        );
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "an early refusal whose declared body exceeds file_drop_max_bytes must read nothing"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_a_refused_drop_stops_when_the_time_limit_expires() {
+        let (_tmp, _wt, app) = router_with_limits(1024, 4);
+        let (_hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+        let stream = futures_util::stream::unfold((false, Some(hold_rx)), |(sent, rx)| async move {
+            if !sent {
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
+                    (true, rx),
+                ))
+            } else {
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                None
+            }
+        });
+        let started = tokio::time::Instant::now();
+        let resp = tokio::time::timeout(
+            PERMIT_WAIT + std::time::Duration::from_secs(5),
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=nobody&filename=shot.png")
+                    .body(axum::body::Body::from_stream(stream))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("draining a stalled refused drop must stop at PERMIT_WAIT")
+        .unwrap();
+        let waited = started.elapsed();
+
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER),
+            Some("terminal")
+        );
+        assert!(
+            waited >= PERMIT_WAIT && waited < PERMIT_WAIT + std::time::Duration::from_secs(1),
+            "drain timeout must match PERMIT_WAIT ({PERMIT_WAIT:?}), waited {waited:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_refused_drops_respects_file_drop_max_concurrency() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_tmp, _wt, app) = router_with_limits(1024, 1);
+
+        // First request is refused early and parks while draining, occupying the single slot.
+        let (draining_tx, draining_rx) = tokio::sync::oneshot::channel::<()>();
+        let (_blocker_tx, blocker_rx) = tokio::sync::oneshot::channel::<()>();
+        let first_body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+            let _ = draining_tx.send(());
+            let _ = blocker_rx.await;
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"first"))
+        }));
+        let _first = tokio::spawn(
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=nobody&filename=first.png")
+                    .body(first_body)
+                    .unwrap(),
+            ),
+        );
+        draining_rx
+            .await
+            .expect("the first refused drop must begin draining while holding the permit");
+
+        // Second request must neither drain concurrently nor drain after its permit wait expires.
+        let second_polled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&second_polled);
+        let second_body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"second"))
+        }));
+        let second = tokio::time::timeout(
+            PERMIT_WAIT + std::time::Duration::from_secs(5),
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=nobody&filename=second.png")
+                    .body(second_body)
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("the second drop must time out at PERMIT_WAIT")
+        .unwrap();
+
+        assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            header(&second, dux_core::answer::REASON_HEADER),
+            Some("at-capacity")
+        );
+        assert!(header(&second, "retry-after").is_some());
+        assert!(
+            !second_polled.load(Ordering::SeqCst),
+            "a drop refused for capacity holds no permit and must read nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn early_refusals_over_tcp_drain_a_body_larger_than_socket_buffers() {
         // 16 MiB is larger than loopback TCP send+recv buffers on Linux and macOS, so
         // answering without draining resets the socket before the client finishes writing.
         const LARGE_BODY: usize = 16 * 1024 * 1024;
 
-        let (_tmp, _wt, app) = router_with_limits(1024, 1);
+        let (_tmp, _wt, app) = router_with_limits(LARGE_BODY, 1);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -2553,42 +2804,16 @@ mod tests {
         assert!(headers.contains("x-dux-reason: invalid"), "{headers}");
         assert_eq!(body["error"], "invalid");
 
-        // 2. Body over the configured limit (413 too-large).
+        // 2. Unknown pane refusal (drop_pty rejection within file_drop_max_bytes).
         let (status, headers, body) = post_large_body_over_tcp(
             addr,
-            "/api/v1/file-drop?pty=s1-slot&filename=big.png",
+            "/api/v1/file-drop?pty=nobody&filename=shot.png",
             LARGE_BODY,
         )
         .await;
-        assert_eq!(status, 413);
-        assert!(headers.contains("x-dux-reason: too-large"), "{headers}");
-        assert_eq!(body["error"], "too-large");
-
-        // 3. Permit wait expired (503 at-capacity) over real TCP: a trickled upload
-        // holds the only slot, then the clock pauses so PERMIT_WAIT expires cleanly.
-        let mut holder = tokio::net::TcpStream::connect(addr).await.unwrap();
-        holder
-            .write_all(
-                b"POST /api/v1/file-drop?pty=s1-slot&filename=slow.png HTTP/1.1\r\n\
-                  Host: 127.0.0.1\r\nContent-Length: 100\r\n\r\nx",
-            )
-            .await
-            .unwrap();
-        holder.flush().await.unwrap();
-        // Let the real loopback server accept and enter the handler holding the permit.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        tokio::time::pause();
-
-        let (status, headers, body) = post_large_body_over_tcp(
-            addr,
-            "/api/v1/file-drop?pty=s1-slot&filename=wait.png",
-            LARGE_BODY,
-        )
-        .await;
-        assert_eq!(status, 503);
-        assert!(headers.contains("x-dux-reason: at-capacity"), "{headers}");
-        assert!(headers.contains("retry-after:"), "{headers}");
-        assert_eq!(body["error"], "at-capacity");
-        drop(holder);
+        assert_eq!(status, 404);
+        assert!(headers.contains("x-dux-reason: unknown"), "{headers}");
+        assert!(headers.contains("x-dux-subject: terminal"), "{headers}");
+        assert_eq!(body["error"], "unknown");
     }
 }
