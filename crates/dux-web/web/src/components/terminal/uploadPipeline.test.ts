@@ -15,28 +15,32 @@ import { useUploadPipeline } from "./uploadPipeline"
 // that are about sequencing rather than about the DOM: which sink is chosen,
 // when its availability is re-asked, what the request carries, and that a batch
 // always ends in exactly one report.
-const { uploads, toasts, attachers } = vi.hoisted(() => ({
+const { uploads, toasts, attachers, refusals } = vi.hoisted(() => ({
   uploads: [] as { name: string; opts: { pty: string; conn: string | null } }[],
   toasts: [] as { kind: string; id: string | undefined; text: string }[],
   attachers: new Set<string>(),
+  refusals: new Map<string, Error>(),
 }))
-vi.mock("@/lib/fileDropApi", () => ({
-  FileDropApiError: class extends Error {
-    status = 500
-  },
-  uploadDroppedFile: async (
-    file: File,
-    opts: { pty: string; conn: (() => string | null) | null },
-  ) => {
-    uploads.push({ name: file.name, opts: { pty: opts.pty, conn: opts.conn?.() ?? null } })
-    return {
-      requested_name: file.name,
-      saved_name: file.name,
-      path: `/tmp/uploads/${file.name}`,
-      folder_label: "~/uploads",
-    }
-  },
-}))
+vi.mock("@/lib/fileDropApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/fileDropApi")>()
+  return {
+    ...actual,
+    uploadDroppedFile: async (
+      file: File,
+      opts: { pty: string; conn: (() => string | null) | null },
+    ) => {
+      uploads.push({ name: file.name, opts: { pty: opts.pty, conn: opts.conn?.() ?? null } })
+      const refusal = refusals.get(file.name)
+      if (refusal !== undefined) throw refusal
+      return {
+        requested_name: file.name,
+        saved_name: file.name,
+        path: `/tmp/uploads/${file.name}`,
+        folder_label: "~/uploads",
+      }
+    },
+  }
+})
 vi.mock("@/lib/notify", () => ({
   notify: (_tone: string, m: unknown, o?: { id?: string }) =>
     toasts.push({ kind: "final", id: o?.id, text: JSON.stringify(m) }),
@@ -138,6 +142,7 @@ beforeEach(() => {
   uploads.length = 0
   toasts.length = 0
   attachers.clear()
+  refusals.clear()
 })
 afterEach(() => {
   document.body.innerHTML = ""
@@ -185,6 +190,27 @@ describe("the sequential batch", () => {
       "/tmp/uploads/a.txt",
       "/tmp/uploads/b.txt",
     ])
+  })
+
+  it("keeps going when dux refuses one file for being too large, and names it", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    refusals.set(
+      "big.png",
+      new FileDropApiError("the file is over the 1 MiB limit", 413, "too-large"),
+    )
+    const { view, term } = setup()
+    await act(async () => {
+      await view.result.current.runUpload(
+        [file("big.png"), file("b.txt")],
+        view.result.current.activeUploadSink(),
+      )
+    })
+    expect(uploads.map((u) => u.name)).toEqual(["big.png", "b.txt"])
+    expect(term.pasted).toHaveLength(1)
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    expect(final.text).toContain("big.png")
+    expect(final.text).toContain("over the 1 MiB limit")
+    expect(term.pasted[0]).toContain("/tmp/uploads/b.txt")
   })
 
   it("puts the spinner and the report on ONE id, so the final replaces it", async () => {
