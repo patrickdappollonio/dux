@@ -1,11 +1,14 @@
 // HTTP client for stateless directory-browse and new-agent picker reads.
 
 import { ReplyError, answerRead } from "./jsonRequest"
-import { jsonBodyOr, plainError, send } from "./reply"
+import { jsonBodyOr, send } from "./reply"
 import type { DirEntryView, ProjectShortcutListView } from "./types"
 
 async function get<T>(path: string): Promise<T> {
-  return jsonBodyOr(await send<T>("GET", path, { change: false }), plainError)
+  return jsonBodyOr(
+    await send<T>("GET", path, { change: false }),
+    (failed) => new ReplyError(failed.message, failed.reply.status, answerRead(failed)),
+  )
 }
 
 // No X-Connection-Id header: mkdir resolves synchronously over HTTP rather than the status stream.

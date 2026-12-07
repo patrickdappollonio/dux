@@ -9,18 +9,22 @@ import {
   within,
 } from "@testing-library/react"
 
-import { ReplyError } from "@/lib/jsonRequest"
+import { ReplyError, answerRead } from "@/lib/jsonRequest"
 import { chip } from "@/lib/prose"
 import type { ConfirmAnswer, DuxState } from "@/lib/store"
 import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
 
 const successes: string[] = []
+const errors: unknown[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
     ...actual,
     notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
       successes.push(actual.noticeText(args[0]))
+    },
+    notifyError: (...args: Parameters<typeof actual.notifyError>) => {
+      errors.push(args[0])
     },
   }
 })
@@ -90,6 +94,7 @@ afterEach(() => cleanup())
 beforeEach(() => {
   vi.clearAllMocks()
   successes.length = 0
+  errors.length = 0
 })
 
 describe("AddProjectDialog picker", () => {
@@ -562,11 +567,10 @@ describe("AddProjectDialog waits for dux", () => {
     await act(async () => {
       refuse(
         new ReplyError("A folder named drafts is already there.", 422, {
+          ...answerRead(null),
+          kind: "wrong",
           reason: "refused",
-          subject: null,
-          stopped: null,
           said: sentence,
-          unsure: false,
         }),
       )
     })
@@ -583,5 +587,135 @@ describe("AddProjectDialog waits for dux", () => {
     )
     expect(input.value).toBe("drafts")
     expect(create.getAttribute("aria-busy")).toBeNull()
+    expect(errors).toEqual([])
+  })
+
+  it("walks every mkdir failure kind in the dialog, keeping what was typed and blaming the field only for a bad name", async () => {
+    seed()
+    render(<AddProjectDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /new folder/i }))
+    const input = screen.getByPlaceholderText("Folder name") as HTMLInputElement
+    const create = screen.getByRole("button", { name: "Create" })
+    fireEvent.change(input, { target: { value: "drafts" } })
+
+    const cases = [
+      {
+        label: "folder already exists (422 refused)",
+        error: new ReplyError(
+          "A file or folder named drafts already exists there. Choose another name and try again.",
+          422,
+          {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "refused",
+            said: [
+              "A file or folder named ",
+              chip("drafts"),
+              " already exists there. Choose another name and try again.",
+            ],
+          },
+        ),
+        expectedText:
+          "A file or folder named drafts already exists there. Choose another name and try again.",
+        expectedChip: "drafts",
+        nameInvalid: true,
+      },
+      {
+        label: "parent folder gone (404 unknown/folder)",
+        error: new ReplyError(
+          "The parent folder ~/notes no longer exists. Choose another folder and try again.",
+          404,
+          {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "unknown",
+            subject: "folder",
+            said: [
+              "The parent folder ",
+              chip("~/notes"),
+              " no longer exists. Choose another folder and try again.",
+            ],
+          },
+        ),
+        expectedText:
+          "The parent folder ~/notes no longer exists. Choose another folder and try again.",
+        expectedChip: "~/notes",
+        nameInvalid: false,
+      },
+      {
+        label: "disk failure (500 failed)",
+        error: new ReplyError(
+          "dux could not create the folder: permission denied. Check permissions and try again.",
+          500,
+          {
+            ...answerRead(null),
+            kind: "failed",
+            reason: "failed",
+            said: "dux could not create the folder: permission denied. Check permissions and try again.",
+          },
+        ),
+        expectedText:
+          "dux could not create the folder: permission denied. Check permissions and try again.",
+        expectedChip: null,
+        nameInvalid: false,
+      },
+      {
+        label: "bad name (400 invalid, field name)",
+        error: new ReplyError(
+          ".. is reserved and cannot be used as a folder name. Choose another name and try again.",
+          400,
+          {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "invalid",
+            field: "name",
+            said: [
+              chip(".."),
+              " is reserved and cannot be used as a folder name. Choose another name and try again.",
+            ],
+          },
+        ),
+        expectedText:
+          ".. is reserved and cannot be used as a folder name. Choose another name and try again.",
+        expectedChip: "..",
+        nameInvalid: true,
+      },
+      {
+        label: "bad parent (400 invalid, field parent)",
+        error: new ReplyError(
+          "The parent path must be absolute. Choose a folder and try again.",
+          400,
+          {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "invalid",
+            field: "parent",
+            said: "The parent path must be absolute. Choose a folder and try again.",
+          },
+        ),
+        expectedText: "The parent path must be absolute. Choose a folder and try again.",
+        expectedChip: null,
+        nameInvalid: false,
+      },
+    ] as const
+
+    for (const c of cases) {
+      let refuse: (e: unknown) => void = () => {}
+      mkdir.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
+      fireEvent.click(create)
+      expect(create.getAttribute("aria-busy"), c.label).toBe("true")
+      await act(async () => {
+        refuse(c.error)
+      })
+      const alert = await vi.waitFor(() => screen.getByRole("alert"))
+      expect(alert.textContent, c.label).toBe(c.expectedText)
+      if (c.expectedChip !== null) {
+        expect(alert.querySelector("code")?.textContent, c.label).toBe(c.expectedChip)
+      }
+      expect(input.value, c.label).toBe("drafts")
+      expect(input.getAttribute("aria-invalid"), c.label).toBe(c.nameInvalid ? "true" : null)
+      expect(create.getAttribute("aria-busy"), c.label).toBeNull()
+      expect(errors, c.label).toEqual([])
+    }
   })
 })

@@ -5990,9 +5990,7 @@ function runBrowse(path: string | null): Promise<string | null> {
     .catch((e) => {
       if (!current()) return null
       setState({ browseEntries: [], browseLoading: false })
-      notifyError(
-        errorText(e, "Could not browse the directory."),
-      )
+      notifyError(errorNotice(e, "Could not browse the directory."))
       return null
     })
 }
@@ -6022,9 +6020,11 @@ export function openStandaloneAgentPicker(): void {
       // Empty list (not null, which holds loading space) so the explorer remains usable.
       setState({ standaloneProjectShortcuts: { caption: "", rows: [] } })
       notifyError(
-        e instanceof Error
-          ? `Could not list your projects as shortcuts: ${e.message}`
-          : "Could not list your projects as shortcuts.",
+        e instanceof ReplyError && e.said !== null
+          ? errorNotice(e, "Could not list your projects as shortcuts.")
+          : e instanceof Error
+            ? `Could not list your projects as shortcuts: ${e.message}`
+            : "Could not list your projects as shortcuts.",
       )
     })
 }

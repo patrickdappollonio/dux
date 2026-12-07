@@ -292,4 +292,19 @@ describe("add-project slice", () => {
       loading: false,
     })
   })
+
+  it("keeps chips from dux's sentence when browsing fails", async () => {
+    const { chip } = await import("./prose")
+    const { duxAnswer } = await import("@/test/duxAnswer")
+    const mod = await loadStore()
+    mod.openAddProject()
+    const sentence = [chip("/too/long"), " is longer than the 4096 character limit."]
+    pendingBrowse[0].resolve(
+      duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "path" }, sentence),
+    )
+    await tick()
+    await tick()
+    expect(notifyErrorMock).toHaveBeenCalledTimes(1)
+    expect(notifyErrorMock).toHaveBeenCalledWith(sentence)
+  })
 })

@@ -59,7 +59,7 @@ function NewFolderControl({
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState("")
   const [creating, setCreating] = useState(false)
-  const [refusal, setRefusal] = useState<NoticeText | null>(null)
+  const [refusal, setRefusal] = useState<MkdirRefusal | null>(null)
   const refusalId = useId()
 
   function reset() {
@@ -102,7 +102,7 @@ function NewFolderControl({
             control="single"
             spokenName="New folder name"
             describedBy={refusal === null ? undefined : refusalId}
-            invalid={refusal !== null}
+            invalid={refusal?.nameInvalid ?? false}
           >
             {(field) => (
               <Input
@@ -146,7 +146,9 @@ function NewFolderControl({
         // its own under the field.
         <div className="basis-full">
           <ErrorLine shape="block" id={refusalId}>
-            {typeof refusal === "string" ? refusal : renderProse(refusal)}
+            {typeof refusal.message === "string"
+              ? refusal.message
+              : renderProse(refusal.message)}
           </ErrorLine>
         </div>
       )}
@@ -154,13 +156,37 @@ function NewFolderControl({
   )
 }
 
+interface MkdirRefusal {
+  message: NoticeText
+  nameInvalid: boolean
+}
+
+function mkdirNameIsInvalid(e: ReplyError): boolean {
+  if (e.kind !== "wrong") return false
+  if (e.field !== null) return e.field === "name"
+  return e.reason === "refused"
+}
+
 /** Why the folder was not made, in dux's words when it gave them. */
-function mkdirRefusal(e: unknown, name: string): NoticeText {
-  if (e instanceof ReplyError && e.said !== null) return e.said
-  if (e instanceof ReplyError && e.unsure) {
-    return prose`dux did not answer, so it is not known whether the folder ${chip(name)} was made. Look in the list before trying again.`
+function mkdirRefusal(e: unknown, name: string): MkdirRefusal {
+  if (e instanceof ReplyError) {
+    const nameInvalid = mkdirNameIsInvalid(e)
+    if (e.said !== null) return { message: e.said, nameInvalid }
+    if (e.unsure) {
+      return {
+        message: prose`dux did not answer, so it is not known whether the folder ${chip(name)} was made. Look in the list before trying again.`,
+        nameInvalid: false,
+      }
+    }
+    return {
+      message: e.message || "Could not create the folder.",
+      nameInvalid,
+    }
   }
-  return e instanceof Error ? e.message : "Could not create the folder."
+  return {
+    message: e instanceof Error ? e.message : "Could not create the folder.",
+    nameInvalid: false,
+  }
 }
 
 // Read-only copyable path scrolled to its tail on change; "column" omits
