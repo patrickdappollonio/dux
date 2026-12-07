@@ -13,7 +13,8 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use super::test_support::{default_bindings, run_git, test_app};
 use super::{
-    App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, InputTarget, PromptState, RightSection,
+    App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, FullscreenOverlay, InputTarget,
+    PromptState, RightSection,
 };
 use crate::keybindings::{Action, HintContext};
 
@@ -384,6 +385,78 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
             .count(),
         1,
         "a streak of failed polls warns once, not once per tick"
+    );
+}
+
+/// Every way the Changes pane leaves the screen must stop a plain folder's open
+/// folders from being listed again: a refresh that lands meanwhile replaces no
+/// rows the user cannot see.
+#[test]
+fn plain_folder_refresh_does_not_relist_open_folders_while_the_pane_is_off_screen() {
+    let mut fx = plain_fixture();
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("data/input.json"), "1\n").unwrap();
+
+    fx.app.reload_changed_files();
+    drain_until(&mut fx.app, |app| {
+        app.changes_tree.lists_for.as_deref() == Some("made")
+            && app.engine.unstaged_files.len() == 1
+    });
+    fx.app.files_index = 0;
+    fx.app.handle_key(key(KeyCode::Enter)).unwrap();
+    drain_until(&mut fx.app, |app| {
+        app.changes_tree.pending_listings.is_empty()
+            && app.changes_row_count(RightSection::Unstaged) == 2
+    });
+
+    fn assert_nothing_relisted(app: &mut App, what: &str) {
+        app.sync_changes_pane_visibility();
+        assert!(
+            !app.changes_pane_is_visible(),
+            "{what}: the pane must be off screen"
+        );
+        assert!(
+            app.engine.watched_worktree_path().is_none(),
+            "{what}: a hidden pane must not watch the plain folder"
+        );
+        app.engine.changed_files_revision = app.engine.changed_files_revision.wrapping_add(1);
+        app.reconcile_changes_tree();
+        assert!(
+            app.changes_tree.pending_listings.is_empty(),
+            "{what}: an open folder must not be listed while the pane is off screen"
+        );
+        assert!(
+            app.changes_rows(RightSection::Unstaged)
+                .iter()
+                .any(|row| row.file().is_some_and(|f| f.path == "data/input.json")),
+            "{what}: the rows already on screen stay put"
+        );
+    }
+
+    // The pane toggled away.
+    fx.app.toggle_git_pane_removed();
+    assert_nothing_relisted(&mut fx.app, "toggled off");
+    fx.app.toggle_git_pane_removed();
+
+    // The agent fullscreen over the whole layout.
+    fx.app.fullscreen_overlay = FullscreenOverlay::Agent;
+    assert_nothing_relisted(&mut fx.app, "agent fullscreen");
+    fx.app.fullscreen_overlay = FullscreenOverlay::None;
+
+    // The server log viewer, which takes the screen until it is closed.
+    std::fs::write(fx.made.join("dux.log"), "").unwrap();
+    fx.app.server_log_viewer = Some(crate::server_screen::ServerLogViewer::open(
+        fx.made.join("dux.log"),
+        10,
+    ));
+    assert_nothing_relisted(&mut fx.app, "server log viewer");
+    fx.app.server_log_viewer = None;
+
+    // Showing the pane again re-enrols the folder and reads it afresh.
+    fx.app.sync_changes_pane_visibility();
+    assert_eq!(
+        fx.app.engine.watched_worktree_path().as_deref(),
+        Some(fx.made.as_path())
     );
 }
 
