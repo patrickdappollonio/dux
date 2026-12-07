@@ -103,7 +103,8 @@ pub use events::{
 pub use events::{FolderFate, FolderOnDelete};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in, end_agent_processes_before_removal,
-    occupant_after_wait, perform_deferred_removal, wait_then_last_look, wait_then_last_look_in,
+    occupant_after_wait, perform_deferred_removal, remove_after_last_look_with,
+    wait_then_last_look, wait_then_last_look_in,
 };
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};

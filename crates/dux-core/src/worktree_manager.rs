@@ -624,51 +624,37 @@ impl AdmittedRemoval {
             )
             .map_err(|reason| RemovalError::InTheWay(in_the_way_prose(&worktree, &reason)))
         };
-        let outcome = remove_after_last_look_typed(look, || {
-            remove_managed_worktree_once(
-                &project,
-                &paths,
-                &[],
-                &worktree,
-                if delete_branch {
-                    BranchRemoval::Delete
-                } else {
-                    BranchRemoval::Keep
-                },
-            )
-            .map_err(|err| {
-                crate::leftover_folders::record_if_leftover(
-                    &paths.sessions_db_path,
-                    Path::new(&project.path),
-                    &project.id,
-                    None,
-                    err,
+        let outcome = crate::engine::remove_after_last_look_with(
+            look,
+            || {
+                remove_managed_worktree_once(
+                    &project,
+                    &paths,
+                    &[],
+                    &worktree,
+                    if delete_branch {
+                        BranchRemoval::Delete
+                    } else {
+                        BranchRemoval::Keep
+                    },
                 )
-            })
-        });
+                .map_err(|err| {
+                    crate::leftover_folders::record_if_leftover(
+                        &paths.sessions_db_path,
+                        Path::new(&project.path),
+                        &project.id,
+                        None,
+                        err,
+                    )
+                })
+            },
+            |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
+                Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
+                Err(err) => RemovalError::Failed(format!("{err:#}")),
+            },
+        );
         lease.finish(lease_outcome(&outcome));
         outcome
-    }
-}
-
-/// Run `remove` after `look`, retrying once on a retryable git failure, and
-/// classify the final error into a typed [`RemovalError`].
-fn remove_after_last_look_typed(
-    look: impl Fn() -> Result<(), RemovalError>,
-    remove: impl Fn() -> anyhow::Result<RemovalOutcome>,
-) -> Result<RemovalOutcome, RemovalError> {
-    let classify = |err: anyhow::Error| match err.downcast::<git::LeftoverWorktreeFolder>() {
-        Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
-        Err(err) => RemovalError::Failed(format!("{err:#}")),
-    };
-    look()?;
-    match remove() {
-        Err(err) if err.downcast_ref::<git::RemovalWorthRetrying>().is_some() => {
-            std::thread::sleep(git::WORKTREE_REMOVAL_RETRY_PAUSE);
-            look()?;
-            remove().map_err(classify)
-        }
-        other => other.map_err(classify),
     }
 }
 

@@ -879,3 +879,175 @@ async fn deleting_a_folder_dux_has_no_record_of_is_refused_in_words() {
     assert!(f.free.exists());
     assert!(branch_exists(&f.tmp.path().join("repo"), "free"));
 }
+
+fn cli_client_for(addr: SocketAddr, tmp: &Path) -> dux_core::client::connect::Client {
+    let lock = tmp.join("cli").join("dux.lock");
+    let target = dux_core::client::connect::Target::Remote {
+        name: "here".to_string(),
+        remote: dux_core::client::remotes::Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: None,
+            instance: None,
+        },
+    };
+    dux_core::client::connect::connect(&target, &lock).expect("connect CLI client to test server")
+}
+
+#[tokio::test]
+async fn cli_reader_handles_real_worktree_delete_route_answers() {
+    use dux_core::client::Exit;
+    use dux_core::client::workspace::{BranchOnRemoval, perform_worktree_removal, worktrees_rm};
+
+    let f = boot_with_wait(Some(1)).await;
+    let repo = f.tmp.path().join("repo");
+    let addr = f.addr;
+    let tmp_dir = f.tmp.path().to_path_buf();
+
+    // 1. Attached worktree -> real 409 in-the-way -> CLI Exit::Refused (3).
+    let (attached_err, held_planned, dirty_planned, free_planned) =
+        tokio::task::spawn_blocking(move || {
+            let client = cli_client_for(addr, &tmp_dir);
+            let held = worktrees_rm(&client, "p1", "held", BranchOnRemoval::Keep).unwrap();
+            let attached_err = perform_worktree_removal(&client, &held).unwrap_err();
+            let dirty = worktrees_rm(&client, "p1", "dirty", BranchOnRemoval::Delete).unwrap();
+            let free = worktrees_rm(&client, "p1", "free", BranchOnRemoval::Delete).unwrap();
+            (attached_err, held, dirty, free)
+        })
+        .await
+        .unwrap();
+    let _ = held_planned;
+    assert_eq!(attached_err.exit, Exit::Refused, "{attached_err}");
+    assert!(
+        attached_err.message.contains("An agent is working"),
+        "{attached_err}"
+    );
+    assert!(f.held.exists());
+
+    // 2. Worktree held past wait -> real 409 in-the-way -> CLI Exit::Refused (3).
+    let hold = f
+        .worktree_ops
+        .hold(&f.dirty, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+        .expect("hold dirty worktree");
+    let tmp_dir = f.tmp.path().to_path_buf();
+    let (wait_err, dirty_planned) = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        let err = perform_worktree_removal(&client, &dirty_planned).unwrap_err();
+        (err, dirty_planned)
+    })
+    .await
+    .unwrap();
+    drop(hold);
+    assert_eq!(wait_err.exit, Exit::Refused, "{wait_err}");
+    assert!(
+        wait_err.message.starts_with("The worktree at "),
+        "{wait_err}"
+    );
+    assert!(f.dirty.exists());
+
+    // 3. Branch refused -> real 422 refused + x-dux-done: worktree -> CLI Exit::Failed (1).
+    git(&repo, &["symbolic-ref", "HEAD", "refs/heads/free"]);
+    let tmp_dir = f.tmp.path().to_path_buf();
+    let (refused_err, clean_ok) = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        let refused_err = perform_worktree_removal(&client, &free_planned).unwrap_err();
+        let clean_ok = perform_worktree_removal(&client, &dirty_planned).unwrap();
+        (refused_err, clean_ok)
+    })
+    .await
+    .unwrap();
+    assert_eq!(refused_err.exit, Exit::Failed, "{refused_err}");
+    assert!(
+        refused_err.message.contains("its branch is still there"),
+        "{refused_err}"
+    );
+    assert!(!f.free.exists());
+    assert!(branch_exists(&repo, "free"));
+
+    // 4. Clean removal with branch deleted -> real 200 -> CLI Ok (exit 0).
+    assert!(clean_ok.contains("Removed the worktree at "), "{clean_ok}");
+    assert!(!f.dirty.exists());
+    assert!(!branch_exists(&repo, "dirty"));
+}
+
+#[tokio::test]
+async fn cli_reader_handles_real_leftover_delete_route_answers() {
+    use dux_core::client::Exit;
+    use dux_core::client::workspace::{LeftoverBranches, leftovers_rm, perform_leftover_removal};
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        eprintln!("SKIPPED: root can empty a directory with no write permission");
+        return;
+    }
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    let held = f.free.join(".astro");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("lock"), "x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (status, _, _) = delete_with_headers(f.addr, "p1", &f.free, "&delete_branch=true").await;
+    assert_eq!(status, 500);
+
+    let (_, listing) = list(f.addr, "p1").await;
+    let path = PathBuf::from(listing["leftovers"][0]["path"].as_str().unwrap());
+    let path_str = path.to_string_lossy().into_owned();
+    let addr = f.addr;
+
+    // 1. Folder still read-only -> real 500 failed + x-dux-done: folder -> CLI Exit::Failed (1).
+    let tmp_dir = f.tmp.path().to_path_buf();
+    let (still_err, planned) = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        let planned = leftovers_rm(
+            &client,
+            "p1",
+            &path_str,
+            &LeftoverBranches::Named(vec!["free".to_string()]),
+        )
+        .unwrap();
+        let err = perform_leftover_removal(&client, &planned).unwrap_err();
+        (err, planned)
+    })
+    .await
+    .unwrap();
+    assert_eq!(still_err.exit, Exit::Failed, "{still_err}");
+    assert!(
+        still_err.message.contains("could not delete everything"),
+        "{still_err}"
+    );
+
+    // 2. Folder removed by hand while branch is checked out -> real 422 refused -> CLI Exit::Failed (1).
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    git(&repo, &["symbolic-ref", "HEAD", "refs/heads/free"]);
+    let tmp_dir = f.tmp.path().to_path_buf();
+    let (refused_err, planned) = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        let err = perform_leftover_removal(&client, &planned).unwrap_err();
+        (err, planned)
+    })
+    .await
+    .unwrap();
+    assert_eq!(refused_err.exit, Exit::Failed, "{refused_err}");
+    assert!(
+        refused_err.message.contains("was already gone")
+            && refused_err.message.contains("refused to delete branch"),
+        "{refused_err}"
+    );
+    assert!(branch_exists(&repo, "free"));
+
+    // 3. Branch now free on already-gone folder -> real 200 -> CLI Ok (exit 0).
+    git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let tmp_dir = f.tmp.path().to_path_buf();
+    let ok_msg = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        perform_leftover_removal(&client, &planned).unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        ok_msg.contains("was already gone") && ok_msg.contains("Deleted its branch free."),
+        "{ok_msg}"
+    );
+    assert!(!branch_exists(&repo, "free"));
+}
