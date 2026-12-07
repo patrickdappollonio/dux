@@ -1265,7 +1265,29 @@ fn stopped_at(
         crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
         _ => partly_applied(changed, unchanged, &why),
     };
-    crate::answer::Answer::new(reason, message)
+    let mut answer = crate::answer::Answer::new(reason, message.clone());
+    if let crate::engine_actor::WireFailure::Refused(error) = failure {
+        if let Some(segments) = &error.segments {
+            let prefix = message.strip_suffix(&why).unwrap_or_default();
+            let prose = dux_core::prose::Prose::new()
+                .text(prefix)
+                .then(dux_core::prose::Prose::from_segments(segments.to_vec()));
+            answer = answer.segments(prose.into_segments());
+        }
+        if let Some(subject) = error.subject {
+            answer = answer.subject(subject);
+        }
+        if let Some(operation) = &error.operation {
+            answer = answer.operation(operation.clone());
+        }
+        if let Some(attached) = &error.attached {
+            answer = answer.data(
+                "blockers",
+                crate::rest_common::blockers_with_keys(attached),
+            );
+        }
+    }
+    answer
         .field(fields[applied].1)
         .done(named(&fields[..applied]))
         .not_tried(named(&fields[applied + 1..]))
@@ -1915,6 +1937,69 @@ mod tests {
             answered.ends_with("Another device drives it."),
             "{answered}"
         );
+    }
+
+    /// An agent field the engine refused answers with everything the refusal
+    /// carried: its reason and status, its subject, the record in the way, the
+    /// field it stopped at, and the names in its sentence.
+    #[tokio::test]
+    async fn a_refused_agent_field_keeps_what_the_refusal_carried() {
+        use dux_core::answer::{Reason, Subject};
+        use dux_core::prose::Prose;
+
+        let prose = Prose::new()
+            .text("The agent ")
+            .name("p1")
+            .text(" is not there.");
+        let failure = crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
+            message: "The agent p1 is not there.".to_string(),
+            segments: Some(prose.into_segments().into_boxed_slice()),
+            reason: Reason::Unknown,
+            subject: Some(Subject::Session),
+            field: None,
+            operation: Some("op-7".to_string()),
+            attached: None,
+        });
+
+        let response = super::stopped_at(
+            &[("the name", "title"), ("the provider", "provider")],
+            1,
+            &failure,
+        );
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[dux_core::answer::REASON_HEADER], "unknown");
+        assert_eq!(
+            response.headers()[dux_core::answer::SUBJECT_HEADER],
+            "session"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "provider"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "title"
+        );
+        assert!(
+            !response
+                .headers()
+                .contains_key(dux_core::client::stated::NOT_TRIED_HEADER)
+        );
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unknown", "{body}");
+        assert_eq!(
+            body["message"],
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: The agent p1 is not \
+             there."
+        );
+        assert_eq!(body["segments"][1]["name"], "p1", "{body}");
     }
 
     #[tokio::test]

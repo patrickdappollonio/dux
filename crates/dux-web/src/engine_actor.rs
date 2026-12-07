@@ -98,7 +98,7 @@ pub(crate) struct Followed {
 
 /// Why the engine refused or failed a dispatched change: its sentence and the
 /// reason a route answers it by, with what that reason carries.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WireError {
     pub(crate) message: String,
     /// The parts `message` was built from when it names things, so the browser
@@ -1039,13 +1039,14 @@ struct PendingSubscribe {
 /// sentence the browser shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectSaveFailure {
-    /// Nothing changed: the change was refused before it reached the worker.
-    NotSaved(String),
+    /// Nothing changed: the change was refused before it reached the worker,
+    /// with everything the refusal carried.
+    NotSaved(WireError),
     /// Nothing changed: the session database could not be written.
     NotWritten(String),
     /// Nothing changed: an earlier change to the project is still being
     /// saved or written, and the same change can succeed once it ends.
-    InTheWay(String),
+    InTheWay(WireError),
     /// The session database holds the change and memory follows it, but
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
@@ -1068,10 +1069,11 @@ pub(crate) enum ProjectSaveFailure {
 impl ProjectSaveFailure {
     /// The engine refused the change before it reached the worker.
     fn refused(error: &anyhow::Error) -> Self {
-        if dux_core::answer::reason_of(error).reason == dux_core::answer::Reason::InTheWay {
-            Self::InTheWay(error.to_string())
+        let error = WireError::of(error);
+        if error.reason == dux_core::answer::Reason::InTheWay {
+            Self::InTheWay(error)
         } else {
-            Self::NotSaved(error.to_string())
+            Self::NotSaved(error)
         }
     }
 }

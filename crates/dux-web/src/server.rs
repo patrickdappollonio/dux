@@ -4216,6 +4216,11 @@ mod tests {
             .header(dux_core::client::stated::OPERATION_HEADER)
             .expect("the record to wait on")
             .to_string();
+        assert_eq!(
+            second.header(dux_core::client::stated::OPERATION_HEADER),
+            Some(operation.as_str()),
+            "the refusal names the record in the way"
+        );
         let record = app
             .oneshot(
                 axum::http::Request::get(format!("/api/v1/operations/{operation}?wait_seconds=20"))

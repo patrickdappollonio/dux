@@ -23,10 +23,11 @@ use dux_core::wire::WireCommand;
 use crate::answer::Answer;
 use crate::engine_actor::{ProjectSaveFailure, WireFailure};
 use crate::rest_common::{
-    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, delete_answer,
-    dispatch_guarded, error_outcome, followed_change, id_within_bound, idempotency_key,
-    key_outcome_unknown, key_still_taken, operation_accepted, refusal, require_configured_provider,
-    scope_from_headers, settled_or_accepted, the_settings, unknown_project,
+    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, blockers_with_keys,
+    delete_answer, dispatch_guarded, error_outcome, followed_change, id_within_bound,
+    idempotency_key, key_outcome_unknown, key_still_taken, operation_accepted, refusal,
+    require_configured_provider, scope_from_headers, settled_or_accepted, the_settings,
+    unknown_project,
 };
 use crate::server::AppState;
 
@@ -651,8 +652,13 @@ struct SaveStopped {
     message: String,
     /// The parts `message` was built from, when it names things.
     segments: Option<Vec<dux_core::prose::ProseSegment>>,
-    /// The operation record that ends with the write still running.
+    /// What kind of thing the reason is about, when it names one.
+    subject: Option<dux_core::answer::Subject>,
+    /// The operation record that ends with the write still running, or the one
+    /// in the way of a refused change.
     operation: Option<String>,
+    /// Who is attached to what a refused change would end.
+    attached: Option<Vec<dux_core::attachments::Blocker>>,
 }
 
 /// What a project setting's failed save answers with: the reason and its
@@ -663,12 +669,22 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
         reason: Some(reason),
         message,
         segments: None,
+        subject: None,
         operation: None,
+        attached: None,
+    };
+    let refused = |error: crate::engine_actor::WireError| SaveStopped {
+        reason: Some(error.reason),
+        message: error.message,
+        segments: error.segments.map(Vec::from),
+        subject: error.subject,
+        operation: error.operation,
+        attached: error.attached,
     };
     match failure {
-        ProjectSaveFailure::NotSaved(error) => failed(Reason::Refused, error),
+        ProjectSaveFailure::NotSaved(error) => refused(error),
         ProjectSaveFailure::NotWritten(error) => failed(Reason::Failed, error),
-        ProjectSaveFailure::InTheWay(error) => failed(Reason::InTheWay, error),
+        ProjectSaveFailure::InTheWay(error) => refused(error),
         ProjectSaveFailure::HalfSaved(error) => failed(Reason::HalfSaved, error),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
@@ -680,7 +696,9 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
             reason: None,
             message: sentence,
             segments,
+            subject: None,
             operation,
+            attached: None,
         },
         ProjectSaveFailure::NoAnswer => {
             failed(Reason::NoAnswer, project_no_answer_sentence(setting))
@@ -707,16 +725,11 @@ fn save_answer(
         reason,
         mut message,
         segments,
+        subject,
         operation,
+        attached,
     } = stopped;
     message.push_str(closing);
-    if let Some(reason) = reason {
-        return Answer::new(reason, message)
-            .field(field)
-            .done(done)
-            .not_tried(not_tried)
-            .into_response();
-    }
     let segments = segments.map(|segments| {
         if closing.is_empty() {
             return segments;
@@ -725,6 +738,22 @@ fn save_answer(
             .text(closing)
             .into_segments()
     });
+    if let Some(reason) = reason {
+        let mut answer = Answer::new(reason, message);
+        if let Some(segments) = segments {
+            answer = answer.segments(segments);
+        }
+        if let Some(subject) = subject {
+            answer = answer.subject(subject);
+        }
+        if let Some(operation) = operation {
+            answer = answer.operation(operation);
+        }
+        if let Some(attached) = attached {
+            answer = answer.data("blockers", blockers_with_keys(&attached));
+        }
+        return answer.field(field).done(done).not_tried(not_tried).into_response();
+    }
     let record = operation.and_then(|key| {
         operations.say_with_closing(&key, &message, segments.as_deref(), closing);
         operations.peek(&key, std::time::Instant::now())
@@ -1072,6 +1101,67 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::test_support::router_no_auth;
+
+    /// A project save the engine refused answers with everything the refusal
+    /// carried: its reason and status, its subject, the record in the way, the
+    /// field it stopped at, and the names in its sentence.
+    #[tokio::test]
+    async fn a_refused_project_save_keeps_what_the_refusal_carried() {
+        use dux_core::answer::{Reason, Subject};
+        use dux_core::prose::Prose;
+
+        let sentence = "The project p1 is not there; it may have been removed.";
+        let prose = Prose::new()
+            .text("The project ")
+            .name("p1")
+            .text(" is not there; it may have been removed.");
+        let failure = crate::engine_actor::ProjectSaveFailure::NotSaved(
+            crate::engine_actor::WireError {
+                message: sentence.to_string(),
+                segments: Some(prose.into_segments().into_boxed_slice()),
+                reason: Reason::Unknown,
+                subject: Some(Subject::Project),
+                field: None,
+                operation: Some("op-7".to_string()),
+                attached: None,
+            },
+        );
+
+        let response = super::stopped_at(
+            &dux_core::operations::Operations::default(),
+            failure,
+            1,
+            &["default provider", "startup command"],
+            &["provider".to_string(), "startup_command".to_string()],
+        );
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[dux_core::answer::REASON_HEADER], "unknown");
+        assert_eq!(
+            response.headers()[dux_core::answer::SUBJECT_HEADER],
+            "project"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "startup_command"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "provider"
+        );
+        let body = json_body(response).await;
+        assert_eq!(body["error"], "unknown");
+        assert_eq!(
+            body["message"],
+            "The project p1 is not there; it may have been removed. Already saved before that: \
+             the default provider."
+        );
+        assert_eq!(body["segments"][1]["name"], "p1", "{body}");
+    }
 
     /// The JSON body of `resp`.
     async fn json_body(resp: axum::response::Response) -> serde_json::Value {
