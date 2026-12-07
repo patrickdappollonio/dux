@@ -111,6 +111,36 @@ async fn send(
     (status, location, response.text().await.unwrap_or_default())
 }
 
+/// Send a reorder, answering its status, reason and subject headers, and body.
+async fn reorder_answer(
+    addr: SocketAddr,
+    path: &str,
+    body: Value,
+) -> (u16, Option<String>, Option<String>, String) {
+    let response = reqwest::Client::new()
+        .post(format!("http://{addr}{path}"))
+        .json(&body)
+        .send()
+        .await
+        .expect("send the reorder");
+    let status = response.status().as_u16();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let reason = header(dux_core::answer::REASON_HEADER);
+    let subject = header(dux_core::answer::SUBJECT_HEADER);
+    (
+        status,
+        reason,
+        subject,
+        response.text().await.unwrap_or_default(),
+    )
+}
+
 /// A terminal create or a tab add that must succeed: its answer as JSON, and
 /// its `Location`.
 async fn created(addr: SocketAddr, path: &str) -> (Value, String) {
@@ -301,6 +331,56 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
     )
     .await;
     assert_eq!(status, 404, "a closed row cannot close again: {body}");
+}
+
+/// A reorder that repeats an id or names none is malformed on both terminal
+/// lists, and one that names a list that moved is changed.
+#[tokio::test]
+async fn terminal_reorders_tell_a_malformed_order_from_a_changed_list() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = created(addr, "/api/v1/projects/p1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row id").to_string();
+    let first = id_of(&first);
+    let (second, _) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    let second = id_of(&second);
+
+    let row_path = format!("/api/v1/terminal-rows/{row}/reorder");
+    for ids in [vec![first.clone(), first.clone()], Vec::new()] {
+        let (status, reason, subject, body) =
+            reorder_answer(addr, &row_path, json!({ "terminal_ids": ids })).await;
+        assert_eq!(status, 400, "{ids:?}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
+        assert_eq!(subject, None, "{ids:?}: {body}");
+        assert!(
+            body.contains("duplicate") || body.contains("got 0"),
+            "{ids:?}: {body}"
+        );
+    }
+    let (status, reason, subject, body) =
+        reorder_answer(addr, &row_path, json!({ "terminal_ids": [first] })).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(reason.as_deref(), Some("changed"), "{body}");
+    assert_eq!(subject.as_deref(), Some("list"), "{body}");
+    assert!(body.contains("changed while you were moving"), "{body}");
+
+    let list_path = "/api/v1/terminals/reorder";
+    for ids in [vec![second.clone(), second.clone()], Vec::new()] {
+        let (status, reason, subject, body) =
+            reorder_answer(addr, list_path, json!({ "terminal_ids": ids })).await;
+        assert_eq!(status, 400, "{ids:?}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{ids:?}: {body}");
+        assert_eq!(subject, None, "{ids:?}: {body}");
+        assert!(
+            body.contains("duplicate") || body.contains("got 0"),
+            "{ids:?}: {body}"
+        );
+    }
+    let (status, reason, subject, body) =
+        reorder_answer(addr, list_path, json!({ "terminal_ids": [second] })).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(reason.as_deref(), Some("changed"), "{body}");
+    assert_eq!(subject.as_deref(), Some("list"), "{body}");
+    assert!(body.contains("changed while you were moving"), "{body}");
 }
 
 /// The answer to a row reorder names the first workspace revision sure to

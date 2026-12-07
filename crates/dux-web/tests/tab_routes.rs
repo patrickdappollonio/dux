@@ -690,6 +690,44 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
         "changed"
     );
     assert_eq!(partial.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+
+    for body in [
+        serde_json::json!({ "tab_ids": [slot.clone(), slot.clone()] }),
+        serde_json::json!({ "tab_ids": [] }),
+    ] {
+        let resp = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(resp.status(), 400, "{body}");
+        assert_eq!(
+            resp.headers()[dux_core::answer::REASON_HEADER],
+            "invalid",
+            "{body}"
+        );
+        assert!(
+            !resp
+                .headers()
+                .contains_key(dux_core::answer::SUBJECT_HEADER),
+            "{body}"
+        );
+        let text = resp.text().await.unwrap();
+        assert!(
+            text.contains("duplicate") || text.contains("got 0"),
+            "{body}: {text}"
+        );
+    }
+
+    // A malformed order is told what is wrong with it even when it also names
+    // a strip that has moved.
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "tab_ids": [slot.clone(), slot.clone()],
+            "expected_tab_ids": ["a-tab-that-is-gone"],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "invalid");
 }
 
 /// The agent's ONLY tab still cannot be closed: an agent always has a slot, and

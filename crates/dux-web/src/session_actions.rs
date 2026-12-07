@@ -2241,6 +2241,68 @@ mod tests {
         assert_eq!(body["error"], "failed", "{body}");
     }
 
+    /// A global reorder answers a malformed order as invalid and one that names
+    /// another list as changed.
+    #[tokio::test]
+    async fn a_global_reorder_tells_a_malformed_order_from_a_changed_list() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let mut second = crate::test_support::sample_agent("s2");
+            second.workspace = engine.sessions[0].workspace.clone();
+            engine.session_store.create_session(&second).unwrap();
+            engine.sessions.push(second);
+        });
+        let url = "/api/v1/sessions/reorder-global";
+        for ids in [vec!["s1", "s1"], vec![]] {
+            let resp = send_json(
+                &app,
+                "POST",
+                url,
+                Some(serde_json::json!({ "session_ids": ids })),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{ids:?}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "invalid",
+                "{ids:?}"
+            );
+            assert!(
+                !resp
+                    .headers()
+                    .contains_key(dux_core::answer::SUBJECT_HEADER),
+                "{ids:?}"
+            );
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "invalid", "{body}");
+            let message = body["message"].as_str().expect("a sentence");
+            assert!(
+                message.contains("duplicate") || message.contains("got 0"),
+                "{body}"
+            );
+        }
+
+        let resp = send_json(
+            &app,
+            "POST",
+            url,
+            Some(serde_json::json!({ "session_ids": ["s1"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("agents changed")),
+            "{body}"
+        );
+    }
+
     /// A tab order the session database cannot save is dux's own failure,
     /// answered 500 with a sentence saying nothing moved.
     #[tokio::test]
@@ -2281,6 +2343,44 @@ mod tests {
             }),
             "{body}"
         );
+    }
+
+    /// A tab order the store refuses because its own records disagree about the
+    /// agent's tabs says so, and does not tell the user to send it again.
+    #[tokio::test]
+    async fn a_tab_order_the_store_disagrees_with_says_so() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let tab = dux_core::model::AgentTab {
+                id: "t2".to_string(),
+                session_id: "s1".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            };
+            engine.session_store.insert_agent_tab(&tab).unwrap();
+            engine
+                .agent_tabs
+                .insert(dux_core::ids::TabId::new("t2".to_string()), tab);
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("delete from agent_tabs where id = 't2'", [])
+                .unwrap();
+        });
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/s1/tabs/reorder",
+            Some(serde_json::json!({ "tab_ids": ["t2", "s1-slot"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "failed", "{body}");
+        let message = body["message"].as_str().expect("a sentence");
+        assert!(message.contains("records disagree"), "{body}");
+        assert!(!message.contains("Try again."), "{body}");
     }
 
     /// The router over an engine where a followed stop holds `s1`, a followed
