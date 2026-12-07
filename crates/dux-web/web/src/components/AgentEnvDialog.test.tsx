@@ -2,8 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import type { DuxState, ProjectSaveResult } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
+
+const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyWarning: vi.fn() }))
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return { ...actual, notifyError: notice.notifyError, notifyWarning: notice.notifyWarning }
+})
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -54,6 +60,8 @@ beforeEach(() => {
   installBootStubs()
   closeAgentEnv.mockClear()
   vi.mocked(store.updateProjectSettings).mockReset()
+  notice.notifyError.mockClear()
+  notice.notifyWarning.mockClear()
 })
 
 afterEach(() => {
@@ -153,6 +161,7 @@ describe("AgentEnvDialog", () => {
       field: "env",
       done: [],
       notTried: [],
+      sticky: false,
     })
     seed("s1", [session], [project])
     render(<AgentEnvDialog />)
@@ -169,5 +178,43 @@ describe("AgentEnvDialog", () => {
       "FOO=1",
     )
     expect(closeAgentEnv).not.toHaveBeenCalled()
+  })
+
+  it("tells a stopped save once in a notice when the person closed while it was saving", async () => {
+    let answer: (saved: ProjectSaveResult) => void = () => {}
+    vi.mocked(store.updateProjectSettings).mockImplementation(
+      () => new Promise<ProjectSaveResult>((resolve) => (answer = resolve)),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed("s1", [session], [project])
+      render(<AgentEnvDialog />)
+      fireEvent.change(screen.getByRole("textbox", { name: "Environment variables" }), {
+        target: { value: "FOO=1" },
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      act(() => vi.advanceTimersByTime(5000))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await act(async () =>
+      answer({
+        kind: "stopped",
+        tone: "error",
+        said: "The environment for project acme could not be written.",
+        field: "env",
+        done: [],
+        notTried: [],
+        sticky: true,
+      }),
+    )
+    expect(notice.notifyError).toHaveBeenCalledTimes(1)
+    expect(notice.notifyError).toHaveBeenCalledWith(
+      "The environment for project acme could not be written.",
+      { sticky: true },
+    )
+    expect(notice.notifyWarning).not.toHaveBeenCalled()
   })
 })

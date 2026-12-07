@@ -1,8 +1,7 @@
-import { CircleAlert, TriangleAlert } from "lucide-react"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
-import { Notice } from "@/components/Notice"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { ProjectSaveNotice } from "@/components/ProjectSaveNotice"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -15,33 +14,10 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { envEdit, envLeftOutNote, envToText, type EnvEdit } from "@/lib/env"
 import { notifyError, notifyWarning } from "@/lib/notify"
-import { chip, type Prose, prose, renderProse } from "@/lib/prose"
+import { chip, type Prose, prose } from "@/lib/prose"
 import { closeProjectSettings, updateProjectSettings, useDux } from "@/lib/store"
 import type { PatchProjectBody } from "@/lib/projectsApi"
 import type { ProjectView } from "@/lib/types"
-
-/** dux's sentence for a settings save it stopped, shown in the form that sent
- * it, with its names as chips; a warning when part of the save was applied. */
-export function ProjectSaveNotice({
-  tone,
-  said,
-}: {
-  tone: "error" | "warning"
-  said: string | Prose
-}) {
-  const danger = tone === "error"
-  return (
-    <Notice
-      shape="box"
-      tone={danger ? "danger" : "warning"}
-      icon={danger ? CircleAlert : TriangleAlert}
-    >
-      <div className="wrap-break-word">
-        {typeof said === "string" ? said : renderProse(said)}
-      </div>
-    </Notice>
-  )
-}
 
 export function ProjectSettingsDialog() {
   const { projectSettingsTarget } = useDux()
@@ -133,6 +109,12 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
+  // The form as it stands now, so an answer that lands after its close or
+  // after the project vanished is told in a notice instead of the form.
+  const live = useRef({ open, project })
+  useEffect(() => {
+    live.current = { open, project }
+  }, [open, project])
   // dux's sentence for a save it stopped, shown in the form; cleared by the
   // next save.
   const [stop, setStop] = useState<{
@@ -157,11 +139,15 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
         return
       }
       if (result.kind === "unchanged") return
-      // The person closed while saving, so the form is gone: the sentence is
-      // the notice instead.
-      if (left.current) {
-        if (result.tone === "error") notifyError(result.said)
-        else notifyWarning(result.said)
+      // The form is gone, either closed while saving or closed because its
+      // project vanished: the sentence is the notice instead.
+      const now = live.current
+      if (left.current || !now.open || now.project === undefined) {
+        if (result.tone === "error") {
+          notifyError(result.said, { sticky: result.sticky })
+        } else {
+          notifyWarning(result.said, { sticky: result.sticky })
+        }
         return
       }
       // The fields dux wrote become the new baseline; the ones it never tried

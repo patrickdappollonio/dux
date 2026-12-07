@@ -85,10 +85,11 @@ describe("ProjectSettingsDialog", () => {
     vi.mocked(store.updateProjectSettings).mockResolvedValue({
       kind: "stopped",
       tone: "error",
-      said: 'Provider "nope" is not configured.',
+      said: ["Provider ", { name: "nope", quoted: true }, " has no command."],
       field: "provider",
       done: [],
       notTried: ["startup_command"],
+      sticky: false,
     })
     seed("p1")
     render(<ProjectSettingsDialog />)
@@ -96,10 +97,13 @@ describe("ProjectSettingsDialog", () => {
     fireEvent.change(startup, { target: { value: "make" } })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      'Provider "nope" is not configured.',
-    )
-    expect(screen.getAllByText(/Provider "nope" is not configured\./)).toHaveLength(1)
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toContain("Provider nope has no command.")
+    expect(alert.querySelector("code")?.textContent).toBe("nope")
+    // Beside the provider control, not at the bottom of the form.
+    expect(alert.previousElementSibling?.textContent).toContain("Default provider")
+    expect(alert.nextElementSibling?.textContent).toContain("Auto-reopen agents")
+    expect(screen.getAllByText("nope")).toHaveLength(1)
     expect((startup as HTMLTextAreaElement).value).toBe("make")
     expect(close).not.toHaveBeenCalled()
   })
@@ -111,7 +115,8 @@ describe("ProjectSettingsDialog", () => {
       said: "dux is still writing the startup command; the environment was not attempted.",
       field: "env",
       done: ["startup_command"],
-      notTried: ["env"],
+      notTried: [],
+      sticky: false,
     })
     seed("p1")
     render(<ProjectSettingsDialog />)
@@ -183,10 +188,50 @@ describe("ProjectSettingsDialog", () => {
         field: "startup_command",
         done: [],
         notTried: [],
+        sticky: true,
       }),
     )
     expect(notice.notifyError).toHaveBeenCalledTimes(1)
-    expect(notice.notifyError).toHaveBeenCalledWith("The startup command could not be written.")
+    expect(notice.notifyError).toHaveBeenCalledWith("The startup command could not be written.", {
+      sticky: true,
+    })
     expect(notice.notifyWarning).not.toHaveBeenCalled()
+  })
+
+  it("tells a stopped save once in a notice when its project disappeared while it was saving", async () => {
+    let answer: (saved: ProjectSaveResult) => void = () => {}
+    vi.mocked(store.updateProjectSettings).mockImplementation(
+      () => new Promise<ProjectSaveResult>((resolve) => (answer = resolve)),
+    )
+    seed("p1")
+    const { rerender } = render(<ProjectSettingsDialog />)
+    fireEvent.change(screen.getByRole("textbox", { name: "Startup command" }), {
+      target: { value: "make" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    mockState = {
+      projectSettingsTarget: "p1",
+      spine: { sessions: [], projects: [] },
+      bootstrap: { available_providers: [] },
+    } as unknown as DuxState
+    rerender(<ProjectSettingsDialog />)
+
+    await act(async () =>
+      answer({
+        kind: "stopped",
+        tone: "warning",
+        said: "dux saved the startup command and did not try the rest.",
+        field: "env",
+        done: ["startup_command"],
+        notTried: [],
+        sticky: false,
+      }),
+    )
+    expect(notice.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notice.notifyWarning).toHaveBeenCalledWith(
+      "dux saved the startup command and did not try the rest.",
+      { sticky: false },
+    )
+    expect(notice.notifyError).not.toHaveBeenCalled()
   })
 })

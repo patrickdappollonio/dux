@@ -1,7 +1,7 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
-import { ProjectSaveNotice } from "@/components/ProjectSettingsDialog"
+import { ProjectSaveNotice } from "@/components/ProjectSaveNotice"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
@@ -54,6 +54,12 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
+  // The form as it stands now, so an answer that lands after its close or
+  // after the agent or project vanished is told in a notice instead.
+  const live = useRef({ open, session, project })
+  useEffect(() => {
+    live.current = { open, session, project }
+  }, [open, session, project])
 
   async function handleSave() {
     if (project === undefined || !changed || saving) return
@@ -70,9 +76,13 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
         return
       }
       if (result.kind === "stopped") {
-        if (left.current) {
-          if (result.tone === "error") notifyError(result.said)
-          else notifyWarning(result.said)
+        const now = live.current
+        if (left.current || !now.open || now.session === undefined || now.project === undefined) {
+          if (result.tone === "error") {
+            notifyError(result.said, { sticky: result.sticky })
+          } else {
+            notifyWarning(result.said, { sticky: result.sticky })
+          }
           return
         }
         setStop({ tone: result.tone, said: result.said })
