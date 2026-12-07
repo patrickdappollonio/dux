@@ -1603,8 +1603,9 @@ pub(crate) enum PrAttachMade {
 pub(crate) fn pr_attach_final(outcome: &PrAttachOutcome) -> Final {
     match outcome {
         PrAttachOutcome::Attached { message } => Final::info(message.clone()),
-        PrAttachOutcome::Held { message } => Final::error(message.clone()),
-        PrAttachOutcome::Failed { message } => Final::error(message.clone()),
+        PrAttachOutcome::Held { message } | PrAttachOutcome::Failed { message } => {
+            Final::error(message.clone())
+        }
         PrAttachOutcome::AgentGone => Final::Clear,
     }
 }

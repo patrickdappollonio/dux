@@ -699,9 +699,8 @@ pub(crate) async fn require_configured_provider(
     not_tried: Vec<String>,
     not_attempted: &[&str],
 ) -> Result<(), Box<crate::answer::Answer>> {
-    let others = the_settings(not_attempted)
-        .map(|others| format!(" Not attempted: {others}."))
-        .unwrap_or_default();
+    let others =
+        the_settings(not_attempted).map_or_default(|others| format!(" Not attempted: {others}."));
     match engine
         .bootstrap()
         .await

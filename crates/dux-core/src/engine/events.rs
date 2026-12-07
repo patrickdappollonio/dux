@@ -5014,10 +5014,8 @@ impl Engine {
                         crate::engine::PrAttachOutcome::Attached { message } => {
                             EventReaction::Status(StatusUpdate::info(message))
                         }
-                        crate::engine::PrAttachOutcome::Held { message } => {
-                            EventReaction::Status(StatusUpdate::error(message))
-                        }
-                        crate::engine::PrAttachOutcome::Failed { message } => {
+                        crate::engine::PrAttachOutcome::Held { message }
+                        | crate::engine::PrAttachOutcome::Failed { message } => {
                             EventReaction::Status(StatusUpdate::error(message))
                         }
                         // No op to resolve and nothing to say: the answer is

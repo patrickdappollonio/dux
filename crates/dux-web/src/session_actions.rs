@@ -1134,37 +1134,10 @@ async fn apply_session_fields(
     if branch_rename {
         fields.push(("the name", "title"));
     }
-    // Validate a provider before any field is saved so an invalid value cannot
-    // leave earlier fields partially committed; the other fields are named as
-    // never tried.
-    if let Some(provider) = body.provider.as_deref() {
-        let index = fields
-            .iter()
-            .position(|(_, field)| *field == "provider")
-            .expect("a sent provider is a field");
-        let others: Vec<&str> = fields
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, (words, _))| words.strip_prefix("the ").unwrap_or(words))
-            .collect();
-        let not_tried: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, (_, field))| (*field).to_string())
-            .collect();
-        if let Err(rejection) = require_configured_provider(
-            &state.engine,
-            provider,
-            dux_core::answer::Reason::Invalid,
-            not_tried,
-            &others,
-        )
-        .await
-        {
-            return rejection.into_response();
-        }
+    if let Some(provider) = body.provider.as_deref()
+        && let Some(rejection) = unconfigured_provider_refusal(state, provider, &fields).await
+    {
+        return rejection;
     }
     if let Err(refused) = state
         .engine
@@ -1175,66 +1148,11 @@ async fn apply_session_fields(
     }
     // A take-over landing between two fields still refuses the later one,
     // and the answer then says which fields had been changed already.
-    let mut applied = 0;
-    let stopped = |applied: usize, failure: crate::engine_actor::WireFailure| {
-        stopped_at(&fields, applied, &failure)
-    };
-
-    if !branch_rename && let Some(title) = body.title.clone() {
-        if let Err(e) = state
-            .engine
-            .apply_wire_scoped(
-                WireCommand::RenameSession {
-                    session_id: id.to_string(),
-                    title,
-                    rename_branch: body.rename_branch,
-                },
-                scope.clone(),
-            )
-            .await
-        {
-            return stopped(applied, e);
-        }
-        applied += 1;
-    }
-
-    if let Some(enabled) = body.auto_reopen {
-        if let Err(e) = state
-            .engine
-            .apply_wire_scoped(
-                WireCommand::ToggleAgentAutoReopen {
-                    session_id: id.to_string(),
-                    enabled,
-                },
-                scope.clone(),
-            )
-            .await
-        {
-            return stopped(applied, e);
-        }
-        applied += 1;
-    }
-
-    let mut provider_change = None;
-    if let Some(provider) = body.provider {
-        if let Err(e) = state
-            .engine
-            .apply_wire_scoped(
-                WireCommand::ChangeAgentProvider {
-                    session_id: id.to_string(),
-                    provider,
-                },
-                scope.clone(),
-            )
-            .await
-        {
-            return stopped(applied, e);
-        }
-        // A provider change never kills a running agent; it takes effect on the
-        // next reconnect. Tell the caller so it does not assume the live switch.
-        provider_change = Some("pending_reconnect".to_string());
-        applied += 1;
-    }
+    let (applied, provider_change) =
+        match apply_early_session_fields(state, id, scope.clone(), &body).await {
+            Ok(done) => done,
+            Err((applied, failure)) => return stopped_at(&fields, applied, &failure),
+        };
 
     if branch_rename && let Some(title) = body.title.clone() {
         let command = WireCommand::RenameSession {
@@ -1259,7 +1177,7 @@ async fn apply_session_fields(
             .apply_wire_recorded(command, scope, OperationKind::AgentRename)
             .await;
         let result = match result {
-            Err(failure) => return stopped(applied, failure),
+            Err(failure) => return stopped_at(&fields, applied, &failure),
             Ok(outcome) => Ok(outcome),
         };
         return crate::rest_common::recorded_answer(state, result, operation, |_| {
@@ -1276,6 +1194,108 @@ async fn apply_session_fields(
         Json(PatchSessionResponse { provider_change }),
     )
         .into_response()
+}
+
+/// Applies the name (unless it renames the branch), the auto-reopen setting and
+/// the provider, in that order; returns how many were applied and the provider
+/// note, or how many had applied when one failed.
+async fn apply_early_session_fields(
+    state: &AppState,
+    id: &str,
+    scope: dux_core::statusline::StatusScope,
+    body: &PatchSessionBody,
+) -> Result<(usize, Option<String>), (usize, Box<crate::engine_actor::WireFailure>)> {
+    let branch_rename = body.rename_branch && body.title.is_some();
+    let mut applied = 0;
+    if !branch_rename && let Some(title) = body.title.clone() {
+        if let Err(e) = state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::RenameSession {
+                    session_id: id.to_string(),
+                    title,
+                    rename_branch: body.rename_branch,
+                },
+                scope.clone(),
+            )
+            .await
+        {
+            return Err((applied, Box::new(e)));
+        }
+        applied += 1;
+    }
+    if let Some(enabled) = body.auto_reopen {
+        if let Err(e) = state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::ToggleAgentAutoReopen {
+                    session_id: id.to_string(),
+                    enabled,
+                },
+                scope.clone(),
+            )
+            .await
+        {
+            return Err((applied, Box::new(e)));
+        }
+        applied += 1;
+    }
+    let mut provider_change = None;
+    if let Some(provider) = body.provider.as_deref() {
+        if let Err(e) = state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::ChangeAgentProvider {
+                    session_id: id.to_string(),
+                    provider: provider.to_string(),
+                },
+                scope,
+            )
+            .await
+        {
+            return Err((applied, Box::new(e)));
+        }
+        // A provider change never kills a running agent; it takes effect on the
+        // next reconnect. Tell the caller so it does not assume the live switch.
+        provider_change = Some("pending_reconnect".to_string());
+        applied += 1;
+    }
+    Ok((applied, provider_change))
+}
+
+/// The refusal of a request whose provider is not configured, naming the other
+/// fields as never tried; `None` when the provider is configured.
+async fn unconfigured_provider_refusal(
+    state: &AppState,
+    provider: &str,
+    fields: &[(&str, &str)],
+) -> Option<Response> {
+    let index = fields
+        .iter()
+        .position(|(_, field)| *field == "provider")
+        .expect("a sent provider is a field");
+    let others: Vec<&str> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, (words, _))| words.strip_prefix("the ").unwrap_or(words))
+        .collect();
+    let not_tried: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, (_, field))| (*field).to_string())
+        .collect();
+    require_configured_provider(
+        &state.engine,
+        provider,
+        dux_core::answer::Reason::Invalid,
+        not_tried,
+        &others,
+    )
+    .await
+    .err()
+    .map(|rejection| rejection.into_response())
 }
 
 /// [`apply_session_fields`]' answer when the field at `applied` of `fields` (each

@@ -643,24 +643,23 @@ mod tests {
         assert!(refused.message.contains("still being written"));
     }
 
-    /// Every answer a provider save can get is read by its reason: a half-saved
-    /// or failed write is a failure, a busy or driven save is refused, a list
-    /// that changed underneath is the stale refusal, and a request dux never
-    /// took or never answered is said by what it stated.
-    #[test]
-    fn every_provider_save_answer_is_read_by_its_reason() {
+    /// One answer a provider save can get, and what the command line must make
+    /// of it.
+    struct SaveAnswer {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: &'static str,
+        exit: Exit,
+        sentence: &'static str,
+    }
+
+    /// Every answer a provider save can get, each with the exit code and the
+    /// sentence it must produce.
+    fn provider_save_answers() -> Vec<SaveAnswer> {
         use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER, OPERATION_HEADER};
-
-        struct Case {
-            status: u16,
-            headers: Vec<(&'static str, String)>,
-            body: &'static str,
-            exit: Exit,
-            sentence: &'static str,
-        }
-        let cases = [
-            Case {
+        vec![
+            SaveAnswer {
                 status: 500,
                 headers: vec![
                     (REASON_HEADER, "half-saved".to_string()),
@@ -670,7 +669,7 @@ mod tests {
                 exit: Exit::Failed,
                 sentence: "Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts.",
             },
-            Case {
+            SaveAnswer {
                 status: 500,
                 headers: vec![
                     (REASON_HEADER, "half-saved".to_string()),
@@ -681,14 +680,14 @@ mod tests {
                 exit: Exit::Failed,
                 sentence: "Saved the provider list to config.toml, but the session database could not take it. Already saved before that: providers.",
             },
-            Case {
+            SaveAnswer {
                 status: 500,
                 headers: vec![(REASON_HEADER, "failed".to_string())],
                 body: r#"{"error":"failed","message":"Could not write the provider settings to config.toml."}"#,
                 exit: Exit::Failed,
                 sentence: "Could not write the provider settings to config.toml.",
             },
-            Case {
+            SaveAnswer {
                 status: 409,
                 headers: vec![
                     (REASON_HEADER, "in-the-way".to_string()),
@@ -698,7 +697,7 @@ mod tests {
                 exit: Exit::Refused,
                 sentence: "An earlier write holds config.toml.",
             },
-            Case {
+            SaveAnswer {
                 status: 409,
                 headers: vec![
                     (REASON_HEADER, "changed".to_string()),
@@ -708,28 +707,28 @@ mod tests {
                 exit: Exit::Refused,
                 sentence: "The provider list changed after this command read it, so nothing was saved.\nRun the command again to make the change on the list as it is now.",
             },
-            Case {
+            SaveAnswer {
                 status: 423,
                 headers: vec![(REASON_HEADER, "driven".to_string())],
                 body: "Another device is driving this workspace.",
                 exit: Exit::Refused,
                 sentence: "Another device is driving this workspace.\nThe command line cannot take over. Add --dangerously-ignore-connected to make the change anyway.",
             },
-            Case {
+            SaveAnswer {
                 status: 422,
                 headers: vec![(REASON_HEADER, "refused".to_string())],
                 body: r#"{"error":"refused","message":"A custom provider cannot take a built-in provider's name."}"#,
                 exit: Exit::Failed,
                 sentence: "A custom provider cannot take a built-in provider's name.",
             },
-            Case {
+            SaveAnswer {
                 status: 400,
                 headers: vec![(REASON_HEADER, "invalid".to_string())],
                 body: r#"{"error":"invalid","message":"A provider name cannot be empty."}"#,
                 exit: Exit::Failed,
                 sentence: "A provider name cannot be empty.",
             },
-            Case {
+            SaveAnswer {
                 status: 503,
                 headers: vec![
                     (REASON_HEADER, "not-sent".to_string()),
@@ -739,7 +738,7 @@ mod tests {
                 exit: Exit::NotRunning,
                 sentence: "This machine's dux could not hand the request to its engine, so the provider was not changed.\nRestart it, then try again.",
             },
-            Case {
+            SaveAnswer {
                 status: 503,
                 headers: vec![
                     (REASON_HEADER, "no-answer".to_string()),
@@ -749,14 +748,22 @@ mod tests {
                 exit: Exit::Unknown,
                 sentence: "This machine's dux stopped answering before it said whether the provider was changed, so it may or may not have been.\nCheck what is set now before running the command again.",
             },
-        ];
-        for Case {
+        ]
+    }
+
+    /// Every answer a provider save can get is read by its reason: a half-saved
+    /// or failed write is a failure, a busy or driven save is refused, a list
+    /// that changed underneath is the stale refusal, and a request dux never
+    /// took or never answered is said by what it stated.
+    #[test]
+    fn every_provider_save_answer_is_read_by_its_reason() {
+        for SaveAnswer {
             status,
             headers,
             body,
             exit,
             sentence,
-        } in cases
+        } in provider_save_answers()
         {
             let described = format!("{status} {headers:?} {body}");
             let dir = private_dir();

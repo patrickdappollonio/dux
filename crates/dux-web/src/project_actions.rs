@@ -547,37 +547,10 @@ async fn patch_project(
         .iter()
         .map(|(_, field, _)| (*field).to_string())
         .collect();
-    // Validate a provider before any field is saved, so an invalid value cannot
-    // leave earlier fields partially committed; the fields after it are named as
-    // never tried.
-    if let Some(provider) = checked_provider {
-        let index = fields
-            .iter()
-            .position(|field| field == "provider")
-            .expect("a sent provider is a step");
-        let others: Vec<&str> = settings
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, setting)| *setting)
-            .collect();
-        let not_tried: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, field)| field.clone())
-            .collect();
-        if let Err(rejection) = require_configured_provider(
-            &state.engine,
-            &provider,
-            Reason::Refused,
-            not_tried,
-            &others,
-        )
-        .await
-        {
-            return rejection.into_response();
-        }
+    if let Some(refusal) =
+        unconfigured_provider_refusal(&state, checked_provider.as_deref(), &settings, &fields).await
+    {
+        return refusal;
     }
     // The environment is checked before any field is saved, so a variable the
     // save would refuse leaves every field of this PATCH unwritten.
@@ -601,6 +574,37 @@ async fn patch_project(
     }
 
     StatusCode::OK.into_response()
+}
+
+/// The refusal of a PATCH whose provider is not configured, naming the other
+/// fields as never tried; `None` when it sent none or it is configured.
+async fn unconfigured_provider_refusal(
+    state: &AppState,
+    checked_provider: Option<&str>,
+    settings: &[&'static str],
+    fields: &[String],
+) -> Option<Response> {
+    let provider = checked_provider?;
+    let index = fields
+        .iter()
+        .position(|field| field == "provider")
+        .expect("a sent provider is a step");
+    let others: Vec<&str> = settings
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, setting)| *setting)
+        .collect();
+    let not_tried: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, field)| field.clone())
+        .collect();
+    require_configured_provider(&state.engine, provider, Reason::Refused, not_tried, &others)
+        .await
+        .err()
+        .map(|rejection| rejection.into_response())
 }
 
 /// The refusal of a PATCH whose environment step sets a variable the save
@@ -661,10 +665,21 @@ struct SaveStopped {
     attached: Option<Vec<dux_core::attachments::Blocker>>,
 }
 
+/// Whether a request had applied an earlier field before the one that stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartsSaved {
+    None,
+    Earlier,
+}
+
 /// What a project setting's failed save answers with: the reason and its
 /// sentence, or, for a save accepted while its config.toml write still runs,
 /// no reason, its sentence and the operation record that ends with the write.
-fn save_failure(failure: ProjectSaveFailure, setting: &str, after_saved: bool) -> SaveStopped {
+fn save_failure(
+    failure: ProjectSaveFailure,
+    setting: &str,
+    parts_saved: PartsSaved,
+) -> SaveStopped {
     let failed = |reason: Reason, message: String| SaveStopped {
         reason: Some(reason),
         message,
@@ -682,9 +697,8 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str, after_saved: bool) -
         attached: error.attached,
     };
     match failure {
-        ProjectSaveFailure::NotSaved(error) => refused(error),
+        ProjectSaveFailure::NotSaved(error) | ProjectSaveFailure::InTheWay(error) => refused(error),
         ProjectSaveFailure::NotWritten(error) => failed(Reason::Failed, error),
-        ProjectSaveFailure::InTheWay(error) => refused(error),
         ProjectSaveFailure::HalfSaved(error) => failed(Reason::HalfSaved, error),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
@@ -705,7 +719,7 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str, after_saved: bool) -
         }
         ProjectSaveFailure::NotSent => failed(
             Reason::NotSent,
-            if after_saved {
+            if parts_saved == PartsSaved::Earlier {
                 crate::answer::not_sent_after_saved_sentence()
             } else {
                 crate::answer::not_sent_sentence()
@@ -808,7 +822,15 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let stopped = save_failure(failure, settings[index], index > 0);
+    let stopped = save_failure(
+        failure,
+        settings[index],
+        if index > 0 {
+            PartsSaved::Earlier
+        } else {
+            PartsSaved::None
+        },
+    );
     let others = the_other_fields(&settings[..index], &settings[index + 1..]);
     save_answer(
         operations,
@@ -877,7 +899,7 @@ async fn change_project_env_var(
         Ok(()) => StatusCode::OK.into_response(),
         Err(failure) => save_answer(
             state.engine.operations(),
-            save_failure(failure, "environment", false),
+            save_failure(failure, "environment", PartsSaved::None),
             "",
             "env".to_string(),
             Vec::new(),
