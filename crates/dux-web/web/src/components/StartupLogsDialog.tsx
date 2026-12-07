@@ -1,5 +1,6 @@
 import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
+import { RetryButton } from "@/components/ui/retry-button"
 import { Modal, useHeldWhileClosed, type ModalAction } from "@/components/modal"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { EmptyState } from "@/components/ui/empty"
@@ -29,17 +30,21 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
   const startupLogsEntries = useHeldWhileClosed(open, live.startupLogsEntries)
   const startupLogsSelected = useHeldWhileClosed(open, live.startupLogsSelected)
   const startupLogsLoading = useHeldWhileClosed(open, live.startupLogsLoading)
-  const startupLogsError = useHeldWhileClosed(open, live.startupLogsError)
+  const startupLogsError = useHeldWhileClosed(open, live.startupLogsError) ?? null
+  const startupLogsErrorKind = useHeldWhileClosed(open, live.startupLogsErrorKind) ?? null
   const hasLogs = startupLogsEntries.length > 0
 
   return startupLogsError ? (
     // Match the spinner box height so loading, error, and empty states do not jump.
-    <div className="flex h-64 flex-col justify-center">
+    <div className="flex h-64 flex-col items-start justify-center gap-3">
       <ErrorLine shape="block">
         {typeof startupLogsError === "string"
           ? startupLogsError
           : renderProse(startupLogsError)}
       </ErrorLine>
+      {startupLogsErrorKind === "retryable" ? (
+        <RetryButton onRetry={retryStartupLogs} />
+      ) : null}
     </div>
   ) : !hasLogs && startupLogsLoading ? (
     <div className="flex h-64 items-center justify-center">
@@ -115,12 +120,11 @@ export function StartupLogsDialog() {
     session ? sessionLabel(session) : undefined,
   )
   const actions: ModalAction[] | undefined =
-    startupLogsTarget !== null && targetExists && startupLogsError !== null
-      ? startupLogsErrorKind === "missing"
-        ? [{ label: "Refresh list", tone: "primary", onSelect: refreshStartupLogs }]
-        : startupLogsErrorKind === "retryable"
-          ? [{ label: "Try again", tone: "primary", onSelect: retryStartupLogs }]
-          : undefined
+    startupLogsTarget !== null &&
+    targetExists &&
+    startupLogsError !== null &&
+    startupLogsErrorKind === "missing"
+      ? [{ label: "Refresh list", tone: "primary", onSelect: refreshStartupLogs }]
       : undefined
 
   return (

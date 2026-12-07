@@ -420,10 +420,10 @@ describe("FirstLoadDialog", () => {
       )
       expect(missing.querySelector("code")?.textContent).toBe("v0.6.0")
       expect(screen.queryByTestId("whats-new-error")).toBeNull()
-      expect(within(footer()).queryByRole("button", { name: "Try again" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
     })
 
-    it("offers Try again on a passing 503 unavailable failure", () => {
+    it("offers Retry on a passing 503 unavailable failure", () => {
       seed({
         screen: "whats_new",
         automatic: false,
@@ -434,7 +434,7 @@ describe("FirstLoadDialog", () => {
       expect(screen.getByTestId("whats-new-error").textContent).toBe(
         "dux could not fetch the release notes right now. Try again.",
       )
-      fireEvent.click(within(footer()).getByRole("button", { name: "Try again" }))
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }))
       expect(openReleaseNotes).toHaveBeenCalledTimes(1)
     })
   })

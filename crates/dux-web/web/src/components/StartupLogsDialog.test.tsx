@@ -163,7 +163,7 @@ describe("StartupLogsDialog", () => {
     expect(closeStartupLogsSpy).not.toHaveBeenCalled()
   })
 
-  it("shows a missing startup log with its name chip and offers Refresh list, not Try again", () => {
+  it("shows a missing startup log with its name chip and offers Refresh list, not Retry", () => {
     renderOpen({
       startupLogsTarget: "s1",
       startupLogsScope: "agent",
@@ -180,12 +180,12 @@ describe("StartupLogsDialog", () => {
       "There is no startup command log named old.log. Refresh the list to see what exists now.",
     )
     expect(alert.querySelector("code")?.textContent).toBe("old.log")
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Refresh list" }))
     expect(refreshStartupLogsSpy).toHaveBeenCalledTimes(1)
   })
 
-  it("shows a passing failure with Try again, never an empty state", () => {
+  it("shows a passing failure with Retry, never an empty state", () => {
     renderOpen({
       startupLogsTarget: "s1",
       startupLogsScope: "agent",
@@ -194,7 +194,7 @@ describe("StartupLogsDialog", () => {
     })
     expect(screen.getByRole("alert").textContent).toBe("dux's engine could not be reached. Try again.")
     expect(screen.queryByText(/Run the startup command/)).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(retryStartupLogsSpy).toHaveBeenCalledTimes(1)
   })
 })

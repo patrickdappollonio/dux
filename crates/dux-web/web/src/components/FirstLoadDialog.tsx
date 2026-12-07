@@ -3,6 +3,7 @@ import { FolderGit2, ExternalLink } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { IconTile } from "@/components/IconTile"
 import { ErrorLine } from "@/components/ErrorLine"
+import { RetryButton } from "@/components/ui/retry-button"
 import {
   Modal,
   useHeldWhileClosed,
@@ -64,25 +65,20 @@ function FirstLoad({ open, onClosed }: { open: boolean; onClosed: () => void }) 
           },
         },
       ]
-    : state.errorKind === "retryable"
-      ? [
-          { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
-          { label: "Try again", tone: "primary", onSelect: () => openReleaseNotes() },
-        ]
-      : [
-          { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
-          {
-            label: "Open full notes",
-            tone: "primary",
-            icon: ExternalLink,
-            ...linkOrReason(
-              notesUrl,
-              state.loading
-                ? "The release notes are still loading."
-                : "These release notes have no page to open.",
-            ),
-          },
-        ]
+    : [
+        { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
+        {
+          label: "Open full notes",
+          tone: "primary",
+          icon: ExternalLink,
+          ...linkOrReason(
+            notesUrl,
+            state.loading
+              ? "The release notes are still loading."
+              : "These release notes have no page to open.",
+          ),
+        },
+      ]
 
   return (
     <Modal
@@ -217,10 +213,15 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
             {typeof state.error === "string" ? state.error : renderProse(state.error)}
           </p>
         ) : (
-          // Silent because the failed fetch already announced itself via a toast.
-          <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
-            {typeof state.error === "string" ? state.error : renderProse(state.error)}
-          </ErrorLine>
+          <div className="flex flex-col items-start gap-3">
+            {/* Silent because the failed fetch already announced itself via a toast. */}
+            <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
+              {typeof state.error === "string" ? state.error : renderProse(state.error)}
+            </ErrorLine>
+            {state.errorKind === "retryable" ? (
+              <RetryButton onRetry={() => openReleaseNotes()} />
+            ) : null}
+          </div>
         )
       ) : notes && !hasRenderableBody(notes) ? (
         <p className="text-sm text-muted-foreground">{NO_NOTES_EXPLANATION}</p>
