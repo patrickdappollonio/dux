@@ -5,7 +5,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { FileInfoDialog } from "./FileInfoDialog"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import { agentRoot } from "@/lib/editorRoot"
+import { chip } from "@/lib/prose"
 import { holdCloseAnimations } from "@/test/closeAnimation"
+import { duxAnswer } from "@/test/duxAnswer"
+
+const notifyWarningMock = vi.fn()
+vi.mock("@/lib/notify", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notify")>()),
+  notifyWarning: (...args: unknown[]) => notifyWarningMock(...args),
+}))
 
 const FILE_INFO: WorktreeEntryInfo = {
   path: "src/main.rs",
@@ -27,7 +35,7 @@ function fetchCallCount(): number {
 }
 
 function stubFetch(
-  respond: () => { status: number; body?: unknown; text?: string },
+  respond: () => Response | { status: number; body?: unknown; text?: string },
 ) {
   calls = 0
   vi.stubGlobal(
@@ -35,6 +43,7 @@ function stubFetch(
     vi.fn(() => {
       calls += 1
       const r = respond()
+      if (r instanceof Response) return Promise.resolve(r)
       return Promise.resolve({
         ok: r.status >= 200 && r.status < 300,
         status: r.status,
@@ -46,6 +55,7 @@ function stubFetch(
 }
 
 beforeEach(() => {
+  notifyWarningMock.mockClear()
   stubFetch(() => ({ status: 200, body: FILE_INFO }))
 })
 
@@ -120,7 +130,12 @@ describe("FileInfoDialog", () => {
   })
 
   it("closes itself when its target was already gone at open time", async () => {
-    stubFetch(() => ({ status: 404, text: "no such entry in the worktree" }))
+    stubFetch(() =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, [
+        chip("src/gone.rs"),
+        " is not in this folder; it may have been removed or moved.",
+      ]),
+    )
     const onClose = vi.fn()
     render(
       <FileInfoDialog
@@ -140,7 +155,10 @@ describe("FileInfoDialog", () => {
     let gone = false
     stubFetch(() =>
       gone
-        ? { status: 404, text: "no such entry in the worktree" }
+        ? duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, [
+            chip("src/main.rs"),
+            " is not in this folder; it may have been removed or moved.",
+          ])
         : { status: 200, body: FILE_INFO },
     )
     const onClose = vi.fn()
@@ -200,13 +218,95 @@ describe("FileInfoDialog", () => {
     expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it("closes and tells dux's sentence with chips once on 404 unknown/file, and keeps non-entry 404 open", async () => {
+    const gone = [chip("src/gone.rs"), " is not in this folder; it may have been removed or moved."]
+    stubFetch(() =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, gone),
+    )
+    const onClose = vi.fn()
+    const view = render(
+      <FileInfoDialog
+        root={agentRoot("s1")}
+        target={{ path: "src/gone.rs" }}
+        onClose={onClose}
+      />,
+    )
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(notifyWarningMock).toHaveBeenCalledTimes(1)
+    expect(notifyWarningMock).toHaveBeenCalledWith(gone)
+    view.unmount()
+
+    notifyWarningMock.mockClear()
+    const missingSession = ["Agent ", chip("s1"), " is not there."]
+    stubFetch(() =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "session" }, missingSession),
+    )
+    const onCloseSession = vi.fn()
+    render(
+      <FileInfoDialog
+        root={agentRoot("s1")}
+        target={{ path: "src/main.rs" }}
+        onClose={onCloseSession}
+      />,
+    )
+    const alert = await waitFor(() => screen.getByRole("alert"))
+    expect(alert.textContent).toBe("Agent s1 is not there.")
+    expect(alert.querySelector("code")?.textContent).toBe("s1")
+    expect(onCloseSession).not.toHaveBeenCalled()
+    expect(notifyWarningMock).not.toHaveBeenCalled()
+  })
+
+  it("renders dux's sentence and chips for invalid, refused, in-the-way, and disk failure", async () => {
+    for (const [status, headers, sentence, chipText] of [
+      [
+        400,
+        { "x-dux-reason": "invalid", "x-dux-field": "path" },
+        [chip(".git/config"), " is inside the ", chip(".git"), " directory."],
+        ".git/config",
+      ],
+      [
+        422,
+        { "x-dux-reason": "refused" },
+        [chip("link.txt"), " is a symbolic link."],
+        "link.txt",
+      ],
+      [
+        500,
+        { "x-dux-reason": "failed" },
+        ["dux could not inspect the entry. Try again; if it keeps happening, dux's log has the details."],
+        null,
+      ],
+    ] as const) {
+      stubFetch(() => duxAnswer(status, headers, sentence))
+      const onClose = vi.fn()
+      const view = render(
+        <FileInfoDialog
+          root={agentRoot("s1")}
+          target={{ path: "src/main.rs" }}
+          onClose={onClose}
+        />,
+      )
+      const alert = await waitFor(() => screen.getByRole("alert"))
+      if (chipText !== null) {
+        expect(alert.querySelector("code")?.textContent).toBe(chipText)
+      }
+      expect(onClose).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
 })
 
 describe("FileInfoDialog across opens", () => {
   it("opens again for a path that answered gone before, once the file is back", async () => {
     let gone = true
     stubFetch(() =>
-      gone ? { status: 404, text: "no such entry in the worktree" } : { status: 200, body: FILE_INFO },
+      gone
+        ? duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, [
+            chip("src/main.rs"),
+            " is not in this folder; it may have been removed or moved.",
+          ])
+        : { status: 200, body: FILE_INFO },
     )
     const onClose = vi.fn()
     const root = agentRoot("s1")

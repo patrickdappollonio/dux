@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react"
 import type { Dispatch, RefObject, SetStateAction } from "react"
-import { FileApiError, fileApi } from "@/lib/fileApi"
+import { fileApi, isEntryGoneError } from "@/lib/fileApi"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import {
   changeSignalFor,
@@ -191,7 +191,7 @@ export function useEditorDiskFreshness({
     error: unknown,
     request: FreshnessRequest,
   ): void {
-    if (!(error instanceof FileApiError) || error.status !== 404) return
+    if (!isEntryGoneError(error)) return
     const fact = diskFactKey(null)
     const buffer = buffersRef.current.get(request.tabId)
     if (buffer?.acknowledgedDisk === fact) return

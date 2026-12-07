@@ -141,12 +141,30 @@ describe("standalone picker reads", () => {
   })
 
   it("leaves an empty list, not one still on its way, when the shortcuts fail", async () => {
+    const { duxAnswer } = await import("@/test/duxAnswer")
+    const { chip, proseText } = await import("./prose")
     const store = await loadStore()
     store.openStandaloneAgentPicker()
     await vi.waitFor(() => expect(pendingShortcuts).toHaveLength(1))
     expect(store.getSnapshot().standaloneProjectShortcuts).toBeNull()
-    pendingShortcuts[0].reject(new Error("boom"))
+    const sentence = [
+      "dux could not read ",
+      chip("config.toml"),
+      " while listing projects.",
+    ]
+    pendingShortcuts[0].resolve(
+      duxAnswer(500, { "x-dux-reason": "failed" }, sentence),
+    )
     await vi.waitFor(() => expect(notifyErrorMock).toHaveBeenCalled())
+    const notice = notifyErrorMock.mock.calls[0][0]
+    expect(proseText(notice)).toBe(
+      "Could not list your projects as shortcuts: dux could not read config.toml while listing projects.",
+    )
+    expect(notice).toEqual([
+      "Could not list your projects as shortcuts: dux could not read ",
+      chip("config.toml"),
+      " while listing projects.",
+    ])
     expect(store.getSnapshot().standaloneProjectShortcuts?.rows).toEqual([])
   })
 

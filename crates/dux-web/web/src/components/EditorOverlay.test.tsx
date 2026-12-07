@@ -2436,7 +2436,14 @@ describe("when the file changes on disk underneath the editor", () => {
       const entry = disk.get(String(path))
       if (!entry) {
         const { FileApiError } = await import("@/lib/fileApi")
-        throw new FileApiError(404, "no such entry in the worktree")
+        const { answerRead } = await import("@/lib/jsonRequest")
+        throw new FileApiError(404, "no such entry in the worktree", {
+          ...answerRead(null),
+          kind: "wrong",
+          reason: "unknown",
+          subject: "file",
+          said: "no such entry in the worktree",
+        })
       }
       return {
         path: String(path),
@@ -2478,6 +2485,28 @@ describe("when the file changes on disk underneath the editor", () => {
     // Silently: a buffer with nothing to lose is exactly what the user asked
     // to be kept current, so there is no banner to dismiss.
     expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("raises the deleted banner when a background re-read finds the file gone", async () => {
+    const view = await mountOne()
+    put(PATH, AGENT_TEXT, "2026-02-02T00:00:00+00:00")
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    readMock.mockRejectedValueOnce(
+      new FileApiError(404, `${PATH} is not there.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "file",
+        said: `${PATH} is not there.`,
+      }),
+    )
+    setTabs([tab(TAB_ID, PATH)], TAB_ID, slice(9, 1))
+    view.rerender(<Overlay />)
+
+    const banner = await screen.findByRole("status")
+    expect(banner.textContent).toContain("deleted on disk")
+    expect(editor().value).toBe(ON_DISK)
   })
 
   // The no-op movers. The user's own save moves the signal too, and so does
@@ -2800,6 +2829,39 @@ describe("when the file changes on disk underneath the editor", () => {
     expect(writeMock.mock.calls[1][3]).toBeUndefined()
   })
 
+  it("says nothing was written, with no overwrite offer, when the tab moved on during a refused save", async () => {
+    const { FileConflictError } = await import("@/lib/fileApi")
+    let fail!: (e: Error) => void
+    writeMock.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        fail = reject
+      }),
+    )
+    const view = await mountOne(true)
+    fireEvent.change(editor(), { target: { value: TYPED } })
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(writeMock).toHaveBeenCalled())
+
+    setTabs([tab(TAB_B, OTHER)], TAB_B)
+    view.rerender(<Overlay />)
+    fail(
+      new FileConflictError({
+        modified: "2026-02-02T00:00:00+00:00",
+        size: AGENT_TEXT.length,
+        deleted: false,
+      }),
+    )
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `The file ${PATH} changed on disk after you opened it, so nothing was written.`,
+    )
+    expect(notice.container.textContent).not.toContain("overwrite")
+    notice.unmount()
+    expect(screen.queryByText(/changed after you opened it/i)).toBeNull()
+  })
+
   // The gap between deciding "this buffer is clean, reload it" and the bytes
   // arriving is a whole network round trip, and the user is typing through it.
   // Deciding once, at request time, throws those keystrokes away and leaves
@@ -2933,6 +2995,11 @@ describe("when the file changes on disk underneath the editor", () => {
     fail(new Error("the disk went away"))
     await waitFor(() => expect(editor().getAttribute("data-read-only")).toBe("false"))
     expect(editor().value).toBe(ON_DISK)
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Could not reload ${PATH} from disk: the disk went away.`,
+    )
+    notice.unmount()
   })
 
   // The interleaving: a check goes out against the pre-save stamp, the save
@@ -3853,7 +3920,10 @@ describe("a file that is not plain UTF-8", () => {
     expect((await encodingButton()).textContent).toContain("Shift_JIS")
   })
 
-  it("keeps the diff as it was when a picked encoding is refused", async () => {
+  it("keeps the diff as it was when a picked encoding is refused, naming the file and encoding", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
     diffMock.mockResolvedValue({
       path: PATH,
       head: {
@@ -3869,9 +3939,24 @@ describe("a file that is not plain UTF-8", () => {
     } as unknown as Awaited<ReturnType<typeof diffMock>>)
     await mountWithTab(PATH, "diff")
     await screen.findByTestId("diff-head-viewer")
-    diffMock.mockRejectedValueOnce(new Error("the diff is not valid UTF-8"))
+    const said = [chip(PATH), " cannot be read as UTF-8."]
+    diffMock.mockRejectedValueOnce(
+      new FileApiError(422, `${PATH} cannot be read as UTF-8.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "refused",
+        subject: "file",
+        said,
+      }),
+    )
     await pick(/reopen with encoding/i, /^UTF-8$/)
     await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Couldn't read the diff of ${PATH} as UTF-8: ${PATH} cannot be read as UTF-8. It is still shown as it was.`,
+    )
+    expect(notice.container.querySelector("code")?.textContent).toBe(PATH)
+    notice.unmount()
     expect(screen.getByTestId("diff-head-viewer").getAttribute("data-text")).toContain(
       "caf\u00e9",
     )
@@ -4235,6 +4320,33 @@ describe("a file that is not plain UTF-8", () => {
     await pick(/reopen with encoding/i, /^UTF-8$/)
     await waitFor(() => expect(toastError).toHaveBeenCalled())
     expect(box.value).toBe("café\n")
+    expect((await encodingButton()).textContent).toContain("Windows-1252")
+  })
+
+  it("names the file and encoding, keeps dux's sentence, and says the old text stands when a reopen fails", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    await mountWithTab(PATH)
+    await loaded("café\n")
+    const said = [chip(PATH), " cannot be read as UTF-8."]
+    readMock.mockRejectedValueOnce(
+      new FileApiError(422, `${PATH} cannot be read as UTF-8.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "refused",
+        subject: "file",
+        said,
+      }),
+    )
+    await pick(/reopen with encoding/i, /^UTF-8$/)
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Couldn't reopen ${PATH} as UTF-8: ${PATH} cannot be read as UTF-8. It is still open as it was.`,
+    )
+    expect(notice.container.querySelector("code")?.textContent).toBe(PATH)
+    notice.unmount()
     expect((await encodingButton()).textContent).toContain("Windows-1252")
   })
 
@@ -4793,6 +4905,180 @@ describe("the editor while this page does not drive the row", () => {
     )
     expect(toastSuccess).not.toHaveBeenCalled()
     expect(box.value).toBe(TYPED)
+  })
+})
+
+describe("structured file answers across open, save, rename, delete, and freshness", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    installBootStubs()
+    const { clearRootDrafts } = await import("@/lib/editorDrafts")
+    clearRootDrafts(rootKey(agentRoot(SESSION)))
+    treeMock.mockImplementation(async (_root: unknown, dir?: unknown) => ({
+      dir: String(dir ?? ""),
+      entries:
+        dir === ""
+          ? [
+              {
+                name: "notes.md",
+                path: "notes.md",
+                is_dir: false,
+                is_symlink: false,
+                expandable: false,
+              },
+            ]
+          : [],
+    }))
+    readMock.mockImplementation(async (_root: unknown, path?: unknown) => ({
+      path: String(path ?? PATH),
+      content: ON_DISK,
+      binary: false,
+      read_only: false,
+      modified: "2026-01-01T00:00:00+00:00",
+      size: ON_DISK.length,
+    }))
+    listMock.mockResolvedValue({ files: ["notes.md"], truncated: false })
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    treeMock.mockImplementation(async () => ({ dir: "", entries: [] }))
+  })
+
+  async function mountEditor(path = "notes.md", dirty = false) {
+    const { getSnapshot } = await import("@/lib/store")
+    const { EditorOverlay } = await import("./EditorOverlay")
+    mockState = {
+      ...getSnapshot(),
+      editorTarget: { root: agentRoot(SESSION), initialPath: path },
+      editorTabs: {
+        [rootKey(agentRoot(SESSION))]: {
+          tabs: [{ id: TAB_ID, path, mode: "file", preview: false, dirty }],
+          activeId: TAB_ID,
+        },
+      },
+    } as DuxState
+    return render(<EditorOverlay />)
+  }
+
+  it("says the search index could not be built, and why", async () => {
+    listMock.mockRejectedValueOnce(new Error("the server is busy"))
+    await mountEditor("notes.md")
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      "Could not index this folder's files for search: the server is busy.",
+    )
+    notice.unmount()
+  })
+
+  it("shows dux's sentence with chips on open when the file is gone", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    const gone = [chip("missing.ts"), " is not in this folder; it may have been removed or moved."]
+    readMock.mockRejectedValueOnce(
+      new FileApiError(404, "missing.ts is not in this folder; it may have been removed or moved.", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "file",
+        said: gone,
+      }),
+    )
+    await mountEditor("missing.ts")
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("missing.ts is not in this folder; it may have been removed or moved.")
+    expect(alert.querySelector("code")?.textContent).toBe("missing.ts")
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("keeps chips on save, rename, and delete failures for gone, failed, refused, in-the-way, and invalid", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+
+    const parentGone = [chip("sub"), " does not exist, so dux could not save the file."]
+    writeMock.mockRejectedValueOnce(
+      new FileApiError(404, "sub does not exist, so dux could not save the file.", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "folder",
+        said: parentGone,
+      }),
+    )
+    await mountEditor(PATH, true)
+    await screen.findByTestId("code-editor")
+    fireEvent.click(screen.getByRole("button", { name: /^save/i }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    const saveToast = render(<>{toastError.mock.calls[0][0] as ReactNode}</>)
+    expect(saveToast.container.textContent).toBe("sub does not exist, so dux could not save the file.")
+    expect(saveToast.container.querySelector("code")?.textContent).toBe("sub")
+    saveToast.unmount()
+
+    const held = [chip("notes.md"), " is held by another operation."]
+    renameMock.mockRejectedValueOnce(
+      new FileApiError(409, "notes.md is held by another operation.", {
+        ...answerRead(null),
+        kind: "try-again",
+        reason: "in-the-way",
+        said: held,
+      }),
+    )
+    const row = await screen.findByText("notes.md")
+    fireEvent.contextMenu(row)
+    fireEvent.click(await screen.findByText(/^Rename…$/))
+    const field = await screen.findByDisplayValue("notes.md")
+    fireEvent.change(field, { target: { value: "renamed.md" } })
+    fireEvent.click(screen.getByRole("button", { name: /^rename$/i }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(2))
+    const renameToast = render(<>{toastError.mock.calls[1][0] as ReactNode}</>)
+    expect(renameToast.container.textContent).toBe("notes.md is held by another operation.")
+    expect(renameToast.container.querySelector("code")?.textContent).toBe("notes.md")
+    renameToast.unmount()
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^rename$/i })).toBeNull())
+
+    const deleteGone = [chip("notes.md"), " is not in this folder; it may have been removed or moved."]
+    removeMock.mockRejectedValueOnce(
+      new FileApiError(404, "notes.md is not in this folder; it may have been removed or moved.", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "file",
+        said: deleteGone,
+      }),
+    )
+    fireEvent.contextMenu(await screen.findByText("notes.md"))
+    fireEvent.click(await screen.findByText(/^Delete…$/))
+    fireEvent.click(await screen.findByRole("button", { name: /^delete$/i }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(3))
+    const deleteToast = render(<>{toastError.mock.calls[2][0] as ReactNode}</>)
+    expect(deleteToast.container.textContent).toBe(
+      "notes.md is not in this folder; it may have been removed or moved.",
+    )
+    expect(deleteToast.container.querySelector("code")?.textContent).toBe("notes.md")
+    deleteToast.unmount()
+  })
+
+  it("ignores a 404 whose subject is not file or folder during disk freshness checks", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    infoMock.mockRejectedValue(
+      new FileApiError(404, "Agent s1 is not there.", {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "session",
+      }),
+    )
+    await mountEditor("notes.md")
+    await screen.findByTestId("code-editor")
+    fireEvent(window, new Event("focus"))
+    await waitFor(() => expect(infoMock).toHaveBeenCalled())
+    expect(screen.queryByText(/deleted on disk/i)).toBeNull()
   })
 })
 

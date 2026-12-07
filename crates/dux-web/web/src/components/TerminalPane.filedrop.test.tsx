@@ -173,11 +173,20 @@ vi.mock("@/lib/ptySocket", async (importOriginal) => {
 })
 
 /// The upload, stubbed at the API boundary. Each call resolves with a saved
-/// file at the requested name unless a test overrides it.
+/// file at the requested name unless a test overrides it. `useReal` runs the
+/// real reader against the stubbed fetch instead, for refusals that must be
+/// classified from dux's headers rather than from a hand-built error.
+const realUpload = vi.hoisted(() => ({ use: false }))
 const uploadDroppedFile = vi.fn()
 vi.mock("@/lib/fileDropApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/fileDropApi")>()
-  return { ...actual, uploadDroppedFile: (...a: unknown[]) => uploadDroppedFile(...a) }
+  return {
+    ...actual,
+    uploadDroppedFile: (...a: unknown[]) =>
+      realUpload.use
+        ? (actual.uploadDroppedFile as (...x: unknown[]) => unknown)(...a)
+        : uploadDroppedFile(...a),
+  }
 })
 
 let mockState: DuxState
@@ -384,6 +393,7 @@ beforeEach(() => {
   TermStub.instances = []
   TermStub.pastes = []
   uploadDroppedFile.mockReset()
+  realUpload.use = false
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.warning).mockClear()
   vi.mocked(toast.error).mockClear()
@@ -1132,6 +1142,76 @@ describe("when a file cannot be pasted", () => {
       1,
     )
     expect(message).not.toContain("..")
+  })
+
+  it("stops the rest of a multi-file drop on 423 driven and tells the refusal once", async () => {
+    const { duxAnswer } = await import("@/test/duxAnswer")
+    const held =
+      "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again."
+    realUpload.use = true
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => duxAnswer(423, { "x-dux-reason": "driven" }, [held])),
+    )
+    render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
+    await drop([file("a.png"), file("b.png"), file("c.png")])
+
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1)
+    const message = toastText(vi.mocked(toast.error).mock.calls[0][0])
+    expect(message.split(held.slice(0, -1))).toHaveLength(2)
+    expect(message).toContain("b.png, c.png (not sent, for the same reason)")
+  })
+
+  it("keeps chips on 422 refused when file drop is switched off and reports 500 failed without retry advice", async () => {
+    const { FileDropApiError } = await import("@/lib/fileDropApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    const off = [
+      "File drop is switched off on this server. Set ",
+      chip("[server] file_drop_max_bytes"),
+      " in ",
+      chip("config.toml"),
+      " to a size in bytes and restart to turn it back on.",
+    ]
+    uploadDroppedFile.mockRejectedValueOnce(
+      new FileDropApiError(
+        "File drop is switched off on this server. Set [server] file_drop_max_bytes in config.toml to a size in bytes and restart to turn it back on.",
+        422,
+        "refused",
+        { ...answerRead(null), kind: "wrong", reason: "refused", said: off },
+      ),
+    )
+    const view = render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
+    await drop([file("shot.png")])
+    const rendered = render(<>{vi.mocked(toast.error).mock.calls[0][0]}</>)
+    expect([...rendered.container.querySelectorAll("code")].map((el) => el.textContent)).toEqual([
+      "shot.png",
+      "[server] file_drop_max_bytes",
+      "config.toml",
+    ])
+    rendered.unmount()
+
+    vi.mocked(toast.error).mockClear()
+    uploadDroppedFile.mockRejectedValueOnce(
+      new FileDropApiError(
+        "dux could not save the dropped file: permission denied.",
+        500,
+        "failed",
+        {
+          ...answerRead(null),
+          kind: "failed",
+          reason: "failed",
+          said: "dux could not save the dropped file: permission denied.",
+        },
+      ),
+    )
+    await drop([file("shot.png")])
+    const diskMessage = toastText(vi.mocked(toast.error).mock.calls[0][0])
+    expect(diskMessage).toBe(
+      "Could not save shot.png: dux could not save the dropped file: permission denied.",
+    )
+    view.unmount()
   })
 })
 

@@ -30,7 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { AttachedReplyError, ReplyError } from "./jsonRequest"
+import { AttachedReplyError, ReplyError, errorNotice } from "./jsonRequest"
 import {
   type Accepted,
   type FailureKind,
@@ -5990,9 +5990,7 @@ function runBrowse(path: string | null): Promise<string | null> {
     .catch((e) => {
       if (!current()) return null
       setState({ browseEntries: [], browseLoading: false })
-      notifyError(
-        errorText(e, "Could not browse the directory."),
-      )
+      notifyError(errorNotice(e, "Could not browse the directory."))
       return null
     })
 }
@@ -6021,10 +6019,9 @@ export function openStandaloneAgentPicker(): void {
       if (!current()) return
       // Empty list (not null, which holds loading space) so the explorer remains usable.
       setState({ standaloneProjectShortcuts: { caption: "", rows: [] } })
+      const said = errorNotice(e, "the server did not say why")
       notifyError(
-        e instanceof Error
-          ? `Could not list your projects as shortcuts: ${e.message}`
-          : "Could not list your projects as shortcuts.",
+        prose`Could not list your projects as shortcuts: ${endProse(typeof said === "string" ? [said] : said)}`,
       )
     })
 }
@@ -6387,13 +6384,6 @@ function errorText(e: unknown, fallback: string): string {
 function spoken(said: string | Prose | null): string | Prose | null {
   if (said === null) return null
   return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
-}
-
-/** As `errorText`, with the names dux sent as chips. */
-function errorNotice(e: unknown, fallback: string): Notice {
-  const said = e instanceof ReplyError || e instanceof AttachedReplyError ? spoken(e.said) : null
-  if (said !== null) return said
-  return errorText(e, fallback)
 }
 
 // Re-checks the destination before posting; if folder/review-copy state changed, pauses for confirmation.

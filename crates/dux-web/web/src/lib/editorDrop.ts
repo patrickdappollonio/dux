@@ -6,16 +6,16 @@ import {
   NOT_SENT_SAME_REASON,
   dragCarriesFiles,
   dropRefusalReason,
+  refusedReasonList,
 } from "./fileDrop"
 import type { DropToast } from "./fileDrop"
-import { FileDropApiError } from "./fileDropApi"
-import { isRowDriven } from "./rowDriven"
+import { FileDropApiError, stopsDropBatch } from "./fileDropApi"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
 
 export type EditorDropOutcome =
   // `savedName` differs from `requestedName` when the server suffixed a collision.
   | { kind: "saved"; requestedName: string; savedName: string }
-  | { kind: "refused"; requestedName: string; reason: string }
+  | { kind: "refused"; requestedName: string; reason: string | Prose }
 
 export function editorDropDirLabel(dir: string): string {
   return dir === "" ? "the worktree root" : dir
@@ -27,19 +27,6 @@ function dirProse(dir: string): Prose {
 
 function toast(tone: DropToast["tone"], sentence: Prose): DropToast {
   return { tone, sticky: false, prose: sentence, message: proseText(sentence) }
-}
-
-function reasonList(
-  refused: { requestedName: string; reason: string }[],
-): Prose {
-  const named = joinProse(
-    refused
-      .slice(0, MAX_NAMED_FILES)
-      .map((r) => prose`${chip(r.requestedName)} (${r.reason})`),
-    ", ",
-  )
-  const rest = refused.length - MAX_NAMED_FILES
-  return rest > 0 ? prose`${named} and ${rest} more` : named
 }
 
 function renameNote(
@@ -80,7 +67,7 @@ export function editorDropToast(
     return toast(
       "error",
       endProse(
-        prose`Could not save any of the ${refused.length} dropped files. ${reasonList(refused)}`,
+        prose`Could not save any of the ${refused.length} dropped files. ${refusedReasonList(refused)}`,
       ),
     )
   }
@@ -88,7 +75,7 @@ export function editorDropToast(
   if (refused.length > 0) {
     return toast(
       "warning",
-      prose`Saved ${saved.length} of ${outcomes.length} files to ${where}. ${endProse(prose`Refused: ${reasonList(refused)}`)}${renameNote(saved)}`,
+      prose`Saved ${saved.length} of ${outcomes.length} files to ${where}. ${endProse(prose`Refused: ${refusedReasonList(refused)}`)}${renameNote(saved)}`,
     )
   }
 
@@ -169,8 +156,8 @@ export interface TreeDropDeps {
   reportFinal: (toast: DropToast) => void
 }
 
-// Uploads sequentially (respecting server concurrency permits and drop order),
-// stopping early on 423 row-driven refusals; refreshes tree/search if any file saved.
+// Uploads sequentially to preserve drop order and server permits, stopping early
+// only when a refusal is about the terminal itself.
 export async function performTreeDrop(
   dir: string,
   dropped: DroppedItems,
@@ -217,12 +204,12 @@ export async function performTreeDrop(
         requestedName: file.name,
         reason:
           e instanceof FileDropApiError
-            ? dropRefusalReason(e.status, e.message)
+            ? dropRefusalReason(e)
             : e instanceof Error
               ? e.message
               : "the upload failed",
       })
-      if (isRowDriven(e)) {
+      if (stopsDropBatch(e)) {
         for (const unsent of files.slice(i + 1)) {
           outcomes.push({
             kind: "refused",

@@ -1,5 +1,5 @@
 import { type AttachedBlocker, AttachedError, attachedBlockers } from "./attached"
-import type { Prose } from "./prose"
+import { type Prose, proseText } from "./prose"
 import {
   type Kind,
   type Outcome,
@@ -91,6 +91,20 @@ export class ReplyError extends Error {
     this.said = read.said
     this.unsure = read.unsure
   }
+}
+
+/** dux's own sentence (with its names as chips) when `error` carries one,
+ * including an attached refusal, else its message or `fallback`. */
+export function errorNotice(error: unknown, fallback: string): string | Prose {
+  if (error instanceof ReplyError || error instanceof AttachedReplyError) {
+    const said = error.said
+    if (said !== null) {
+      const text = typeof said === "string" ? said : proseText(said)
+      if (text.trim() !== "") return said
+    }
+  }
+  if (error instanceof Error && error.message.trim() !== "") return error.message
+  return fallback
 }
 
 /** An `attached` refusal, with dux's sentence for it. */

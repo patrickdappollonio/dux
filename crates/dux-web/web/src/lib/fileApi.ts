@@ -5,6 +5,7 @@ import { rootApiBase, type EditorRoot } from "@/lib/editorRoot"
 import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
@@ -98,14 +99,21 @@ export function isDiffHeadAnswer(
   return "head" in answer
 }
 
-// Carries the HTTP status so callers can distinguish 404 (missing) from 400 (refused).
-export class FileApiError extends Error {
-  readonly status: number
-  constructor(status: number, message: string) {
-    super(message)
+export class FileApiError extends ReplyError {
+  constructor(status: number, message: string, read: AnswerRead = answerRead(null)) {
+    super(message, status, read)
     this.name = "FileApiError"
-    this.status = status
   }
+}
+
+/** True when dux says the entry is not there: a file or folder the route
+ * named has been removed or moved since the client listed it. */
+export function isEntryGoneError(error: unknown): error is FileApiError {
+  return (
+    error instanceof FileApiError &&
+    error.reason === "unknown" &&
+    (error.subject === "file" || error.subject === "folder")
+  )
 }
 
 // HTTP 422 when the text contains a character unrepresentable in the target encoding.
@@ -114,14 +122,17 @@ export class FileUnmappableError extends FileApiError {
   readonly line: number
   readonly column: number
   readonly encoding: string
-  constructor(body: {
-    message: string
-    character: string
-    line: number
-    column: number
-    encoding: string
-  }) {
-    super(422, body.message)
+  constructor(
+    body: {
+      message: string
+      character: string
+      line: number
+      column: number
+      encoding: string
+    },
+    read: AnswerRead = { ...answerRead(null), kind: "wrong", reason: "unmappable" },
+  ) {
+    super(422, body.message, read)
     this.name = "FileUnmappableError"
     this.character = body.character
     this.line = body.line
@@ -130,22 +141,33 @@ export class FileUnmappableError extends FileApiError {
   }
 }
 
-// HTTP 409 when the file changed or was deleted on disk since read; carries the
-// current stamp so callers can offer overwrite, reload, or close without refetching.
+// Save refused because the file changed or was deleted on disk since read;
+// carries the current stamp so callers can offer overwrite, reload, or close.
 export class FileConflictError extends FileApiError {
   readonly modified: string | null
   readonly size: number | null
   readonly deleted: boolean
-  constructor(body: {
-    modified: string | null
-    size: number | null
-    deleted: boolean
-  }) {
+  constructor(
+    body: {
+      modified: string | null
+      size: number | null
+      deleted: boolean
+    },
+    read: AnswerRead = {
+      ...answerRead(null),
+      kind: "try-again",
+      reason: "changed",
+      subject: "file",
+    },
+    message?: string,
+  ) {
     super(
       409,
-      body.deleted
-        ? "the file was deleted on disk after you opened it"
-        : "the file changed on disk after you opened it",
+      message ??
+        (body.deleted
+          ? "the file was deleted on disk after you opened it"
+          : "the file changed on disk after you opened it"),
+      read,
     )
     this.name = "FileConflictError"
     this.modified = body.modified
@@ -162,6 +184,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // be read falls through to FileApiError.
 function fileError(outcome: Outcome<unknown>): Error {
   const { body } = outcome
+  const read = answerRead(outcome)
   if (outcome.reason === "unmappable" && isObject(body)) {
     const b = body as {
       message?: string
@@ -170,29 +193,42 @@ function fileError(outcome: Outcome<unknown>): Error {
       column?: number
       encoding?: string
     }
-    return new FileUnmappableError({
-      message: b.message ?? "the text cannot be written in this encoding",
-      character: b.character ?? "",
-      line: b.line ?? 0,
-      column: b.column ?? 0,
-      encoding: b.encoding ?? "",
-    })
+    return new FileUnmappableError(
+      {
+        message: b.message ?? "the text cannot be written in this encoding",
+        character: b.character ?? "",
+        line: b.line ?? 0,
+        column: b.column ?? 0,
+        encoding: b.encoding ?? "",
+      },
+      read,
+    )
   }
-  if (outcome.reason === "changed" && outcome.subject === "file" && isObject(body)) {
-    const stamp = isObject(body.conflict) ? body.conflict : body
-    if ("deleted" in stamp) {
-      const b = stamp as { modified?: string | null; size?: number | null; deleted?: boolean }
-      return new FileConflictError({
+  if (
+    outcome.reason === "changed" &&
+    outcome.subject === "file" &&
+    isObject(body) &&
+    isObject(body.conflict) &&
+    "deleted" in body.conflict
+  ) {
+    const b = body.conflict as {
+      modified?: string | null
+      size?: number | null
+      deleted?: boolean
+    }
+    return new FileConflictError(
+      {
         modified: b.modified ?? null,
         size: b.size ?? null,
         deleted: b.deleted === true,
-      })
-    }
+      },
+      read,
+      outcome.message,
+    )
   }
-  return new FileApiError(outcome.reply.status, outcome.message)
+  return new FileApiError(outcome.reply.status, outcome.message, read)
 }
 
-// A request the network lost rejects with the network's own error.
 // Every file route is a POST, so each caller says whether it reads or changes.
 type FileRequest = "read" | "change"
 
@@ -220,9 +256,7 @@ async function postFileNoContent(
   path: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  bodyOr(await postFileOutcome(path, body, "change"), (outcome) =>
-    new FileApiError(outcome.reply.status, outcome.message),
-  )
+  bodyOr(await postFileOutcome(path, body, "change"), fileError)
 }
 
 const fileUrl = (root: EditorRoot, action: string) =>
@@ -249,8 +283,8 @@ export const fileApi = {
   // Non-recursive directory listing (`""` = root), pre-sorted dirs-first.
   tree: (root: EditorRoot, dir: string) =>
     postFile<{ dir: string; entries: DirEntry[] }>(fileUrl(root, "tree"), { dir }, "read"),
-  // The read-only facts behind the "File info…" panel. A missing entry answers
-  // 404 (the panel dismisses itself); a refused path answers 400 (it says why).
+  // Read-only facts for "File info…". A missing entry is 404 (panel closes),
+  // an invalid path is 400, and a refused path is 422.
   info: (root: EditorRoot, path: string) =>
     postFile<WorktreeEntryInfo>(fileUrl(root, "info"), { path }, "read"),
   // With `encoding` (WHATWG name), decodes strictly and returns 400 on invalid
@@ -304,15 +338,16 @@ export const fileApi = {
       { path, editor },
       "change",
     ).then((r) => r.editor),
-  // Create a new empty file. Refused (400) when the entry already exists or the
-  // parent directory is missing.
+  // Create a new empty file. An entry already there is 422 `refused`; a missing
+  // parent folder is 404 `unknown` with the folder as its subject.
   createFile: (root: EditorRoot, path: string) =>
     postFileNoContent(fileUrl(root, "create-file"), { path }),
-  // Create a new directory, creating missing intermediate components.
+  // Create a new directory, creating missing intermediate components. An entry
+  // already there is refused (422 `refused`).
   createDir: (root: EditorRoot, path: string) =>
     postFileNoContent(fileUrl(root, "create-dir"), { path }),
-  // Rename/move a file or directory. Refused (400) if the destination already
-  // exists (no overwrite).
+  // Rename/move a file or directory. A destination already there is refused
+  // (422 `refused`, no overwrite).
   rename: (root: EditorRoot, from: string, to: string) =>
     postFileNoContent(fileUrl(root, "rename"), { from, to }),
   // Permanently deletes a file or directory recursively.

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 import type { Dispatch, RefObject, SetStateAction } from "react"
-import { fileApi, type WorktreeFile } from "@/lib/fileApi"
+import { fileApi, isEntryGoneError, type WorktreeFile } from "@/lib/fileApi"
+import { errorNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   changeSignalFor,
@@ -34,7 +35,7 @@ import type { EditorTab } from "@/lib/editorTabs"
 import { isImagePreviewPath } from "@/lib/editorPreview"
 import { encodingLabel } from "@/lib/editorEncoding"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
-import { chip, prose, type Prose } from "@/lib/prose"
+import { chip, endProse, prose, type Prose } from "@/lib/prose"
 import { editorSetTabDirty } from "@/lib/store"
 
 interface UseEditorFileReadsOptions {
@@ -137,8 +138,7 @@ export function useEditorFileReads({
             ...current,
             loading: false,
             errorPath: path,
-            fileError:
-              error instanceof Error ? error.message : "could not open file",
+            fileError: errorNotice(error, "could not open file"),
           })
           return next
         })
@@ -265,18 +265,24 @@ export function useEditorFileReads({
         if (!applies()) return
         setLock(null)
         if (reopenAs !== null) {
-          const reason =
-            error instanceof Error ? error.message : "the read failed"
+          const said = errorNotice(error, "the read failed")
           notifyError(
-            prose`Couldn't reopen ${chip(path)} as ${encodingLabel(reopenAs, false)}: ${reason}. It is still open as it was.`,
+            prose`Couldn't reopen ${chip(path)} as ${encodingLabel(reopenAs, false)}: ${endProse(typeof said === "string" ? [said] : said)} It is still open as it was.`,
           )
           return
         }
-        if (!asked) return
+        if (!asked) {
+          if (isEntryGoneError(error)) {
+            const fact = diskFactKey(null)
+            if (buffersRef.current.get(tabId)?.acknowledgedDisk !== fact) {
+              raiseDiskBanner(tabId, path, "deleted", fact)
+            }
+          }
+          return
+        }
+        const said = errorNotice(error, "the server did not say why")
         notifyError(
-          error instanceof Error
-            ? `could not reload from disk: ${error.message}`
-            : "could not reload from disk",
+          prose`Could not reload ${chip(path)} from disk: ${endProse(typeof said === "string" ? [said] : said)}`,
         )
       })
       .finally(release)

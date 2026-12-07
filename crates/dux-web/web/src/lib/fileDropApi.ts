@@ -1,6 +1,7 @@
 // Uploads one dropped file per request (raw body, filename query param). The server
 // only saves; the caller pastes the returned path over its own gated PTY socket.
 
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { type Reason, type Unanswered, jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { ROW_DRIVEN_STATUS } from "./rowDriven"
 import { takeoverRefusalForRow } from "./takeoverFlight"
@@ -14,16 +15,28 @@ export interface SavedDropResponse {
   renamed: boolean
 }
 
-export class FileDropApiError extends Error {
-  readonly status: number
-  /** The reason the reader read, `driven` for a take-over refusal; null when none. */
-  readonly reason: Reason | Unanswered | null
-  constructor(message: string, status: number, reason: Reason | Unanswered | null) {
-    super(message)
+export class FileDropApiError extends ReplyError {
+  constructor(
+    message: string,
+    status: number,
+    reason: Reason | Unanswered | null,
+    read?: AnswerRead,
+  ) {
+    super(
+      message,
+      status,
+      read ?? { ...answerRead(null), reason, said: message === "" ? null : message },
+    )
     this.name = "FileDropApiError"
-    this.status = status
-    this.reason = reason
   }
+}
+
+/** True when dux's refusal is about the terminal rather than one file:
+ * another device drives it, or the terminal is no longer known. */
+export function stopsDropBatch(error: unknown): boolean {
+  if (!(error instanceof FileDropApiError)) return false
+  if (error.reason === "driven") return true
+  return error.reason === "unknown" && error.subject === "terminal"
 }
 
 // `dir !== undefined` targets the editor tree (`""` = root) instead of a pane. `conn`
@@ -35,7 +48,14 @@ export async function uploadDroppedFile(
   const held = takeoverRefusalForRow(opts.row)
   if (held !== null) {
     const refusal = await held
-    if (refusal !== null) throw new FileDropApiError(refusal, ROW_DRIVEN_STATUS, "driven")
+    if (refusal !== null) {
+      throw new FileDropApiError(refusal, ROW_DRIVEN_STATUS, "driven", {
+        ...answerRead(null),
+        kind: "driven",
+        reason: "driven",
+        said: refusal,
+      })
+    }
   }
   const params = new URLSearchParams({ pty: opts.pty, filename: file.name })
   const conn = opts.conn?.() ?? null
@@ -47,11 +67,12 @@ export async function uploadDroppedFile(
     headers: { "content-type": "application/octet-stream" },
   })
   return jsonBodyOr(outcome, (failed) => {
+    const read = answerRead(failed)
     if (unansweredOutcome(failed)) {
-      return new FileDropApiError("could not reach the server", 0, failed.reason)
+      return new FileDropApiError("could not reach the server", 0, failed.reason, read)
     }
     const { status, text } = failed.reply
     const message = text === "" ? `the server refused the upload (${String(status)})` : failed.message
-    return new FileDropApiError(message, status, failed.reason)
+    return new FileDropApiError(message, status, failed.reason, read)
   })
 }

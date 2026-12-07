@@ -123,6 +123,28 @@ describe("performMove", () => {
     expect(d.reportError).toHaveBeenCalledWith("could not move")
   })
 
+  it("preserves dux's sentence and chips when a move fails with a ReplyError", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    const sentence = [chip("lib/a.ts"), " already exists in this folder. Choose another name and try again."]
+    const { d } = deps({
+      rename: vi.fn(() =>
+        Promise.reject(
+          new FileApiError(422, "lib/a.ts already exists in this folder. Choose another name and try again.", {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "refused",
+            field: "to",
+            said: sentence,
+          }),
+        ),
+      ),
+    })
+    await performMove("src/a.ts", "lib", d)
+    expect(d.reportError).toHaveBeenCalledWith(sentence)
+  })
+
   // The promise must not resolve before the reindex does: the dialog's submit
   // button keys its busy state off it.
   it("does not settle before the search reindex has", async () => {

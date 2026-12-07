@@ -5,6 +5,7 @@ import {
   FileUnmappableError,
   fileApi,
 } from "@/lib/fileApi"
+import { errorNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   baselineSavedBuffer,
@@ -175,9 +176,14 @@ export function useEditorSave({
       })
       .catch((error) => {
         if (error instanceof FileConflictError) {
-          // Tab moved to another reading: report the error without offering to overwrite it.
+          // The tab moved to another reading: the old save's answer is about a
+          // file nobody is looking at, so there is no overwrite to offer.
           if (!applies()) {
-            notifyError(error.message)
+            notifyError(
+              error.deleted
+                ? prose`The file ${chip(path)} was deleted on disk after you opened it, so nothing was written.`
+                : prose`The file ${chip(path)} changed on disk after you opened it, so nothing was written.`,
+            )
             return
           }
           raiseDiskBanner(
@@ -208,9 +214,7 @@ export function useEditorSave({
           notifyError(unmappableNotice(path, error))
           return
         }
-        notifyError(
-          error instanceof Error ? error.message : "could not save file",
-        )
+        notifyError(errorNotice(error, "could not save file"))
       })
       .finally(() => {
         release()

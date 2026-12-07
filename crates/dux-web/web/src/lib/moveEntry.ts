@@ -1,5 +1,7 @@
 import { moveTarget, parentDir } from "@/lib/fileTreeOps"
 import { movedMessage } from "@/lib/editorMutations"
+import { errorNotice } from "@/lib/jsonRequest"
+import type { Notice } from "@/lib/notify"
 
 export interface MoveEntryDeps {
   rename: (from: string, to: string) => Promise<void>
@@ -8,7 +10,7 @@ export interface MoveEntryDeps {
   revalidateDirs: (dirs: string[]) => void
   refreshSearchIndex: () => Promise<void>
   reportSuccess: (message: string) => void
-  reportError: (message: string) => void
+  reportError: (message: Notice) => void
 }
 
 // Resolves (never rejects) only after search reindexing finishes; the dialog's busy state keys off it.
@@ -30,6 +32,6 @@ export function performMove(
       return deps.refreshSearchIndex()
     })
     .catch((e: unknown) => {
-      deps.reportError(e instanceof Error ? e.message : "could not move")
+      deps.reportError(errorNotice(e, "could not move"))
     })
 }

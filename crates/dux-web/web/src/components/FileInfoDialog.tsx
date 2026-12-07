@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
@@ -7,7 +7,10 @@ import { InfoRow } from "@/components/InfoRow"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ListLine } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
-import { FileApiError, fileApi } from "@/lib/fileApi"
+import { fileApi, isEntryGoneError } from "@/lib/fileApi"
+import { errorNotice } from "@/lib/jsonRequest"
+import { type Notice, notifyWarning } from "@/lib/notify"
+import { renderProse } from "@/lib/prose"
 import {
   entryKindLabel,
   formatBytes,
@@ -24,14 +27,14 @@ export interface FileInfoTarget {
 
 type InfoResult =
   | { kind: "ok"; info: WorktreeEntryInfo }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: Notice }
   | { kind: "vanished" }
 
 function infoResultFromError(e: unknown): InfoResult {
-  if (e instanceof FileApiError && e.status === 404) return { kind: "vanished" }
+  if (isEntryGoneError(e)) return { kind: "vanished" }
   return {
     kind: "error",
-    message: e instanceof Error ? e.message : "could not read file info",
+    message: errorNotice(e, "could not read file info"),
   }
 }
 
@@ -70,6 +73,7 @@ function FileInfoPanel({
   const info = result?.kind === "ok" ? result.info : null
   const error = result?.kind === "error" ? result.message : null
   const vanished = result?.kind === "vanished"
+  const notifiedGoneRef = useRef(false)
 
   useEffect(() => {
     if (!open || path === null) return
@@ -81,7 +85,12 @@ function FileInfoPanel({
       })
       .catch((e: unknown) => {
         if (cancelled) return
-        setLoaded({ path, result: infoResultFromError(e) })
+        const next = infoResultFromError(e)
+        if (next.kind === "vanished" && !notifiedGoneRef.current) {
+          notifiedGoneRef.current = true
+          notifyWarning(errorNotice(e, "That file is no longer there."))
+        }
+        setLoaded({ path, result: next })
       })
     return () => {
       cancelled = true
@@ -108,7 +117,9 @@ function FileInfoPanel({
       }
     >
       {error !== null ? (
-        <ErrorLine shape="block">{error}</ErrorLine>
+        <ErrorLine shape="block">
+          {typeof error === "string" ? error : renderProse(error)}
+        </ErrorLine>
       ) : info === null ? (
         <ListLine>
           <Spinner kind="ring" size="md" tone="muted" />
