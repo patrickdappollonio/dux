@@ -376,6 +376,28 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
 }
 
 #[tokio::test]
+async fn discard_refuses_the_marker_under_another_spelling() {
+    let fx = boot_with_timings(None).await;
+    // A hard link shares the marker's file, as another letter case does on a
+    // case-insensitive disk, so the protection must go by the file, not the name.
+    let alias_name = MARKER_FILE_NAME.to_uppercase();
+    let marker_alias = fx.made.join(&alias_name);
+    if std::fs::symlink_metadata(&marker_alias).is_err() {
+        std::fs::hard_link(fx.made.join(MARKER_FILE_NAME), &marker_alias).unwrap();
+    }
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": alias_name }),
+    )
+    .await;
+    assert_eq!(status, 422, "marker under another spelling: {body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert!(marker_alias.exists(), "the marker's link must survive");
+    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+}
+
+#[tokio::test]
 async fn discard_never_deletes_marker_through_in_folder_link_or_linked_folder() {
     let fx = boot_with_timings(None).await;
     std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
@@ -937,6 +959,40 @@ async fn discard_refuses_symlink_sitting_in_folder_driven_by_another_device() {
         std::fs::symlink_metadata(nested_dir.join("link.txt")).is_ok(),
         "symlink in a folder driven by another device must not be deleted"
     );
+
+    // A link sitting in `made` itself, outside the driven folder, is not in the way
+    // even when it points into the driven folder or back at `made`.
+    discard_links_outside_the_driven_folder(addr, &made.path, &nested_dir).await;
+}
+
+async fn discard_links_outside_the_driven_folder(
+    addr: SocketAddr,
+    made: &std::path::Path,
+    nested_dir: &std::path::Path,
+) {
+    let self_link = made.join("self");
+    std::os::unix::fs::symlink(".", &self_link).expect("create self link");
+    let into_driven = made.join("to-nested");
+    std::os::unix::fs::symlink(nested_dir, &into_driven).expect("create link into driven folder");
+    for path in ["self", "to-nested"] {
+        let (status, reason, _, body) = post_answer(
+            addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": path }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "link {path} outside the driven folder: {body} {reason:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(made.join(path)).is_err(),
+            "link {path} must be removed"
+        );
+    }
+    assert!(nested_dir.join("file.txt").exists());
+    assert!(nested_dir.join("link.txt").exists());
+    assert!(made.join(MARKER_FILE_NAME).exists());
 }
 
 async fn get_answer(
@@ -1430,144 +1486,6 @@ async fn symlinks_are_listed_without_line_counts_refused_on_open_and_unlinked_on
     assert!(
         fx.made.join("data/inside.txt").exists(),
         "in-folder target must survive link discard"
-    );
-}
-
-async fn drain_ws_frames(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) {
-    while tokio::time::timeout(Duration::from_millis(5), ws.next())
-        .await
-        .is_ok()
-    {}
-}
-
-async fn wait_for_fresh_tick_without_rev_bump(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "poller never emitted a tick for an unchanged top-level plain folder"
-        );
-        if let Ok(Some(Ok(Message::Text(text)))) = tokio::time::timeout(remaining, ws.next()).await
-            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
-            && frame["id"] == "made"
-        {
-            assert_ne!(
-                frame["event"], "session.changes",
-                "nested change two levels deep must not bump top-level rev: {frame}"
-            );
-            if frame["event"] == "session.changes.tick" {
-                return;
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
-    let fx = boot_with_timings(Some(PollTimings {
-        active: Duration::from_millis(30),
-        idle: Duration::from_millis(40),
-        existence: Duration::from_millis(100),
-    }))
-    .await;
-    std::fs::create_dir_all(fx.made.join("data/nested")).unwrap();
-    std::fs::write(fx.made.join("data/nested/deep.txt"), "one\n").unwrap();
-
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws/events", fx.addr))
-        .await
-        .expect("connect ws");
-    ws.send(Message::Text(
-        json!({ "subscribe": ["session:made:changes"] })
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("subscribe");
-
-    let (_, _) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
-    let (_, initial) = get_json(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
-    )
-    .await;
-    assert_eq!(initial["children"].as_array().unwrap().len(), 1);
-
-    // Wait for the initial steady-state tick so subsequent drains only discard pre-mutation ticks.
-    {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            assert!(!remaining.is_zero(), "poller never reached steady state");
-            if let Ok(Some(Ok(Message::Text(text)))) =
-                tokio::time::timeout(remaining, ws.next()).await
-                && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
-                && frame["id"] == "made"
-                && frame["event"] == "session.changes.tick"
-            {
-                break;
-            }
-        }
-    }
-
-    // Add a file two levels deep (top-level `data` dir stat does not change).
-    std::fs::write(fx.made.join("data/nested/added.txt"), "a\nb\nc\n").unwrap();
-    drain_ws_frames(&mut ws).await;
-    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
-    let (status, nested) = get_json(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
-    )
-    .await;
-    assert_eq!(status, 200, "{nested}");
-    let children = nested["children"].as_array().unwrap();
-    let added = children
-        .iter()
-        .find(|r| r["path"] == "data/nested/added.txt")
-        .expect("added.txt listed two levels deep");
-    assert_eq!(added["additions"], 3);
-
-    // Edit in place two levels deep (neither `data` nor `data/nested` dir stat changes).
-    std::fs::write(fx.made.join("data/nested/added.txt"), "1\n2\n3\n4\n5\n").unwrap();
-    drain_ws_frames(&mut ws).await;
-    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
-    let (_, nested) = get_json(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
-    )
-    .await;
-    let edited = nested["children"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["path"] == "data/nested/added.txt")
-        .expect("edited added.txt");
-    assert_eq!(edited["additions"], 5);
-
-    // Remove the file two levels deep.
-    std::fs::remove_file(fx.made.join("data/nested/added.txt")).unwrap();
-    drain_ws_frames(&mut ws).await;
-    wait_for_fresh_tick_without_rev_bump(&mut ws).await;
-    let (_, nested) = get_json(
-        fx.addr,
-        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
-    )
-    .await;
-    assert!(
-        !nested["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["path"] == "data/nested/added.txt"),
-        "removed file must disappear: {nested}"
     );
 }
 

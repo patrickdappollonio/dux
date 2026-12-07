@@ -2507,7 +2507,11 @@ mod tests {
             "multiple poll ticks must read an unchanged file's contents only once"
         );
 
-        std::fs::write(folder.path.join("notes.md"), "1\n2\n3\n4\n5\n").unwrap();
+        // Replace the file in one step, outside the folder, so a poll can never
+        // observe the truncate and write as two different file states.
+        let replacement = root.join("notes.md.next");
+        std::fs::write(&replacement, "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::rename(&replacement, folder.path.join("notes.md")).unwrap();
         let wait_edit = Instant::now() + Duration::from_secs(2);
         while Instant::now() < wait_edit {
             if let Some((_, unstaged)) = svc.cached_listing("made")

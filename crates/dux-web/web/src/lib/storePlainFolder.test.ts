@@ -380,13 +380,24 @@ describe("plain-folder Changes pane visibility gating", () => {
     mod.selectSession("made")
     await vi.waitFor(() => {
       expect(changesFetches.length).toBe(1)
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
     })
+    const shown = mod.getSnapshot().changes
+    expect(shown.unstaged).toHaveLength(1)
     expect(mod.eventsSocket.topics).toContain("session:made:changes")
 
-    // Tab goes to the background: must unsubscribe and stop reading the plain folder.
+    // Tab goes to the background: must unsubscribe and stop reading the plain folder,
+    // while the pane keeps what it was showing.
     visibilityState = "hidden"
     emitDocument("visibilitychange")
     expect(mod.eventsSocket.topics).not.toContain("session:made:changes")
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    expect(mod.getSnapshot().changes.unstaged).toEqual(shown.unstaged)
+
+    // A state update while hidden must not clear the list either.
+    mod.showChangesPane()
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    expect(mod.getSnapshot().changes.unstaged).toEqual(shown.unstaged)
 
     mod.refreshChanges()
     mod.eventsSocket.onEvent({ event: "session.changes.tick", id: "made" })
@@ -394,8 +405,9 @@ describe("plain-folder Changes pane visibility gating", () => {
     expect(changesFetches.length).toBe(1)
     expect(childrenFetches).toEqual([])
     expect(refreshPosts).toEqual([])
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
 
-    // Tab becomes visible again: must re-subscribe and start reading again.
+    // Tab becomes visible again: must re-subscribe and read the folder afresh.
     visibilityState = "visible"
     emitDocument("visibilitychange")
     await vi.waitFor(() => {

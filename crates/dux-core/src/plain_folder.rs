@@ -621,6 +621,7 @@ fn inspect_delete_target(
     )
     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
     let root_stat = fstat(&root_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
+    let marker_stat = statat(&root_fd, MARKER_FILE_NAME, AtFlags::SYMLINK_NOFOLLOW).ok();
     let canon_root = folder.canonicalize().map_err(PlainFolderDeleteError::Io)?;
     let canon_marker = canon_root.join(MARKER_FILE_NAME);
     let target = folder.join(rel_path);
@@ -667,6 +668,15 @@ fn inspect_delete_target(
             PlainFolderDeleteError::Io(err.into())
         }
     })?;
+    // At the root, the mark is protected as the file it is, so another spelling that
+    // names the same entry cannot delete it.
+    if same_inode(&parent_stat, &root_stat)
+        && marker_stat
+            .as_ref()
+            .is_some_and(|marker| same_inode(&leaf_stat, marker))
+    {
+        return Err(PlainFolderDeleteError::ProtectedMarker);
+    }
     if same_inode(&leaf_stat, &root_stat) {
         return Err(PlainFolderDeleteError::InvalidPath);
     }

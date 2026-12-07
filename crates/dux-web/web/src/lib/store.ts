@@ -1035,6 +1035,7 @@ function setState(
   if (held !== null && next.endedInViewTab !== held) next.endedInViewTab = held
   if (
     opts?.syncChanges !== false &&
+    isDocumentVisible() &&
     next.changes.phase !== "idle" &&
     !shouldWatchChanges(next, next.selectedSessionId)
   ) {
@@ -1493,7 +1494,9 @@ export function syncChangesSubscription(): void {
     if (prev !== null) eventsSocket.unsubscribe([changesTopic(prev)])
     if (want === null) {
       supersedeChangesFetch()
-      if (state.changes.phase !== "idle") {
+      // A hidden tab stops reading but keeps showing what it had, so coming back
+      // does not flash an empty pane while the fresh read runs.
+      if (isDocumentVisible() && state.changes.phase !== "idle") {
         setState({ changes: emptyChanges() }, { syncChanges: false })
       }
       return

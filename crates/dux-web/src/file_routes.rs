@@ -1135,7 +1135,7 @@ async fn rename_entry<R: EditorRoot>(
     let wt_check = worktree.clone();
     let from_check = from.clone();
     let to_check = to.clone();
-    if let Ok(Some((bad, field))) = tokio::task::spawn_blocking(move || {
+    let name_check = tokio::task::spawn_blocking(move || {
         if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &from_check) {
             Some((from_check, "from"))
         } else if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &to_check) {
@@ -1144,9 +1144,11 @@ async fn rename_entry<R: EditorRoot>(
             None
         }
     })
-    .await
-    {
-        return non_utf8_refusal(&bad, field, "renamed");
+    .await;
+    match name_check {
+        Ok(Some((bad, field))) => return non_utf8_refusal(&bad, field, "renamed"),
+        Ok(None) => {}
+        Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
     let targets = [from.clone(), to.clone()];
     let outcome = destructive_editor_op(
@@ -1177,12 +1179,14 @@ async fn delete_entry<R: EditorRoot>(
     let path = op.path;
     let wt_check = worktree.clone();
     let path_check = path.clone();
-    if let Ok(true) = tokio::task::spawn_blocking(move || {
+    let name_check = tokio::task::spawn_blocking(move || {
         dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &path_check)
     })
-    .await
-    {
-        return non_utf8_refusal(&path, "path", "deleted");
+    .await;
+    match name_check {
+        Ok(true) => return non_utf8_refusal(&path, "path", "deleted"),
+        Ok(false) => {}
+        Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
     let target = path.clone();
     let outcome = destructive_editor_op(
