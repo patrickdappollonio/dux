@@ -1026,44 +1026,60 @@ struct PatchSessionResponse {
 /// What a request that changes several fields answers when one failed: `why` alone
 /// when nothing had changed, otherwise which fields changed and which did not.
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
+    let (prefix, suffix) = partly_applied_frame(changed, unchanged, why);
+    format!("{prefix}{why}{suffix}")
+}
+
+/// The text placed before and after `why` for [`partly_applied`].
+fn partly_applied_frame(changed: &[&str], unchanged: &[&str], why: &str) -> (String, String) {
+    let stop = full_stop(why);
     if changed.is_empty() {
-        return ended(why) + &not_attempted(unchanged.get(1..).unwrap_or(&[]));
+        let rest = not_attempted(unchanged.get(1..).unwrap_or(&[]));
+        return (String::new(), format!("{stop}{rest}"));
     }
-    format!(
+    let prefix = format!(
         "Only part of this request was applied. dux changed {} and that stays changed; it did \
-         not change {}. What stopped it: {}",
+         not change {}. What stopped it: ",
         changed.join(" and "),
         unchanged.join(" or "),
-        ended(why),
-    )
+    );
+    (prefix, stop.to_string())
 }
 
 /// [`partly_applied`] for a request whose first field in `unknown` the engine
 /// took and never answered, so whether it changed is not known, and whose
 /// later fields were never tried.
 fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
+    let (prefix, suffix) = maybe_applied_frame(changed, unknown, why);
+    format!("{prefix}{why}{suffix}")
+}
+
+/// The text placed before and after `why` for [`maybe_applied`].
+fn maybe_applied_frame(changed: &[&str], unknown: &[&str], why: &str) -> (String, String) {
+    let stop = full_stop(why);
     let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
-        return ended(why) + &not_attempted(unknown.get(1..).unwrap_or(&[]));
+        let rest = not_attempted(unknown.get(1..).unwrap_or(&[]));
+        return (String::new(), format!("{stop}{rest}"));
     };
     let untried = if untried.is_empty() {
         String::new()
     } else {
         format!(", and it did not change {}", untried.join(" or "))
     };
-    format!(
+    let prefix = format!(
         "dux changed {} and that stays changed; it is not known whether it changed \
-         {asked}{untried}. What stopped it: {}",
+         {asked}{untried}. What stopped it: ",
         changed.join(" and "),
-        ended(why),
-    )
+    );
+    (prefix, stop.to_string())
 }
 
-/// `why` as a sentence of its own, with a full stop when it has none.
-fn ended(why: &str) -> String {
+/// A full stop to append after `why` when it ends without sentence punctuation.
+fn full_stop(why: &str) -> &'static str {
     if why.ends_with(['.', '!', '?']) {
-        why.to_string()
+        ""
     } else {
-        format!("{why}.")
+        "."
     }
 }
 
@@ -1340,17 +1356,18 @@ fn stopped_at(
         }
         _ => failure.sentence(),
     };
-    let message = match failure {
-        crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
-        _ => partly_applied(changed, unchanged, &why),
+    let (prefix, suffix) = match failure {
+        crate::engine_actor::WireFailure::NoAnswer => maybe_applied_frame(changed, unchanged, &why),
+        _ => partly_applied_frame(changed, unchanged, &why),
     };
-    let mut answer = crate::answer::Answer::new(reason, message.clone());
+    let message = format!("{prefix}{why}{suffix}");
+    let mut answer = crate::answer::Answer::new(reason, message);
     if let crate::engine_actor::WireFailure::Refused(error) = failure {
         if let Some(segments) = &error.segments {
-            let prefix = message.strip_suffix(&why).unwrap_or_default();
             let prose = dux_core::prose::Prose::new()
-                .text(prefix)
-                .then(dux_core::prose::Prose::from_segments(segments.to_vec()));
+                .text(&prefix)
+                .then(dux_core::prose::Prose::from_segments(segments.to_vec()))
+                .text(&suffix);
             answer = answer.segments(prose.into_segments());
         }
         if let Some(subject) = error.subject {
@@ -2079,6 +2096,58 @@ mod tests {
              there."
         );
         assert_eq!(body["segments"][1]["name"], "p1", "{body}");
+    }
+
+    /// Stopping at the first, middle, or last field, with or without a full
+    /// stop on the engine's sentence, never panics and sends `segments` whose
+    /// plain text equals `message`.
+    #[tokio::test]
+    async fn stopped_at_segments_always_spell_the_message() {
+        use dux_core::answer::Reason;
+        use dux_core::prose::{Prose, ProseSegment};
+
+        let fields = [
+            ("the name", "title"),
+            ("whether it reopens when dux starts", "auto_reopen"),
+            ("the provider", "provider"),
+        ];
+        let refusals = [
+            Prose::new().text("The agent ").name("p1").text(" is busy."),
+            Prose::new().text("The agent ").name("p1").text(" is busy"),
+        ];
+
+        for applied in 0..fields.len() {
+            for prose in &refusals {
+                let failure =
+                    crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
+                        message: prose.plain(),
+                        segments: Some(prose.segments().to_vec().into_boxed_slice()),
+                        reason: Reason::InTheWay,
+                        subject: None,
+                        field: None,
+                        operation: None,
+                        attached: None,
+                    });
+                let response = super::stopped_at(&fields, applied, &failure);
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let message = body["message"].as_str().expect("message");
+                let segments: Vec<ProseSegment> =
+                    serde_json::from_value(body["segments"].clone()).expect("segments");
+                assert_eq!(
+                    Prose::from_segments(segments.clone()).plain(),
+                    message,
+                    "applied={applied} refusal={}",
+                    prose.plain()
+                );
+                assert!(
+                    segments
+                        .iter()
+                        .any(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == "p1")),
+                    "name chip kept for applied={applied}: {segments:?}"
+                );
+            }
+        }
     }
 
     /// A stop before any field changed names the fields never tried, and two
