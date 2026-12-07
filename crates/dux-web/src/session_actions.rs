@@ -4255,8 +4255,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    /// Standalone agent PR routes: a bare number is refused with 422, reason
-    /// `refused`, and prose `segments` carrying chips (no lookup); a qualified
+    /// Read a route's answer as its status, its reason header, and its JSON body.
     async fn read_answer(
         resp: axum::response::Response,
     ) -> (StatusCode, Option<String>, serde_json::Value) {

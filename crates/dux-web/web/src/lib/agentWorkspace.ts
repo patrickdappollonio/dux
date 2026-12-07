@@ -121,15 +121,6 @@ export function supportsBranchGit(workspace: AgentWorkspaceWire): boolean {
   return managedWorkspace(workspace) !== null
 }
 
-/** Whether this workspace has a repository of its own for resolving bare pull-request numbers
- *  and tracking branch history. */
-export function hasOwnPrRepository(workspace: AgentWorkspaceWire): boolean {
-  return matchWorkspace(workspace, {
-    managed: () => true,
-    folder: () => false,
-  })
-}
-
 /** Last branch name to display during detached HEAD/rebase/bisect, or `null` otherwise. */
 export function branchShownWithoutCheckout(
   workspace: AgentWorkspaceWire,

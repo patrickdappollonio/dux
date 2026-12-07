@@ -10383,8 +10383,8 @@ mod tests {
             .expect("an unrelated agent still changes");
     }
 
-    /// Every attach dispatch ends in exactly one `PullRequestResolved`, and
-    /// that arm is what unblocks the session. Both outcomes clear it: a
+    /// Every attach dispatch ends in exactly one `PullRequestAttachResolved`,
+    /// and that arm is what unblocks the session. Both outcomes clear it: a
     /// successful attach and a failed lookup.
     #[test]
     fn an_attach_resolution_unblocks_the_session_on_success_and_on_failure() {

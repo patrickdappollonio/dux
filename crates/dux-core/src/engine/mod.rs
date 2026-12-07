@@ -4301,6 +4301,7 @@ impl Engine {
     }
 
     /// How many changed-files reads (polls and on-demand refreshes) have been started.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn changed_files_read_count(&self) -> u64 {
         lock_changed_files_queue(&self.changed_files_refresh).read_count()
     }
@@ -4308,18 +4309,20 @@ impl Engine {
     /// The changed-files poller waits at least as long as the sweep before it, so a slow
     /// repository is never polled continuously; the wait is capped so one pathological sweep cannot park the panel.
     pub fn spawn_changed_files_poller(&self) {
-        self.spawn_changed_files_poller_with_interval(
-            Duration::from_secs(2),
-            Duration::from_secs(10),
-        );
+        self.start_changed_files_poller(Duration::from_secs(2), Duration::from_secs(10));
     }
 
     /// Like [`Self::spawn_changed_files_poller`], with explicit active and idle wait intervals.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn spawn_changed_files_poller_with_interval(
         &self,
         active_interval: Duration,
         idle_interval: Duration,
     ) {
+        self.start_changed_files_poller(active_interval, idle_interval);
+    }
+
+    fn start_changed_files_poller(&self, active_interval: Duration, idle_interval: Duration) {
         // Idempotent: a long-lived poller must never be duplicated; a flip re-calls
         // this, and `swap` makes a second call a no-op.
         if self
@@ -5712,7 +5715,7 @@ impl Engine {
     /// a managed agent whose working copy is on disk, or a standalone agent
     /// with at least one attached pull request.
     fn session_enrols_in_pr_sync(&self, session: &crate::model::AgentSession) -> bool {
-        if session.has_own_pr_repository() {
+        if session.supports_branch_git() {
             !self.working_copy_missing(&session.id)
         } else {
             self.agent_prs
@@ -5731,6 +5734,9 @@ impl Engine {
         minted_rename: Option<&str>,
     ) -> Option<PrSyncEntry> {
         let known = self.agent_prs.get(&session.id).cloned().unwrap_or_default();
+        if !session.supports_branch_git() && known.is_empty() {
+            return None;
+        }
         let discovery = match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
                 if self.working_copy_missing(&session.id) {
@@ -5784,12 +5790,7 @@ impl Engine {
                     ),
                 })
             }
-            crate::model::AgentWorkspace::Folder(_) => {
-                if known.is_empty() {
-                    return None;
-                }
-                None
-            }
+            crate::model::AgentWorkspace::Folder(_) => None,
         };
         Some(PrSyncEntry {
             session_id: session.id.clone(),
@@ -5900,7 +5901,7 @@ impl Engine {
         agent_name: &str,
         raw_input: &str,
     ) -> anyhow::Result<crate::gh::AttachLookupTarget> {
-        if session.has_own_pr_repository() {
+        if session.supports_branch_git() {
             let Some(project) = session
                 .project_id()
                 .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
