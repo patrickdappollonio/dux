@@ -117,12 +117,14 @@ export const tabsApi = {
       { tab_ids: tabIds },
     ),
   // Retarget a tab's provider (effective on its next launch).
-  patch: (sessionId: string, tabId: string, provider: string) =>
-    request<void>(
+  patch: async (sessionId: string, tabId: string, provider: string): Promise<Accepted> => {
+    const outcome = await send(
       "PATCH",
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}`,
-      { provider },
-    ),
+      { change: true, json: { provider }, connection: true },
+    )
+    return acceptedOr(outcome, actionError)
+  },
   // Persists the focused tab (`null` clears); fire-and-forget so selection does not block.
   setFocusedTab: (sessionId: string, tabId: string | null) =>
     request<void>(

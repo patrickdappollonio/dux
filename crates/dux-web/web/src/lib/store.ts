@@ -4878,7 +4878,8 @@ export async function retargetTab(
   provider: string,
 ): Promise<boolean> {
   try {
-    await tabsApi.patch(sessionId, tabId, provider)
+    const accepted = await tabsApi.patch(sessionId, tabId, provider)
+    tellAccepted(accepted)
     return true
   } catch (e) {
     tellingFailedRecord(e)
@@ -5299,7 +5300,11 @@ export async function renameSession(
   renameBranch = false,
 ): Promise<boolean> {
   try {
-    await sessionsApi.patch(sessionId, { title, rename_branch: renameBranch })
+    const { accepted } = await sessionsApi.patch(sessionId, {
+      title,
+      rename_branch: renameBranch,
+    })
+    tellAccepted(accepted)
     return true
   } catch (e) {
     tellingFailedRecord(e)
@@ -5462,7 +5467,10 @@ export function closeChangeProvider(): void {
 /** Swaps a session's provider for its next launch. dux answers a provider it
  * does not configure itself, and its sentence stays inside the dialog. */
 export function changeAgentProvider(sessionId: string, provider: string): Promise<ConfirmAnswer> {
-  return confirmedChange(sessionsApi.patch(sessionId, { provider }), "change the provider", {
+  const request = sessionsApi
+    .patch(sessionId, { provider })
+    .then(({ accepted }) => tellAccepted(accepted))
+  return confirmedChange(request, "change the provider", {
     session: agentNamed(sessionId),
   })
 }
@@ -5473,10 +5481,12 @@ export function toggleSessionAutoReopen(
 ): void {
   sessionsApi
     .patch(sessionId, { auto_reopen: enabled })
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not update auto-reopen."),
-      ),
+    .then(
+      ({ accepted }) => tellAccepted(accepted),
+      (e) =>
+        notifyError(
+          errorNotice(e, "Could not update auto-reopen."),
+        ),
     )
 }
 

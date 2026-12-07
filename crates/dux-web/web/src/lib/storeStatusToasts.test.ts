@@ -20,6 +20,7 @@ vi.mock("sonner", () => {
   const toast = Object.assign(vi.fn(), {
     success: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
     warning: vi.fn(),
     loading: vi.fn(),
     dismiss: vi.fn(),
@@ -656,6 +657,8 @@ describe("a refusal dux answers", () => {
 
     const answer = await mod.changeAgentProvider("s1", "nope")
     expect(sessionPatchAnswer).not.toBeNull()
+    const { toast } = await import("sonner")
+    expect(toast.error).not.toHaveBeenCalled()
     if (answer.kind !== "refused") throw new Error(`expected a refusal, got ${answer.kind}`)
     expect(answer.notice).toBe("error")
     const html = renderToStaticMarkup(
@@ -666,12 +669,54 @@ describe("a refusal dux answers", () => {
     expect(html).toContain("has no command. Configure it, then pick it again.")
   })
 
+  it("tells dux's sentence once for an agent provider change it took without a record", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = new Response(
+      JSON.stringify({ message: "dux took the provider change, but keeps no record of it." }),
+      {
+        status: 202,
+        headers: {
+          "content-type": "application/json",
+          "x-dux-accepted": "without-record",
+        },
+      },
+    )
+
+    expect(await mod.changeAgentProvider("s1", "codex")).toEqual({ kind: "went" })
+    expect(toast.info).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+    const [body] = vi.mocked(toast.info).mock.calls[0]
+    expect(String(body)).toContain("dux took the provider change, but keeps no record of it.")
+  })
+
+  it("tells dux's sentence once for a tab provider change it took without a record", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = new Response(
+      JSON.stringify({ message: "dux took the tab's provider change, but keeps no record of it." }),
+      {
+        status: 202,
+        headers: {
+          "content-type": "application/json",
+          "x-dux-accepted": "without-record",
+        },
+      },
+    )
+
+    expect(await mod.retargetTab("s1", "b2", "codex")).toBe(true)
+    expect(toast.info).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+    const [body] = vi.mocked(toast.info).mock.calls[0]
+    expect(String(body)).toContain("dux took the tab's provider change, but keeps no record of it.")
+  })
+
   it("tells dux's sentence once when a tab provider change could not be asked", async () => {
     const mod = await loadStoreWithBootstrap()
     const { toast } = await import("sonner")
     sessionPatchAnswer = duxAnswer(
       503,
-      { "x-dux-reason": "no-answer", "x-dux-field": "provider" },
+      { "x-dux-reason": "not-sent", "x-dux-field": "provider" },
       ["The engine did not answer the request to change the tab's provider. It may already be changed, so look at the tab before trying again."],
     )
 
@@ -681,6 +726,41 @@ describe("a refusal dux answers", () => {
     const html =
       typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
     expect(html).toContain("The engine did not answer the request to change the tab&#x27;s provider.")
+  })
+
+  it("tells dux's sentence once when a tab provider change is unreadable", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = duxAnswer(
+      400,
+      { "x-dux-reason": "invalid", "x-dux-field": "provider" },
+      ["Provider ", { name: "nope", quoted: true }, " has no command."],
+    )
+
+    expect(await mod.retargetTab("s1", "b2", "nope")).toBe(false)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    const [body] = vi.mocked(toast.error).mock.calls[0]
+    const html =
+      typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
+    expect(html).toMatch(/<code data-slot="inline-code"[^>]*>nope<\/code>/)
+  })
+
+  it("tells dux's refusal of an auto-reopen change with its names as chips, once", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = duxAnswer(
+      400,
+      { "x-dux-reason": "invalid", "x-dux-field": "auto_reopen" },
+      ["Auto-reopen for ", { name: "fix-login", quoted: true }, " could not be changed."],
+    )
+
+    mod.toggleSessionAutoReopen("s1", true)
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    const [body] = vi.mocked(toast.error).mock.calls[0]
+    const html =
+      typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
+    expect(html).toMatch(/<code data-slot="inline-code"[^>]*>fix-login<\/code>/)
+    expect(html).not.toContain("&quot;fix-login&quot;")
   })
 })
 

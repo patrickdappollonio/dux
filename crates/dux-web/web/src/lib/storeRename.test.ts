@@ -193,5 +193,41 @@ describe("saving a rename", () => {
     expect(toasts.filter((t) => t.tone === "error")).toEqual([
       { tone: "error", message: "The branch took a commit while it was being renamed." },
     ])
+
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-1",
+      tone: "error",
+      message: "The branch took a commit while it was being renamed.",
+    })
+    expect(toasts.filter((t) => t.tone === "error")).toHaveLength(1)
+  })
+
+  it("tells dux's sentence once for a branch rename it took without a record", async () => {
+    const mod = await loadStore()
+    mod.openRename("s1")
+    mod.setRenameDraft("feat/signin")
+    patchAnswer = () =>
+      new Response(
+        JSON.stringify({ message: "dux took the rename, but keeps no record of it." }),
+        {
+          status: 202,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-accepted": "without-record",
+          },
+        },
+      )
+
+    const saving = mod.submitRename()
+    await vi.waitFor(() => expect(answerPatch).not.toBeNull())
+    answerPatch!()
+    await saving
+
+    expect(mod.getSnapshot().renameTarget).toBeNull()
+    expect(toasts.filter((t) => t.tone === "info")).toEqual([
+      { tone: "info", message: "dux took the rename, but keeps no record of it." },
+    ])
+    expect(toasts.filter((t) => t.tone === "error")).toEqual([])
   })
 })

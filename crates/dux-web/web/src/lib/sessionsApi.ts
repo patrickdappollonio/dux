@@ -381,8 +381,8 @@ export const sessionsApi = {
       sessionUrl(id),
       { change: true, json: body, connection: true },
     )
-    acceptedOr(outcome, changeError)
-    return (outcome.body ?? {}) as { provider_change?: string }
+    const accepted = acceptedOr(outcome, changeError)
+    return { accepted, body: (outcome.body ?? {}) as { provider_change?: string } }
   },
   // Reconnect, kill, recreate the working copy and rerun the startup command
   // answer what dux took, done or under the record whose end dux's status
