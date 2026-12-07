@@ -380,6 +380,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("stage_files", Decision::Gated),
     ("unstage_files", Decision::Gated),
     ("discard", Decision::Gated),
+    ("discard_plain_folder_entry", Decision::Gated),
     ("commit", Decision::Gated),
     ("push", Decision::Gated),
     ("pull", Decision::Gated),
@@ -951,6 +952,11 @@ fn requests_for_files(terminals: &Terminals) -> Vec<Ask> {
         ),
         post("unstage_files", format!("{AGENT}/git/unstage-files"), files),
         post("discard", format!("{AGENT}/git/discard"), file.clone()),
+        post(
+            "discard_plain_folder_entry",
+            format!("{AGENT}/changes/discard"),
+            file.clone(),
+        ),
         post(
             "commit",
             format!("{AGENT}/git/commit"),

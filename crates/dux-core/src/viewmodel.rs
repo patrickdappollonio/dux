@@ -1067,6 +1067,10 @@ pub struct ChangedFileView {
     /// file row exactly as before.
     #[serde(flatten)]
     pub folder: Option<FolderView>,
+    /// True when the entry's on-disk name is not valid UTF-8, so it is shown
+    /// lossily and cannot be opened in the editor. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_utf8_name: bool,
 }
 
 /// What a folder row stands for on the wire. See
@@ -1074,12 +1078,15 @@ pub struct ChangedFileView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderView {
-    /// A folder standing for `file_count` files at any depth. Fields are omitted
+    /// A folder standing for `file_count` files at any depth, or a lazy plain
+    /// folder whose `file_count` is omitted until opened. Fields are omitted
     /// when there is nothing to say: no nested repositories, or no fingerprint for a
     /// folder too large. The fingerprint is hex, since 64 bits do not survive JSON.
     Directory {
-        /// How many files the folder stands for, at any depth.
-        file_count: usize,
+        /// How many files the folder stands for, at any depth; absent when the
+        /// folder has not been read yet.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file_count: Option<usize>,
         /// Repositories of their own inside the folder; omitted when there are none.
         #[serde(skip_serializing_if = "is_zero")]
         nested_repositories: usize,
@@ -1117,6 +1124,8 @@ pub enum FolderView {
     /// A linked worktree of this same repository placed inside the worktree,
     /// which dux does not delete (the worktree manager removes it).
     LinkedWorktree,
+    /// A symbolic link in a plain folder, listed without following its target.
+    Symlink,
 }
 
 impl FolderView {
@@ -1124,8 +1133,9 @@ impl FolderView {
     pub fn from_kind(kind: &crate::model::ChangedFileKind) -> Option<Self> {
         match kind {
             crate::model::ChangedFileKind::File => None,
+            crate::model::ChangedFileKind::Symlink => Some(Self::Symlink),
             crate::model::ChangedFileKind::Directory(contents) => Some(Self::Directory {
-                file_count: contents.file_count,
+                file_count: Some(contents.file_count),
                 nested_repositories: contents.nested_repositories,
                 linked_worktrees: contents.linked_worktrees,
                 fingerprint: contents.fingerprint.map(|print| format!("{print:016x}")),
@@ -1134,6 +1144,17 @@ impl FolderView {
                 bare_repositories: contents.bare_repositories.clone(),
                 files_in_bare_repositories: contents.files_in_bare_repositories,
                 repositories_inside: contents.repositories_inside.clone(),
+            }),
+            crate::model::ChangedFileKind::LazyDirectory { fingerprint } => Some(Self::Directory {
+                file_count: None,
+                nested_repositories: 0,
+                linked_worktrees: 0,
+                fingerprint: fingerprint.map(|print| format!("{print:016x}")),
+                nested_repositories_not_staged: 0,
+                linked_worktrees_not_staged: 0,
+                bare_repositories: Vec::new(),
+                files_in_bare_repositories: 0,
+                repositories_inside: Vec::new(),
             }),
             crate::model::ChangedFileKind::NestedRepository => Some(Self::NestedRepository),
             crate::model::ChangedFileKind::LinkedWorktree => Some(Self::LinkedWorktree),

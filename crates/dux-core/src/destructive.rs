@@ -99,6 +99,25 @@ impl DestructiveCheck {
         })
     }
 
+    /// [`Self::clear`], returning the refusal as [`crate::prose::Prose`] so the
+    /// path renders as a name chip on the web.
+    ///
+    /// # Errors
+    ///
+    /// A [`crate::prose::Prose`] naming the path as a chip and why it may not go.
+    pub fn clear_prose<'a>(
+        &self,
+        claims: &[&'a crate::worktree_ops::DestructiveClaim],
+        what: &str,
+    ) -> Result<Cleared<'a>, crate::prose::Prose> {
+        self.clear_or_say_why(claims).map_err(|(path, reason)| {
+            crate::prose::Prose::new()
+                .text(format!("dux did not {what} "))
+                .name(crate::home_path::shorten_home(&path))
+                .text(format!(": {reason}."))
+        })
+    }
+
     /// [`Self::clear`], answering a refusal with the path and the bare reason
     /// (a phrase), for a caller that words the sentence itself.
     pub(crate) fn clear_or_say_why<'a>(

@@ -343,6 +343,12 @@ pub(crate) enum EngineRequest {
         dux_core::git::FolderRepoStatus,
         oneshot::Sender<bool>,
     ),
+    /// Record a live repository verdict for a standalone folder.
+    RecordFolderRepoStatus(
+        String,
+        dux_core::git::FolderRepoStatus,
+        oneshot::Sender<bool>,
+    ),
     /// The sentence a route owes before it touches an agent's directory, or `None`
     /// when the directory is there.
     SessionMissingDirectoryReason(String, oneshot::Sender<Option<String>>),
@@ -708,9 +714,10 @@ pub enum StandaloneFolderAnswer {
 
 /// The `[server]` limits a running listener can adopt from a config reload; every
 /// other `[server]` setting is frozen at bind and reported by the restart warning.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LiveServerLimits {
     search_index_max_files: AtomicUsize,
+    plain_folder_line_count_max_bytes: std::sync::atomic::AtomicU64,
     access_log: AtomicBool,
     pty_send_timeout_seconds: AtomicUsize,
     heartbeat_deadline_seconds: AtomicUsize,
@@ -722,6 +729,23 @@ pub struct LiveServerLimits {
     /// `[server.auth]`, which the auth layer reads per request; every reload path
     /// adopts it, so it applies with no restart.
     auth: Arc<crate::auth::LiveAuth>,
+}
+
+impl Default for LiveServerLimits {
+    fn default() -> Self {
+        Self {
+            search_index_max_files: AtomicUsize::new(0),
+            plain_folder_line_count_max_bytes: std::sync::atomic::AtomicU64::new(
+                dux_core::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES,
+            ),
+            access_log: AtomicBool::new(false),
+            pty_send_timeout_seconds: AtomicUsize::new(0),
+            heartbeat_deadline_seconds: AtomicUsize::new(0),
+            presence_grace_seconds: std::sync::atomic::AtomicU64::new(0),
+            allowed_hosts: crate::host_guard::LiveHostNames::default(),
+            auth: Arc::new(crate::auth::LiveAuth::default()),
+        }
+    }
 }
 
 impl LiveServerLimits {
@@ -748,6 +772,18 @@ impl LiveServerLimits {
     /// Replace the cap on the editor's file-search flat walk; `0` disables it.
     pub fn set_search_index_max_files(&self, value: usize) {
         self.search_index_max_files.store(value, Ordering::Relaxed);
+    }
+
+    /// Per-file byte limit for counting lines in a standalone plain folder.
+    pub fn plain_folder_line_count_max_bytes(&self) -> u64 {
+        self.plain_folder_line_count_max_bytes
+            .load(Ordering::Relaxed)
+    }
+
+    /// Replace the per-file byte limit for counting lines in a standalone plain folder.
+    pub fn set_plain_folder_line_count_max_bytes(&self, value: u64) {
+        self.plain_folder_line_count_max_bytes
+            .store(value, Ordering::Relaxed);
     }
 
     /// Whether the per-request access log is on.
@@ -796,6 +832,7 @@ impl LiveServerLimits {
     /// was read from, when there is one.
     pub fn store_from(&self, server: &dux_core::config::ServerConfig, source: Option<&str>) {
         self.set_search_index_max_files(server.search_index_max_files);
+        self.set_plain_folder_line_count_max_bytes(server.plain_folder_line_count_max_bytes);
         self.set_access_log(crate::server::AccessLog::of(server));
         // As dux uses them, through the functions `dux config get` reports. A
         // `u32` always fits a `usize` on the 64-bit targets dux supports.
@@ -853,6 +890,9 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
     // before the router exists, so both sides have to be handed the same Arc.
     let live_limits = Arc::new(LiveServerLimits::default());
     live_limits.set_presence_grace_seconds(engine.config.server.presence_grace_seconds);
+    live_limits.set_plain_folder_line_count_max_bytes(
+        engine.config.server.plain_folder_line_count_max_bytes,
+    );
     // The password and the rest of `[server.auth]` hold from the first request,
     // before any router seeds the other limits.
     live_limits.auth().store(
@@ -2063,6 +2103,19 @@ impl EngineHandle {
         .await
     }
 
+    pub(crate) async fn record_folder_repo_status(
+        &self,
+        session_id: String,
+        status: dux_core::git::FolderRepoStatus,
+    ) -> Result<bool, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(
+            EngineRequest::RecordFolderRepoStatus(session_id, status, tx),
+            rx,
+        )
+        .await
+    }
+
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
     pub(crate) async fn session_missing_directory_reason(
         &self,
@@ -2617,6 +2670,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::WritePty(..)
         | EngineRequest::NoteViewed(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
+        | EngineRequest::RecordFolderRepoStatus(..)
 
         // Tears down every PTY and marks the agent sessions Detached, so it is a
         // mutator; the loop handles it inline and then breaks out.
@@ -4389,6 +4443,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::SessionGitAccess(..)
         | EngineRequest::ManagedWorkingCopies(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
+        | EngineRequest::RecordFolderRepoStatus(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::NoteChangedFilesOutcome(..)
         | EngineRequest::RecordOfferedBranches(..)
@@ -4987,6 +5042,9 @@ fn handle_request(
                 reply,
                 engine.record_managed_worktree_status(&session_id, status),
             );
+        }
+        EngineRequest::RecordFolderRepoStatus(session_id, status, reply) => {
+            answer(reply, engine.record_folder_repo_status(&session_id, status));
         }
         EngineRequest::ProjectPath(project_id, reply) => {
             answer(reply, project_path(engine, &project_id));
@@ -10561,6 +10619,15 @@ mod tests {
                 EngineRequest::RecordManagedWorktreeStatus(
                     "s1".into(),
                     dux_core::git::FolderRepoStatus::Missing,
+                    dead_reply(),
+                ),
+                true,
+            ),
+            (
+                "RecordFolderRepoStatus",
+                EngineRequest::RecordFolderRepoStatus(
+                    "sa1".into(),
+                    dux_core::git::FolderRepoStatus::WorkingRepo,
                     dead_reply(),
                 ),
                 true,

@@ -5164,27 +5164,9 @@ impl Engine {
         status: crate::git::FolderRepoStatus,
     ) -> EventReaction {
         self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.to_string()));
-        if !self.sessions.iter().any(|session| session.id == session_id) {
-            return EventReaction::Nothing;
-        }
-        // Compared against the effective previous verdict, not the raw map entry: a
-        // managed agent answers WorkingRepo before its first probe, so an absent
-        // entry would report a change on every first probe and re-arm the watch.
-        let changed = self.folder_repo_status(session_id) != status;
-        self.folder_repo_statuses
-            .insert(session_id.to_string(), status);
-        if changed {
-            // Both enumerators gate on this verdict, so a change takes an agent out
-            // of them or puts it back; without this the pollers keep running git in
-            // a directory that is gone.
-            self.update_branch_sync_sessions();
-            self.update_pr_sync_sessions();
-        }
+        let changed = self.apply_folder_repo_status(session_id, status);
         if !changed || self.watched_session_id.as_deref() != Some(session_id) {
             return EventReaction::Nothing;
-        }
-        if let Some(worktree) = self.set_watched_session(Some(session_id)) {
-            self.spawn_changed_files_refresh(worktree);
         }
         EventReaction::ClampFilesCursor
     }
@@ -7594,6 +7576,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: crate::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 

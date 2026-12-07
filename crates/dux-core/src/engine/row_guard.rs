@@ -145,6 +145,15 @@ impl DrivenFolders {
                 .map(|(_, refusal)| refusal)
         })
     }
+
+    /// The refusal for unlinking a link at `path`, judged at the link's own
+    /// lexical path (never its target); reads the disk, so call it off-thread.
+    pub fn refusal_unlinking_link(&self, path: &Path) -> Option<&RowDriven> {
+        self.0
+            .iter()
+            .find(|(folder, _)| crate::worktree_ops::folder_contains_lexical(folder, path))
+            .map(|(_, refusal)| refusal)
+    }
 }
 
 /// What `command` would change; the exhaustive match makes a new command fail to

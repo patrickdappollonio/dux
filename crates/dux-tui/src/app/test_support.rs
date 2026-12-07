@@ -943,6 +943,7 @@ pub(crate) fn changed_file(
         diff_excluded: false,
         renamed_from: None,
         kind: dux_core::model::ChangedFileKind::File,
+        non_utf8_name: false,
     }
 }
 

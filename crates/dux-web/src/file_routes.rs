@@ -33,7 +33,9 @@ use dux_core::engine::RowChange;
 use dux_core::model::TerminalRoute;
 
 use crate::git_routes::resolve_editor_worktree;
-use crate::rest_common::{RouteRejection, blocking_failed, id_within_bound, unknown_session};
+use crate::rest_common::{
+    DuxJson, RouteRejection, blocking_failed, id_within_bound, unknown_session,
+};
 use crate::server::AppState;
 
 /// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
@@ -365,6 +367,103 @@ fn unknown_terminal() -> Response {
     crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response()
 }
 
+/// Whether an editor write must protect dux's `.dux-agent-folder` mark at the root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderMarkGuard {
+    Protect,
+    None,
+}
+
+/// Whether `session_id` names a standalone folder that dux created (and so holds
+/// a protected `.dux-agent-folder` mark).
+async fn root_mark_guard(
+    state: &AppState,
+    session_id: Option<String>,
+) -> Result<FolderMarkGuard, RouteRejection> {
+    let Some(session_id) = session_id else {
+        return Ok(FolderMarkGuard::None);
+    };
+    match state.engine.standalone_folder(session_id).await {
+        Ok(crate::engine_actor::StandaloneFolderAnswer::Folder {
+            created_by_dux: true,
+            ..
+        }) => Ok(FolderMarkGuard::Protect),
+        Ok(_) => Ok(FolderMarkGuard::None),
+        Err(unanswered) => Err(unanswered.into_response().into()),
+    }
+}
+
+/// Typed refusal for an editor write that would touch `.dux-agent-folder` in a
+/// folder dux created, downcast into the server's answer scheme.
+#[derive(Debug)]
+struct EditorMarkerRefusal {
+    path: String,
+    field: &'static str,
+    verb: &'static str,
+    error: dux_core::plain_folder::MarkerProtectionError,
+}
+
+impl std::fmt::Display for EditorMarkerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for EditorMarkerRefusal {}
+
+fn check_editor_marker(
+    root: &StdPath,
+    path: &str,
+    field: &'static str,
+    verb: &'static str,
+    access: dux_core::plain_folder::MarkerAccess,
+) -> Result<(), EditorMarkerRefusal> {
+    dux_core::plain_folder::check_marker_write(root, path, access).map_err(|error| {
+        EditorMarkerRefusal {
+            path: path.to_string(),
+            field,
+            verb,
+            error,
+        }
+    })
+}
+
+fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
+    use crate::answer::Answer;
+    use dux_core::answer::{Reason, Subject};
+    use dux_core::plain_folder::MarkerProtectionError;
+    use dux_core::prose::Prose;
+    match &refusal.error {
+        MarkerProtectionError::ProtectedMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    " marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
+        MarkerProtectionError::SameFileAsMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(&refusal.path)
+                .text(" is the same file as ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    ", which marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
+        MarkerProtectionError::Io(err) => {
+            crate::answer::from_io(err, Subject::File, "check dux's folder mark").into_response()
+        }
+    }
+}
+
 /// Tell an agent's changes pane that a file moved underneath it; a terminal root has
 /// no changes pane, so a write there emits nothing.
 fn refresh_root_changes<R: EditorRoot>(state: &AppState, root: &R, worktree: &StdPath) {
@@ -469,6 +568,17 @@ async fn tree_list_permit(
     }
 }
 
+fn non_utf8_refusal(path: &str, field: &'static str, verb: &str) -> Response {
+    crate::answer::Answer::prose(
+        dux_core::answer::Reason::Refused,
+        dux_core::prose::Prose::new().name(path).text(format!(
+            " cannot be {verb} because its name is not valid UTF-8."
+        )),
+    )
+    .field(field)
+    .into_response()
+}
+
 /// Lazy tree listing: one directory per request, no recursion, no cap; the blocking
 /// `read_dir` runs off the async reactor, bounded by [`tree_list_permit`].
 async fn list_tree<R: EditorRoot>(
@@ -483,15 +593,24 @@ async fn list_tree<R: EditorRoot>(
     };
     let dir = op.dir;
     let dir_echo = dir.clone();
-    match tokio::task::spawn_blocking(move || dux_core::git::list_dir(&worktree, &dir)).await {
+    match tokio::task::spawn_blocking(move || {
+        dux_core::git::list_dir(&worktree, &dir).map_err(|e| {
+            let non_utf8 =
+                !dir.is_empty() && dux_core::plain_folder::path_has_non_utf8_match(&worktree, &dir);
+            (e, non_utf8)
+        })
+    })
+    .await
+    {
         Ok(Ok(entries)) => Json(TreeList {
             dir: dir_echo,
             entries,
         })
         .into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&dir_echo, "dir", "opened"),
         // list_dir errors are containment/traversal/missing-dir conditions the
         // client caused, so surface them as a 400, not a server error.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("tree", &e),
     }
 }
@@ -499,18 +618,23 @@ async fn list_tree<R: EditorRoot>(
 async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
+    let path_for_err = path.clone();
     let requested = match requested_encoding(op.encoding.as_deref()) {
         Ok(requested) => requested,
         Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
     };
     match tokio::task::spawn_blocking(move || {
-        dux_core::worktree_file::read_file_as(&worktree, &path, requested)
+        dux_core::worktree_file::read_file_as(&worktree, &path, requested).map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
     })
     .await
     {
         Ok(Ok(file)) => Json(file).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // read_file's errors are path/containment/binary/size: client conditions.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("read", &e),
     }
 }
@@ -532,18 +656,38 @@ enum DiffAnswer {
 async fn diff_contents(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
-    Json(op): Json<ReadOp>,
+    DuxJson(op): DuxJson<ReadOp>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // A DIFF is a git read, so it follows the folder-driven verdict like the
-    // rest of the changes panel. Ungated it would be actively misleading rather
-    // than merely broken: `file_bytes_at_head` maps a git failure to Ok(None),
-    // which the diff reads as "new file", so every file in a folder with no
-    // repository would render as fully added.
-    let worktree = match crate::git_routes::resolve_changes_worktree(&state, id).await {
-        Ok(w) => w,
+    let worktree = match crate::git_routes::resolve_changes_directory(&state, id).await {
+        Ok(crate::git_routes::ChangesDirectory::Git(w)) => w,
+        Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
+            let path = op.path;
+            let Ok(requested) = requested_encoding(op.encoding.as_deref()) else {
+                let bad = op.encoding.as_deref().unwrap_or_default();
+                return crate::answer::Answer::prose(
+                    dux_core::answer::Reason::Invalid,
+                    dux_core::prose::Prose::new()
+                        .name(bad)
+                        .text(" is not a text encoding dux recognises."),
+                )
+                .field("encoding")
+                .into_response();
+            };
+            let path_for_read = path.clone();
+            return match tokio::task::spawn_blocking(move || {
+                dux_core::diff::plain_file_diff_contents_as(&folder, &path_for_read, requested)
+                    .map(DiffAnswer::Contents)
+            })
+            .await
+            {
+                Ok(Ok(answer)) => Json(answer).into_response(),
+                Ok(Err(err)) => plain_file_diff_error_response(&path, err),
+                Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
+            };
+        }
         Err(r) => return r.into_response(),
     };
     let path = op.path;
@@ -591,6 +735,100 @@ async fn diff_contents(
     }
 }
 
+fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiffError) -> Response {
+    use crate::answer::Answer;
+    use dux_core::answer::{Reason, Subject};
+    use dux_core::diff::PlainFileDiffError;
+    use dux_core::prose::Prose;
+    match err {
+        PlainFileDiffError::InvalidPath => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is not a valid path inside this agent's folder."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::ProtectedMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    " marks this folder as one dux created, so dux does not open it from the \
+                     Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::Symlink => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is a symbolic link; dux does not follow links in this list."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::SymlinkTraversal => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link; dux does not follow links in this list."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::EscapesFolder => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" leaves this agent's folder, so dux did not open it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::NotFound => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(path)
+                .text(" is not in this folder anymore; it may have been removed."),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        PlainFileDiffError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" cannot be opened because its name is not valid UTF-8."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::IsADirectory => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(format!("{path}/"))
+                .text(" is a folder, not a file."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::NotARegularFile => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is not a regular file, so dux cannot open it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::TooLarge { bytes, limit } => Answer::prose(
+            Reason::TooLarge,
+            Prose::new().name(path).text(format!(
+                " is too large to display ({bytes} bytes; limit {limit} bytes)."
+            )),
+        )
+        .into_response(),
+        PlainFileDiffError::Io(err) => {
+            crate::answer::from_io(&err, Subject::File, "read the file").into_response()
+        }
+    }
+}
+
 /// Serve a file's raw bytes for the markdown preview's relative-image proxy, bounded
 /// by the tree-list permit; containment is checked twice so nothing outside the root
 /// is served, and the Content-Type is guessed from the extension.
@@ -601,57 +839,66 @@ async fn read_raw<R: EditorRoot>(
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let path = q.path;
+    let path_for_err = path.clone();
     let _permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
     };
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(&'static str, Vec<u8>)> {
-        // Use the read-permissive resolver so symlinked images reach this proxy, but
-        // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
-        let (abs, is_git, is_outside) =
-            dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
+    let result = tokio::task::spawn_blocking(
+        move || -> Result<(&'static str, Vec<u8>), (anyhow::Error, bool)> {
+            let work = || -> anyhow::Result<(&'static str, Vec<u8>)> {
+                // Use the read-permissive resolver so symlinked images reach this proxy, but
+                // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
+                let (abs, is_git, is_outside) =
+                    dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
 
-        // Stage 1: reject straight away a path the resolver found escaping the worktree
-        // through a symlink; the image proxy serves nothing outside the worktree.
-        if is_outside {
-            anyhow::bail!("refusing to serve path outside the worktree");
-        }
+                // Stage 1: reject straight away a path the resolver found escaping the worktree
+                // through a symlink; the image proxy serves nothing outside the worktree.
+                if is_outside {
+                    anyhow::bail!("refusing to serve path outside the worktree");
+                }
 
-        // Also refuse .git/ internals: they are not renderable image assets.
-        if is_git {
-            anyhow::bail!("refusing to serve git internal path via image proxy");
-        }
+                // Also refuse .git/ internals: they are not renderable image assets.
+                if is_git {
+                    anyhow::bail!("refusing to serve git internal path via image proxy");
+                }
 
-        let meta = std::fs::symlink_metadata(&abs)?;
-        // Resolve symlinks to get the real target for the size check and read.
-        let real = if meta.file_type().is_symlink() {
-            std::fs::canonicalize(&abs)? // follows the link; dangling → error
-        } else {
-            abs.clone()
-        };
+                let meta = std::fs::symlink_metadata(&abs)?;
+                // Resolve symlinks to get the real target for the size check and read.
+                let real = if meta.file_type().is_symlink() {
+                    std::fs::canonicalize(&abs)? // follows the link; dangling → error
+                } else {
+                    abs.clone()
+                };
 
-        // Stage 2: re-check containment after following a leaf symlink, in case the
-        // link was swapped between the resolver call and the canonicalize above.
-        if meta.file_type().is_symlink() {
-            let wt_real = std::fs::canonicalize(&worktree)
-                .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
-            if !real.starts_with(&wt_real) {
-                anyhow::bail!("refusing to serve symlink target outside worktree");
-            }
-        }
+                // Stage 2: re-check containment after following a leaf symlink, in case the
+                // link was swapped between the resolver call and the canonicalize above.
+                if meta.file_type().is_symlink() {
+                    let wt_real = std::fs::canonicalize(&worktree)
+                        .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
+                    if !real.starts_with(&wt_real) {
+                        anyhow::bail!("refusing to serve symlink target outside worktree");
+                    }
+                }
 
-        let real_meta = std::fs::metadata(&real)?;
-        if real_meta.len() > MAX_RAW_BYTES {
-            anyhow::bail!(
-                "file too large to serve: {} bytes (limit {MAX_RAW_BYTES})",
-                real_meta.len()
-            );
-        }
-        // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
-        // above and the read: a swap to a symlink fails the open instead of following it.
-        let bytes = dux_core::worktree_file::read_nofollow(&real)?;
-        Ok((mime_for_path(&path), bytes))
-    })
+                let real_meta = std::fs::metadata(&real)?;
+                if real_meta.len() > MAX_RAW_BYTES {
+                    anyhow::bail!(
+                        "file too large to serve: {} bytes (limit {MAX_RAW_BYTES})",
+                        real_meta.len()
+                    );
+                }
+                // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
+                // above and the read: a swap to a symlink fails the open instead of following it.
+                let bytes = dux_core::worktree_file::read_nofollow(&real)?;
+                Ok((mime_for_path(&path), bytes))
+            };
+            work().map_err(|e| {
+                let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+                (e, non_utf8)
+            })
+        },
+    )
     .await;
     match result {
         Ok(Ok((mime, bytes))) => (
@@ -670,8 +917,9 @@ async fn read_raw<R: EditorRoot>(
             bytes,
         )
             .into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // Path/containment/symlink/size are client-actionable.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("raw", &e),
     }
 }
@@ -700,6 +948,9 @@ fn mime_for_path(path: &str) -> &'static str {
 /// The answer to a save the write itself refused: a freshness conflict, a file too
 /// large, text the chosen encoding cannot hold, or a path or containment problem.
 fn write_refusal(e: &anyhow::Error) -> Response {
+    if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+        return editor_marker_refusal_response(refusal);
+    }
     if let Some(conflict) = e.downcast_ref::<dux_core::worktree_file::WriteConflict>() {
         return (
             StatusCode::CONFLICT,
@@ -731,6 +982,53 @@ fn write_refusal(e: &anyhow::Error) -> Response {
     (StatusCode::BAD_REQUEST, e.to_string()).into_response()
 }
 
+fn run_write_file_blocking(
+    wt: &StdPath,
+    path: &str,
+    content: &str,
+    encoding: Option<dux_core::worktree_file::SaveEncoding>,
+    expected: Option<&dux_core::worktree_file::FileStamp>,
+    mark_guard: FolderMarkGuard,
+) -> Result<
+    (
+        dux_core::worktree_file::FileStamp,
+        Option<dux_core::text_encoding::SavedVerdict>,
+    ),
+    Option<anyhow::Error>,
+> {
+    if dux_core::plain_folder::path_has_non_utf8_match(wt, path) {
+        return Err(None);
+    }
+    if mark_guard == FolderMarkGuard::Protect {
+        check_editor_marker(
+            wt,
+            path,
+            "path",
+            "overwrite",
+            dux_core::plain_folder::MarkerAccess::OverwriteContent,
+        )
+        .map_err(|err| Some(anyhow::Error::new(err)))?;
+    }
+    dux_core::worktree_file::write_file_encoded(wt, path, content, encoding, expected)
+        .map(|stamp| {
+            (
+                stamp,
+                encoding.map(|save| {
+                    dux_core::text_encoding::saved_verdict(
+                        content,
+                        save.encoding,
+                        if save.bom {
+                            dux_core::text_encoding::ByteOrderMark::Written
+                        } else {
+                            dux_core::text_encoding::ByteOrderMark::Omitted
+                        },
+                    )
+                }),
+            )
+        })
+        .map_err(Some)
+}
+
 /// The root extractor runs before the body is read, so a bad address answers 404 before
 /// any body diagnostic, oversize included; pinned by `a_bad_id_beats_the_body_diagnostic`.
 async fn write_file<R: EditorRoot>(
@@ -747,6 +1045,7 @@ async fn write_file<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let path_for_err = path.clone();
     let content = op.content;
     let expected = op
         .expected_size
@@ -769,6 +1068,10 @@ async fn write_file<R: EditorRoot>(
     };
     // Path/containment errors are client conditions, so 400; a freshness conflict is
     // a 409 carrying the file's current stamp, so the browser can offer a choice.
+    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
+        Ok(guard) => guard,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -784,34 +1087,20 @@ async fn write_file<R: EditorRoot>(
     };
     let stamp = match tokio::task::spawn_blocking(move || {
         let _hold = hold;
-        dux_core::worktree_file::write_file_encoded(
+        run_write_file_blocking(
             &wt,
             &path,
             &content,
             encoding,
             expected.as_ref(),
+            mark_guard,
         )
-        .map(|stamp| {
-            (
-                stamp,
-                encoding.map(|save| {
-                    dux_core::text_encoding::saved_verdict(
-                        &content,
-                        save.encoding,
-                        if save.bom {
-                            dux_core::text_encoding::ByteOrderMark::Written
-                        } else {
-                            dux_core::text_encoding::ByteOrderMark::Omitted
-                        },
-                    )
-                }),
-            )
-        })
     })
     .await
     {
         Ok(Ok(written)) => written,
-        Ok(Err(e)) => return write_refusal(&e),
+        Ok(Err(None)) => return non_utf8_refusal(&path_for_err, "path", "saved"),
+        Ok(Err(Some(e))) => return write_refusal(&e),
         Err(e) => {
             return blocking_failed("write", &e);
         }
@@ -858,13 +1147,20 @@ fn write_rejection(rejection: &JsonRejection) -> Response {
 async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
-    match tokio::task::spawn_blocking(move || dux_core::worktree_file::entry_info(&worktree, &path))
-        .await
+    let path_for_err = path.clone();
+    match tokio::task::spawn_blocking(move || {
+        dux_core::worktree_file::entry_info(&worktree, &path).map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
+    })
+    .await
     {
         Ok(Ok(info)) => Json(info).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "inspected"),
         // A path that resolved cleanly but is GONE answers 404, while a refused path
         // (traversal, `.git`, an escaping symlink) answers 400; the info panel dismisses on 404 only.
-        Ok(Err(e)) => {
+        Ok(Err((e, false))) => {
             let status = if e
                 .downcast_ref::<dux_core::worktree_file::EntryMissing>()
                 .is_some()
@@ -889,6 +1185,10 @@ async fn create_file<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
+        Ok(guard) => guard,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -904,12 +1204,27 @@ async fn create_file<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
+        if mark_guard == FolderMarkGuard::Protect {
+            check_editor_marker(
+                &wt,
+                &path,
+                "path",
+                "replace",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
+        }
         dux_core::worktree_file::create_file(&wt, &path)
     })
     .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err(e)) => {
+            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+                return editor_marker_refusal_response(refusal);
+            }
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
         Err(e) => {
             return blocking_failed("create-file", &e);
         }
@@ -928,6 +1243,10 @@ async fn create_dir<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
+        Ok(guard) => guard,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -943,12 +1262,27 @@ async fn create_dir<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
+        if mark_guard == FolderMarkGuard::Protect {
+            check_editor_marker(
+                &wt,
+                &path,
+                "path",
+                "replace",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
+        }
         dux_core::worktree_file::create_dir(&wt, &path)
     })
     .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err(e)) => {
+            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+                return editor_marker_refusal_response(refusal);
+            }
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
         Err(e) => {
             return blocking_failed("create-dir", &e);
         }
@@ -968,6 +1302,28 @@ async fn rename_entry<R: EditorRoot>(
     let wt = worktree.clone();
     let from = op.from;
     let to = op.to;
+    let wt_check = worktree.clone();
+    let from_check = from.clone();
+    let to_check = to.clone();
+    let name_check = tokio::task::spawn_blocking(move || {
+        if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &from_check) {
+            Some((from_check, "from"))
+        } else if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &to_check) {
+            Some((to_check, "to"))
+        } else {
+            None
+        }
+    })
+    .await;
+    match name_check {
+        Ok(Some((bad, field))) => return non_utf8_refusal(&bad, field, "renamed"),
+        Ok(None) => {}
+        Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
+    }
+    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
+        Ok(guard) => guard,
+        Err(r) => return r.into_response(),
+    };
     let targets = [from.clone(), to.clone()];
     let outcome = destructive_editor_op(
         &state,
@@ -975,7 +1331,27 @@ async fn rename_entry<R: EditorRoot>(
         root.path(),
         &[&targets[0], &targets[1]],
         "move",
-        move |clear| dux_core::worktree_file::rename_entry(&wt, &from, &to, clear),
+        move |clear| {
+            if mark_guard == FolderMarkGuard::Protect {
+                check_editor_marker(
+                    &wt,
+                    &from,
+                    "from",
+                    "rename or move",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+                check_editor_marker(
+                    &wt,
+                    &to,
+                    "to",
+                    "replace",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+            }
+            dux_core::worktree_file::rename_entry(&wt, &from, &to, clear)
+        },
     )
     .await;
     if let Err(rejection) = outcome {
@@ -995,6 +1371,21 @@ async fn delete_entry<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let wt_check = worktree.clone();
+    let path_check = path.clone();
+    let name_check = tokio::task::spawn_blocking(move || {
+        dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &path_check)
+    })
+    .await;
+    match name_check {
+        Ok(true) => return non_utf8_refusal(&path, "path", "deleted"),
+        Ok(false) => {}
+        Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
+    }
+    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
+        Ok(guard) => guard,
+        Err(r) => return r.into_response(),
+    };
     let target = path.clone();
     let outcome = destructive_editor_op(
         &state,
@@ -1002,7 +1393,19 @@ async fn delete_entry<R: EditorRoot>(
         root.path(),
         &[&target],
         "delete",
-        move |clear| dux_core::worktree_file::delete_entry(&wt, &path, clear),
+        move |clear| {
+            if mark_guard == FolderMarkGuard::Protect {
+                check_editor_marker(
+                    &wt,
+                    &path,
+                    "path",
+                    "delete",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+            }
+            dux_core::worktree_file::delete_entry(&wt, &path, clear)
+        },
     )
     .await;
     if let Err(rejection) = outcome {
@@ -1079,6 +1482,10 @@ async fn destructive_editor_op(
     .await;
     match outcome {
         Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) if e.downcast_ref::<EditorMarkerRefusal>().is_some() => {
+            let refusal = e.downcast_ref::<EditorMarkerRefusal>().expect("checked");
+            Err(editor_marker_refusal_response(refusal).into())
+        }
         Ok(Err(e)) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
             Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
         }
@@ -1103,50 +1510,58 @@ async fn open_in_editor<R: EditorRoot>(
         Err(unanswered) => return unanswered.into_response(),
     };
     let path = op.path;
+    let path_for_err = path.clone();
     let requested = op.editor;
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        let abs = dux_core::git::resolve_worktree_path(&worktree, &path)?;
-        if !abs.exists() {
-            anyhow::bail!("file does not exist in the worktree");
-        }
-        let editors = dux_core::editor::detect_installed_editors();
-        let choice = match requested {
-            // An explicit pick from the web editor menu: launch THAT editor, or
-            // report it isn't installed (naming it even when absent from PATH).
-            Some(name) => {
-                // The key comes from the fixed editor menu: its length is bounded by
-                // chars, and the error names no raw value, which could carry controls.
-                if name.chars().count() > 64 {
-                    anyhow::bail!("unrecognized editor key");
-                }
-                let label = dux_core::editor::editor_label(&name)
-                    .ok_or_else(|| anyhow::anyhow!("unrecognized editor key"))?;
-                editors
-                    .into_iter()
-                    .find(|editor| dux_core::editor::matches_configured_editor(editor, &name))
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "{label} isn't installed on this machine (no matching command on PATH)"
-                        )
-                    })?
+    let result = tokio::task::spawn_blocking(move || -> Result<String, (anyhow::Error, bool)> {
+        let work = || -> anyhow::Result<String> {
+            let abs = dux_core::git::resolve_worktree_path(&worktree, &path)?;
+            if !abs.exists() {
+                anyhow::bail!("file does not exist in the worktree");
             }
-            // No pick: fall back to the configured/preferred editor.
-            None => dux_core::editor::preferred_editor(&editors, &configured).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "No supported editor found on PATH (install cursor, code, zed, vscodium, or sublime)"
-                )
-            })?,
+            let editors = dux_core::editor::detect_installed_editors();
+            let choice = match requested {
+                // An explicit pick from the web editor menu: launch THAT editor, or
+                // report it isn't installed (naming it even when absent from PATH).
+                Some(name) => {
+                    // The key comes from the fixed editor menu: its length is bounded by
+                    // chars, and the error names no raw value, which could carry controls.
+                    if name.chars().count() > 64 {
+                        anyhow::bail!("unrecognized editor key");
+                    }
+                    let label = dux_core::editor::editor_label(&name)
+                        .ok_or_else(|| anyhow::anyhow!("unrecognized editor key"))?;
+                    editors
+                        .into_iter()
+                        .find(|editor| dux_core::editor::matches_configured_editor(editor, &name))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "{label} isn't installed on this machine (no matching command on PATH)"
+                            )
+                        })?
+                }
+                // No pick: fall back to the configured/preferred editor.
+                None => dux_core::editor::preferred_editor(&editors, &configured).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "No supported editor found on PATH (install cursor, code, zed, vscodium, or sublime)"
+                    )
+                })?,
+            };
+            dux_core::editor::launch_editor(&choice, &abs)?;
+            Ok(choice.label.to_string())
         };
-        dux_core::editor::launch_editor(&choice, &abs)?;
-        Ok(choice.label.to_string())
+        work().map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
     })
     .await;
     match result {
         Ok(Ok(editor)) => Json(OpenedEditor { editor }).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // Path/containment/no-editor/spawn failures are all client-actionable.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("open-in-editor", &e),
     }
 }

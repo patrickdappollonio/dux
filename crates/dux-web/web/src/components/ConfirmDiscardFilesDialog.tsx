@@ -6,6 +6,7 @@ import {
   countWords,
   deletableFileCount,
   fileStatusMeta,
+  isFolderRow,
 } from "@/lib/changedFiles"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import {
@@ -14,6 +15,7 @@ import {
   discardConfirmation,
   discardLeftOutReason,
   firstChangedKind,
+  plainTargetsWords,
 } from "@/lib/discardOutcome"
 import type { DiscardConfirmation } from "@/lib/git"
 import { notifyWarning } from "@/lib/notify"
@@ -36,6 +38,7 @@ const EMPTY_SUMMARY = {
 
 interface Props {
   open: boolean
+  plainFolder?: boolean
   sessionId: string
   paths: string[]
   unstaged: ChangedFileView[]
@@ -48,6 +51,7 @@ interface Props {
 // reviewed; closes with a warning if a folder changes kind or grows while open.
 export function ConfirmDiscardFilesDialog({
   open,
+  plainFolder = false,
   sessionId,
   paths,
   unstaged,
@@ -63,8 +67,8 @@ export function ConfirmDiscardFilesDialog({
   }
   const rows = openedOn ?? NO_TARGETS
   const changed = useMemo(
-    () => (open ? firstChangedKind(rows, unstaged) : null),
-    [open, rows, unstaged],
+    () => (open && !plainFolder ? firstChangedKind(rows, unstaged) : null),
+    [open, plainFolder, rows, unstaged],
   )
   useEffect(() => {
     if (changed === null) return
@@ -179,7 +183,12 @@ export function ConfirmDiscardFilesDialog({
       : null
   const bareKept = bareRepositoriesKept(bare, filesInBare, "them")
   const closing = "This action cannot be undone."
-  const body = sentences.join(" ")
+  const plainFiles = plainFolder ? targets.filter((f) => !isFolderRow(f)).length : 0
+  const plainFolders = plainFolder ? targets.filter((f) => isFolderRow(f)).length : 0
+  const plainLabel = plainFolder ? plainTargetsWords(plainFiles, plainFolders) : ""
+  const body = plainFolder
+    ? `${plainLabel} will be permanently DELETED from disk.`
+    : sentences.join(" ")
 
   return (
     <Modal
@@ -188,10 +197,14 @@ export function ConfirmDiscardFilesDialog({
       vanished={targets.length + leftOut.length === 0}
       onClose={onCancel}
       row={{ sessionId }}
-      title={`Discard changes to ${formatRegularCount(
-        targets.reduce((sum, f) => sum + changedFileCount(f), 0),
-        "file",
-      )}?`}
+      title={
+        plainFolder
+          ? `Discard ${plainLabel}?`
+          : `Discard changes to ${formatRegularCount(
+              targets.reduce((sum, f) => sum + changedFileCount(f), 0),
+              "file",
+            )}?`
+      }
       cancelLabel="Cancel"
       confirm={{
         label: "Discard",
@@ -211,8 +224,8 @@ export function ConfirmDiscardFilesDialog({
     >
       <p className="text-sm text-destructive">
         {body}
-        {bareKept && <> {renderProse(bareKept)}</>}
-        {leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
+        {!plainFolder && bareKept && <> {renderProse(bareKept)}</>}
+        {!plainFolder && leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
       </p>
     </Modal>
   )

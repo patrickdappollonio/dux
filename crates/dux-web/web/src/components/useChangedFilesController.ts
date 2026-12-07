@@ -9,6 +9,7 @@ import {
   type ChangedFilesRecap,
 } from "@/lib/changedFiles"
 import { NO_EXPANSIONS, loadedChildren, type Expansions } from "@/lib/changesTree"
+import { refreshExpandedParents } from "@/lib/changesExpansion"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import { git, type BatchResult, type DiscardConfirmation } from "@/lib/git"
 import { notifyError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notify"
@@ -18,6 +19,7 @@ import {
   discardLeftOutReason,
   discardOutcome,
   leftOutNotice,
+  plainDiscardOutcome,
   selectedFileCount,
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
@@ -182,6 +184,7 @@ function discardResultToast(
     stopped?: { message: string; unsent: number }
   },
   rows: readonly ChangedFileView[],
+  plainFolder: boolean,
 ): void {
   // Fallback for paths already gone from the listing: describe as a plain file.
   const byPath = new Map(rows.map((row) => [row.path, row]))
@@ -189,19 +192,21 @@ function discardResultToast(
     (path) =>
       byPath.get(path) ?? {
         path,
-        status: "M",
+        status: plainFolder ? "?" : "M",
         additions: 0,
         deletions: 0,
         binary: false,
         diff_excluded: false,
       },
   )
+  const outcome = () =>
+    plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, result.deleted)
   if (result.stopped) {
     const { message, unsent } = result.stopped
     notifyError(
       result.done.length === 0
         ? prose`Nothing was discarded. ${message}`
-        : prose`${discardOutcome(doneRows, result.deleted)} The other ${formatRegularCount(
+        : prose`${outcome()} The other ${formatRegularCount(
             unsent,
             "row",
           )} ${unsent === 1 ? "was" : "were"} not discarded. ${message}`,
@@ -209,7 +214,7 @@ function discardResultToast(
     return
   }
   if (result.failed.length === 0) {
-    notifySuccess(discardOutcome(doneRows, result.deleted))
+    notifySuccess(outcome())
     return
   }
   if (result.done.length === 0) {
@@ -219,7 +224,7 @@ function discardResultToast(
     return
   }
   notifyWarning(
-    prose`${discardOutcome(doneRows, result.deleted)} ${formatRegularCount(
+    prose`${outcome()} ${formatRegularCount(
       result.failed.length,
       "row",
     )} could not be discarded, starting with ${chip(result.failed[0]!.path)}: ${
@@ -267,6 +272,7 @@ interface DiscardTransaction {
   // What each folder was when the dialog opened, which is what was confirmed.
   confirmations: Readonly<Record<string, DiscardConfirmation>>
   rows: readonly ChangedFileView[]
+  plainFolder: boolean
   dropActed: (section: "unstaged", paths: string[]) => void
 }
 
@@ -275,12 +281,16 @@ async function runDiscardTransaction({
   paths,
   confirmations,
   rows,
+  plainFolder,
   dropActed,
 }: DiscardTransaction): Promise<boolean> {
-  const result = await git.discardMany(sessionId, paths, confirmations)
+  const result = plainFolder
+    ? await git.discardPlainMany(sessionId, paths)
+    : await git.discardMany(sessionId, paths, confirmations)
   // On early stop, uncheck only completed rows so unsent ones stay selected.
   dropActed("unstaged", result.stopped ? result.done : paths)
-  discardResultToast(result, rows)
+  if (result.done.length > 0) refreshExpandedParents(sessionId, "unstaged", result.done)
+  discardResultToast(result, rows, plainFolder)
   return result.stopped === undefined
 }
 
@@ -301,6 +311,7 @@ export function useChangedFilesController(
   selectedSessionId: string | null,
   changes: ChangesSlice,
   expansions: Expansions = NO_EXPANSIONS,
+  plainFolder = false,
 ) {
   const [search, setSearch] = useState<ScopedSearch>({ sessionId: "", query: "" })
   const [selection, setSelection] = useState<ScopedSelection>({
@@ -443,6 +454,7 @@ export function useChangedFilesController(
         paths,
         confirmations,
         rows: model.actionable.unstaged,
+        plainFolder,
         dropActed,
       })
       const notice = ran ? bulkLeftOutNotice(leftOut) : null
@@ -466,14 +478,17 @@ export function useChangedFilesController(
         model.actionable.unstaged,
         stageActsOn,
       ),
-      discard: selectedFileCount(
-        new Set(
-          actingPaths(model.selected.unstaged, model.actionable.unstaged, discardActsOn)
-            .acting,
-        ),
-        model.actionable.unstaged,
-        discardActsOn,
-      ),
+      discard: plainFolder
+        ? actingPaths(model.selected.unstaged, model.actionable.unstaged, discardActsOn).acting
+            .length
+        : selectedFileCount(
+            new Set(
+              actingPaths(model.selected.unstaged, model.actionable.unstaged, discardActsOn)
+                .acting,
+            ),
+            model.actionable.unstaged,
+            discardActsOn,
+          ),
     },
     busy,
     discarding,

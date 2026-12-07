@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react"
 import { notifyError, notifyInfo } from "@/lib/notify"
+import { chip, prose } from "@/lib/prose"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { leftOutNotice } from "@/lib/discardOutcome"
 import { git } from "@/lib/git"
@@ -72,6 +73,7 @@ import {
   changesQuietReason,
   directoryGoneReason,
   folderWorkspace,
+  isPlainFolderChanges,
   supportsBranchGit,
 } from "@/lib/agentWorkspace"
 import { Notice } from "@/components/Notice"
@@ -85,6 +87,9 @@ import {
   fileStatusMeta,
   folderCountLabel,
   formatRecapCount,
+  isFolderRow,
+  isSymlinkRow,
+  plainFolderChildrenLabel,
   actingPaths,
   groupDigits,
   type ChangedFileSelection,
@@ -169,6 +174,7 @@ interface StatusSlotProps {
   selected: boolean
   onToggleSelected: (path: string) => void
   inTabOrder: boolean
+  plainFolder: boolean
 }
 
 // Stacks the status icon and selection checkbox in one slot, swapping by
@@ -179,8 +185,9 @@ function StatusSlot({
   selected,
   onToggleSelected,
   inTabOrder,
+  plainFolder,
 }: StatusSlotProps) {
-  const { label } = fileStatusMeta(status)
+  const label = plainFolder ? "New" : fileStatusMeta(status).label
   // Explicit aria-labelledby avoids base-ui reading hidden input.labels on every
   // commit, which walks the whole document and turns long lists O(n^2).
   const labelId = useId()
@@ -211,7 +218,7 @@ function StatusSlot({
             selected && "opacity-0",
           )}
         >
-          <FileStatusIcon status={status} tooltip={false} />
+          <FileStatusIcon status={status} label={label} tooltip={false} />
         </span>
         <span id={labelId} className="sr-only">
           Select {path}
@@ -328,6 +335,9 @@ interface FileRowProps {
   // Highlighted only at depth 0: expanded children appear because their folder matched.
   needle: string
   writeBlocked: string | null
+  plainFolder: boolean
+  openedCountLabel: string | null
+  openedAdditions: number
 }
 
 // Roving tab stop for treegrid rows; inactive rows keep their controls out of Tab order.
@@ -379,6 +389,9 @@ const FileRow = memo(function FileRow({
   active,
   needle,
   writeBlocked,
+  plainFolder,
+  openedCountLabel,
+  openedAdditions,
 }: FileRowProps) {
   const grid: GridRowProps = { rowIndex, active }
   const inTabOrder = active
@@ -415,16 +428,31 @@ const FileRow = memo(function FileRow({
     })
   }
 
-  const folderCount = folderCountLabel(file)
+  const isFolder = isFolderRow(file)
+  const isSymlink = isSymlinkRow(file)
+  const folderCount = folderCountLabel(file) ?? openedCountLabel
+  const additions =
+    plainFolder && file.kind === "directory" && file.file_count === undefined
+      ? openedAdditions
+      : file.additions
   const expandable = isExpandable(file)
-  const showEdit = kind !== "deleted" && folderCount === null
-  const showStageAction = action === "unstage" || stageActsOn(file)
+  const showEdit = kind !== "deleted" && !isFolder && !isSymlink && !file.non_utf8_name
+  const showStageAction = !plainFolder && (action === "unstage" || stageActsOn(file))
   const showDiscard = action === "stage" && discardActsOn(file)
   const hasMenuItems = showEdit || showStageAction || showDiscard
   const writeReason = useMenuReason(
     showStageAction || showDiscard ? writeBlocked : null,
   )
-  const displayPath = folderCount === null ? file.path : `${file.path}/`
+  const displayPath = isFolder ? `${file.path}/` : file.path
+  const openRow = () => {
+    if (isSymlink) {
+      notifyInfo(
+        prose`${chip(file.path)} is a symbolic link; dux does not follow links in this list.`,
+      )
+      return
+    }
+    onOpenDiff(file.path)
+  }
 
   return (
     <div
@@ -438,10 +466,10 @@ const FileRow = memo(function FileRow({
         "group flex items-center gap-2 rounded pr-1 pl-(--row-pad) py-1 hover:bg-muted max-md:min-h-11 [--row-pad:--spacing(1)] pointer-coarse:[--row-pad:--spacing(3)]",
         ROW_FOCUS,
         REVEAL_ROW,
-        folderCount === null && "cursor-pointer",
+        !isFolder && "cursor-pointer",
       )}
       style={depthIndent(depth)}
-      onClick={folderCount === null ? () => onOpenDiff(file.path) : undefined}
+      onClick={!isFolder ? openRow : undefined}
     >
       <StatusSlot
         status={file.status}
@@ -449,6 +477,7 @@ const FileRow = memo(function FileRow({
         selected={selected}
         onToggleSelected={onToggleSelected}
         inTabOrder={inTabOrder}
+        plainFolder={plainFolder}
       />
 
       <ExpandToggle
@@ -490,12 +519,12 @@ const FileRow = memo(function FileRow({
             </SimpleTooltip>
           )}
 
-          {!file.binary && !file.diff_excluded && (file.additions > 0 || file.deletions > 0) && (
+          {!file.binary && !file.diff_excluded && (additions > 0 || file.deletions > 0) && (
             <span className={cn("font-mono text-xs", ROW_FIGURE)}>
-              {file.additions > 0 && (
-                <span className="text-dux-added">+{file.additions}</span>
+              {additions > 0 && (
+                <span className="text-dux-added">+{additions}</span>
               )}
-              {file.additions > 0 && file.deletions > 0 && " "}
+              {additions > 0 && file.deletions > 0 && " "}
               {file.deletions > 0 && (
                 <span className="text-dux-deleted">−{file.deletions}</span>
               )}
@@ -567,6 +596,8 @@ const FileRow = memo(function FileRow({
               {showDiscard && (
                 <>
                   {showStageAction ? (
+                    <DropdownMenuSeparator />
+                  ) : plainFolder && writeBlocked === null && showEdit ? (
                     <DropdownMenuSeparator />
                   ) : (
                     <MenuGroupReason reasons={[writeReason]} apart={showEdit} />
@@ -767,6 +798,7 @@ interface ChangesHeaderProps {
   stagedCount: number
   recap: ChangedFilesRecap
   branchGit: boolean
+  plainFolder: boolean
   isMobile: boolean
   gitBlocked: string | null
   editorBlocked: string | null
@@ -778,6 +810,7 @@ function ChangesHeader({
   stagedCount,
   recap,
   branchGit,
+  plainFolder,
   isMobile,
   gitBlocked,
   editorBlocked,
@@ -790,11 +823,11 @@ function ChangesHeader({
     gitBlocked ?? (changeBlock === null ? null : agentChangeBlockReason(changeBlock, driver))
   const blocked = writeBlocked !== null
   const editorReason = folded ? editorBlocked : null
-  const gitReasonShared = editorReason !== null && writeBlocked === editorReason
+  const gitReasonShared = !plainFolder && editorReason !== null && writeBlocked === editorReason
   const editorLine = useMenuReason(editorReason)
-  const gitLine = useMenuReason(blocked && !gitReasonShared ? writeBlocked : null)
+  const gitLine = useMenuReason(!plainFolder && blocked && !gitReasonShared ? writeBlocked : null)
   const commitLine = useMenuReason(
-    !blocked && stagedCount === 0 ? NOTHING_STAGED : null,
+    !plainFolder && !blocked && stagedCount === 0 ? NOTHING_STAGED : null,
   )
   const describedBy = blocked
     ? gitReasonShared
@@ -861,15 +894,19 @@ function ChangesHeader({
             ) : (
               <MenuReasonsHead reasons={[gitLine]} />
             )}
-            <DropdownMenuItem
-              onClick={() => openCommit(sessionId)}
-              disabled={blocked || stagedCount === 0}
-              aria-describedby={describedBy ?? commitLine.describedBy}
-            >
-              <GitCommitVertical />
-              Commit…
-            </DropdownMenuItem>
-            <MenuItemReason reason={commitLine} />
+            {!plainFolder ? (
+              <>
+                <DropdownMenuItem
+                  onClick={() => openCommit(sessionId)}
+                  disabled={blocked || stagedCount === 0}
+                  aria-describedby={describedBy ?? commitLine.describedBy}
+                >
+                  <GitCommitVertical />
+                  Commit…
+                </DropdownMenuItem>
+                <MenuItemReason reason={commitLine} />
+              </>
+            ) : null}
             {branchGit ? (
               <>
                 <DropdownMenuItem
@@ -902,7 +939,7 @@ function ChangesHeader({
               }}
             >
               <RefreshCw />
-              Refresh changes
+              {plainFolder ? "Refresh files" : "Refresh changes"}
             </DropdownMenuItem>
             {!isMobile ? (
               <>
@@ -932,6 +969,7 @@ interface BulkToolbarProps {
   onToggleVisible: () => void
   onClear: () => void
   writeBlocked: string | null
+  plainFolder: boolean
 }
 
 const NOTHING_STAGED = "Nothing is staged yet. Stage a file to commit it."
@@ -952,15 +990,19 @@ function BulkToolbar({
   onToggleVisible,
   onClear,
   writeBlocked,
+  plainFolder,
 }: BulkToolbarProps) {
   const blocked = writeBlocked !== null
   const stageNothing = !blocked && counts.unstaged === 0
   const discardNothing = !blocked && counts.discard === 0
-  const showStage = selected.unstaged.size > 0
+  const showDiscard = selected.unstaged.size > 0
+  const showStage = !plainFolder && selected.unstaged.size > 0
   const writeReason = useMenuReason(writeBlocked)
   const stageReason = useMenuReason(showStage && stageNothing ? NOTHING_TO_STAGE : null)
-  const discardReason = useMenuReason(showStage && discardNothing ? NOTHING_TO_DISCARD : null)
-  const showUnstage = selected.staged.size > 0
+  const discardReason = useMenuReason(
+    !plainFolder && showDiscard && discardNothing ? NOTHING_TO_DISCARD : null,
+  )
+  const showUnstage = !plainFolder && selected.staged.size > 0
   const ticked = selected.staged.size + selected.unstaged.size
   return (
     <div
@@ -1008,9 +1050,9 @@ function BulkToolbar({
               Unstage {groupDigits(counts.staged)}
             </DropdownMenuItem>
           ) : null}
-          {showStage ? (
+          {showDiscard ? (
             <>
-              <DropdownMenuSeparator />
+              {showStage || showUnstage ? <DropdownMenuSeparator /> : null}
               <DropdownMenuItem
                 disabled={blocked || busy !== null || counts.discard === 0}
                 aria-busy={busy === "discard"}
@@ -1074,7 +1116,15 @@ const DEFAULT_ITEM_HEIGHTS: ChangesItemHeights = {
   separator: 9,
 }
 
-function EmptyRow({ depth, grid }: { depth: number; grid: GridRowProps }) {
+function EmptyRow({
+  depth,
+  grid,
+  plainFolder,
+}: {
+  depth: number
+  grid: GridRowProps
+  plainFolder: boolean
+}) {
   return (
     <div
       role="row"
@@ -1086,7 +1136,9 @@ function EmptyRow({ depth, grid }: { depth: number; grid: GridRowProps }) {
       )}
       style={depthIndent(depth)}
     >
-      <div role="gridcell">Nothing git lists here anymore.</div>
+      <div role="gridcell">
+        {plainFolder ? "This folder is empty." : "Nothing git lists here anymore."}
+      </div>
     </div>
   )
 }
@@ -1159,9 +1211,48 @@ interface ChangesListProps {
   query: string
   filtering: boolean
   branchGit: boolean
+  plainFolder: boolean
   onToggle: (section: "staged" | "unstaged", path: string) => void
   onToggleFolder: (section: "staged" | "unstaged", file: ChangedFileView) => void
   writeBlocked: string | null
+}
+
+function summarizePlainFolder(
+  section: ChangesSection,
+  rows: readonly ChangedFileView[],
+  expansions: Expansions,
+): ChangedFilesRecap {
+  const summary: ChangedFilesRecap = {
+    count: 0,
+    additions: 0,
+    deletions: 0,
+    binaryCount: 0,
+    diffExcludedCount: 0,
+  }
+  const visit = (list: readonly ChangedFileView[]) => {
+    for (const file of list) {
+      if (file.kind === "directory" && file.file_count === undefined) {
+        const node = expansions.get(folderKey(section, file.path))
+        if (node?.children !== null && node?.children !== undefined) {
+          visit(node.children)
+        }
+        continue
+      }
+      summary.count += changedFileCount(file)
+      if (file.binary) {
+        summary.binaryCount += 1
+        continue
+      }
+      if (file.diff_excluded) {
+        summary.diffExcludedCount += 1
+        continue
+      }
+      summary.additions += file.additions
+      summary.deletions += file.deletions
+    }
+  }
+  visit(rows)
+  return summary
 }
 
 function ChangesList({
@@ -1174,6 +1265,7 @@ function ChangesList({
   query,
   filtering,
   branchGit,
+  plainFolder,
   onToggle,
   onToggleFolder,
   writeBlocked,
@@ -1425,7 +1517,11 @@ function ChangesList({
         else if (item.kind === "failed") retryFolderChildren(sessionId, item.section, item.dir)
         else if (item.kind === "row") {
           if (isExpandable(item.file)) onToggleFolder(item.section, item.file)
-          else if (folderCountLabel(item.file) === null) openDiff(item.file.path)
+          else if (isSymlinkRow(item.file)) {
+            notifyInfo(
+              prose`${chip(item.file.path)} is a symbolic link; dux does not follow links in this list.`,
+            )
+          } else if (!isFolderRow(item.file)) openDiff(item.file.path)
         }
         break
       case " ":
@@ -1478,6 +1574,13 @@ function ChangesList({
     const section = item.section
     const grid = gridFor(index)
     if (item.kind === "header") {
+      const heading = plainFolder ? "Files" : section === "staged" ? "Staged" : "Unstaged"
+      const headerRecap = plainFolder
+        ? summarizePlainFolder(section, filtered[section], expansions)
+        : recap[section]
+      const total = plainFolder
+        ? summarizePlainFolder(section, changed[section], expansions).count
+        : changed[section].reduce((sum, file) => sum + changedFileCount(file), 0)
       return (
         <div
           role="row"
@@ -1488,10 +1591,10 @@ function ChangesList({
         >
           <div role="gridcell">
             <GroupHeader
-              heading={section === "staged" ? "Staged" : "Unstaged"}
-              shown={recap[section].count}
-              total={changed[section].reduce((sum, file) => sum + changedFileCount(file), 0)}
-              recap={recap[section]}
+              heading={heading}
+              shown={headerRecap.count}
+              total={total}
+              recap={headerRecap}
               filtering={filtering}
               open={open[section]}
               controls={rowsId(section)}
@@ -1503,7 +1606,9 @@ function ChangesList({
       )
     }
     if (item.kind === "loading") return <LoadingRow depth={item.depth} grid={grid} />
-    if (item.kind === "empty") return <EmptyRow depth={item.depth} grid={grid} />
+    if (item.kind === "empty") {
+      return <EmptyRow depth={item.depth} grid={grid} plainFolder={plainFolder} />
+    }
     if (item.kind === "failed") {
       return (
         <FailedRow
@@ -1514,6 +1619,19 @@ function ChangesList({
         />
       )
     }
+    const loadedOpenChildren =
+      plainFolder && item.expanded && item.file.kind === "directory" && item.file.file_count === undefined
+        ? (expansions.get(folderKey(section, item.file.path))?.children ?? null)
+        : null
+    const openedCountLabel =
+      loadedOpenChildren !== null ? plainFolderChildrenLabel(loadedOpenChildren) : null
+    const openedAdditions =
+      loadedOpenChildren !== null
+        ? loadedOpenChildren.reduce(
+            (sum, child) => (child.binary || child.diff_excluded ? sum : sum + child.additions),
+            0,
+          )
+        : 0
     return (
       <FileRow
         file={item.file}
@@ -1533,6 +1651,9 @@ function ChangesList({
         active={grid.active}
         needle={query.trim().toLowerCase()}
         writeBlocked={writeBlocked}
+        plainFolder={plainFolder}
+        openedCountLabel={openedCountLabel}
+        openedAdditions={openedAdditions}
       />
     )
   }
@@ -1589,7 +1710,13 @@ function ChangesList({
             size="section"
             icon={<Search />}
             title="No matching files"
-            description={<>No changed file matches <InlineCode>{query.trim()}</InlineCode>.</>}
+            description={
+              plainFolder ? (
+                <>No file matches <InlineCode>{query.trim()}</InlineCode>.</>
+              ) : (
+                <>No changed file matches <InlineCode>{query.trim()}</InlineCode>.</>
+              )
+            }
           />
         ) : null}
         {items.length > 0 ? (
@@ -1597,7 +1724,7 @@ function ChangesList({
           <div
             ref={listRef}
             role="treegrid"
-            aria-label="Changed files"
+            aria-label={plainFolder ? "Files" : "Changed files"}
             aria-rowcount={rowItems.length}
             onKeyDown={onGridKeyDown}
             style={{ position: "relative", height: offsets[items.length] }}
@@ -1647,7 +1774,11 @@ function ChangesList({
                   id={rowsId(part.section)}
                   role="rowgroup"
                   aria-label={
-                    part.section === "staged" ? "Staged files" : "Unstaged files"
+                    plainFolder
+                      ? "Files"
+                      : part.section === "staged"
+                        ? "Staged files"
+                        : "Unstaged files"
                   }
                   style={{
                     position: "absolute",
@@ -1701,6 +1832,7 @@ function changesBodyInstead(
     )
   }
 
+  const plainFolder = session ? isPlainFolderChanges(session.workspace) : false
   const slice = changes.sessionId === sessionId ? changes : null
   const phase = slice?.phase ?? "loading"
   if (phase === "loading" || phase === "idle") {
@@ -1708,8 +1840,10 @@ function changesBodyInstead(
       <EmptyState
         size="page"
         icon={<Spinner kind="ring" size="md" />}
-        title="Loading changes…"
-        description="Fetching this session's changes."
+        title={plainFolder ? "Loading files…" : "Loading changes…"}
+        description={
+          plainFolder ? "Fetching this folder's files." : "Fetching this session's changes."
+        }
       />
     )
   }
@@ -1719,8 +1853,13 @@ function changesBodyInstead(
     <EmptyState
       size="page"
       icon={<TriangleAlert />}
-      title="Couldn't load changes"
-      description={slice?.error ?? "The changed files couldn't be loaded."}
+      title={plainFolder ? "Couldn't load files" : "Couldn't load changes"}
+      description={
+        slice?.error ??
+        (plainFolder
+          ? "The folder's files couldn't be loaded."
+          : "The changed files couldn't be loaded.")
+      }
       actions={<RetryButton label="Refresh" onRetry={() => refreshChanges()} />}
     />
   )
@@ -1733,9 +1872,16 @@ export const ChangedFiles = memo(function ChangedFiles() {
   const selectedSession = useDuxSelector((state) =>
     state.spine?.sessions.find((session) => session.id === state.selectedSessionId),
   )
+  const workspace = selectedSession?.workspace
+  const plainFolder = workspace ? isPlainFolderChanges(workspace) : false
   const isMobile = useIsMobile()
   const expansions = useExpansions(selectedSessionId ?? "")
-  const controller = useChangedFilesController(selectedSessionId, changes, expansions)
+  const controller = useChangedFilesController(
+    selectedSessionId,
+    changes,
+    expansions,
+    plainFolder,
+  )
   const changeBlock = useAgentChangeBlockSelective(selectedSessionId)
   const driver = useRowDriverLabel(
     selectedSessionId === null ? null : { sessionId: selectedSessionId },
@@ -1764,8 +1910,10 @@ export const ChangedFiles = memo(function ChangedFiles() {
   const liveSlice = changes.sessionId === selectedSessionId ? changes : null
   useEffect(() => {
     if (!selectedSessionId || !liveSlice || liveSlice.phase !== "loaded") return
-    reconcileFolders(selectedSessionId, liveSlice.staged, liveSlice.unstaged)
-  }, [selectedSessionId, liveSlice])
+    reconcileFolders(selectedSessionId, liveSlice.staged, liveSlice.unstaged, {
+      refetchAll: plainFolder,
+    })
+  }, [selectedSessionId, liveSlice, plainFolder])
 
   const bodyInstead = selectedSessionId
     ? changesBodyInstead(selectedSessionId, selectedSession, changes)
@@ -1778,11 +1926,11 @@ export const ChangedFiles = memo(function ChangedFiles() {
 
   if (!selectedSessionId) return noSessionScreen()
 
-  const workspace = selectedSession?.workspace
   const branchGit = workspace ? supportsBranchGit(workspace) : true
   const gitBlocked = workspace ? changesGitBlockedReason(workspace) : null
   const editorBlocked = workspace ? directoryGoneReason(workspace) : null
   const branchShown = workspace ? branchShownWithoutCheckout(workspace) : null
+  const folder = workspace ? folderWorkspace(workspace) : null
   const {
     changed,
     actionable,
@@ -1816,8 +1964,9 @@ export const ChangedFiles = memo(function ChangedFiles() {
           sessionId={sessionId}
           // Suppress stale slice data while a quiet/loading/error body replaces the list.
           stagedCount={bodyInstead ? 0 : changed.staged.length}
-          recap={bodyInstead ? NO_RECAP : recap.all}
+          recap={bodyInstead || plainFolder ? NO_RECAP : recap.all}
           branchGit={branchGit}
+          plainFolder={plainFolder}
           isMobile={isMobile}
           gitBlocked={gitBlocked}
           editorBlocked={editorBlocked}
@@ -1826,13 +1975,30 @@ export const ChangedFiles = memo(function ChangedFiles() {
         <CardContent className="flex min-h-0 flex-1 flex-col p-0">
           {branchShown !== null ? <NoBranchCheckedOut branch={branchShown} /> : null}
           {bodyInstead}
+          {!bodyInstead && plainFolder && !hasChanges ? (
+            <EmptyState
+              size="page"
+              icon={<FolderOpen />}
+              title="No files yet"
+              description={
+                folder
+                  ? [
+                      "Files the agent creates in this folder show up here.",
+                      <div key="folder" className="font-mono break-all">
+                        {folder.folder_label}
+                      </div>,
+                    ]
+                  : "Files the agent creates in this folder show up here."
+              }
+            />
+          ) : null}
           {!bodyInstead && hasChanges ? (
             <div className="border-b p-2">
               <SearchField
                 value={query}
                 onChange={setQuery}
-                label="Filter changed files"
-                placeholder="Filter changed files…"
+                label={plainFolder ? "Filter files" : "Filter changed files"}
+                placeholder={plainFolder ? "Filter files…" : "Filter changed files…"}
                 escape="clears"
               />
             </div>
@@ -1849,9 +2015,10 @@ export const ChangedFiles = memo(function ChangedFiles() {
               onToggleVisible={toggleVisible}
               onClear={clearSelection}
               writeBlocked={writeBlocked}
+              plainFolder={plainFolder}
             />
           ) : null}
-          {bodyInstead ? null : (
+          {bodyInstead || (plainFolder && !hasChanges) ? null : (
             <ChangesList
               expansions={expansions}
               changed={changed}
@@ -1862,6 +2029,7 @@ export const ChangedFiles = memo(function ChangedFiles() {
               query={query}
               filtering={filtering}
               branchGit={branchGit}
+              plainFolder={plainFolder}
               onToggle={toggleOne}
               onToggleFolder={toggleFolderRow}
               writeBlocked={writeBlocked}
@@ -1873,6 +2041,7 @@ export const ChangedFiles = memo(function ChangedFiles() {
         // Never over a body that replaced the list, even for the one render
         // before the effect above closes it.
         open={discarding && !listReplaced}
+        plainFolder={plainFolder}
         sessionId={sessionId}
         paths={discardPaths}
         unstaged={actionable.unstaged}

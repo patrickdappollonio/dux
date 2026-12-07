@@ -64,17 +64,31 @@ export interface ChangedFilesRecap {
   diffExcludedCount: number
 }
 
-// File count represented by one row (a folded folder counts its contained files; a nested repo counts as 1).
+// True when a row stands for any folder kind rather than an ordinary file.
+export function isFolderRow(file: ChangedFileView): boolean {
+  return (
+    file.kind === "directory" ||
+    file.kind === "nested_repository" ||
+    file.kind === "linked_worktree"
+  )
+}
+
+export function isSymlinkRow(file: ChangedFileView): boolean {
+  return file.kind === "symlink"
+}
+
+// File count represented by one row (a folded folder counts its contained files; an unread lazy folder counts as 0).
 export function changedFileCount(file: ChangedFileView): number {
   return file.kind === "directory" ? (file.file_count ?? 0) : 1
 }
 
-// Human count label for folded/nested rows, or null for ordinary files; mirrors dux-core's `folder_count_label`.
+// Human count label for folded/nested rows, or null for ordinary files and unread lazy folders; mirrors dux-core's `folder_count_label`.
 export function folderCountLabel(file: ChangedFileView): string | null {
   if (file.kind === "nested_repository") return "nested repository"
   if (file.kind === "linked_worktree") return "worktree of this repository"
   if (file.kind !== "directory") return null
-  const count = file.file_count ?? 0
+  if (file.file_count === undefined) return null
+  const count = file.file_count
   const nested = file.nested_repositories ?? 0
   const worktrees = file.linked_worktrees ?? 0
   const parts: string[] = []
@@ -112,11 +126,25 @@ export function countWords(count: number, one: string, many: string): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`
 }
 
-// False for linked worktrees (managed by the worktree manager) and folders holding
+// Number of non-folder entries directly inside a loaded plain folder.
+export function plainFolderDirectFileCount(children: readonly ChangedFileView[]): number {
+  let files = 0
+  for (const child of children) {
+    if (!isFolderRow(child)) files += 1
+  }
+  return files
+}
+
+// Human count label for a plain folder's direct loaded files once opened (matches the git pane's wording).
+export function plainFolderChildrenLabel(children: readonly ChangedFileView[]): string {
+  return countWords(plainFolderDirectFileCount(children), "file", "files")
+}
+
+// False for linked worktrees (managed by the worktree manager) and git folders holding
 // only repositories (nothing to delete), matching server and TUI refusals.
 export function discardActsOn(file: ChangedFileView): boolean {
   if (file.kind === "linked_worktree") return false
-  if (file.kind === "directory") return deletableFileCount(file) > 0
+  if (file.kind === "directory") return file.file_count === undefined || deletableFileCount(file) > 0
   return true
 }
 
@@ -208,6 +236,7 @@ export const CHANGED_FILE_FIELDS = {
   bare_repositories: true,
   files_in_bare_repositories: true,
   repositories_inside: true,
+  non_utf8_name: true,
 } as const satisfies Record<keyof ChangedFileView, true>
 
 const FIELD_KEYS = Object.keys(CHANGED_FILE_FIELDS) as (keyof ChangedFileView)[]

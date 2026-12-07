@@ -2314,6 +2314,12 @@ fn patch_server_connection_caps(doc: &mut DocumentMut, config: &Config) {
         "search_index_max_files",
         config.server.search_index_max_files,
     );
+    patch_table_u64(
+        doc,
+        "server",
+        "plain_folder_line_count_max_bytes",
+        config.server.plain_folder_line_count_max_bytes,
+    );
 }
 
 /// `[server]`'s reconnect, heartbeat, operation and concurrency settings.
@@ -3644,6 +3650,27 @@ build = { text = \"cargo build\", surface = \"terminal\" }
         let rendered = render_config_plain(&config);
         let parsed: Config = toml::from_str(&rendered).expect("re-parse");
         assert_eq!(parsed.server.search_index_max_files, 1234);
+    }
+
+    #[test]
+    fn plain_folder_line_count_max_bytes_defaults_and_round_trips() {
+        let rendered = render_config_plain(&Config::default());
+        let parsed: Config = toml::from_str(&rendered).expect("re-parse");
+        assert_eq!(
+            parsed.server.plain_folder_line_count_max_bytes,
+            crate::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES
+        );
+
+        let config = Config {
+            server: crate::config::ServerConfig {
+                plain_folder_line_count_max_bytes: 4096,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rendered = render_config_plain(&config);
+        let parsed: Config = toml::from_str(&rendered).expect("re-parse");
+        assert_eq!(parsed.server.plain_folder_line_count_max_bytes, 4096);
     }
 
     #[test]

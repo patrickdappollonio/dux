@@ -10,6 +10,8 @@ import {
   changedStatusLookup,
   discardActsOn,
   folderCountLabel,
+  isFolderRow,
+  plainFolderChildrenLabel,
   reconcileSelection,
   reuseUnchangedFiles,
   summarizeChangedFiles,
@@ -214,6 +216,7 @@ describe("reuseUnchangedFiles", () => {
       bare_repositories: ["a.git"],
       files_in_bare_repositories: 0,
       repositories_inside: ["a"],
+      non_utf8_name: false,
     }
     expect(Object.keys(CHANGED_FILE_FIELDS).sort()).toEqual(Object.keys(full).sort())
     const changed: { [K in keyof ChangedFileView]-?: ChangedFileView[K] } = {
@@ -234,6 +237,7 @@ describe("reuseUnchangedFiles", () => {
       bare_repositories: ["b.git"],
       files_in_bare_repositories: 1,
       repositories_inside: ["b"],
+      non_utf8_name: true,
     }
     for (const key of Object.keys(full) as (keyof ChangedFileView)[]) {
       const next = { ...full, [key]: changed[key] }
@@ -527,5 +531,34 @@ describe("changedStatusLookup", () => {
     ])
     expect(lookup.get("vendor/lib")).toBe("?")
     expect(lookup.get("vendor/lib/own.c")).toBeUndefined()
+  })
+})
+
+describe("lazy plain-folder rows", () => {
+  const lazyDir: ChangedFileView = {
+    ...file("data", "?"),
+    kind: "directory",
+    fingerprint: "p1",
+  }
+
+  it("omits the unread count label while still allowing selection and discard", () => {
+    expect(isFolderRow(lazyDir)).toBe(true)
+    expect(isFolderRow(file("notes.md", "?"))).toBe(false)
+    expect(folderCountLabel(lazyDir)).toBeNull()
+    expect(changedFileCount(lazyDir)).toBe(0)
+    expect(discardActsOn(lazyDir)).toBe(true)
+  })
+
+  it("summarizes loaded plain-folder children using the git pane's N files wording", () => {
+    expect(plainFolderChildrenLabel([])).toBe("0 files")
+    expect(plainFolderChildrenLabel([file("a.txt", "?"), file("b.txt", "?")])).toBe("2 files")
+    expect(plainFolderChildrenLabel([lazyDir])).toBe("0 files")
+    expect(
+      plainFolderChildrenLabel([
+        file("a.txt", "?"),
+        lazyDir,
+        { ...lazyDir, path: "scripts" },
+      ]),
+    ).toBe("1 file")
   })
 })

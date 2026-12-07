@@ -10108,11 +10108,13 @@ impl App {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {
-            dux_core::model::ChangedFileKind::File => vec![
-                Span::raw(" Discard all changes to "),
-                name_chip(file_path, &self.theme),
-                Span::raw("?"),
-            ],
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
+                vec![
+                    Span::raw(" Discard all changes to "),
+                    name_chip(file_path, &self.theme),
+                    Span::raw("?"),
+                ]
+            }
             dux_core::model::ChangedFileKind::Directory(contents) => vec![
                 Span::raw(" Delete the untracked folder "),
                 name_chip(&format!("{file_path}/"), &self.theme),
@@ -10120,6 +10122,11 @@ impl App {
                     " and the {} inside it?",
                     dux_core::model::count_words(contents.deletable_files(), "file", "files")
                 )),
+            ],
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => vec![
+                Span::raw(" Discard "),
+                name_chip(&format!("{file_path}/"), &self.theme),
+                Span::raw("?"),
             ],
             dux_core::model::ChangedFileKind::NestedRepository => vec![
                 Span::raw(" Delete "),
@@ -10140,7 +10147,9 @@ impl App {
         let mut bare_note: Option<Line<'static>> = None;
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
-            dux_core::model::ChangedFileKind::File => {}
+            dux_core::model::ChangedFileKind::File
+            | dux_core::model::ChangedFileKind::Symlink
+            | dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
                 if contents.nested_repositories > 0 {
                     notes.push(format!(
@@ -16499,6 +16508,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             })
             .collect();
         app.files_index = 1500;
@@ -30070,6 +30080,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }];
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -30273,6 +30284,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 
@@ -30366,6 +30378,7 @@ mod tests {
             diff_excluded: true,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 
@@ -30469,6 +30482,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             })
             .collect();
         let title = recap_title(&app, &files);
@@ -30492,6 +30506,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 path: "logo.png".to_string(),
@@ -30502,6 +30517,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 path: "locked.txt".to_string(),
@@ -30512,6 +30528,7 @@ mod tests {
                 diff_excluded: true,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
         app.panes.right_hidden = false;

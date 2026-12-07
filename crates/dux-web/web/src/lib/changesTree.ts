@@ -1,6 +1,7 @@
 // Immutable per-agent expansion map for folded Changes-pane folders (keyed by `section:path`
 // so staged and unstaged expand independently; unchanged transitions return the input map).
 
+import { reuseUnchangedFiles } from "./changedFiles"
 import type { ChangesSection } from "./changesWindow"
 import type { ChangedFileView } from "./types"
 
@@ -154,6 +155,7 @@ function reconcileAmong(
   rows: readonly ChangedFileView[],
   reached: Set<string>,
   refetch: ReconcileResult["refetch"],
+  refetchAll: boolean,
 ): void {
   for (const row of rows) {
     const key = folderKey(section, row.path)
@@ -162,9 +164,11 @@ function reconcileAmong(
     if (!isExpandable(row)) continue
     reached.add(key)
     const signature = folderSignature(row)
-    if (signature !== node.signature) {
+    if (refetchAll || signature !== node.signature) {
       // Clears any prior initial-load error while keeping already-loaded children visible.
-      next.set(key, { ...node, signature, loading: true, error: null })
+      if (signature !== node.signature || !node.loading || node.error !== null) {
+        next.set(key, { ...node, signature, loading: true, error: null })
+      }
       refetch.push({ section, path: row.path })
       // Keep expanded descendants marked reached until this parent's refetch settles.
       for (const other of next.keys()) {
@@ -172,7 +176,7 @@ function reconcileAmong(
       }
       continue
     }
-    if (node.children) reconcileAmong(next, section, node.children, reached, refetch)
+    if (node.children) reconcileAmong(next, section, node.children, reached, refetch, false)
   }
 }
 
@@ -198,13 +202,14 @@ export function reconcileExpansions(
   exp: Expansions,
   staged: readonly ChangedFileView[],
   unstaged: readonly ChangedFileView[],
+  { refetchAll = false }: { refetchAll?: boolean } = {},
 ): ReconcileResult {
   if (exp.size === 0) return { next: exp, refetch: [] }
   const next = new Map(exp)
   const reached = new Set<string>()
   const refetch: ReconcileResult["refetch"] = []
-  reconcileAmong(next, "staged", staged, reached, refetch)
-  reconcileAmong(next, "unstaged", unstaged, reached, refetch)
+  reconcileAmong(next, "staged", staged, reached, refetch, refetchAll)
+  reconcileAmong(next, "unstaged", unstaged, reached, refetch, refetchAll)
   dropUnreached(next, reached, () => true)
   return { next: sameExpansions(exp, next) ? exp : next, refetch }
 }
@@ -216,15 +221,30 @@ export function settleFolderAndReconcile(
   section: ChangesSection,
   path: string,
   children: ChangedFileView[],
+  { refetchAll = false }: { refetchAll?: boolean } = {},
 ): ReconcileResult {
   const key = folderKey(section, path)
   const node = exp.get(key)
   if (!node) return { next: exp, refetch: [] }
+  const nextChildren = node.children ? reuseUnchangedFiles(node.children, children) : children
   const next = new Map(exp)
-  next.set(key, { ...node, children, error: null, refreshError: null, loading: false })
+  if (
+    nextChildren !== node.children ||
+    node.error !== null ||
+    node.refreshError !== null ||
+    node.loading
+  ) {
+    next.set(key, {
+      ...node,
+      children: nextChildren,
+      error: null,
+      refreshError: null,
+      loading: false,
+    })
+  }
   const reached = new Set<string>([key])
   const refetch: ReconcileResult["refetch"] = []
-  reconcileAmong(next, section, children, reached, refetch)
+  reconcileAmong(next, section, nextChildren, reached, refetch, refetchAll)
   dropUnreached(next, reached, (other) => other.startsWith(`${key}/`))
-  return { next, refetch }
+  return { next: sameExpansions(exp, next) ? exp : next, refetch }
 }

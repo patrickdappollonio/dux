@@ -18,8 +18,13 @@ import {
 import type { ChangesSection } from "./changesWindow"
 import type { ChangedFileView } from "./types"
 
+interface InflightEntry {
+  controller: AbortController
+  cascade: boolean
+}
+
 const bySession = new Map<string, Expansions>()
-const inflight = new Map<string, AbortController>()
+const inflight = new Map<string, InflightEntry>()
 const listeners = new Set<() => void>()
 
 const requestKey = (sessionId: string, key: string) => `${sessionId}|${key}`
@@ -55,29 +60,39 @@ export function useExpansions(sessionId: string): Expansions {
 
 function abortRequest(sessionId: string, key: string): void {
   const id = requestKey(sessionId, key)
-  inflight.get(id)?.abort()
+  inflight.get(id)?.controller.abort()
   inflight.delete(id)
 }
 
 function abortSubtree(sessionId: string, section: ChangesSection, path: string): void {
   const own = requestKey(sessionId, folderKey(section, path))
-  for (const [id, controller] of inflight) {
+  for (const [id, entry] of inflight) {
     if (id === own || id.startsWith(`${own}/`)) {
-      controller.abort()
+      entry.controller.abort()
       inflight.delete(id)
     }
   }
 }
 
-function request(sessionId: string, section: ChangesSection, path: string): void {
+function request(
+  sessionId: string,
+  section: ChangesSection,
+  path: string,
+  { cascade = false, ifIdle = false }: { cascade?: boolean; ifIdle?: boolean } = {},
+): void {
   const key = folderKey(section, path)
-  abortRequest(sessionId, key)
-  const controller = new AbortController()
   const id = requestKey(sessionId, key)
-  inflight.set(id, controller)
-  fetchFolderChildren(sessionId, path, section, controller.signal).then(
+  const existing = inflight.get(id)
+  if (ifIdle && existing) {
+    if (cascade) existing.cascade = true
+    return
+  }
+  abortRequest(sessionId, key)
+  const entry: InflightEntry = { controller: new AbortController(), cascade }
+  inflight.set(id, entry)
+  fetchFolderChildren(sessionId, path, section, entry.controller.signal).then(
     (answer) => {
-      if (inflight.get(id) !== controller) return
+      if (inflight.get(id) !== entry) return
       inflight.delete(id)
       const current = expansionsFor(sessionId)
       const { next, refetch } = settleFolderAndReconcile(
@@ -85,15 +100,24 @@ function request(sessionId: string, section: ChangesSection, path: string): void
         section,
         path,
         answer.children,
+        { refetchAll: entry.cascade },
       )
-      for (const key of current.keys()) {
-        if (!next.has(key)) abortRequest(sessionId, key)
+      for (const k of current.keys()) {
+        if (!next.has(k)) abortRequest(sessionId, k)
       }
       publish(sessionId, next)
-      for (const moved of refetch) request(sessionId, moved.section, moved.path)
+      for (const moved of refetch) {
+        const movedKey = folderKey(moved.section, moved.path)
+        const sameSignature =
+          current.get(movedKey)?.signature === next.get(movedKey)?.signature
+        request(sessionId, moved.section, moved.path, {
+          cascade: entry.cascade,
+          ifIdle: sameSignature,
+        })
+      }
     },
     (error: unknown) => {
-      if (error instanceof ChangesFetchAborted || inflight.get(id) !== controller) return
+      if (error instanceof ChangesFetchAborted || inflight.get(id) !== entry) return
       inflight.delete(id)
       const message = error instanceof Error ? error.message : "Could not list this folder."
       publish(sessionId, failFolder(expansionsFor(sessionId), section, path, message))
@@ -130,19 +154,69 @@ export function reconcileFolders(
   sessionId: string,
   staged: readonly ChangedFileView[],
   unstaged: readonly ChangedFileView[],
+  { refetchAll = false }: { refetchAll?: boolean } = {},
 ): void {
   const current = expansionsFor(sessionId)
   if (current.size === 0) return
-  const { next, refetch } = reconcileExpansions(current, staged, unstaged)
+  const { next, refetch } = reconcileExpansions(current, staged, unstaged, { refetchAll })
   for (const key of current.keys()) {
     if (!next.has(key)) abortRequest(sessionId, key)
   }
   publish(sessionId, next)
-  for (const { section, path } of refetch) request(sessionId, section, path)
+  for (const { section, path } of refetch) {
+    const movedKey = folderKey(section, path)
+    const sameSignature =
+      current.get(movedKey)?.signature === next.get(movedKey)?.signature
+    request(sessionId, section, path, { cascade: refetchAll, ifIdle: sameSignature })
+  }
+}
+
+/** Refetches every expanded parent folder of `paths` so deletes inside nested folders appear immediately. */
+export function refreshExpandedParents(
+  sessionId: string,
+  section: ChangesSection,
+  paths: readonly string[],
+): void {
+  const current = expansionsFor(sessionId)
+  if (current.size === 0) return
+  const parents = new Set<string>()
+  for (const path of paths) {
+    const cut = path.lastIndexOf("/")
+    if (cut > 0) {
+      const parent = path.slice(0, cut)
+      if (current.has(folderKey(section, parent))) parents.add(parent)
+    }
+  }
+  for (const dir of parents) request(sessionId, section, dir)
+}
+
+function hasExpandedAncestor(
+  current: Expansions,
+  section: ChangesSection,
+  path: string,
+): boolean {
+  for (let cut = path.lastIndexOf("/"); cut > 0; cut = path.lastIndexOf("/", cut - 1)) {
+    if (current.has(folderKey(section, path.slice(0, cut)))) return true
+  }
+  return false
+}
+
+/** Quietly refetches every currently expanded folder top-down, cascading into open descendants. */
+export function refreshAllExpandedFolders(sessionId: string): void {
+  const current = expansionsFor(sessionId)
+  if (current.size === 0) return
+  for (const key of current.keys()) {
+    const cut = key.indexOf(":")
+    if (cut < 0) continue
+    const section = key.slice(0, cut) as ChangesSection
+    const path = key.slice(cut + 1)
+    if (hasExpandedAncestor(current, section, path)) continue
+    request(sessionId, section, path, { cascade: true, ifIdle: true })
+  }
 }
 
 export function resetExpansionsForTests(): void {
-  for (const controller of inflight.values()) controller.abort()
+  for (const entry of inflight.values()) entry.controller.abort()
   inflight.clear()
   bySession.clear()
   for (const listener of listeners) listener()

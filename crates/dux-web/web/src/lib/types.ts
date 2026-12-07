@@ -383,9 +383,9 @@ export interface ChangedFileView {
   diff_excluded: boolean
   /** Source path for renames; absent for every other status. */
   renamed_from?: string
-  /** Set on folded folder rows (`path` has no trailing slash); absent on file rows.
+  /** Set on folded folder rows (`path` has no trailing slash) or plain-folder symlinks; absent on ordinary file rows.
    * `"directory"` is an untracked or whole-staged folder. */
-  kind?: "directory" | "nested_repository" | "linked_worktree"
+  kind?: "directory" | "nested_repository" | "linked_worktree" | "symlink"
   /** Recursive file count for a `"directory"` row (excludes `nested_repositories`). */
   file_count?: number
   /** Untracked nested repositories inside a `"directory"` row (preserved on folder delete); absent when 0. */
@@ -407,6 +407,8 @@ export interface ChangedFileView {
   /** Worktree-relative paths of nested repos and linked worktrees inside a
    * `"directory"` row (staged side: those left out of staging); absent when none. */
   repositories_inside?: string[]
+  /** True when the entry's on-disk name is not valid UTF-8 and cannot be edited. */
+  non_utf8_name?: boolean
 }
 
 export interface ChangedFiles {

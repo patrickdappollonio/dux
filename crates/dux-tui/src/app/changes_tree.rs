@@ -368,14 +368,14 @@ impl App {
             return;
         };
         match self.selected_changed_file().map(|file| &file.kind) {
-            Some(ChangedFileKind::Directory { .. }) => {
+            Some(ChangedFileKind::Directory { .. } | ChangedFileKind::LazyDirectory { .. }) => {
                 let expanded = self.selected_folder_expanded().unwrap_or(false);
                 hints[position].1 = if expanded { "Collapse" } else { "Expand" };
             }
             Some(ChangedFileKind::NestedRepository | ChangedFileKind::LinkedWorktree) => {
                 hints.remove(position);
             }
-            Some(ChangedFileKind::File) | None => {}
+            Some(ChangedFileKind::File | ChangedFileKind::Symlink) | None => {}
         }
     }
 
@@ -417,7 +417,8 @@ impl App {
                 ));
                 return true;
             }
-            ChangedFileKind::File => return false,
+            ChangedFileKind::LazyDirectory { .. } => return true,
+            ChangedFileKind::File | ChangedFileKind::Symlink => return false,
         };
         if expanded {
             self.collapse_folder(&session_id, side, &path);
@@ -945,7 +946,10 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
         ChangedFileKind::Directory(contents) => git::ConfirmedEntry::Folder {
             files: contents.deletable_files(),
         },
-        ChangedFileKind::File | ChangedFileKind::LinkedWorktree => git::ConfirmedEntry::Folder {
+        ChangedFileKind::File
+        | ChangedFileKind::Symlink
+        | ChangedFileKind::LinkedWorktree
+        | ChangedFileKind::LazyDirectory { .. } => git::ConfirmedEntry::Folder {
             files: folder.file_count(),
         },
     }
@@ -1020,6 +1024,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::directory(file_count),
+            non_utf8_name: false,
         }
     }
 
@@ -1033,6 +1038,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 

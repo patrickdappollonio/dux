@@ -1460,6 +1460,17 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::Usize(c.server.search_index_max_files),
         },
         ConfigEntry::Field {
+            key: "plain_folder_line_count_max_bytes",
+            comment: Some(CommentSource::Static(
+                "# Maximum size, in bytes, of a file read to count lines in a standalone\n\
+                 # plain folder's Changes pane (default 1048576, 1 MiB). Files larger than\n\
+                 # this limit are not read and show no +N line count. Set to 0 to skip\n\
+                 # line counting for every file.\n\
+                 # A config reload applies this to a running server right away.",
+            )),
+            value_fn: |c| FieldValue::U64(c.server.plain_folder_line_count_max_bytes),
+        },
+        ConfigEntry::Field {
             key: "replay_wait_seconds",
             comment: Some(CommentSource::Static(
                 "# How many seconds a terminal in the web UI waits for its screen to\n\
@@ -3519,6 +3530,7 @@ mod tests {
         assert!(rendered.contains("max_websocket_terminal_connections = 64"));
         assert!(rendered.contains("max_websocket_tab_connections = 64"));
         assert!(rendered.contains("search_index_max_files = 50000"));
+        assert!(rendered.contains("plain_folder_line_count_max_bytes = 1048576"));
         assert!(rendered.contains("tree_list_max_concurrency = 8"));
         assert!(rendered.contains("release_notes_max_concurrency = 2"));
         assert!(rendered.contains("file_drop_max_bytes = 104857600"));

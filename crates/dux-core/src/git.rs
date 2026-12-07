@@ -95,8 +95,8 @@ pub fn create_agent_branch_preflight(repo_path: &Path, name: &str) -> CreateAgen
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum DiffStat {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffStat {
     Text(usize, usize),
     Binary,
 }
@@ -122,7 +122,7 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 /// Past this many, untracked rows are still listed in full with their status,
 /// but carry no line counts, rendering as an empty file does, and stay out of
 /// the panel's totals.
-const UNTRACKED_STATS_MAX_FILES: usize = 2000;
+pub(crate) const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 
 /// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
 /// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
@@ -4676,6 +4676,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: None,
                 kind,
+                non_utf8_name: false,
             });
             continue;
         }
@@ -4690,6 +4691,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: rename_source(index_status, source.as_ref()),
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             });
         }
 
@@ -4703,6 +4705,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: rename_source(worktree_status, source.as_ref()),
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             });
         }
     }
@@ -5162,7 +5165,7 @@ fn apply_unstaged_stats(
 /// `git diff --no-index` subprocess per file, and a poller reads the panel. The rules
 /// are git's own: a NUL within the first [`BINARY_SNIFF_BYTES`] is binary, otherwise
 /// every line counts, and a `-diff` attribute is deliberately not consulted.
-fn untracked_file_stat(path: &Path) -> DiffStat {
+pub(crate) fn untracked_file_stat(path: &Path) -> DiffStat {
     // Only a regular file is opened. A symlink is counted as git counts one: its
     // content is the target path, one line, and the target is never read. A FIFO,
     // socket or device has no lines, and opening a FIFO would block the listing.
@@ -5182,23 +5185,57 @@ fn untracked_file_stat(path: &Path) -> DiffStat {
         // and now. Nothing to count and nothing to claim about it.
         return DiffStat::Text(0, 0);
     };
+    count_file_lines(file, None).unwrap_or(DiffStat::Text(0, 0))
+}
+
+/// Line counts for one regular file up to `max_bytes`; returns `None` when the
+/// file exceeds `max_bytes` (so callers skip `+N` without flagging it binary).
+pub(crate) fn untracked_regular_file_stat_within(path: &Path, max_bytes: u64) -> Option<DiffStat> {
+    use rustix::fs::{Mode, OFlags};
+
+    if max_bytes == 0 {
+        return None;
+    }
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = fs::File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    count_file_lines(file, Some(max_bytes))
+}
+
+fn count_file_lines(file: fs::File, max_bytes: Option<u64>) -> Option<DiffStat> {
     let mut reader = std::io::BufReader::new(file);
     let mut buffer = [0_u8; 8192];
     let mut lines = 0_usize;
-    let mut read_so_far = 0_usize;
+    let mut read_so_far = 0_u64;
     let mut last_byte = None;
     loop {
         let filled = match std::io::Read::read(&mut reader, &mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(ref err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return DiffStat::Text(0, 0),
+            Err(_) => return Some(DiffStat::Text(0, 0)),
         };
+        let next_total = read_so_far.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+        if let Some(limit) = max_bytes
+            && next_total > limit
+        {
+            return None;
+        }
         let chunk = &buffer[..filled];
-        if read_so_far < BINARY_SNIFF_BYTES {
-            let sniff = &chunk[..filled.min(BINARY_SNIFF_BYTES - read_so_far)];
+        let sniff_limit = u64::try_from(BINARY_SNIFF_BYTES).unwrap_or(u64::MAX);
+        if read_so_far < sniff_limit {
+            let remaining = usize::try_from(sniff_limit - read_so_far).unwrap_or(filled);
+            let sniff = &chunk[..filled.min(remaining)];
             if sniff.contains(&0) {
-                return DiffStat::Binary;
+                return Some(DiffStat::Binary);
             }
         }
         #[expect(
@@ -5208,13 +5245,13 @@ fn untracked_file_stat(path: &Path) -> DiffStat {
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
         lines += newlines;
         last_byte = chunk.last().copied();
-        read_so_far = read_so_far.saturating_add(filled);
+        read_so_far = next_total;
     }
     // A final line with no newline after it is still a line git counts.
     if matches!(last_byte, Some(byte) if byte != b'\n') {
         lines += 1;
     }
-    DiffStat::Text(lines, 0)
+    Some(DiffStat::Text(lines, 0))
 }
 
 /// The git oracle the in-process counting replaced, kept as the thing the
@@ -13647,6 +13684,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 status: "M".to_string(),
@@ -13657,6 +13695,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
 
@@ -13697,6 +13736,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 status: "M".to_string(),
@@ -13707,6 +13747,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
         let tracked = HashMap::from([("tracked.txt".to_string(), DiffStat::Text(7, 4))]);

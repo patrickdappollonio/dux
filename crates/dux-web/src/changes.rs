@@ -103,6 +103,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Which mode produced a cached listing, so switching between plain-folder and
+/// git mode (e.g. after `git init`) always bumps `rev` even when row text matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListingKind {
+    Git,
+    PlainFolder,
+    Quiet,
+}
+
 /// One cached changed-files result for a session.
 enum Cached {
     /// A successful compute. `prev` is the sorted (staged, unstaged) lists used for
@@ -112,6 +121,7 @@ enum Cached {
         /// The invalidation generation observed when this compute started reading,
         /// so a waiter requiring a newer one re-elects rather than accepting a stale snapshot.
         generation: u64,
+        kind: ListingKind,
         prev: (Vec<ChangedFileView>, Vec<ChangedFileView>),
     },
     /// A failed compute, served as `409 + Retry-After` until [`ERROR_TTL`] elapses.
@@ -137,9 +147,13 @@ enum Read {
     /// The poll tick: reads only when the lane is idle, and otherwise stores
     /// nothing and counts as nothing.
     Poll,
-    /// A read somebody waits on (a GET, the refresh after a change): it waits
+    /// A read somebody waits on (a GET, an explicit refresh): it waits
     /// a bounded time for its turn and then reads without the lock.
     Request,
+    /// A background refresh after a mutation: skips unwatched plain folders so
+    /// edits from another surface (such as the standalone editor) do not read a
+    /// folder whose Changes pane is hidden.
+    Invalidate,
 }
 
 impl Cached {
@@ -188,6 +202,8 @@ pub(crate) struct ChangesService {
     request_turn_wait: Mutex<Duration>,
     /// Live poll and existence-check cadences; changing this wakes both loops.
     timings_tx: watch::Sender<PollTimings>,
+    /// Shared line-count cache for plain-folder top-level and subfolder listings.
+    plain_folder_cache: Arc<dux_core::plain_folder::LineCountCache>,
     /// Total git computes run. Test instrumentation for the single-flight test.
     compute_count: AtomicUsize,
     /// Full listings read outside the cache to validate a folder-children request;
@@ -227,6 +243,7 @@ impl ChangesService {
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
             timings_tx,
+            plain_folder_cache: Arc::new(dux_core::plain_folder::LineCountCache::new()),
             compute_count: AtomicUsize::new(0),
             #[cfg(test)]
             fresh_validation_reads: AtomicUsize::new(0),
@@ -383,8 +400,14 @@ impl ChangesService {
     /// that shows them, after a verdict that the agent's folder is gone.
     pub(crate) async fn empty_for_missing_folder(self: &Arc<Self>, session_id: &str) {
         let generation = self.invalidation_of(session_id);
-        self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
-            .await;
+        self.store_ok_and_maybe_emit(
+            session_id,
+            generation,
+            ListingKind::Quiet,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await;
     }
 
     fn has_cached_err(&self, session_id: &str) -> bool {
@@ -615,7 +638,7 @@ impl ChangesService {
             .or_insert(0) += 1;
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            svc.compute_cached(session_id, Read::Request).await;
+            svc.compute_cached(session_id, Read::Invalidate).await;
         });
     }
 
@@ -663,6 +686,7 @@ impl ChangesService {
             Cached::Ok {
                 rev,
                 generation: 0,
+                kind: ListingKind::Git,
                 prev: (vec![], vec![]),
             },
         );
@@ -753,23 +777,47 @@ impl ChangesService {
     /// The two-stage compute: resolve the worktree on the async thread, then run
     /// `git status` in `spawn_blocking`, storing the result and emitting on a change.
     async fn compute(self: &Arc<Self>, session_id: &str, read: Read) {
-        self.compute_count.fetch_add(1, Ordering::SeqCst);
-
         // Stamp this compute with the invalidation generation observed at its start,
         // before any filesystem read, so a pre-mutation result is recognizably older.
         let generation = self.invalidation_of(session_id);
 
         // An unknown session leaves no cache entry, so `get` can tell a 404 from a real git
-        // error. A standalone agent whose folder is not a repository stores an empty success.
-        let worktree = match self.engine.session_git_access(session_id.to_string()).await {
-            Ok(Some(access)) if access.changes_panel_works() => access.directory().to_path_buf(),
-            Ok(Some(_)) => {
-                self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
-                    .await;
+        // error. A dux-created standalone folder with no repository reads its top level lazily;
+        // every other non-repository folder stores an empty success.
+        let Ok(Some(access)) = self.engine.session_git_access(session_id.to_string()).await else {
+            return;
+        };
+        if access.lists_plain_folder() {
+            if matches!(read, Read::Poll | Read::Invalidate)
+                && !self
+                    .bus
+                    .has_interest(&crate::event_bus::changes_topic(session_id))
+            {
                 return;
             }
-            Ok(None) | Err(_) => return,
-        };
+            self.compute_count.fetch_add(1, Ordering::SeqCst);
+            self.compute_plain_folder(
+                session_id,
+                generation,
+                access.directory().to_path_buf(),
+                read,
+            )
+            .await;
+            return;
+        }
+        self.compute_count.fetch_add(1, Ordering::SeqCst);
+        if !access.changes_panel_works() {
+            self.store_ok_and_maybe_emit(
+                session_id,
+                generation,
+                ListingKind::Quiet,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await;
+            return;
+        }
+        let worktree = access.directory().to_path_buf();
 
         // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
         // busy reads and stores nothing, and a failure's text has the worktree path redacted.
@@ -777,10 +825,9 @@ impl ChangesService {
         let request_wait = self.request_turn_wait();
         let computed = tokio::task::spawn_blocking(move || match read {
             Read::Poll => dux_core::changes_lane::poll_changed_files(&wt),
-            Read::Request => Some(dux_core::changes_lane::request_changed_files_within(
-                &wt,
-                request_wait,
-            )),
+            Read::Request | Read::Invalidate => Some(
+                dux_core::changes_lane::request_changed_files_within(&wt, request_wait),
+            ),
         })
         .await;
 
@@ -789,8 +836,14 @@ impl ChangesService {
             Ok(Some(Ok((staged_raw, unstaged_raw)))) => {
                 let staged = sorted_views(&staged_raw);
                 let unstaged = sorted_views(&unstaged_raw);
-                self.store_ok_and_maybe_emit(session_id, generation, staged, unstaged)
-                    .await;
+                self.store_ok_and_maybe_emit(
+                    session_id,
+                    generation,
+                    ListingKind::Git,
+                    staged,
+                    unstaged,
+                )
+                .await;
             }
             Ok(Some(Err(e))) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
@@ -812,22 +865,102 @@ impl ChangesService {
         }
     }
 
+    /// Shared line-count cache for plain-folder subfolder listings.
+    pub(crate) fn plain_folder_cache(&self) -> Arc<dux_core::plain_folder::LineCountCache> {
+        Arc::clone(&self.plain_folder_cache)
+    }
+
+    /// Read the top level of a dux-created non-repo folder off the reactor.
+    async fn compute_plain_folder(
+        self: &Arc<Self>,
+        session_id: &str,
+        generation: u64,
+        folder: std::path::PathBuf,
+        read: Read,
+    ) {
+        let max_bytes = self
+            .engine
+            .live_limits()
+            .plain_folder_line_count_max_bytes();
+        let cache = Arc::clone(&self.plain_folder_cache);
+        let listed = tokio::task::spawn_blocking(move || {
+            dux_core::plain_folder::list_level_cached(&folder, "", max_bytes, Some(&cache))
+        })
+        .await;
+        match listed {
+            Ok(Ok(raw)) => {
+                let unstaged = sorted_views(&raw);
+                let emitted = self
+                    .store_ok_and_maybe_emit(
+                        session_id,
+                        generation,
+                        ListingKind::PlainFolder,
+                        Vec::new(),
+                        unstaged,
+                    )
+                    .await;
+                if read == Read::Poll && !emitted {
+                    self.bus.emit(Event::Resource {
+                        event: "session.changes.tick".to_string(),
+                        id: Some(session_id.to_string()),
+                        rev: None,
+                        owner: None,
+                        epoch: None,
+                        device: None,
+                    });
+                }
+            }
+            Ok(Err(
+                dux_core::plain_folder::PlainFolderListError::NotFound
+                | dux_core::plain_folder::PlainFolderListError::NotADirectory,
+            )) => {
+                self.store_ok_and_maybe_emit(
+                    session_id,
+                    generation,
+                    ListingKind::Quiet,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await;
+            }
+            Ok(Err(err)) => {
+                let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                dux_core::logger::error(&format!(
+                    "plain-folder read failed for session {session_id}: {err}"
+                ));
+                let _ = self.store_err(session_id, rev, generation, Failure::Real);
+            }
+            Err(join_err) => {
+                let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+                dux_core::logger::error(&format!(
+                    "plain-folder read task failed for session {session_id}: {join_err}"
+                ));
+                let _ = self.store_err(session_id, rev, generation, Failure::Real);
+            }
+        }
+    }
+
     /// Store a successful compute and emit `session.changes` if the lists changed (or the
-    /// session is recovering from a cached error); a slow compute never overwrites a newer entry.
+    /// session is recovering from a cached error); returns whether an event was emitted.
     async fn store_ok_and_maybe_emit(
         self: &Arc<Self>,
         session_id: &str,
         generation: u64,
+        kind: ListingKind,
         staged: Vec<ChangedFileView>,
         unstaged: Vec<ChangedFileView>,
-    ) {
+    ) -> bool {
         let next = (staged, unstaged);
 
         // Decide whether anything changed, under the lock.
         let changed = {
             let cache = lock(&self.cache);
             match cache.get(session_id) {
-                Some(Cached::Ok { prev, .. }) => prev != &next,
+                Some(Cached::Ok {
+                    kind: prev_kind,
+                    prev,
+                    ..
+                }) => *prev_kind != kind || prev != &next,
                 // Recovering from a cached error always counts as a change.
                 Some(Cached::Err { .. }) | None => true,
             }
@@ -847,14 +980,14 @@ impl ChangesService {
             {
                 *stored = (*stored).max(generation);
             }
-            return;
+            return false;
         }
 
         let rev = self.engine.next_changes_rev(session_id.to_string()).await;
         // A rev of 0 is the engine-gone fallback (logged in `next_changes_rev`); emitting
         // `session.changes` with it would only trigger redundant client refetches.
         if rev == 0 {
-            return;
+            return false;
         }
 
         // Store conditionally, keeping the higher rev, and emit only when we stored, so a
@@ -873,6 +1006,7 @@ impl ChangesService {
                     Cached::Ok {
                         rev,
                         generation,
+                        kind,
                         prev: next,
                     },
                 );
@@ -890,6 +1024,7 @@ impl ChangesService {
                 device: None,
             });
         }
+        stored
     }
 
     /// Store a cached error and escalate to a keyed `Warning` after a streak.
@@ -921,6 +1056,7 @@ impl ChangesService {
                     Some(Cached::Ok {
                         rev: kept,
                         generation: stamped,
+                        kind: _,
                         prev,
                     }) if stamped < current => {
                         // Said once, when the stale listing first stands in; the failures
@@ -1020,6 +1156,7 @@ fn view_from(f: &ChangedFile) -> ChangedFileView {
         diff_excluded: f.diff_excluded,
         renamed_from: f.renamed_from.clone(),
         folder: dux_core::viewmodel::FolderView::from_kind(&f.kind),
+        non_utf8_name: f.non_utf8_name,
     }
 }
 
@@ -1030,10 +1167,20 @@ fn model_from_view(view: &ChangedFileView) -> ChangedFile {
     use dux_core::viewmodel::FolderView;
     let kind = match &view.folder {
         None => ChangedFileKind::File,
+        Some(FolderView::Symlink) => ChangedFileKind::Symlink,
         Some(FolderView::NestedRepository) => ChangedFileKind::NestedRepository,
         Some(FolderView::LinkedWorktree) => ChangedFileKind::LinkedWorktree,
         Some(FolderView::Directory {
-            file_count,
+            file_count: None,
+            fingerprint,
+            ..
+        }) => ChangedFileKind::LazyDirectory {
+            fingerprint: fingerprint
+                .as_deref()
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
+        },
+        Some(FolderView::Directory {
+            file_count: Some(file_count),
             nested_repositories,
             linked_worktrees,
             fingerprint,
@@ -1065,6 +1212,7 @@ fn model_from_view(view: &ChangedFileView) -> ChangedFile {
         diff_excluded: view.diff_excluded,
         renamed_from: view.renamed_from.clone(),
         kind,
+        non_utf8_name: view.non_utf8_name,
     }
 }
 
@@ -1096,6 +1244,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: renamed_from.map(str::to_string),
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 
@@ -1491,7 +1640,7 @@ mod tests {
         assert_eq!(
             folder.folder,
             Some(dux_core::viewmodel::FolderView::Directory {
-                file_count,
+                file_count: Some(file_count),
                 nested_repositories: 0,
                 linked_worktrees: 0,
                 fingerprint: None,
@@ -1693,6 +1842,7 @@ mod tests {
                 Cached::Ok {
                     rev: 5,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -1752,6 +1902,7 @@ mod tests {
                 Cached::Ok {
                     rev: 0,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -1801,6 +1952,7 @@ mod tests {
                 Cached::Ok {
                     rev: 1,
                     generation: 0,
+                    kind: ListingKind::Git,
                     prev: (Vec::new(), Vec::new()),
                 },
             );
@@ -2187,5 +2339,190 @@ mod tests {
             .expect("event");
         let Event::Resource { event, .. } = ev2;
         assert_eq!(event, "session.changes");
+    }
+
+    fn seed_plain_folder_session(
+        store: &SessionStore,
+        id: &str,
+        created: &dux_core::agent_folders::CreatedAgentFolder,
+    ) {
+        let now = now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: id.to_string(),
+                slot_tab_id: format!("{id}-slot"),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: Some(id.to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace {
+                        folder_path: created.path.to_string_lossy().into_owned(),
+                        origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+                    },
+                ),
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unwatched_plain_folder_is_never_read_by_poller() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let watched_folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "watched").unwrap();
+        let unwatched_folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "unwatched")
+                .unwrap();
+        std::fs::write(watched_folder.path.join("notes.md"), "hello\n").unwrap();
+        std::fs::write(unwatched_folder.path.join("secret.md"), "quiet\n").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            seed_plain_folder_session(&store, "watched", &watched_folder);
+            seed_plain_folder_session(&store, "unwatched", &unwatched_folder);
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if folder_repo_status_wire(&handle, "watched").await.as_deref() == Some("no_repo")
+                && folder_repo_status_wire(&handle, "unwatched")
+                    .await
+                    .as_deref()
+                    == Some("no_repo")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bus = Arc::new(EventBus::new());
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(25),
+                idle: Duration::from_millis(25),
+                existence: Duration::from_millis(25),
+            },
+            || ChangesService::new(handle, Arc::clone(&bus)),
+        );
+
+        // Subscribe only to `watched`; `unwatched` must never be polled or cached.
+        let watched_topic = crate::event_bus::changes_topic("watched");
+        bus.add_interest(&watched_topic);
+        let wait_polled = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_polled && svc.compute_count() < 2 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            svc.compute_count() >= 2,
+            "the watched plain folder must be polled while its pane is shown"
+        );
+        assert!(
+            svc.peek_rev("unwatched").is_none(),
+            "the unwatched sibling plain folder must never be read or cached"
+        );
+
+        // Hiding the pane drops interest: polling and invalidations stop reading the folder.
+        bus.drop_interest(&watched_topic);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let count_after_hide = svc.compute_count();
+        std::fs::write(watched_folder.path.join("while-hidden.md"), "hidden\n").unwrap();
+        svc.invalidate("watched".to_string());
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            svc.compute_count(),
+            count_after_hide,
+            "hiding the Changes pane must stop reading the plain folder"
+        );
+        assert!(
+            svc.peek_rev("unwatched").is_none(),
+            "the unwatched folder must remain unread"
+        );
+
+        // Showing the pane again resumes polling and picks up changes made while hidden.
+        bus.add_interest(&watched_topic);
+        let wait_resumed = Instant::now() + Duration::from_secs(2);
+        let mut saw_new_file = false;
+        while Instant::now() < wait_resumed {
+            if let Some((_, unstaged)) = svc.cached_listing("watched")
+                && unstaged.iter().any(|f| f.path == "while-hidden.md")
+            {
+                saw_new_file = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            saw_new_file,
+            "re-showing the Changes pane must resume reading and surface new files"
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_folder_poll_tick_does_not_reread_unchanged_files() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
+        std::fs::write(folder.path.join("notes.md"), "one\ntwo\nthree\n").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            seed_plain_folder_session(&store, "made", &folder);
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bus = Arc::new(EventBus::new());
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(25),
+                idle: Duration::from_millis(25),
+                existence: Duration::from_millis(25),
+            },
+            || ChangesService::new(handle, Arc::clone(&bus)),
+        );
+
+        let topic = crate::event_bus::changes_topic("made");
+        bus.add_interest(&topic);
+        let wait = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait && svc.compute_count() < 4 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(svc.compute_count() >= 4, "expected several poll ticks");
+        assert_eq!(
+            svc.plain_folder_cache().content_reads(),
+            1,
+            "multiple poll ticks must read an unchanged file's contents only once"
+        );
+
+        // Replace the file in one step, outside the folder, so a poll can never
+        // observe the truncate and write as two different file states.
+        let replacement = root.join("notes.md.next");
+        std::fs::write(&replacement, "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::rename(&replacement, folder.path.join("notes.md")).unwrap();
+        let wait_edit = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_edit {
+            if let Some((_, unstaged)) = svc.cached_listing("made")
+                && unstaged
+                    .iter()
+                    .any(|f| f.path == "notes.md" && f.additions == 5)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(svc.plain_folder_cache().content_reads(), 2);
     }
 }

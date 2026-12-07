@@ -69,6 +69,7 @@ pub mod model;
 pub(crate) mod numeric;
 pub mod operations;
 pub mod palette;
+pub mod plain_folder;
 pub mod poller_status;
 pub mod pr_list;
 pub mod pr_reference;

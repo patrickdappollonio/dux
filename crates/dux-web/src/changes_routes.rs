@@ -7,18 +7,23 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::answer::{Reason, Subject};
+use dux_core::engine::RowChange;
+use dux_core::plain_folder::{PlainFolderDeleteError, PlainFolderListError};
+use dux_core::prose::Prose;
 use dux_core::viewmodel::ChangedFileView;
 
+use crate::answer::Answer;
 use crate::changes::GitError;
-use crate::git_routes::resolve_worktree;
-use crate::rest_common::{blocking_failed, id_within_bound, unknown_session};
+use crate::git_routes::{Landing, refresh_changed_files_now, refuse_landing, resolve_worktree};
+use crate::rest_common::{DuxJson, DuxQuery, blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
@@ -39,11 +44,22 @@ struct ChangesResponseBody {
     unstaged: Vec<ChangedFileView>,
 }
 
-/// The changed-files read routes.
+/// The changed-files read routes and plain-folder discard route.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/changes", get(get_changes))
         .route("/api/v1/sessions/{id}/changes/children", get(get_children))
+        .route(
+            "/api/v1/sessions/{id}/changes/discard",
+            post(discard_plain_folder_entry),
+        )
+}
+
+/// Request body for discarding (permanently deleting) a file or folder in a
+/// dux-created standalone folder that has no git repository.
+#[derive(Deserialize)]
+struct PlainDiscardOp {
+    path: String,
 }
 
 /// Which folder to list, and on which side of the listing.
@@ -139,7 +155,7 @@ fn list_children(
 async fn get_children(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(query): Query<ChildrenQuery>,
+    DuxQuery(query): DuxQuery<ChildrenQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -148,17 +164,27 @@ async fn get_children(
         "staged" => dux_core::git::ChangesSide::Staged,
         "unstaged" => dux_core::git::ChangesSide::Unstaged,
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "side must be \"staged\" or \"unstaged\"",
+            return Answer::prose(
+                Reason::Invalid,
+                Prose::new()
+                    .text("The side must be ")
+                    .name("staged")
+                    .text(" or ")
+                    .name("unstaged")
+                    .text("."),
             )
-                .into_response();
+            .field("side")
+            .into_response();
         }
     };
-    // Resolved from the agent's folder like every other changes read: a plain folder,
-    // one inside another repository, and one that is gone each get the folder's own sentence.
-    let worktree = match crate::git_routes::resolve_changes_worktree(&state, id.clone()).await {
-        Ok(worktree) => worktree,
+    // Resolved from the agent's folder: git repos read through git, dux-created
+    // non-repo folders read one level lazily from disk, and other non-repos get
+    // the folder's own quiet sentence.
+    let worktree = match crate::git_routes::resolve_changes_directory(&state, id.clone()).await {
+        Ok(crate::git_routes::ChangesDirectory::Git(worktree)) => worktree,
+        Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
+            return list_plain_folder_children(&state, folder, query.dir, side).await;
+        }
         Err(resp) => return resp.into_response(),
     };
     let dir = query.dir.clone();
@@ -209,6 +235,333 @@ async fn get_children(
     }
 }
 
+async fn claim_plain_folder_delete(
+    state: &AppState,
+    folder: std::path::PathBuf,
+    target: std::path::PathBuf,
+) -> Result<
+    (
+        dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::worktree_ops::DestructiveClaim,
+    ),
+    Box<Response>,
+> {
+    let ops = state.engine.worktree_ops().clone();
+    let claimed = tokio::task::spawn_blocking(move || {
+        let root_hold = ops
+            .hold(&folder, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+            .map_err(|refused| {
+                let (message, segments) = refused.sentence("delete the entry").into_parts();
+                match segments {
+                    Some(segments) => Prose::from_segments(segments),
+                    None => Prose::new().text(message),
+                }
+            })?;
+        let claim = ops
+            .claim_for_destructive_as(
+                &target,
+                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
+                "a changes-pane delete",
+            )
+            .map_err(|reason| {
+                Prose::new()
+                    .text("dux did not delete ")
+                    .name(dux_core::home_path::shorten_home(&target))
+                    .text(format!(": {reason}."))
+            })?;
+        Ok::<_, Prose>((root_hold, claim))
+    })
+    .await;
+    match claimed {
+        Ok(Ok(guards)) => Ok(guards),
+        Ok(Err(prose)) => Err(Box::new(
+            Answer::prose(Reason::InTheWay, prose).into_response(),
+        )),
+        Err(e) => Err(Box::new(
+            crate::answer::task_failed("delete the file", &e).into_response(),
+        )),
+    }
+}
+
+/// `POST /api/v1/sessions/:id/changes/discard`: permanently delete a file or
+/// folder inside a dux-created standalone folder that has no git repository.
+async fn discard_plain_folder_entry(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    DuxJson(op): DuxJson<PlainDiscardOp>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return crate::answer::unknown(Subject::Session).into_response();
+    }
+    let access = match state.engine.session_git_access(id.clone()).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return crate::answer::unknown(Subject::Session).into_response(),
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let folder = access.directory().to_path_buf();
+    let path = op.path;
+    if !dux_core::model::is_lexically_normal_path(&path) {
+        return invalid_plain_path(&path).into_response();
+    }
+    if path == dux_core::agent_folders::MARKER_FILE_NAME {
+        return protected_marker_answer().into_response();
+    }
+    let folders = match state.engine.admit_write(RowChange::Agent(id.clone())).await {
+        Ok(folders) => folders,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if !access.lists_plain_folder() {
+        return Answer::new(
+            Reason::Refused,
+            "dux only discards files from this pane in a standalone folder it created that has no \
+             git repository.",
+        )
+        .into_response();
+    }
+    let folder_for_check = folder.clone();
+    let path_for_check = path.clone();
+    let prepared = match tokio::task::spawn_blocking(move || {
+        dux_core::plain_folder::prepare_delete(&folder_for_check, &path_for_check)
+    })
+    .await
+    {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(err)) => return plain_discard_error_response(&path, err),
+        Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
+    };
+    let target = prepared.target().to_path_buf();
+    #[cfg(test)]
+    tests::run_after_check_hook(&target);
+    // Removing a link touches only the link at its own path, never its target.
+    let landing = if prepared.is_symlink() {
+        Landing::UnlinkingLink
+    } else {
+        Landing::Taking
+    };
+    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], landing).await {
+        return refusal.into_response();
+    }
+
+    // Hold the folder root and claim the target path before checking occupancy and deleting.
+    let (root_hold, claim) =
+        match claim_plain_folder_delete(&state, folder.clone(), target.clone()).await {
+            Ok(guards) => guards,
+            Err(resp) => return *resp,
+        };
+
+    let check = match state.engine.destructive_check(target).await {
+        Ok(check) => check,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _root_hold = root_hold;
+        let claims = [&claim];
+        prepared.delete(|| check.clear_prose(&claims, "delete"))
+    })
+    .await;
+
+    match outcome {
+        Ok(Ok(())) => {
+            refresh_changed_files_now(&state, id, &folder);
+            StatusCode::OK.into_response()
+        }
+        Ok(Err(err)) => plain_discard_error_response(&path, err),
+        Err(e) => crate::answer::task_failed("delete the file", &e).into_response(),
+    }
+}
+
+async fn list_plain_folder_children(
+    state: &AppState,
+    folder: std::path::PathBuf,
+    dir: String,
+    side: dux_core::git::ChangesSide,
+) -> Response {
+    if side == dux_core::git::ChangesSide::Staged {
+        return Answer::new(
+            Reason::Invalid,
+            "This folder has no git repository, so it has no staged files.",
+        )
+        .field("side")
+        .into_response();
+    }
+    if dir.is_empty() {
+        return Answer::new(Reason::Invalid, "Name a subfolder to list its contents.")
+            .field("dir")
+            .into_response();
+    }
+    let dir_for_list = dir.clone();
+    let max_bytes = state.live_limits.plain_folder_line_count_max_bytes();
+    let cache = state.changes.plain_folder_cache();
+    let answer = tokio::task::spawn_blocking(move || {
+        dux_core::plain_folder::list_level_cached(&folder, &dir_for_list, max_bytes, Some(&cache))
+    })
+    .await;
+    match answer {
+        Ok(Ok(children)) => Json(ChildrenResponseBody {
+            dir,
+            side: "unstaged",
+            children: crate::changes::sorted_views(&children),
+        })
+        .into_response(),
+        Ok(Err(err)) => plain_list_error_response(&dir, err),
+        Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
+    }
+}
+
+fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
+    match err {
+        PlainFolderListError::InvalidPath => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(dir)
+                .text(" is not a valid folder path inside this agent's folder."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::ProtectedMarker | PlainFolderListError::NotADirectory => {
+            Answer::prose(
+                Reason::Invalid,
+                Prose::new().name(dir).text(" is not a folder."),
+            )
+            .field("dir")
+            .into_response()
+        }
+        PlainFolderListError::Symlink => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" is a symbolic link; dux does not follow links in this list."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::SymlinkTraversal => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" goes through a symbolic link; dux does not follow links in this list."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::EscapesFolder => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(dir)
+                .text(" leaves this agent's folder, so dux did not list it."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::NotFound => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(format!("{dir}/"))
+                .text(" is not in this folder anymore; it may have been removed."),
+        )
+        .subject(Subject::Folder)
+        .into_response(),
+        PlainFolderListError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" cannot be opened because its name is not valid UTF-8."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::Io(err) => {
+            crate::answer::from_io(&err, Subject::Folder, "list the folder").into_response()
+        }
+    }
+}
+
+fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Response {
+    match err {
+        PlainFolderDeleteError::InvalidPath => invalid_plain_path(path).into_response(),
+        PlainFolderDeleteError::ProtectedMarker => protected_marker_answer().into_response(),
+        PlainFolderDeleteError::SameFileAsMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is the same file as ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    ", which marks this folder as one dux created, so dux will not delete it \
+                     from the Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response(),
+        PlainFolderDeleteError::SymlinkTraversal => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link, so dux did not delete it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFolderDeleteError::EscapesFolder => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" leaves this agent's folder, so dux did not delete it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFolderDeleteError::NotFound => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(path)
+                .text(" is not in this folder anymore; it may already have been deleted."),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        PlainFolderDeleteError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" cannot be deleted from this pane because its name is not valid UTF-8."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFolderDeleteError::Occupied(prose) => {
+            Answer::prose(Reason::Refused, prose).into_response()
+        }
+        PlainFolderDeleteError::Changed => Answer::prose(
+            Reason::Changed,
+            Prose::new().name(path).text(
+                " changed while dux was checking it, so nothing was deleted. Refresh the list \
+                     and try again.",
+            ),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        PlainFolderDeleteError::Io(err) => {
+            crate::answer::from_io(&err, Subject::File, "delete the file").into_response()
+        }
+    }
+}
+
+fn protected_marker_answer() -> Answer {
+    Answer::prose(
+        Reason::Refused,
+        Prose::new()
+            .name(dux_core::agent_folders::MARKER_FILE_NAME)
+            .text(
+                " marks this folder as one dux created, so dux will not delete it from the \
+                 Changes pane.",
+            ),
+    )
+    .field("path")
+}
+
+fn invalid_plain_path(path: &str) -> Answer {
+    Answer::prose(
+        Reason::Invalid,
+        Prose::new()
+            .name(path)
+            .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
+    )
+    .field("path")
+}
+
 async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     // Length-bound the id before any lookup. Count characters, not bytes, so a
     // multi-byte id is not rejected early by its UTF-8 length.
@@ -243,6 +596,222 @@ async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> R
 mod tests {
     use super::*;
     use dux_core::git::ChangesSide;
+    use std::sync::{Mutex, OnceLock};
+
+    type AfterCheckHook = Box<dyn FnOnce(&std::path::Path) + Send>;
+
+    fn after_check_hook() -> &'static Mutex<Option<AfterCheckHook>> {
+        static HOOK: OnceLock<Mutex<Option<AfterCheckHook>>> = OnceLock::new();
+        HOOK.get_or_init(|| Mutex::new(None))
+    }
+
+    pub(super) fn run_after_check_hook(target: &std::path::Path) {
+        if let Some(hook) = after_check_hook()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            hook(target);
+        }
+    }
+
+    fn set_after_check_hook(hook: impl FnOnce(&std::path::Path) + Send + 'static) {
+        *after_check_hook()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    async fn boot_plain_folder_router(
+        root: &std::path::Path,
+    ) -> (Router, std::path::PathBuf, std::thread::JoinHandle<()>) {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let config_dir = root.join("config");
+        let paths = dux_core::config::DuxPaths {
+            root: config_dir.clone(),
+            config_path: config_dir.join("config.toml"),
+            sessions_db_path: config_dir.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: config_dir.join("dux.lock"),
+            socket_path: config_dir.join("dux.sock"),
+        };
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let made = dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made")
+            .expect("create made");
+
+        let now = chrono::Utc::now();
+        let session = dux_core::model::AgentSession {
+            id: "made".to_string(),
+            slot_tab_id: "made-slot".to_string(),
+            provider: dux_core::model::ProviderKind::new("claude"),
+            title: Some("made".to_string()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: dux_core::model::SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: made.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
+            }),
+        };
+        let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        store.create_session(&session).unwrap();
+        drop(store);
+
+        let mut engine = crate::bootstrap::bootstrap_engine(&paths).expect("bootstrap");
+        dux_core::test_provider::defuse_config(&mut engine.config);
+        let (handle, join) = crate::engine_actor::spawn_engine_thread_with_tick(
+            engine,
+            std::time::Duration::from_millis(5),
+        );
+        let app = crate::server::build_app(
+            handle,
+            Router::<AppState>::new(),
+            crate::server::RouterParams::plain_http(),
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/made")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let view: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if view["workspace"]["repo_status"] == "no_repo" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "probe never settled");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        (app, made.path, join)
+    }
+
+    #[tokio::test]
+    async fn discard_refuses_with_changed_and_keeps_disk_when_entry_is_swapped_after_check() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let (app, made_path, _join) = boot_plain_folder_router(tmp.path()).await;
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let entry = made_path.join("entry");
+        std::os::unix::fs::symlink(&outside, &entry).unwrap();
+
+        // Between the initial check (seeing a symlink) and removal, replace `entry` with a real
+        // directory containing a user file: nothing may be removed and the answer must say it changed.
+        set_after_check_hook(|target| {
+            std::fs::remove_file(target).unwrap();
+            std::fs::create_dir(target).unwrap();
+            std::fs::write(target.join("keep.txt"), "important\n").unwrap();
+        });
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sessions/made/changes/discard")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"path":"entry"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let reason = resp
+            .headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let subject = resp
+            .headers()
+            .get("x-dux-subject")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&body_bytes).unwrap_or(serde_json::Value::Null);
+
+        assert_eq!(status, StatusCode::CONFLICT, "body={body}");
+        assert_eq!(reason.as_deref(), Some("changed"), "body={body}");
+        assert_eq!(subject.as_deref(), Some("file"), "body={body}");
+        assert_eq!(body["error"], "changed", "body={body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("changed") && m.ends_with('.')),
+            "body={body}"
+        );
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "entry")),
+            "expected entry name chip in {body}"
+        );
+        assert!(
+            entry.join("keep.txt").exists(),
+            "swapped directory and its file must not be removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_file_as_marker_response_names_entry_and_marker_as_chips() {
+        let resp = plain_discard_error_response(
+            ".DUX-AGENT-FOLDER",
+            PlainFolderDeleteError::SameFileAsMarker,
+        );
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            resp.headers()
+                .get("x-dux-reason")
+                .and_then(|v| v.to_str().ok()),
+            Some("refused")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-dux-field")
+                .and_then(|v| v.to_str().ok()),
+            Some("path")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "refused");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("is the same file as") && message.ends_with('.'),
+            "{body}"
+        );
+        let segs = body["segments"].as_array().unwrap();
+        assert!(
+            segs.iter().any(|s| s["name"] == ".DUX-AGENT-FOLDER"),
+            "{body}"
+        );
+        assert!(
+            segs.iter()
+                .any(|s| s["name"] == dux_core::agent_folders::MARKER_FILE_NAME),
+            "{body}"
+        );
+    }
 
     /// How long one folder-children request takes and how many git processes
     /// one refresh tick of three expanded folders runs, validated against a
