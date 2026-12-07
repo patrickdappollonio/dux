@@ -343,7 +343,10 @@ fn is_absent(error: &std::io::Error) -> bool {
 /// Compute a syntax-highlighted, unified diff for a single file, `rel_path`
 /// being relative to the worktree root; private because the git reads and the
 /// highlighting would freeze the run loop, so [`spawn_diff_job`] is the way in.
-#[cfg_attr(not(test), expect(dead_code, reason = "tests call the git-only entry point directly"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "tests call the git-only entry point directly")
+)]
 fn diff_file(
     worktree_path: &Path,
     rel_path: &str,
@@ -363,6 +366,41 @@ fn diff_file(
     )
 }
 
+enum LoadedDiffSides {
+    Bytes(Vec<u8>, Vec<u8>),
+    Early(DiffOutput),
+}
+
+fn load_diff_sides(
+    source: DiffSource,
+    worktree_path: &Path,
+    rel_path: &str,
+    theme: &AppTheme,
+) -> Result<LoadedDiffSides> {
+    match source {
+        DiffSource::Git => Ok(LoadedDiffSides::Bytes(
+            crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default(),
+            working_tree_bytes(worktree_path, rel_path)?,
+        )),
+        DiffSource::PlainFolder => {
+            let max_bytes = u64::try_from(DIFF_REFUSE_ABOVE_BYTES).unwrap_or(u64::MAX);
+            match dux_core::diff::plain_file_bytes(worktree_path, rel_path, max_bytes) {
+                Ok(bytes) => Ok(LoadedDiffSides::Bytes(Vec::new(), bytes)),
+                Err(dux_core::diff::PlainFileDiffError::TooLarge { bytes, .. }) => {
+                    Ok(LoadedDiffSides::Early(too_large_diff_output(
+                        source,
+                        rel_path,
+                        0,
+                        usize::try_from(bytes).unwrap_or(usize::MAX),
+                        theme,
+                    )))
+                }
+                Err(err) => Err(anyhow::anyhow!("{err}")),
+            }
+        }
+    }
+}
+
 fn diff_file_from(
     source: DiffSource,
     worktree_path: &Path,
@@ -372,27 +410,9 @@ fn diff_file_from(
     numbers: LineNumbers,
     diff_tab_width: u16,
 ) -> Result<DiffOutput> {
-    let (old_bytes, new_bytes) = match source {
-        DiffSource::Git => (
-            crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default(),
-            working_tree_bytes(worktree_path, rel_path)?,
-        ),
-        DiffSource::PlainFolder => {
-            let max_bytes = u64::try_from(DIFF_REFUSE_ABOVE_BYTES).unwrap_or(u64::MAX);
-            match dux_core::diff::plain_file_bytes(worktree_path, rel_path, max_bytes) {
-                Ok(bytes) => (Vec::new(), bytes),
-                Err(dux_core::diff::PlainFileDiffError::TooLarge { bytes, .. }) => {
-                    return Ok(too_large_diff_output(
-                        source,
-                        rel_path,
-                        0,
-                        usize::try_from(bytes).unwrap_or(usize::MAX),
-                        theme,
-                    ));
-                }
-                Err(err) => return Err(anyhow::anyhow!("{err}")),
-            }
-        }
+    let (old_bytes, new_bytes) = match load_diff_sides(source, worktree_path, rel_path, theme)? {
+        LoadedDiffSides::Bytes(old, new) => (old, new),
+        LoadedDiffSides::Early(output) => return Ok(output),
     };
 
     if old_bytes == new_bytes {
@@ -1872,10 +1892,10 @@ mod tests {
 
         let rendered: Vec<String> =
             too_large_diff_output(DiffSource::Git, "image.bin", 1, 2, &theme)
-            .lines
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect();
+                .lines
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect();
         assert!(rendered.iter().any(|line| line == "Old size: 1 byte"));
         assert!(rendered.iter().any(|line| line == "New size: 2 bytes"));
     }

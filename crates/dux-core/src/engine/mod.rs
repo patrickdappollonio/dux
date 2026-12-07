@@ -221,6 +221,16 @@ pub struct LaunchedDropPaste {
     pub command_name: String,
 }
 
+/// Whether the surface currently shows the Changes pane on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChangesPaneVisibility {
+    /// The Changes pane is visible on screen, so plain folders may be read.
+    #[default]
+    Shown,
+    /// The Changes pane is hidden or covered, so plain folders are not read.
+    Hidden,
+}
+
 /// The plain-folder watch target when the changes pane is showing a dux-created
 /// standalone folder with no git repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,9 +249,8 @@ pub struct ChangedFilesRefreshQueue {
     next_read: u64,
     /// The newest read whose lists were applied.
     newest_applied: Option<u64>,
-    /// True while the surface is not showing the Changes pane; plain folders are
-    /// never read while this holds.
-    changes_pane_hidden: bool,
+    /// Whether the surface shows the Changes pane; plain folders are never read while hidden.
+    changes_pane_visibility: ChangesPaneVisibility,
     /// Set when the watched worktree is a dux-created plain folder rather than a git repo.
     plain_watch: Option<PlainFolderWatch>,
     /// Shared per-directory line-count cache for plain-folder reads.
@@ -314,6 +323,37 @@ impl ChangedFilesRefreshQueue {
             Arc::clone(&self.plain_cache),
             self.effective_plain_max_bytes(),
         ))
+    }
+}
+
+/// Read one plain-folder refresh step off the engine thread: if the folder is
+/// now a git repository (or missing), emit `FolderRepoStatusReady`; otherwise
+/// list the top level using `cache`.
+fn read_plain_folder_event(
+    path: PathBuf,
+    session_id: String,
+    cache: &crate::plain_folder::LineCountCache,
+    max_bytes: u64,
+    read: u64,
+) -> WorkerEvent {
+    let status = crate::git::folder_repo_status(&path);
+    if status != crate::git::FolderRepoStatus::NoRepo {
+        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+    }
+    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(cache))
+        .map(|files| (Vec::new(), files))
+        .map_err(|e| {
+            crate::logger::error(&format!(
+                "plain-folder listing failed for {}: {e:#}",
+                path.display()
+            ));
+            let canonical = std::fs::canonicalize(&path).ok();
+            crate::git::redact_resolved_worktree_path(&e.to_string(), &path, canonical.as_deref())
+        });
+    WorkerEvent::ChangedFilesReady {
+        outcome,
+        worktree: path,
+        read,
     }
 }
 
@@ -3606,25 +3646,26 @@ impl Engine {
     /// Tell the engine whether the surface is currently showing the Changes pane.
     /// Plain folders are read only while shown: hiding drops any plain-folder
     /// watch immediately, and showing re-enrols the selected plain folder.
-    pub fn set_changes_pane_shown(&mut self, shown: bool) {
+    pub fn set_changes_pane_visibility(&mut self, visibility: ChangesPaneVisibility) {
         let max_bytes = self.config.server.plain_folder_line_count_max_bytes;
         let dropped_plain = {
             let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
             queue.plain_max_bytes = Some(max_bytes);
-            queue.changes_pane_hidden = !shown;
-            if !shown {
-                let prev = queue.plain_watch.take();
-                if let Some(ref watch) = prev
-                    && queue.pending.as_ref() == Some(&watch.directory)
-                {
-                    queue.pending = None;
+            queue.changes_pane_visibility = visibility;
+            match visibility {
+                ChangesPaneVisibility::Shown => None,
+                ChangesPaneVisibility::Hidden => {
+                    let prev = queue.plain_watch.take();
+                    if let Some(ref watch) = prev
+                        && queue.pending.as_ref() == Some(&watch.directory)
+                    {
+                        queue.pending = None;
+                    }
+                    prev
                 }
-                prev
-            } else {
-                None
             }
         };
-        if !shown {
+        if visibility == ChangesPaneVisibility::Hidden {
             if let Some(watch) = dropped_plain {
                 let mut watched = self
                     .watched_worktree
@@ -3648,9 +3689,10 @@ impl Engine {
         let directory = access.directory().to_path_buf();
         let already_watching = {
             let queue = lock_changed_files_queue(&self.changed_files_refresh);
-            queue.plain_watch.as_ref().is_some_and(|w| {
-                w.session_id == session_id && w.directory == directory
-            })
+            queue
+                .plain_watch
+                .as_ref()
+                .is_some_and(|w| w.session_id == session_id && w.directory == directory)
         };
         if already_watching {
             return;
@@ -3674,14 +3716,14 @@ impl Engine {
     fn resolve_watch_target(
         &self,
         session_id: &str,
-        changes_pane_hidden: bool,
+        visibility: ChangesPaneVisibility,
     ) -> (Option<PathBuf>, Option<PlainFolderWatch>) {
         let Some(access) = self.session_git_access(session_id) else {
             return (None, None);
         };
         if access.changes_panel_works() {
             (Some(access.directory().to_path_buf()), None)
-        } else if access.lists_plain_folder() && !changes_pane_hidden {
+        } else if access.lists_plain_folder() && visibility == ChangesPaneVisibility::Shown {
             let directory = access.directory().to_path_buf();
             (
                 Some(directory.clone()),
@@ -3699,16 +3741,15 @@ impl Engine {
     /// it records the watch and empties both lists so the pane never shows the previous watch's files.
     #[must_use]
     pub fn set_watched_session(&mut self, session_id: Option<&str>) -> Option<PathBuf> {
-        let changes_pane_hidden = lock_changed_files_queue(&self.changed_files_refresh)
-            .changes_pane_hidden;
+        let visibility =
+            lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
         // Refresh first: the probe is off-thread, so this call uses the previous
         // verdict and `FolderRepoStatusReady` re-enrols when it changes.
         if let Some(id) = session_id {
             self.spawn_folder_repo_probe(id);
         }
-        let (worktree, plain_watch) = session_id
-            .map(|id| self.resolve_watch_target(id, changes_pane_hidden))
-            .unwrap_or((None, None));
+        let (worktree, plain_watch) =
+            session_id.map_or((None, None), |id| self.resolve_watch_target(id, visibility));
         {
             let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
             queue.plain_watch = plain_watch;
@@ -3873,10 +3914,9 @@ impl Engine {
         self.update_pr_sync_sessions();
         if self.watched_session_id.as_deref() == Some(session_id) {
             let _ = directory;
-            let changes_pane_hidden = lock_changed_files_queue(&self.changed_files_refresh)
-                .changes_pane_hidden;
-            let (watched, plain_watch) =
-                self.resolve_watch_target(session_id, changes_pane_hidden);
+            let visibility =
+                lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
+            let (watched, plain_watch) = self.resolve_watch_target(session_id, visibility);
             {
                 let mut queue = lock_changed_files_queue(&self.changed_files_refresh);
                 queue.plain_watch = plain_watch;
@@ -4031,44 +4071,8 @@ impl Engine {
                     (path, read, plain_target)
                 };
                 if let Some((session_id, cache, max_bytes)) = plain_target {
-                    let status = crate::git::folder_repo_status(&path);
-                    if status != crate::git::FolderRepoStatus::NoRepo {
-                        if tx
-                            .send(WorkerEvent::FolderRepoStatusReady { session_id, status })
-                            .is_err()
-                        {
-                            lock_changed_files_queue(&queue_for_worker).abandon();
-                            return LoopControl::Break;
-                        }
-                        return LoopControl::Continue;
-                    }
-                    let outcome = crate::plain_folder::list_level_cached(
-                        &path,
-                        "",
-                        max_bytes,
-                        Some(&cache),
-                    )
-                    .map(|files| (Vec::new(), files))
-                    .map_err(|e| {
-                        crate::logger::error(&format!(
-                            "plain-folder listing failed for {}: {e:#}",
-                            path.display()
-                        ));
-                        let canonical = std::fs::canonicalize(&path).ok();
-                        crate::git::redact_resolved_worktree_path(
-                            &e.to_string(),
-                            &path,
-                            canonical.as_deref(),
-                        )
-                    });
-                    if tx
-                        .send(WorkerEvent::ChangedFilesReady {
-                            outcome,
-                            worktree: path,
-                            read,
-                        })
-                        .is_err()
-                    {
+                    let event = read_plain_folder_event(path, session_id, &cache, max_bytes, read);
+                    if tx.send(event).is_err() {
                         lock_changed_files_queue(&queue_for_worker).abandon();
                         return LoopControl::Break;
                     }

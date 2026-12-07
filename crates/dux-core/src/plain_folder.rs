@@ -186,12 +186,10 @@ impl PlainFolderDeleteError {
             Self::InvalidPath => Prose::new()
                 .name(path)
                 .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
-            Self::ProtectedMarker => Prose::new()
-                .name(MARKER_FILE_NAME)
-                .text(
-                    " marks this folder as one dux created, so dux will not delete it from the \
+            Self::ProtectedMarker => Prose::new().name(MARKER_FILE_NAME).text(
+                " marks this folder as one dux created, so dux will not delete it from the \
                      Changes pane.",
-                ),
+            ),
             Self::SameFileAsMarker => Prose::new()
                 .name(path)
                 .text(" is the same file as ")
@@ -220,7 +218,10 @@ impl PlainFolderDeleteError {
             Self::Io(err) => Prose::new()
                 .text("Could not delete ")
                 .name(path)
-                .text(format!(": {}.", err.to_string().trim().trim_end_matches('.'))),
+                .text(format!(
+                    ": {}.",
+                    err.to_string().trim().trim_end_matches('.')
+                )),
         }
     }
 }
@@ -875,14 +876,14 @@ pub fn check_marker_write_in_folders(
                 if *segment == MARKER_FILE_NAME {
                     return Err(MarkerProtectionError::ProtectedMarker);
                 }
-                let (folder_fd, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
+                let (dir_handle, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
                 if let Some(marker) = marker_stat
-                    && let Ok(st) = statat(folder_fd, *segment, AtFlags::SYMLINK_NOFOLLOW)
+                    && let Ok(st) = statat(dir_handle, *segment, AtFlags::SYMLINK_NOFOLLOW)
                     && same_inode(&st, marker)
                 {
                     let distinct_hard_link = access == MarkerAccess::EntryOnly
                         && is_last
-                        && dir_entry_names(folder_fd)
+                        && dir_entry_names(dir_handle)
                             .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
                     if !distinct_hard_link {
                         return Err(MarkerProtectionError::SameFileAsMarker);
@@ -912,18 +913,17 @@ fn open_folder_and_marker<'a>(
     folder: &Path,
     slot: &'a mut Option<(OwnedFd, Option<Stat>)>,
 ) -> Result<(&'a OwnedFd, Option<&'a Stat>), MarkerProtectionError> {
-    let (fd, marker) = match slot {
-        Some(pair) => pair,
-        None => {
-            let fd = open(
-                folder,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|err| MarkerProtectionError::Io(err.into()))?;
-            let marker = stat_marker(&fd).map_err(MarkerProtectionError::Io)?;
-            slot.insert((fd, marker))
-        }
+    let (fd, marker) = if let Some(pair) = slot {
+        pair
+    } else {
+        let fd = open(
+            folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| MarkerProtectionError::Io(err.into()))?;
+        let marker = stat_marker(&fd).map_err(MarkerProtectionError::Io)?;
+        slot.insert((fd, marker))
     };
     Ok((fd, marker.as_ref()))
 }

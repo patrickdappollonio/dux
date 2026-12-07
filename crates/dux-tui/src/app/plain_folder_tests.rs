@@ -5,12 +5,17 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dux_core::agent_folders::{MARKER_FILE_NAME, create_agent_folder};
 use dux_core::git::FolderRepoStatus;
-use dux_core::model::{AgentSession, AgentWorkspace, ChangedFileKind, FolderOrigin, FolderWorkspace, ProviderKind, SessionStatus};
+use dux_core::model::{
+    AgentSession, AgentWorkspace, ChangedFileKind, FolderOrigin, FolderWorkspace, ProviderKind,
+    SessionStatus,
+};
 use ratatui::{Terminal, backend::TestBackend};
 
-use crate::keybindings::{Action, HintContext};
 use super::test_support::{default_bindings, run_git, test_app};
-use super::{App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, InputTarget, PromptState, RightSection};
+use super::{
+    App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, InputTarget, PromptState, RightSection,
+};
+use crate::keybindings::{Action, HintContext};
 
 struct PlainFixture {
     app: App,
@@ -94,9 +99,11 @@ fn select_session(app: &mut App, session_id: &str) {
     let pos = items
         .iter()
         .position(|item| match item {
-            super::LeftItem::Session(idx) => {
-                app.engine.sessions.get(*idx).is_some_and(|s| s.id == session_id)
-            }
+            super::LeftItem::Session(idx) => app
+                .engine
+                .sessions
+                .get(*idx)
+                .is_some_and(|s| s.id == session_id),
             _ => false,
         })
         .unwrap_or_else(|| panic!("session {session_id} not in left_items"));
@@ -162,8 +169,7 @@ fn plain_folder_empty_renders_no_files_yet_and_hides_marker() {
         "expected empty state title, got:\n{text}"
     );
     assert!(
-        text.contains("Files the agent creates in this folder")
-            && text.contains("show up here."),
+        text.contains("Files the agent creates in this folder") && text.contains("show up here."),
         "expected empty state sentence, got:\n{text}"
     );
     assert!(
@@ -192,13 +198,11 @@ fn plain_folder_lists_files_folded_dirs_and_symlinks_in_web_order_and_expands_la
     std::fs::create_dir(&locked).unwrap();
     std::fs::write(locked.join("hidden.txt"), "x\n").unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let _restore = RestoreMode(locked.clone());
+    let restore_mode = RestoreMode(locked.clone());
 
     fx.app.reload_changed_files();
-    drain_until(&mut fx.app, |app| {
-        app.engine.unstaged_files.len() == 6
-    });
-    drop(_restore);
+    drain_until(&mut fx.app, |app| app.engine.unstaged_files.len() == 6);
+    drop(restore_mode);
 
     let paths: Vec<&str> = fx
         .app
@@ -233,7 +237,10 @@ fn plain_folder_lists_files_folded_dirs_and_symlinks_in_web_order_and_expands_la
     let rendered = render_files_text(&mut fx.app, 60, 20);
     assert!(rendered.contains("Files (6)"), "{rendered}");
     assert!(rendered.contains("data/"), "{rendered}");
-    assert!(rendered.contains("notes.md") && rendered.contains("+3"), "{rendered}");
+    assert!(
+        rendered.contains("notes.md") && rendered.contains("+3"),
+        "{rendered}"
+    );
     assert!(rendered.contains("link-outside"), "{rendered}");
     assert!(!rendered.contains("link-outside/"), "{rendered}");
     assert!(!rendered.contains(MARKER_FILE_NAME), "{rendered}");
@@ -304,12 +311,18 @@ fn plain_folder_refresh_updates_root_and_open_folders_and_stops_when_pane_hidden
     fx.app.engine.spawn_changed_files_refresh(watch);
     drain_until(&mut fx.app, |app| {
         app.changes_tree.pending_listings.is_empty()
-            && app.engine.unstaged_files.iter().any(|f| f.path == "added.md")
+            && app
+                .engine
+                .unstaged_files
+                .iter()
+                .any(|f| f.path == "added.md")
+            && app
+                .changes_rows(RightSection::Unstaged)
+                .iter()
+                .any(|r| r.file().is_some_and(|f| f.path == "data/extra.txt"))
             && app.changes_rows(RightSection::Unstaged).iter().any(|r| {
-                r.file().is_some_and(|f| f.path == "data/extra.txt")
-            })
-            && app.changes_rows(RightSection::Unstaged).iter().any(|r| {
-                r.file().is_some_and(|f| f.path == "data/input.json" && f.additions == 4)
+                r.file()
+                    .is_some_and(|f| f.path == "data/input.json" && f.additions == 4)
             })
     });
 
@@ -351,7 +364,7 @@ fn plain_folder_opening_file_renders_like_new_git_file() {
     assert_eq!(rel_path, "notes.md");
     let rendered: String = lines
         .iter()
-        .map(|l| l.to_string())
+        .map(std::string::ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
     assert!(rendered.contains("+++ b/notes.md"), "{rendered}");
@@ -435,7 +448,12 @@ fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
     out
 }
 
-fn assert_chipped_in_buffer(app: &App, buf: &ratatui::buffer::Buffer, needle: &str, expected_chips: usize) {
+fn assert_chipped_in_buffer(
+    app: &App,
+    buf: &ratatui::buffer::Buffer,
+    needle: &str,
+    expected_chips: usize,
+) {
     let width = usize::from(buf.area.width);
     let cells = buf.content();
     let mut chip_count = 0usize;
@@ -669,8 +687,8 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
     let help_text: String = fx
         .app
         .help_content_lines(100)
-        .into_iter()
-        .map(|l| l.to_string())
+        .iter()
+        .map(std::string::ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
     for forbidden in [

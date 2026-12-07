@@ -4703,13 +4703,13 @@ mod name_chip_dialogs;
 mod no_branch_notice;
 #[cfg(test)]
 mod picker_lists;
+#[cfg(test)]
+mod plain_folder_tests;
 mod render;
 mod reorder;
 mod row_card;
 mod row_changes;
 mod sessions;
-#[cfg(test)]
-mod plain_folder_tests;
 #[cfg(test)]
 mod standalone_chooser;
 mod tab_reorder;
@@ -7813,8 +7813,12 @@ impl App {
     /// Keep the engine's plain-folder watch in step with whether the Changes pane
     /// is shown on screen.
     pub(crate) fn sync_changes_pane_visibility(&mut self) {
-        self.engine
-            .set_changes_pane_shown(self.changes_pane_is_visible());
+        let visibility = if self.changes_pane_is_visible() {
+            dux_core::engine::ChangesPaneVisibility::Shown
+        } else {
+            dux_core::engine::ChangesPaneVisibility::Hidden
+        };
+        self.engine.set_changes_pane_visibility(visibility);
     }
 
     /// Point the changed-files panel at the selected agent and ask for a read. The git read goes
@@ -8030,22 +8034,23 @@ impl App {
                 // Folded folders count by the files inside them.
                 let staged = dux_core::model::total_file_count(&self.engine.staged_files);
                 let unstaged = dux_core::model::total_file_count(&self.engine.unstaged_files);
-                let message: dux_core::status_text::StatusText =
-                    if self.selected_session_is_plain_folder() {
-                        dux_core::status_text![
-                            "Files for ",
-                            q(name),
-                            format!(
-                                " refreshed: {} in this folder.",
-                                dux_core::model::count_words(unstaged, "entry", "entries"),
-                            )
-                        ]
-                    } else {
+                let message: dux_core::status_text::StatusText = if self
+                    .selected_session_is_plain_folder()
+                {
+                    dux_core::status_text![
+                        "Files for ",
+                        q(name),
                         format!(
+                            " refreshed: {} in this folder.",
+                            dux_core::model::count_words(unstaged, "entry", "entries"),
+                        )
+                    ]
+                } else {
+                    format!(
                             "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
                         )
                         .into()
-                    };
+                };
                 self.status
                     .set(Instant::now(), Some(pending.key), StatusTone::Info, message);
             }

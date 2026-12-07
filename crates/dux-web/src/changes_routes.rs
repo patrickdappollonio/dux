@@ -474,11 +474,9 @@ fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
 
 fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Response {
     match err {
-        PlainFolderDeleteError::InvalidPath => {
-            Answer::prose(Reason::Invalid, err.into_prose(path))
-                .field("path")
-                .into_response()
-        }
+        PlainFolderDeleteError::InvalidPath => Answer::prose(Reason::Invalid, err.into_prose(path))
+            .field("path")
+            .into_response(),
         PlainFolderDeleteError::ProtectedMarker | PlainFolderDeleteError::SameFileAsMarker => {
             Answer::prose(Reason::Refused, err.into_prose(path))
                 .field("path")
@@ -492,11 +490,9 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
         PlainFolderDeleteError::NotFound => Answer::prose(Reason::Unknown, err.into_prose(path))
             .subject(Subject::File)
             .into_response(),
-        PlainFolderDeleteError::NonUtf8Name => {
-            Answer::prose(Reason::Refused, err.into_prose(path))
-                .field("path")
-                .into_response()
-        }
+        PlainFolderDeleteError::NonUtf8Name => Answer::prose(Reason::Refused, err.into_prose(path))
+            .field("path")
+            .into_response(),
         PlainFolderDeleteError::Occupied(prose) => {
             Answer::prose(Reason::Refused, prose).into_response()
         }
@@ -519,8 +515,11 @@ fn protected_marker_answer() -> Answer {
 }
 
 fn invalid_plain_path(path: &str) -> Answer {
-    Answer::prose(Reason::Invalid, PlainFolderDeleteError::InvalidPath.into_prose(path))
-        .field("path")
+    Answer::prose(
+        Reason::Invalid,
+        PlainFolderDeleteError::InvalidPath.into_prose(path),
+    )
+    .field("path")
 }
 
 async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> Response {

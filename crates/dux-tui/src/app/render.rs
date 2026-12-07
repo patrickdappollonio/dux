@@ -5443,102 +5443,9 @@ impl App {
         }
 
         if plain_folder && section == RightSection::Unstaged && row_count == 0 {
-            let folder = self
-                .selected_session()
-                .map(|session| dux_core::home_path::shorten_home(Path::new(session.directory())));
-            let mut blocks = vec![
-                PaneCardBlock::new(0, CardContent::Prose("No files yet".to_string())),
-                PaneCardBlock::new(
-                    1,
-                    CardContent::Prose(
-                        "Files the agent creates in this folder show up here.".to_string(),
-                    ),
-                ),
-            ];
-            if let Some(folder) = folder {
-                blocks.push(PaneCardBlock::new(
-                    2,
-                    CardContent::Detail {
-                        lines: vec![folder],
-                        align: ratatui::layout::Alignment::Center,
-                    },
-                ));
-            }
-            self.render_pane_card(
-                frame,
-                list_area,
-                "",
-                Self::QUIET_CHANGES_CARD_MEASURE,
-                &blocks,
-            );
+            self.render_empty_plain_folder_card(frame, list_area);
         } else {
-            let inner_width = usize::from(list_area.width);
-            // Reserve a one-column right margin so the stats do not butt against the border,
-            // mirroring the one-column left inset from the status prefix.
-            let content_width = inner_width.saturating_sub(1);
-            let sel_style = self.theme.selection_style();
-            // Build rows for the visible window only: a worktree with thousands of changed
-            // files would otherwise allocate and measure every row on every frame.
-            let selected = is_active_section.then_some(self.files_index);
-            let viewport = usize::from(list_area.height);
-            let window_start = list_window_start(row_count, selected, viewport);
-            let window_end = window_start.saturating_add(viewport).min(row_count);
-            let items = self
-                .changes_rows_window(section, window_start, window_end)
-                .iter()
-                .enumerate()
-                .map(|(offset, row)| {
-                    let index = window_start + offset;
-                    let is_selected = is_active_section && index == self.files_index;
-                    let base_style = if is_selected {
-                        sel_style
-                    } else {
-                        Style::default()
-                    };
-                    let (file, depth, expanded) = match *row {
-                        ChangesRow::Entry {
-                            file,
-                            depth,
-                            expanded,
-                        } => (file, depth, expanded),
-                        ChangesRow::Loading { depth } => {
-                            return changes_placeholder_row(
-                                depth,
-                                "Loading\u{2026}",
-                                base_style.fg(self.theme.hint_desc_fg),
-                                base_style,
-                                content_width,
-                            );
-                        }
-                        ChangesRow::Failed { depth, message } => {
-                            return changes_placeholder_row(
-                                depth,
-                                &format!("Could not list this folder: {message}"),
-                                base_style.fg(self.theme.warning_fg),
-                                base_style,
-                                content_width,
-                            );
-                        }
-                    };
-
-                    self.changes_entry_row(ChangesEntryLook {
-                        file,
-                        depth,
-                        expanded,
-                        selected: is_selected,
-                        base_style,
-                        content_width,
-                    })
-                })
-                .collect::<Vec<_>>();
-            // The window already starts where the list would have scrolled to, so
-            // the selection is addressed within it and ratatui scrolls no further.
-            let mut state = ListState::default().with_selected(
-                selected
-                    .filter(|_| row_count > 0)
-                    .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
-            );
-            StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+            self.render_changes_rows(frame, list_area, section, row_count, focus);
         }
 
         if let Some(ha) = hint_area {
@@ -5552,6 +5459,115 @@ impl App {
         }
 
         list_area
+    }
+
+    fn render_changes_rows(
+        &self,
+        frame: &mut Frame<'_>,
+        list_area: Rect,
+        section: RightSection,
+        row_count: usize,
+        focus: FocusState,
+    ) {
+        let is_active_section = focus == FocusState::Focused;
+        let inner_width = usize::from(list_area.width);
+        // Reserve a one-column right margin so the stats do not butt against the border,
+        // mirroring the one-column left inset from the status prefix.
+        let content_width = inner_width.saturating_sub(1);
+        let sel_style = self.theme.selection_style();
+        // Build rows for the visible window only: a worktree with thousands of changed
+        // files would otherwise allocate and measure every row on every frame.
+        let selected = is_active_section.then_some(self.files_index);
+        let viewport = usize::from(list_area.height);
+        let window_start = list_window_start(row_count, selected, viewport);
+        let window_end = window_start.saturating_add(viewport).min(row_count);
+        let items = self
+            .changes_rows_window(section, window_start, window_end)
+            .iter()
+            .enumerate()
+            .map(|(offset, row)| {
+                let index = window_start + offset;
+                let is_selected = is_active_section && index == self.files_index;
+                let base_style = if is_selected {
+                    sel_style
+                } else {
+                    Style::default()
+                };
+                let (file, depth, expanded) = match *row {
+                    ChangesRow::Entry {
+                        file,
+                        depth,
+                        expanded,
+                    } => (file, depth, expanded),
+                    ChangesRow::Loading { depth } => {
+                        return changes_placeholder_row(
+                            depth,
+                            "Loading\u{2026}",
+                            base_style.fg(self.theme.hint_desc_fg),
+                            base_style,
+                            content_width,
+                        );
+                    }
+                    ChangesRow::Failed { depth, message } => {
+                        return changes_placeholder_row(
+                            depth,
+                            &format!("Could not list this folder: {message}"),
+                            base_style.fg(self.theme.warning_fg),
+                            base_style,
+                            content_width,
+                        );
+                    }
+                };
+
+                self.changes_entry_row(ChangesEntryLook {
+                    file,
+                    depth,
+                    expanded,
+                    selected: is_selected,
+                    base_style,
+                    content_width,
+                })
+            })
+            .collect::<Vec<_>>();
+        // The window already starts where the list would have scrolled to, so
+        // the selection is addressed within it and ratatui scrolls no further.
+        let mut state = ListState::default().with_selected(
+            selected
+                .filter(|_| row_count > 0)
+                .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
+        );
+        StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+    }
+
+    fn render_empty_plain_folder_card(&mut self, frame: &mut Frame<'_>, list_area: Rect) {
+        let folder = self
+            .selected_session()
+            .map(|session| dux_core::home_path::shorten_home(Path::new(session.directory())));
+        let mut blocks = vec![
+            PaneCardBlock::new(0, CardContent::Prose("No files yet".to_string())),
+            PaneCardBlock::new(
+                1,
+                CardContent::Prose(
+                    "Files the agent creates in this folder show up here.".to_string(),
+                ),
+            ),
+        ];
+        if let Some(folder) = folder {
+            blocks.push(PaneCardBlock::new(
+                2,
+                CardContent::Detail {
+                    lines: vec![folder],
+                    align: ratatui::layout::Alignment::Center,
+                },
+            ));
+        }
+        self.render_pane_card(
+            frame,
+            list_area,
+            "",
+            Self::QUIET_CHANGES_CARD_MEASURE,
+            &blocks,
+        );
     }
 
     /// Where a changes section draws inside its frame: the search row, the rows and
@@ -10108,7 +10124,11 @@ impl App {
             return;
         };
         let plain_folder = *plain_folder;
-        let lines = self.discard_file_body(file_path, kind, plain_folder);
+        let lines = if plain_folder {
+            self.plain_folder_discard_body(file_path, kind)
+        } else {
+            self.discard_file_body(file_path, kind)
+        };
         let deletes_folder = !plain_folder && *kind != dux_core::model::ChangedFileKind::File;
         let (cancel, act) = confirm_focus_buttons(
             *focus,
@@ -10142,43 +10162,47 @@ impl App {
         };
     }
 
+    fn plain_folder_discard_body(
+        &self,
+        file_path: &str,
+        kind: &dux_core::model::ChangedFileKind,
+    ) -> Vec<Line<'static>> {
+        let is_folder = matches!(
+            kind,
+            dux_core::model::ChangedFileKind::Directory(_)
+                | dux_core::model::ChangedFileKind::LazyDirectory { .. }
+                | dux_core::model::ChangedFileKind::NestedRepository
+                | dux_core::model::ChangedFileKind::LinkedWorktree
+        );
+        let name = if is_folder {
+            format!("{file_path}/")
+        } else {
+            file_path.to_string()
+        };
+        vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::raw(" Discard "),
+                name_chip(&name, &self.theme),
+                Span::raw("?"),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::raw(" "),
+                name_chip(&name, &self.theme),
+                Span::styled(
+                    " will be permanently DELETED from disk. This action cannot be undone.",
+                    Style::default().fg(self.theme.warning_fg),
+                ),
+            ]),
+        ]
+    }
+
     fn discard_file_body(
         &self,
         file_path: &str,
         kind: &dux_core::model::ChangedFileKind,
-        plain_folder: bool,
     ) -> Vec<Line<'static>> {
-        if plain_folder {
-            let is_folder = matches!(
-                kind,
-                dux_core::model::ChangedFileKind::Directory(_)
-                    | dux_core::model::ChangedFileKind::LazyDirectory { .. }
-                    | dux_core::model::ChangedFileKind::NestedRepository
-                    | dux_core::model::ChangedFileKind::LinkedWorktree
-            );
-            let name = if is_folder {
-                format!("{file_path}/")
-            } else {
-                file_path.to_string()
-            };
-            return vec![
-                Line::from(""),
-                Line::from(vec![
-                    Span::raw(" Discard "),
-                    name_chip(&name, &self.theme),
-                    Span::raw("?"),
-                ]),
-                Line::from(""),
-                Line::from(vec![
-                    Span::raw(" "),
-                    name_chip(&name, &self.theme),
-                    Span::styled(
-                        " will be permanently DELETED from disk. This action cannot be undone.",
-                        Style::default().fg(self.theme.warning_fg),
-                    ),
-                ]),
-            ];
-        }
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {

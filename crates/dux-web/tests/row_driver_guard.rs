@@ -2555,18 +2555,27 @@ async fn editor_delete_and_rename_judge_a_link_at_its_own_path() {
         .expect("serve");
     });
 
-    let mut driver = Page::open(addr, FIREFOX).await;
+    let mut owner_page = Page::open(addr, FIREFOX).await;
     for agent in ["s1", "s_link"] {
-        let socket = driver
+        let socket = owner_page
             .show(addr, &format!("/ws/sessions/{agent}/pty"))
             .await;
-        driver.type_into(socket).await;
+        owner_page.type_into(socket).await;
     }
-    wait_until_driving(addr, &driver.events, 2).await;
+    wait_until_driving(addr, &owner_page.events, 2).await;
 
     let tid = create_terminal(addr, "/api/v1/projects/p1/terminals").await;
     let files = format!("/api/v1/projects/p1/terminals/{tid}/files");
+    assert_editor_link_landing_checks(addr, &files, &root, &driven, &agent_link).await;
+}
 
+async fn assert_editor_link_landing_checks(
+    addr: SocketAddr,
+    files: &str,
+    root: &std::path::Path,
+    driven: &std::path::Path,
+    agent_link: &std::path::Path,
+) {
     // 1. Deleting a link that only points at the driven folder succeeds and leaves the target intact.
     let (status, body) = send(
         addr,
@@ -2638,7 +2647,7 @@ async fn editor_delete_and_rename_judge_a_link_at_its_own_path() {
     }
 
     assert!(std::fs::symlink_metadata(driven.join("inner-link")).is_ok());
-    assert!(std::fs::symlink_metadata(&agent_link).is_ok());
+    assert!(std::fs::symlink_metadata(agent_link).is_ok());
     assert!(std::fs::symlink_metadata(root.join("link-renamed")).is_ok());
     assert!(std::fs::symlink_metadata(driven.join("moved-into-driven")).is_err());
 }

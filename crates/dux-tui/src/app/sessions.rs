@@ -5029,7 +5029,8 @@ impl App {
         else {
             return;
         };
-        let (worktree_path, source) = if let Some(access) = self.engine.session_git_access(&session_id)
+        let (worktree_path, source) = if let Some(access) =
+            self.engine.session_git_access(&session_id)
             && access.lists_plain_folder()
         {
             if matches!(kind, dux_core::model::ChangedFileKind::Symlink) {
@@ -5095,8 +5096,7 @@ impl App {
             .selected_session()
             .and_then(|session| self.engine.session_git_access(&session.id))
             .filter(|access| {
-                access.lists_plain_folder()
-                    && access.directory().to_string_lossy() == worktree_path
+                access.lists_plain_folder() && access.directory().to_string_lossy() == worktree_path
             })
             .map_or(crate::diff::DiffSource::Git, |_| {
                 crate::diff::DiffSource::PlainFolder

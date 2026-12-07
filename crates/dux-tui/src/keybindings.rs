@@ -2188,6 +2188,7 @@ impl RuntimeBindings {
     }
 
     /// Help overlay sections grouped by section name, in display order.
+    #[cfg(test)]
     pub(crate) fn help_sections(&self) -> Vec<(&'static str, Vec<(String, String)>)> {
         self.help_sections_filtered(|_| true)
     }

@@ -10475,11 +10475,6 @@ mod tests {
                 false,
             ),
             (
-                "DuxCreatedStandaloneFolders",
-                EngineRequest::DuxCreatedStandaloneFolders(dead_reply()),
-                false,
-            ),
-            (
                 "NewFolderLookup",
                 EngineRequest::NewFolderLookup("otter".into(), dead_reply()),
                 false,
@@ -10495,6 +10490,11 @@ mod tests {
     /// The third part of [`request_kind_answers`].
     fn request_kind_answers_third() -> Vec<(&'static str, EngineRequest, bool)> {
         vec![
+            (
+                "DuxCreatedStandaloneFolders",
+                EngineRequest::DuxCreatedStandaloneFolders(dead_reply()),
+                false,
+            ),
             (
                 "FileDropDestination",
                 EngineRequest::FileDropDestination("s1".into(), dead_reply()),

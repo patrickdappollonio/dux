@@ -64,6 +64,49 @@ pub(crate) fn folder_label(file: &ChangedFile) -> String {
     }
 }
 
+fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
+    let is_folder = matches!(
+        kind,
+        ChangedFileKind::Directory(_)
+            | ChangedFileKind::LazyDirectory { .. }
+            | ChangedFileKind::NestedRepository
+            | ChangedFileKind::LinkedWorktree
+    );
+    if is_folder {
+        format!("{file_path}/")
+    } else {
+        file_path.to_string()
+    }
+}
+
+fn run_plain_folder_discard(
+    folder: &Path,
+    path: &str,
+    folders: &dux_core::engine::DrivenFolders,
+    destructive: &dux_core::engine::DestructiveCheck,
+    claim: &dux_core::worktree_ops::DestructiveClaim,
+) -> Result<(), dux_core::status_text::StatusText> {
+    let prepared = dux_core::plain_folder::prepare_delete(folder, path)
+        .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(path)))?;
+    let target = prepared.target();
+    let driven = if prepared.is_symlink() {
+        folders.refusal_unlinking_link(target).or_else(|| {
+            target
+                .parent()
+                .and_then(|parent| folders.refusal_inside(parent))
+        })
+    } else {
+        folders.refusal_touching(target)
+    };
+    if let Some(refused) = driven {
+        return Err(refused.to_string().into());
+    }
+    let claims = [claim];
+    prepared
+        .delete(|| destructive.clear_prose(&claims, "delete"))
+        .map_err(|err| err.into_prose(path).into())
+}
+
 /// The status key a folder listing's busy and final share, so expanding the
 /// same folder again replaces its message rather than stacking a second one.
 fn listing_status_key(session_id: &str, side: ChangesSide, dir: &str) -> String {
@@ -443,38 +486,8 @@ impl App {
             );
             return true;
         }
-        let seq = match &seen {
-            ExpandedFolderSeen::Git(_) => {
-                // Listing a folder is a read of the worktree, through the same gate the
-                // diff uses.
-                let Some(worktree) = self.diff_worktree_for_selection() else {
-                    return true;
-                };
-                self.spawn_folder_listing(
-                    &session_id,
-                    worktree,
-                    side,
-                    &path,
-                    ListingStatus::Announced,
-                )
-            }
-            ExpandedFolderSeen::Plain { .. } => {
-                let Some(folder) = self
-                    .engine
-                    .session_git_access(&session_id)
-                    .filter(dux_core::engine::SessionGitAccess::lists_plain_folder)
-                    .map(|access| access.directory().to_path_buf())
-                else {
-                    return true;
-                };
-                self.spawn_plain_folder_listing(
-                    &session_id,
-                    folder,
-                    side,
-                    &path,
-                    ListingStatus::Announced,
-                )
-            }
+        let Some(seq) = self.spawn_selected_folder_listing(&session_id, side, &path, &seen) else {
+            return true;
         };
         self.changes_tree
             .by_session
@@ -494,6 +507,43 @@ impl App {
             );
         self.bump_changes_tree();
         true
+    }
+
+    fn spawn_selected_folder_listing(
+        &mut self,
+        session_id: &str,
+        side: ChangesSide,
+        path: &str,
+        seen: &ExpandedFolderSeen,
+    ) -> Option<u64> {
+        match seen {
+            ExpandedFolderSeen::Git(_) => {
+                // Listing a folder is a read of the worktree, through the same gate the
+                // diff uses.
+                let worktree = self.diff_worktree_for_selection()?;
+                Some(self.spawn_folder_listing(
+                    session_id,
+                    worktree,
+                    side,
+                    path,
+                    ListingStatus::Announced,
+                ))
+            }
+            ExpandedFolderSeen::Plain { .. } => {
+                let folder = self
+                    .engine
+                    .session_git_access(session_id)
+                    .filter(dux_core::engine::SessionGitAccess::lists_plain_folder)
+                    .map(|access| access.directory().to_path_buf())?;
+                Some(self.spawn_plain_folder_listing(
+                    session_id,
+                    folder,
+                    side,
+                    path,
+                    ListingStatus::Announced,
+                ))
+            }
+        }
     }
 
     /// Forget an expanded folder and every folder expanded inside it.
@@ -951,52 +1001,10 @@ impl App {
     /// plain folder off the UI thread, through the same engine checks and
     /// refusals the web Changes pane uses.
     pub(crate) fn start_plain_folder_discard(&mut self, file_path: &str, kind: &ChangedFileKind) {
-        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
-            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+        let Some((session_id, folder)) = self.plain_folder_discard_target(file_path) else {
             return;
         };
-        if !dux_core::model::is_lexically_normal_path(file_path) {
-            self.set_status_text(
-                StatusTone::Error,
-                dux_core::plain_folder::PlainFolderDeleteError::InvalidPath
-                    .into_prose(file_path)
-                    .into(),
-            );
-            return;
-        }
-        if file_path == dux_core::agent_folders::MARKER_FILE_NAME {
-            self.set_status_text(
-                StatusTone::Error,
-                dux_core::plain_folder::PlainFolderDeleteError::ProtectedMarker
-                    .into_prose(file_path)
-                    .into(),
-            );
-            return;
-        }
-        let Some(access) = self.engine.session_git_access(&session_id) else {
-            self.set_error("Select an agent first: a file belongs to an agent's folder.");
-            return;
-        };
-        if !access.lists_plain_folder() {
-            self.set_error(
-                "dux only discards files from this pane in a standalone folder it created that \
-                 has no git repository.",
-            );
-            return;
-        }
-        let folder = access.directory().to_path_buf();
-        let is_folder = matches!(
-            kind,
-            ChangedFileKind::Directory(_)
-                | ChangedFileKind::LazyDirectory { .. }
-                | ChangedFileKind::NestedRepository
-                | ChangedFileKind::LinkedWorktree
-        );
-        let label = if is_folder {
-            format!("{file_path}/")
-        } else {
-            file_path.to_string()
-        };
+        let label = plain_discard_entry_label(file_path, kind);
         let status_key = op_status_key(&session_id, file_path);
         if self
             .changes_tree
@@ -1065,25 +1073,8 @@ impl App {
             .name("dux-plain-discard".into())
             .spawn(move || {
                 let _hold = hold;
-                let outcome = (|| -> Result<(), dux_core::status_text::StatusText> {
-                    let prepared = dux_core::plain_folder::prepare_delete(&folder, &path)
-                        .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(&path)))?;
-                    let target = prepared.target();
-                    let driven = if prepared.is_symlink() {
-                        folders.refusal_unlinking_link(target).or_else(|| {
-                            target.parent().and_then(|parent| folders.refusal_inside(parent))
-                        })
-                    } else {
-                        folders.refusal_touching(target)
-                    };
-                    if let Some(refused) = driven {
-                        return Err(refused.to_string().into());
-                    }
-                    let claims = [&claim];
-                    prepared
-                        .delete(|| destructive.clear_prose(&claims, "delete"))
-                        .map_err(|err| err.into_prose(&path).into())
-                })();
+                let outcome =
+                    run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim);
                 let _ = tx.send(outcome);
             });
         self.changes_tree
@@ -1096,11 +1087,51 @@ impl App {
             });
     }
 
+    fn plain_folder_discard_target(&mut self, file_path: &str) -> Option<(String, PathBuf)> {
+        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return None;
+        };
+        if !dux_core::model::is_lexically_normal_path(file_path) {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::InvalidPath
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return None;
+        }
+        if file_path == dux_core::agent_folders::MARKER_FILE_NAME {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::ProtectedMarker
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return None;
+        }
+        let Some(access) = self.engine.session_git_access(&session_id) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return None;
+        };
+        if !access.lists_plain_folder() {
+            self.set_error(
+                "dux only discards files from this pane in a standalone folder it created that \
+                 has no git repository.",
+            );
+            return None;
+        }
+        Some((session_id, access.directory().to_path_buf()))
+    }
+
     fn drain_plain_discards(&mut self) -> bool {
         let mut landed = Vec::new();
         let mut index = 0;
         while index < self.changes_tree.pending_plain_discards.len() {
-            let outcome = match self.changes_tree.pending_plain_discards[index].rx.try_recv() {
+            let outcome = match self.changes_tree.pending_plain_discards[index]
+                .rx
+                .try_recv()
+            {
                 Ok(outcome) => outcome,
                 Err(mpsc::TryRecvError::Empty) => {
                     index += 1;
