@@ -173,19 +173,28 @@ describe("the guarded save", () => {
     )
   })
 
-  it("turns a 409 into a FileConflictError carrying the current stamp", async () => {
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 409,
-      json: async () => ({}),
-      text: async () =>
+  it("turns a 409 changed/file answer into a FileConflictError carrying the current stamp", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
         JSON.stringify({
-          modified: "2026-02-02T00:00:00+00:00",
-          size: 42,
-          deleted: false,
+          error: "changed",
+          message: "a.txt changed on disk after you opened it; nothing was written.",
+          conflict: {
+            modified: "2026-02-02T00:00:00+00:00",
+            size: 42,
+            deleted: false,
+          },
         }),
-      headers: { get: () => null },
-    } as unknown as Response)
+        {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-reason": "changed",
+            "x-dux-subject": "file",
+          },
+        },
+      ),
+    )
     const err = await fileApi
       .write(agentRoot("s1"), "a.txt", "hello", { modified: "old", size: 5 })
       .catch((e: unknown) => e)
@@ -198,13 +207,23 @@ describe("the guarded save", () => {
   })
 
   it("reports a deleted-underneath refusal as its own rung", async () => {
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 409,
-      json: async () => ({}),
-      text: async () => JSON.stringify({ modified: null, size: null, deleted: true }),
-      headers: { get: () => null },
-    } as unknown as Response)
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "changed",
+          message: "a.txt was deleted on disk after you opened it; nothing was written.",
+          conflict: { modified: null, size: null, deleted: true },
+        }),
+        {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-reason": "changed",
+            "x-dux-subject": "file",
+          },
+        },
+      ),
+    )
     const err = (await fileApi
       .write(agentRoot("s1"), "a.txt", "hello", { modified: "old", size: 5 })
       .catch((e: unknown) => e)) as FileConflictError

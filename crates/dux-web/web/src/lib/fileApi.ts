@@ -5,6 +5,7 @@ import { rootApiBase, type EditorRoot } from "@/lib/editorRoot"
 import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
@@ -98,30 +99,37 @@ export function isDiffHeadAnswer(
   return "head" in answer
 }
 
-// Carries the HTTP status so callers can distinguish 404 (missing) from 400 (refused).
-export class FileApiError extends Error {
-  readonly status: number
-  constructor(status: number, message: string) {
-    super(message)
+export class FileApiError extends ReplyError {
+  constructor(status: number, message: string, read: AnswerRead = answerRead(null)) {
+    super(message, status, read)
     this.name = "FileApiError"
-    this.status = status
   }
 }
 
-// HTTP 422 when the text contains a character unrepresentable in the target encoding.
+export function isEntryGoneError(error: unknown): error is FileApiError {
+  return (
+    error instanceof FileApiError &&
+    error.reason === "unknown" &&
+    (error.subject === "file" || error.subject === "folder")
+  )
+}
+
 export class FileUnmappableError extends FileApiError {
   readonly character: string
   readonly line: number
   readonly column: number
   readonly encoding: string
-  constructor(body: {
-    message: string
-    character: string
-    line: number
-    column: number
-    encoding: string
-  }) {
-    super(422, body.message)
+  constructor(
+    body: {
+      message: string
+      character: string
+      line: number
+      column: number
+      encoding: string
+    },
+    read: AnswerRead = { ...answerRead(null), kind: "wrong", reason: "unmappable" },
+  ) {
+    super(422, body.message, read)
     this.name = "FileUnmappableError"
     this.character = body.character
     this.line = body.line
@@ -130,22 +138,33 @@ export class FileUnmappableError extends FileApiError {
   }
 }
 
-// HTTP 409 when the file changed or was deleted on disk since read; carries the
-// current stamp so callers can offer overwrite, reload, or close without refetching.
+// Save refused because the file changed or was deleted on disk since read;
+// carries the current stamp so callers can offer overwrite, reload, or close.
 export class FileConflictError extends FileApiError {
   readonly modified: string | null
   readonly size: number | null
   readonly deleted: boolean
-  constructor(body: {
-    modified: string | null
-    size: number | null
-    deleted: boolean
-  }) {
+  constructor(
+    body: {
+      modified: string | null
+      size: number | null
+      deleted: boolean
+    },
+    read: AnswerRead = {
+      ...answerRead(null),
+      kind: "try-again",
+      reason: "changed",
+      subject: "file",
+    },
+    message?: string,
+  ) {
     super(
       409,
-      body.deleted
-        ? "the file was deleted on disk after you opened it"
-        : "the file changed on disk after you opened it",
+      message ??
+        (body.deleted
+          ? "the file was deleted on disk after you opened it"
+          : "the file changed on disk after you opened it"),
+      read,
     )
     this.name = "FileConflictError"
     this.modified = body.modified
@@ -158,10 +177,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-// The structured refusals carry what the editor shows; one whose body cannot
-// be read falls through to FileApiError.
 function fileError(outcome: Outcome<unknown>): Error {
   const { body } = outcome
+  const read = answerRead(outcome)
   if (outcome.reason === "unmappable" && isObject(body)) {
     const b = body as {
       message?: string
@@ -170,26 +188,40 @@ function fileError(outcome: Outcome<unknown>): Error {
       column?: number
       encoding?: string
     }
-    return new FileUnmappableError({
-      message: b.message ?? "the text cannot be written in this encoding",
-      character: b.character ?? "",
-      line: b.line ?? 0,
-      column: b.column ?? 0,
-      encoding: b.encoding ?? "",
-    })
+    return new FileUnmappableError(
+      {
+        message: b.message ?? "the text cannot be written in this encoding",
+        character: b.character ?? "",
+        line: b.line ?? 0,
+        column: b.column ?? 0,
+        encoding: b.encoding ?? "",
+      },
+      read,
+    )
   }
-  if (outcome.reason === "changed" && outcome.subject === "file" && isObject(body)) {
-    const stamp = isObject(body.conflict) ? body.conflict : body
-    if ("deleted" in stamp) {
-      const b = stamp as { modified?: string | null; size?: number | null; deleted?: boolean }
-      return new FileConflictError({
+  if (
+    outcome.reason === "changed" &&
+    outcome.subject === "file" &&
+    isObject(body) &&
+    isObject(body.conflict) &&
+    "deleted" in body.conflict
+  ) {
+    const b = body.conflict as {
+      modified?: string | null
+      size?: number | null
+      deleted?: boolean
+    }
+    return new FileConflictError(
+      {
         modified: b.modified ?? null,
         size: b.size ?? null,
         deleted: b.deleted === true,
-      })
-    }
+      },
+      read,
+      outcome.message,
+    )
   }
-  return new FileApiError(outcome.reply.status, outcome.message)
+  return new FileApiError(outcome.reply.status, outcome.message, read)
 }
 
 // A request the network lost rejects with the network's own error.
@@ -220,9 +252,7 @@ async function postFileNoContent(
   path: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  bodyOr(await postFileOutcome(path, body, "change"), (outcome) =>
-    new FileApiError(outcome.reply.status, outcome.message),
-  )
+  bodyOr(await postFileOutcome(path, body, "change"), fileError)
 }
 
 const fileUrl = (root: EditorRoot, action: string) =>
