@@ -4,7 +4,7 @@
 
 use super::{
     App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
-    PendingFolderListing, PendingFolderOp, RightSection,
+    PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
 };
 use crate::git;
 use crate::keybindings::Action;
@@ -375,6 +375,9 @@ impl App {
             Some(ChangedFileKind::NestedRepository | ChangedFileKind::LinkedWorktree) => {
                 hints.remove(position);
             }
+            Some(ChangedFileKind::Symlink) if self.selected_session_is_plain_folder() => {
+                hints.remove(position);
+            }
             Some(ChangedFileKind::File | ChangedFileKind::Symlink) | None => {}
         }
     }
@@ -626,7 +629,8 @@ impl App {
         let anchor = self.selected_changed_file().map(|file| file.path.clone());
         let listed = self.drain_folder_listings();
         let operated = self.drain_folder_ops();
-        if listed || operated {
+        let discarded = self.drain_plain_discards();
+        if listed || operated || discarded {
             self.mark_frame_dirty();
         }
         if listed {
@@ -941,6 +945,205 @@ impl App {
             status_key,
             rx,
         });
+    }
+
+    /// Permanently delete a file, folder, or symbolic link inside a dux-created
+    /// plain folder off the UI thread, through the same engine checks and
+    /// refusals the web Changes pane uses.
+    pub(crate) fn start_plain_folder_discard(&mut self, file_path: &str, kind: &ChangedFileKind) {
+        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return;
+        };
+        if !dux_core::model::is_lexically_normal_path(file_path) {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::InvalidPath
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return;
+        }
+        if file_path == dux_core::agent_folders::MARKER_FILE_NAME {
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::PlainFolderDeleteError::ProtectedMarker
+                    .into_prose(file_path)
+                    .into(),
+            );
+            return;
+        }
+        let Some(access) = self.engine.session_git_access(&session_id) else {
+            self.set_error("Select an agent first: a file belongs to an agent's folder.");
+            return;
+        };
+        if !access.lists_plain_folder() {
+            self.set_error(
+                "dux only discards files from this pane in a standalone folder it created that \
+                 has no git repository.",
+            );
+            return;
+        }
+        let folder = access.directory().to_path_buf();
+        let is_folder = matches!(
+            kind,
+            ChangedFileKind::Directory(_)
+                | ChangedFileKind::LazyDirectory { .. }
+                | ChangedFileKind::NestedRepository
+                | ChangedFileKind::LinkedWorktree
+        );
+        let label = if is_folder {
+            format!("{file_path}/")
+        } else {
+            file_path.to_string()
+        };
+        let status_key = op_status_key(&session_id, file_path);
+        if self
+            .changes_tree
+            .pending_plain_discards
+            .iter()
+            .any(|pending| pending.status_key == status_key)
+        {
+            self.set_status_text(
+                StatusTone::Info,
+                dux_core::status_text![
+                    q(label),
+                    " is already being deleted. Wait for that to finish before asking again."
+                ],
+            );
+            return;
+        }
+        let hold = match self.row_hold_for_git_change(&session_id, &folder, "delete the file") {
+            Some(Ok(hold)) => hold,
+            Some(Err(refused)) => {
+                self.set_error(refused.to_string());
+                return;
+            }
+            None => return,
+        };
+        let folders = match self
+            .engine
+            .admit_write(&dux_core::engine::RowChange::Agent(session_id.clone()))
+        {
+            Ok(folders) => folders,
+            Err(driven) => {
+                self.set_error(driven.to_string());
+                return;
+            }
+        };
+        let target = folder.join(file_path);
+        let _ui_thread = dux_core::engine::destructive_guard::engine_thread();
+        let claim = match self.engine.worktree_ops().claim_for_destructive_as(
+            &target,
+            std::time::Duration::ZERO,
+            "a changes-pane delete",
+        ) {
+            Ok(claim) => claim,
+            Err(reason) => {
+                self.set_status_text(
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        "dux did not delete ",
+                        q(dux_core::home_path::shorten_home(&target)),
+                        format!(": {reason}.")
+                    ],
+                );
+                return;
+            }
+        };
+        let destructive = self.engine.destructive_check(&target);
+        self.engine.register_status_key(&status_key);
+        self.status.set(
+            Instant::now(),
+            Some(status_key.clone()),
+            StatusTone::Busy,
+            dux_core::status_text!["Deleting ", q(label.clone()), "\u{2026}"],
+        );
+        let (tx, rx) = mpsc::channel();
+        let path = file_path.to_string();
+        let _ = thread::Builder::new()
+            .name("dux-plain-discard".into())
+            .spawn(move || {
+                let _hold = hold;
+                let outcome = (|| -> Result<(), dux_core::status_text::StatusText> {
+                    let prepared = dux_core::plain_folder::prepare_delete(&folder, &path)
+                        .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(&path)))?;
+                    let target = prepared.target();
+                    let driven = if prepared.is_symlink() {
+                        folders.refusal_unlinking_link(target).or_else(|| {
+                            target.parent().and_then(|parent| folders.refusal_inside(parent))
+                        })
+                    } else {
+                        folders.refusal_touching(target)
+                    };
+                    if let Some(refused) = driven {
+                        return Err(refused.to_string().into());
+                    }
+                    let claims = [&claim];
+                    prepared
+                        .delete(|| destructive.clear_prose(&claims, "delete"))
+                        .map_err(|err| err.into_prose(&path).into())
+                })();
+                let _ = tx.send(outcome);
+            });
+        self.changes_tree
+            .pending_plain_discards
+            .push(PendingPlainDiscard {
+                session_id,
+                label,
+                status_key,
+                rx,
+            });
+    }
+
+    fn drain_plain_discards(&mut self) -> bool {
+        let mut landed = Vec::new();
+        let mut index = 0;
+        while index < self.changes_tree.pending_plain_discards.len() {
+            let outcome = match self.changes_tree.pending_plain_discards[index].rx.try_recv() {
+                Ok(outcome) => outcome,
+                Err(mpsc::TryRecvError::Empty) => {
+                    index += 1;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Err(
+                    "The worker deleting the file stopped before answering. Refresh and try again."
+                        .into(),
+                ),
+            };
+            landed.push((
+                self.changes_tree.pending_plain_discards.remove(index),
+                outcome,
+            ));
+        }
+        let any = !landed.is_empty();
+        let mut reload = false;
+        for (pending, outcome) in landed {
+            let (tone, message) = match outcome {
+                Ok(()) => {
+                    if self.selected_session().map(|s| s.id.as_str())
+                        == Some(pending.session_id.as_str())
+                    {
+                        reload = true;
+                    }
+                    (
+                        StatusTone::Info,
+                        dux_core::status_text![
+                            "Deleted ",
+                            q(pending.label),
+                            " from disk. This cannot be undone."
+                        ],
+                    )
+                }
+                Err(message) => (StatusTone::Error, message),
+            };
+            self.status
+                .set(Instant::now(), Some(pending.status_key), tone, message);
+        }
+        if reload {
+            self.reload_changed_files();
+        }
+        any
     }
 
     fn drain_folder_ops(&mut self) -> bool {
@@ -1697,6 +1900,7 @@ mod tests {
             file_path,
             kind,
             focus,
+            ..
         } = &app.prompt
         else {
             panic!("the discard asks first");
@@ -1746,6 +1950,7 @@ mod tests {
                 linked_worktrees: 2,
                 ..Default::default()
             }),
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -1782,6 +1987,7 @@ mod tests {
                 files_in_bare_repositories: 40,
                 ..Default::default()
             }),
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -1835,6 +2041,7 @@ mod tests {
         app.prompt = PromptState::ConfirmDiscardFile {
             file_path: "vendor/lib".to_string(),
             kind: ChangedFileKind::NestedRepository,
+            plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
 

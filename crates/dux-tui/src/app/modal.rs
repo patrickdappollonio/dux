@@ -1173,6 +1173,7 @@ pub(super) mod tests {
                 PromptState::ConfirmDiscardFile {
                     file_path: "my notes.txt".to_string(),
                     kind: dux_core::model::ChangedFileKind::File,
+                    plain_folder: false,
                     focus: ConfirmFocus::Cancel,
                 },
             ),

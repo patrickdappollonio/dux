@@ -8,8 +8,9 @@ use dux_core::git::FolderRepoStatus;
 use dux_core::model::{AgentSession, AgentWorkspace, ChangedFileKind, FolderOrigin, FolderWorkspace, ProviderKind, SessionStatus};
 use ratatui::{Terminal, backend::TestBackend};
 
+use crate::keybindings::{Action, HintContext};
 use super::test_support::{default_bindings, run_git, test_app};
-use super::{App, CenterMode, FocusPane, RightSection};
+use super::{App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, InputTarget, PromptState, RightSection};
 
 struct PlainFixture {
     app: App,
@@ -415,4 +416,323 @@ fn plain_folder_becomes_git_repo_on_next_refresh_and_chosen_folder_stays_quiet()
         git_text.contains("Changes ("),
         "after git init, pane must switch back to git Changes list:\n{git_text}"
     );
+}
+
+fn render_full_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+    terminal.draw(|frame| app.render(frame)).expect("draw");
+    terminal.backend().buffer().clone()
+}
+
+fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn assert_chipped_in_buffer(app: &App, buf: &ratatui::buffer::Buffer, needle: &str, expected_chips: usize) {
+    let width = usize::from(buf.area.width);
+    let cells = buf.content();
+    let mut chip_count = 0usize;
+    for y in 0..usize::from(buf.area.height) {
+        let row = &cells[y * width..(y + 1) * width];
+        let text: String = row.iter().map(ratatui::buffer::Cell::symbol).collect();
+        let mut start = 0usize;
+        while let Some(offset) = text[start..].find(needle) {
+            let byte_idx = start + offset;
+            let col = text[..byte_idx].chars().count();
+            let cell = &row[col];
+            if (cell.fg, cell.bg) == (app.theme.overlay_bg, app.theme.text_fg) {
+                chip_count += 1;
+            }
+            start = byte_idx + needle.len();
+        }
+    }
+    assert_eq!(
+        chip_count,
+        expected_chips,
+        "expected {expected_chips} chip occurrence(s) of {needle:?}, found {chip_count}:\n{}",
+        buffer_text(buf)
+    );
+}
+
+fn first_bound_key(action: Action) -> KeyEvent {
+    let combo = crate::keybindings::BINDING_DEFS
+        .iter()
+        .find(|def| def.action == action)
+        .and_then(|def| def.default_keys.first())
+        .copied()
+        .unwrap_or_else(|| panic!("expected default binding for {action:?}"));
+    KeyEvent::new(*combo.codes.into_iter().next().unwrap(), combo.modifiers)
+}
+
+#[test]
+fn plain_folder_discard_dialog_uses_web_wording_chips_and_cancel_focus() {
+    let mut fx = plain_fixture();
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("data/a.txt"), "a\n").unwrap();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("link-outside")).unwrap();
+
+    fx.app.reload_changed_files();
+    drain_until(&mut fx.app, |app| app.engine.unstaged_files.len() == 3);
+
+    // Order is data/, link-outside, notes.md.
+    for (index, expected_name) in [(0, "data/"), (1, "link-outside"), (2, "notes.md")] {
+        fx.app.focus = FocusPane::Files;
+        fx.app.files_index = index;
+        let discard_key = first_bound_key(Action::DiscardChanges);
+        fx.app.handle_key(discard_key).unwrap();
+        assert!(
+            matches!(
+                fx.app.prompt,
+                PromptState::ConfirmDiscardFile {
+                    focus: ConfirmFocus::Cancel,
+                    ..
+                }
+            ),
+            "expected Cancel-focused discard prompt for {expected_name}, got {:?}",
+            fx.app.prompt
+        );
+
+        let buf = render_full_buffer(&mut fx.app, 100, 30);
+        let text = buffer_text(&buf);
+        let flat = text
+            .replace('\u{2502}', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("╭Discard─") && !text.contains("Delete Folder"),
+            "expected Discard title for {expected_name}, got:\n{text}"
+        );
+        assert!(
+            flat.contains(&format!("Discard {expected_name} ?")),
+            "expected plain-folder question for {expected_name}, got:\n{flat}"
+        );
+        assert!(
+            flat.contains(&format!(
+                "{expected_name} will be permanently DELETED from disk. This action cannot be undone."
+            )),
+            "expected plain-folder delete warning for {expected_name}, got:\n{flat}"
+        );
+        assert_chipped_in_buffer(&fx.app, &buf, expected_name, 2);
+
+        // Pressing Enter while Cancel is focused cancels without deleting anything.
+        fx.app.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(fx.app.prompt, PromptState::None));
+    }
+    assert!(fx.made.join("data/a.txt").exists());
+    assert!(fx.made.join("notes.md").exists());
+    assert!(fx.made.join("link-outside").symlink_metadata().is_ok());
+}
+
+#[test]
+fn plain_folder_discard_deletes_file_folder_and_link_and_refuses_occupied() {
+    let mut fx = plain_fixture();
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("data/a.txt"), "a\n").unwrap();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("link-outside")).unwrap();
+
+    // A nested folder occupied by another standalone agent must be refused.
+    let nested = fx.made.join("nested-agent");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("keep.txt"), "keep\n").unwrap();
+    fx.app.engine.sessions.push(standalone_session(
+        "occupant",
+        FolderWorkspace {
+            folder_path: nested.to_string_lossy().into_owned(),
+            origin: FolderOrigin::Chosen,
+        },
+    ));
+    fx.app.rebuild_left_items();
+    select_session(&mut fx.app, "made");
+
+    fx.app.reload_changed_files();
+    drain_until(&mut fx.app, |app| app.engine.unstaged_files.len() == 4);
+
+    // Confirm discard of `notes.md` (index 3).
+    fx.app.files_index = 3;
+    fx.app.confirm_discard_selected_file();
+    fx.app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+    drain_until(&mut fx.app, |app| {
+        app.engine.unstaged_files.len() == 3 && !fx.made.join("notes.md").exists()
+    });
+    assert!(
+        fx.app.status.text().contains("notes.md") && fx.app.status.text().contains('.'),
+        "expected full-sentence confirmation on status line, got: {}",
+        fx.app.status.text()
+    );
+
+    // Confirm discard of `link-outside` (index 1): unlinks symlink, target untouched.
+    fx.app.files_index = 1;
+    fx.app.confirm_discard_selected_file();
+    fx.app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+    drain_until(&mut fx.app, |app| {
+        app.engine.unstaged_files.len() == 2
+            && fx.made.join("link-outside").symlink_metadata().is_err()
+    });
+    assert!(
+        fx.outside.join("secret.txt").exists(),
+        "unlinking a symlink must never touch its target"
+    );
+
+    // Confirm discard of `data/` (index 0): deletes folder recursively.
+    fx.app.files_index = 0;
+    fx.app.confirm_discard_selected_file();
+    fx.app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+    drain_until(&mut fx.app, |app| {
+        app.engine.unstaged_files.len() == 1 && !fx.made.join("data").exists()
+    });
+
+    // Confirm discard of `nested-agent/` (now index 0): refused because `occupant` lives there.
+    fx.app.files_index = 0;
+    fx.app.confirm_discard_selected_file();
+    fx.app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+    drain_until(&mut fx.app, |app| {
+        app.status.text().contains("occupant") || app.status.text().contains("nested-agent")
+    });
+    assert!(
+        nested.join("keep.txt").exists(),
+        "occupied folder must not be deleted"
+    );
+
+    // Direct attempt to discard the marker file is refused with the shared sentence.
+    fx.app
+        .start_plain_folder_discard(MARKER_FILE_NAME, &ChangedFileKind::File);
+    assert!(
+        fx.app.status.text().contains(MARKER_FILE_NAME)
+            && fx.app.status.text().contains("will not delete it"),
+        "expected marker refusal, got: {}",
+        fx.app.status.text()
+    );
+    assert!(
+        fx.made.join(MARKER_FILE_NAME).exists(),
+        "marker file must remain untouched"
+    );
+}
+
+#[test]
+fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette() {
+    let mut fx = plain_fixture();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("link-outside")).unwrap();
+
+    fx.app.reload_changed_files();
+    drain_until(&mut fx.app, |app| app.engine.unstaged_files.len() == 2);
+
+    // 1. Files pane hint line omits stage/unstage, keeps search.
+    let hint_text = fx.app.files_hint_line(120).to_string();
+    assert!(
+        !hint_text.contains("stage/unstage"),
+        "files hint line must hide stage/unstage on a plain folder: {hint_text}"
+    );
+    assert!(hint_text.contains("search"), "{hint_text}");
+
+    // 2. Footer hints for Files omit git-only actions and keep Discard / Move / Search.
+    fx.app.files_index = 1; // notes.md
+    let files_hints = fx.app.footer_hints_for(HintContext::Files);
+    let files_labels: Vec<&str> = files_hints.iter().map(|(_, label)| *label).collect();
+    for forbidden in ["Stage/Unstage", "Commit", "Commit msg", "Push", "Pull"] {
+        assert!(
+            !files_labels.contains(&forbidden),
+            "Files footer hints must omit {forbidden:?}, got {files_labels:?}"
+        );
+    }
+    assert!(files_labels.contains(&"Discard"), "{files_labels:?}");
+    assert!(files_labels.contains(&"Diff"), "{files_labels:?}");
+
+    // On a symlink row, Diff hint is also omitted because links are never followed.
+    fx.app.files_index = 0; // link-outside
+    let link_hints = fx.app.footer_hints_for(HintContext::Files);
+    let link_labels: Vec<&str> = link_hints.iter().map(|(_, label)| *label).collect();
+    assert!(
+        !link_labels.contains(&"Diff"),
+        "symlink row must not offer Diff hint, got {link_labels:?}"
+    );
+
+    // LeftSession footer hints omit Fork.
+    let left_hints = fx.app.footer_hints_for(HintContext::LeftSession);
+    let left_labels: Vec<&str> = left_hints.iter().map(|(_, label)| *label).collect();
+    assert!(
+        !left_labels.contains(&"Fork"),
+        "LeftSession hints must omit Fork for a plain folder, got {left_labels:?}"
+    );
+
+    // 3. Help overlay omits git-only bindings and the Commit input section.
+    let help_text: String = fx
+        .app
+        .help_content_lines(100)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "Stage or unstage",
+        "Commit staged changes",
+        "Write a commit message",
+        "Push to remote",
+        "Pull from remote",
+        "Commit input",
+        "Fork selected agent",
+    ] {
+        assert!(
+            !help_text.contains(forbidden),
+            "help overlay must omit {forbidden:?} for a plain folder"
+        );
+    }
+
+    // 4. Command palette omits all git-only actions.
+    let palette_actions: Vec<Action> = fx
+        .app
+        .filtered_palette_commands("")
+        .into_iter()
+        .map(|b| b.action)
+        .collect();
+    for forbidden in [
+        Action::StageUnstage,
+        Action::CommitChanges,
+        Action::EngageCommitInput,
+        Action::ExitCommitInput,
+        Action::PushToRemote,
+        Action::PullFromRemote,
+        Action::ForkAgent,
+        Action::RerunStartupCommandOnAgent,
+        Action::PullRequests,
+        Action::OpenCurrentPullRequest,
+        Action::RecreateWorkingCopy,
+    ] {
+        assert!(
+            !palette_actions.contains(&forbidden),
+            "command palette must omit {forbidden:?} for a plain folder"
+        );
+    }
+
+    // 5. Reaching git-only actions by key refuses each with a sentence (no silent no-op).
+    fx.app.focus = FocusPane::Files;
+    fx.app.files_index = 1; // notes.md
+    for action in [
+        Action::StageUnstage,
+        Action::CommitChanges,
+        Action::EngageCommitInput,
+        Action::PushToRemote,
+        Action::PullFromRemote,
+    ] {
+        fx.app.status =
+            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+        let ev = first_bound_key(action);
+        fx.app.handle_key(ev).unwrap();
+        assert_eq!(fx.app.input_target, InputTarget::None);
+        let msg = fx.app.status.text();
+        assert!(
+            !msg.is_empty() && msg.ends_with('.'),
+            "reaching {action:?} on a plain folder must refuse with a full sentence, got: {msg:?}"
+        );
+    }
 }

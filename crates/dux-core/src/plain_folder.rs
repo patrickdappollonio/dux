@@ -178,6 +178,53 @@ pub enum PlainFolderDeleteError {
     Io(std::io::Error),
 }
 
+impl PlainFolderDeleteError {
+    /// The refusal sentence for both surfaces (web toasts/answers and TUI status
+    /// line), with every path and marker name as a prose name segment.
+    pub fn into_prose(self, path: &str) -> Prose {
+        match self {
+            Self::InvalidPath => Prose::new()
+                .name(path)
+                .text(" is not a valid path inside this agent's folder, so dux did not delete it."),
+            Self::ProtectedMarker => Prose::new()
+                .name(MARKER_FILE_NAME)
+                .text(
+                    " marks this folder as one dux created, so dux will not delete it from the \
+                     Changes pane.",
+                ),
+            Self::SameFileAsMarker => Prose::new()
+                .name(path)
+                .text(" is the same file as ")
+                .name(MARKER_FILE_NAME)
+                .text(
+                    ", which marks this folder as one dux created, so dux will not delete it \
+                     from the Changes pane.",
+                ),
+            Self::SymlinkTraversal => Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link, so dux did not delete it."),
+            Self::EscapesFolder => Prose::new()
+                .name(path)
+                .text(" leaves this agent's folder, so dux did not delete it."),
+            Self::NotFound => Prose::new()
+                .name(path)
+                .text(" is not in this folder anymore; it may already have been deleted."),
+            Self::NonUtf8Name => Prose::new()
+                .name(path)
+                .text(" cannot be deleted from this pane because its name is not valid UTF-8."),
+            Self::Occupied(prose) => prose,
+            Self::Changed => Prose::new().name(path).text(
+                " changed while dux was checking it, so nothing was deleted. Refresh the list \
+                 and try again.",
+            ),
+            Self::Io(err) => Prose::new()
+                .text("Could not delete ")
+                .name(path)
+                .text(format!(": {}.", err.to_string().trim().trim_end_matches('.'))),
+        }
+    }
+}
+
 impl std::fmt::Display for PlainFolderDeleteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

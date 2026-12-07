@@ -2732,8 +2732,12 @@ impl App {
                 Action::StageUnstage if self.right_section != RightSection::CommitInput => {
                     self.toggle_stage_selected_file()?;
                 }
-                Action::CommitChanges if !self.engine.staged_files.is_empty() => {
-                    self.execute_commit()?;
+                Action::CommitChanges => {
+                    if self.selected_session_is_plain_folder() {
+                        let _ = self.changes_worktree_for_selection();
+                    } else if !self.engine.staged_files.is_empty() {
+                        self.execute_commit()?;
+                    }
                 }
                 Action::OpenDiff => {
                     if self.right_section == RightSection::CommitInput {
@@ -2747,8 +2751,12 @@ impl App {
                 Action::DiscardChanges if self.right_section != RightSection::CommitInput => {
                     self.confirm_discard_selected_file();
                 }
-                Action::EngageCommitInput if !self.engine.staged_files.is_empty() => {
-                    self.input_target = InputTarget::CommitMessage;
+                Action::EngageCommitInput => {
+                    if self.selected_session_is_plain_folder() {
+                        let _ = self.changes_worktree_for_selection();
+                    } else if !self.engine.staged_files.is_empty() {
+                        self.input_target = InputTarget::CommitMessage;
+                    }
                 }
                 Action::PushToRemote => {
                     self.push_to_remote()?;
@@ -3063,11 +3071,14 @@ impl App {
             | dux_core::model::ChangedFileKind::LazyDirectory { .. }
             | dux_core::model::ChangedFileKind::NestedRepository => {}
         }
+        let plain_folder = self.selected_session_is_plain_folder();
+        let (file_path, kind) = (file.path.clone(), file.kind.clone());
         // Capture only the path; the tracked/untracked branch is re-derived from
         // live git status at confirm time.
         self.prompt = PromptState::ConfirmDiscardFile {
-            file_path: file.path.clone(),
-            kind: file.kind.clone(),
+            file_path,
+            kind,
+            plain_folder,
             focus: ConfirmFocus::Cancel,
         };
     }
@@ -10006,13 +10017,20 @@ impl App {
     }
 
     pub(crate) fn resolve_confirm_discard_file(&mut self, answer: ConfirmAnswer) -> bool {
-        let (file_path, kind) = match &self.prompt {
+        let (file_path, kind, plain_folder) = match &self.prompt {
             PromptState::ConfirmDiscardFile {
-                file_path, kind, ..
-            } => (file_path.clone(), kind.clone()),
+                file_path,
+                kind,
+                plain_folder,
+                ..
+            } => (file_path.clone(), kind.clone(), *plain_folder),
             _ => return false,
         };
         self.prompt = PromptState::None;
+        if answer == ConfirmAnswer::Confirm && plain_folder {
+            self.start_plain_folder_discard(&file_path, &kind);
+            return false;
+        }
         // A folder is deleted whole on a worker, which re-checks live status
         // before it removes anything (see `changes_tree`).
         if answer == ConfirmAnswer::Confirm && kind != dux_core::model::ChangedFileKind::File {
@@ -29833,6 +29851,7 @@ cyan = "#00ffff"
         app.prompt = PromptState::ConfirmDiscardFile {
             file_path: "src/main.rs".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
+            plain_folder: false,
             focus: ConfirmFocus::Confirm,
         };
         install_confirm_discard_overlay(&mut app);

@@ -1008,6 +1008,8 @@ pub(crate) struct ChangesTreeState {
     pub(crate) pending_listings: Vec<PendingFolderListing>,
     /// Stage, unstage and delete operations on whole folders, in flight.
     pub(crate) pending_ops: Vec<PendingFolderOp>,
+    /// Permanent deletes of files, folders, or links in a plain folder, in flight.
+    pub(crate) pending_plain_discards: Vec<PendingPlainDiscard>,
     /// Stamped into every listing request so a superseded answer is dropped.
     pub(crate) listing_seq: u64,
     /// Which listing raised the busy now on each listing status key; listings of
@@ -1087,6 +1089,15 @@ pub(crate) struct PendingFolderOp {
     pub(crate) status_key: String,
     /// What the operation did, or why it could not.
     pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, String>>,
+}
+
+/// A permanent plain-folder discard running on a worker thread.
+pub(crate) struct PendingPlainDiscard {
+    pub(crate) session_id: String,
+    /// The entry as the status line names it (trailing slash for folders).
+    pub(crate) label: String,
+    pub(crate) status_key: String,
+    pub(crate) rx: mpsc::Receiver<Result<(), dux_core::status_text::StatusText>>,
 }
 
 /// What a finished folder operation did: a stage says what it left out, a delete
@@ -3341,6 +3352,9 @@ pub(crate) enum PromptState {
         /// A folded folder is deleted whole, so the dialog names it as a folder
         /// with its file count; this decides only the wording.
         kind: dux_core::model::ChangedFileKind,
+        /// True for a dux-created standalone folder with no git repository:
+        /// Discard permanently deletes the entry from disk instead of running git.
+        plain_folder: bool,
         // No tracked/untracked flag: the classification is re-derived from live
         // git status at confirm time, since an agent may be mutating the worktree.
         focus: ConfirmFocus, // Cancel (default) or Discard
@@ -6406,7 +6420,31 @@ impl App {
         self.engine.spawn_resource_stats_worker();
     }
 
+    /// True for actions that require a git repository or managed branch and are
+    /// absent (never shown in hints, help, or the command palette) while a
+    /// plain-folder standalone agent is selected.
+    pub(crate) fn is_git_only_action(action: Action) -> bool {
+        matches!(
+            action,
+            Action::StageUnstage
+                | Action::CommitChanges
+                | Action::EngageCommitInput
+                | Action::ExitCommitInput
+                | Action::PushToRemote
+                | Action::PullFromRemote
+                | Action::ForkAgent
+                | Action::RerunStartupCommandOnAgent
+                | Action::PullRequests
+                | Action::OpenCurrentPullRequest
+                | Action::NextPullRequest
+                | Action::RecreateWorkingCopy
+        )
+    }
+
     fn is_palette_action_available(&self, action: Action) -> bool {
+        if self.selected_session_is_plain_folder() && Self::is_git_only_action(action) {
+            return false;
+        }
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
             // Gated on the integration being on, not on the current status: the re-check is the way

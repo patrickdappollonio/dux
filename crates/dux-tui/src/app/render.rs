@@ -5708,7 +5708,7 @@ impl App {
         let search_key = self.bindings.label_for(Action::SearchFiles);
         let next_key = self.bindings.label_for(Action::SearchNext);
         let mut hints = Vec::new();
-        if !self.terminals_hidden_by_card() {
+        if !self.terminals_hidden_by_card() && !self.selected_session_is_plain_folder() {
             hints.push(Hint::key(stage_key, "stage/unstage"));
         }
         if self.files_search_active {
@@ -5967,9 +5967,11 @@ impl App {
         // as typing: there it takes the row over, which the card's own hint line names.
         let covered = self.terminals_hidden_by_card();
         let card_key = covered && matches!(ctx, HintContext::Center);
+        let plain_folder = self.selected_session_is_plain_folder();
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
-                || card_key && action == Action::FocusAgent)
+                || card_key && action == Action::FocusAgent
+                || plain_folder && Self::is_git_only_action(action))
         });
         if matches!(ctx, HintContext::Files) {
             self.name_the_folder_key(&mut hints);
@@ -5997,7 +5999,7 @@ impl App {
 
     /// The help overlay's content as unwrapped logical lines; `render_help` pre-wraps
     /// them, and exposing them unwrapped lets a test compare the same content.
-    fn help_content_lines(&self, content_width: usize) -> Vec<Line<'static>> {
+    pub(super) fn help_content_lines(&self, content_width: usize) -> Vec<Line<'static>> {
         let mut lines: Vec<Line<'static>> = Vec::new();
 
         let banner_style = Style::default()
@@ -6085,7 +6087,10 @@ impl App {
 
     /// Every help section of the key bindings, one row per binding.
     fn push_help_keybindings(&self, lines: &mut Vec<Line<'static>>) {
-        let help_bindings = self.bindings.help_sections();
+        let plain_folder = self.selected_session_is_plain_folder();
+        let help_bindings = self
+            .bindings
+            .help_sections_filtered(|action| !(plain_folder && Self::is_git_only_action(action)));
         for (i, (section, bindings)) in help_bindings.iter().enumerate() {
             if i > 0 {
                 lines.push(Line::from(""));
@@ -10096,13 +10101,15 @@ impl App {
         let PromptState::ConfirmDiscardFile {
             file_path,
             kind,
+            plain_folder,
             focus,
         } = &self.prompt
         else {
             return;
         };
-        let lines = self.discard_file_body(file_path, kind);
-        let deletes_folder = *kind != dux_core::model::ChangedFileKind::File;
+        let plain_folder = *plain_folder;
+        let lines = self.discard_file_body(file_path, kind, plain_folder);
+        let deletes_folder = !plain_folder && *kind != dux_core::model::ChangedFileKind::File;
         let (cancel, act) = confirm_focus_buttons(
             *focus,
             ButtonPressedTarget::ConfirmDiscardCancel,
@@ -10115,7 +10122,9 @@ impl App {
         let layout = self.render_confirm_dialog(
             frame,
             &ConfirmDialog {
-                title: if deletes_folder {
+                title: if plain_folder {
+                    "Discard"
+                } else if deletes_folder {
                     "Delete Folder"
                 } else {
                     "Discard Changes"
@@ -10137,7 +10146,39 @@ impl App {
         &self,
         file_path: &str,
         kind: &dux_core::model::ChangedFileKind,
+        plain_folder: bool,
     ) -> Vec<Line<'static>> {
+        if plain_folder {
+            let is_folder = matches!(
+                kind,
+                dux_core::model::ChangedFileKind::Directory(_)
+                    | dux_core::model::ChangedFileKind::LazyDirectory { .. }
+                    | dux_core::model::ChangedFileKind::NestedRepository
+                    | dux_core::model::ChangedFileKind::LinkedWorktree
+            );
+            let name = if is_folder {
+                format!("{file_path}/")
+            } else {
+                file_path.to_string()
+            };
+            return vec![
+                Line::from(""),
+                Line::from(vec![
+                    Span::raw(" Discard "),
+                    name_chip(&name, &self.theme),
+                    Span::raw("?"),
+                ]),
+                Line::from(""),
+                Line::from(vec![
+                    Span::raw(" "),
+                    name_chip(&name, &self.theme),
+                    Span::styled(
+                        " will be permanently DELETED from disk. This action cannot be undone.",
+                        Style::default().fg(self.theme.warning_fg),
+                    ),
+                ]),
+            ];
+        }
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {
