@@ -101,7 +101,7 @@ describe("AgentStartupCommandDialog", () => {
       field: "startup_command",
       done: [],
       notTried: [],
-      sticky: false,
+      sticky: true,
     })
     seed("s1")
     render(<AgentStartupCommandDialog />)
@@ -139,17 +139,17 @@ describe("AgentStartupCommandDialog", () => {
       answer({
         kind: "stopped",
         tone: "warning",
-        said: "dux saved the startup command and did not try the rest.",
-        field: "env",
-        done: ["startup_command"],
+        said: "The startup command for project acme was written to config.toml, but dux could not reload it.",
+        field: "startup_command",
+        done: [],
         notTried: [],
-        sticky: false,
+        sticky: true,
       }),
     )
     expect(notice.notifyWarning).toHaveBeenCalledTimes(1)
     expect(notice.notifyWarning).toHaveBeenCalledWith(
-      "dux saved the startup command and did not try the rest.",
-      { sticky: false },
+      "The startup command for project acme was written to config.toml, but dux could not reload it.",
+      { sticky: true },
     )
     expect(notice.notifyError).not.toHaveBeenCalled()
   })

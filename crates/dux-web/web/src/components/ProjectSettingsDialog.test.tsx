@@ -29,11 +29,11 @@ const close = vi.mocked(store.closeProjectSettings)
 
 const project = { id: "p1", name: "acme", env: {}, startup_command: null }
 
-function seed(target: string | null) {
+function seed(target: string | null, availableProviders: string[] = []) {
   mockState = {
     projectSettingsTarget: target,
     spine: { sessions: [], projects: [project] },
-    bootstrap: { available_providers: [] },
+    bootstrap: { available_providers: availableProviders },
   } as unknown as DuxState
 }
 
@@ -85,25 +85,31 @@ describe("ProjectSettingsDialog", () => {
     vi.mocked(store.updateProjectSettings).mockResolvedValue({
       kind: "stopped",
       tone: "error",
-      said: ["Provider ", { name: "nope", quoted: true }, " has no command."],
+      said: ["Provider ", { name: "codex", quoted: true }, " has no command."],
       field: "provider",
       done: [],
       notTried: ["startup_command"],
       sticky: false,
     })
-    seed("p1")
+    seed("p1", ["codex"])
     render(<ProjectSettingsDialog />)
+    const providerPicker = screen.getByRole("combobox", { name: "Default provider" })
+    fireEvent.click(providerPicker)
+    const option = await screen.findByRole("option", { name: "codex" })
+    fireEvent.pointerDown(option, { pointerType: "mouse" })
+    fireEvent.click(option)
     const startup = screen.getByRole("textbox", { name: "Startup command" })
     fireEvent.change(startup, { target: { value: "make" } })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
     const alert = await screen.findByRole("alert")
-    expect(alert.textContent).toContain("Provider nope has no command.")
-    expect(alert.querySelector("code")?.textContent).toBe("nope")
+    expect(alert.textContent).toContain("Provider codex has no command.")
+    expect(alert.querySelector("code")?.textContent).toBe("codex")
     // Beside the provider control, not at the bottom of the form.
     expect(alert.previousElementSibling?.textContent).toContain("Default provider")
     expect(alert.nextElementSibling?.textContent).toContain("Auto-reopen agents")
-    expect(screen.getAllByText("nope")).toHaveLength(1)
+    expect(screen.getAllByRole("alert")).toHaveLength(1)
+    expect(notice.notifyError).not.toHaveBeenCalled()
     expect((startup as HTMLTextAreaElement).value).toBe("make")
     expect(close).not.toHaveBeenCalled()
   })
@@ -112,11 +118,11 @@ describe("ProjectSettingsDialog", () => {
     vi.mocked(store.updateProjectSettings).mockResolvedValue({
       kind: "stopped",
       tone: "warning",
-      said: "dux is still writing the startup command; the environment was not attempted.",
+      said: "Only part of the environment was saved. The startup command was saved.",
       field: "env",
       done: ["startup_command"],
       notTried: [],
-      sticky: false,
+      sticky: true,
     })
     seed("p1")
     render(<ProjectSettingsDialog />)
@@ -129,7 +135,7 @@ describe("ProjectSettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
     expect((await screen.findByRole("status")).textContent).toContain(
-      "dux is still writing the startup command; the environment was not attempted.",
+      "Only part of the environment was saved. The startup command was saved.",
     )
     expect(screen.getByRole("textbox", { name: "Startup command" })).toHaveProperty(
       "value",
@@ -208,6 +214,9 @@ describe("ProjectSettingsDialog", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Startup command" }), {
       target: { value: "make" },
     })
+    fireEvent.change(screen.getByRole("textbox", { name: "Environment" }), {
+      target: { value: "FOO=1" },
+    })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     mockState = {
       projectSettingsTarget: "p1",
@@ -220,16 +229,16 @@ describe("ProjectSettingsDialog", () => {
       answer({
         kind: "stopped",
         tone: "warning",
-        said: "dux saved the startup command and did not try the rest.",
-        field: "env",
-        done: ["startup_command"],
-        notTried: [],
+        said: "dux is still writing the startup command; the environment was not attempted.",
+        field: "startup_command",
+        done: [],
+        notTried: ["env"],
         sticky: false,
       }),
     )
     expect(notice.notifyWarning).toHaveBeenCalledTimes(1)
     expect(notice.notifyWarning).toHaveBeenCalledWith(
-      "dux saved the startup command and did not try the rest.",
+      "dux is still writing the startup command; the environment was not attempted.",
       { sticky: false },
     )
     expect(notice.notifyError).not.toHaveBeenCalled()
