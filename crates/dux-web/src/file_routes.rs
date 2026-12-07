@@ -367,30 +367,14 @@ fn unknown_terminal() -> Response {
     crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response()
 }
 
-/// Whether an editor write must protect dux's `.dux-agent-folder` mark at the root.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FolderMarkGuard {
-    Protect,
-    None,
-}
-
-/// Whether `session_id` names a standalone folder that dux created (and so holds
-/// a protected `.dux-agent-folder` mark).
-async fn root_mark_guard(
-    state: &AppState,
-    session_id: Option<String>,
-) -> Result<FolderMarkGuard, RouteRejection> {
-    let Some(session_id) = session_id else {
-        return Ok(FolderMarkGuard::None);
-    };
-    match state.engine.standalone_folder(session_id).await {
-        Ok(crate::engine_actor::StandaloneFolderAnswer::Folder {
-            created_by_dux: true,
-            ..
-        }) => Ok(FolderMarkGuard::Protect),
-        Ok(_) => Ok(FolderMarkGuard::None),
-        Err(unanswered) => Err(unanswered.into_response().into()),
-    }
+/// Folders dux created for standalone agents, whose `.dux-agent-folder` mark
+/// no editor write may touch regardless of which root the editor was opened at.
+async fn protected_mark_folders(state: &AppState) -> Result<Vec<PathBuf>, RouteRejection> {
+    state
+        .engine
+        .dux_created_standalone_folders()
+        .await
+        .map_err(|unanswered| unanswered.into_response().into())
 }
 
 /// Typed refusal for an editor write that would touch `.dux-agent-folder` in a
@@ -414,18 +398,18 @@ impl std::error::Error for EditorMarkerRefusal {}
 fn check_editor_marker(
     root: &StdPath,
     path: &str,
+    created_folders: &[PathBuf],
     field: &'static str,
     verb: &'static str,
     access: dux_core::plain_folder::MarkerAccess,
 ) -> Result<(), EditorMarkerRefusal> {
-    dux_core::plain_folder::check_marker_write(root, path, access).map_err(|error| {
-        EditorMarkerRefusal {
+    dux_core::plain_folder::check_marker_write_in_folders(root, path, created_folders, access)
+        .map_err(|error| EditorMarkerRefusal {
             path: path.to_string(),
             field,
             verb,
             error,
-        }
-    })
+        })
 }
 
 fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
@@ -988,7 +972,7 @@ fn run_write_file_blocking(
     content: &str,
     encoding: Option<dux_core::worktree_file::SaveEncoding>,
     expected: Option<&dux_core::worktree_file::FileStamp>,
-    mark_guard: FolderMarkGuard,
+    created_folders: &[PathBuf],
 ) -> Result<
     (
         dux_core::worktree_file::FileStamp,
@@ -999,16 +983,15 @@ fn run_write_file_blocking(
     if dux_core::plain_folder::path_has_non_utf8_match(wt, path) {
         return Err(None);
     }
-    if mark_guard == FolderMarkGuard::Protect {
-        check_editor_marker(
-            wt,
-            path,
-            "path",
-            "overwrite",
-            dux_core::plain_folder::MarkerAccess::OverwriteContent,
-        )
-        .map_err(|err| Some(anyhow::Error::new(err)))?;
-    }
+    check_editor_marker(
+        wt,
+        path,
+        created_folders,
+        "path",
+        "overwrite",
+        dux_core::plain_folder::MarkerAccess::OverwriteContent,
+    )
+    .map_err(|err| Some(anyhow::Error::new(err)))?;
     dux_core::worktree_file::write_file_encoded(wt, path, content, encoding, expected)
         .map(|stamp| {
             (
@@ -1068,8 +1051,8 @@ async fn write_file<R: EditorRoot>(
     };
     // Path/containment errors are client conditions, so 400; a freshness conflict is
     // a 409 carrying the file's current stamp, so the browser can offer a choice.
-    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
-        Ok(guard) => guard,
+    let created_folders = match protected_mark_folders(&state).await {
+        Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
     let hold = match crate::git_routes::hold_targets_for_write(
@@ -1093,7 +1076,7 @@ async fn write_file<R: EditorRoot>(
             &content,
             encoding,
             expected.as_ref(),
-            mark_guard,
+            &created_folders,
         )
     })
     .await
@@ -1185,8 +1168,8 @@ async fn create_file<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
-    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
-        Ok(guard) => guard,
+    let created_folders = match protected_mark_folders(&state).await {
+        Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
     let hold = match crate::git_routes::hold_targets_for_write(
@@ -1204,16 +1187,15 @@ async fn create_file<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
-        if mark_guard == FolderMarkGuard::Protect {
-            check_editor_marker(
-                &wt,
-                &path,
-                "path",
-                "replace",
-                dux_core::plain_folder::MarkerAccess::EntryOnly,
-            )
-            .map_err(anyhow::Error::new)?;
-        }
+        check_editor_marker(
+            &wt,
+            &path,
+            &created_folders,
+            "path",
+            "replace",
+            dux_core::plain_folder::MarkerAccess::EntryOnly,
+        )
+        .map_err(anyhow::Error::new)?;
         dux_core::worktree_file::create_file(&wt, &path)
     })
     .await
@@ -1243,8 +1225,8 @@ async fn create_dir<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
-    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
-        Ok(guard) => guard,
+    let created_folders = match protected_mark_folders(&state).await {
+        Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
     let hold = match crate::git_routes::hold_targets_for_write(
@@ -1262,16 +1244,15 @@ async fn create_dir<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
-        if mark_guard == FolderMarkGuard::Protect {
-            check_editor_marker(
-                &wt,
-                &path,
-                "path",
-                "replace",
-                dux_core::plain_folder::MarkerAccess::EntryOnly,
-            )
-            .map_err(anyhow::Error::new)?;
-        }
+        check_editor_marker(
+            &wt,
+            &path,
+            &created_folders,
+            "path",
+            "replace",
+            dux_core::plain_folder::MarkerAccess::EntryOnly,
+        )
+        .map_err(anyhow::Error::new)?;
         dux_core::worktree_file::create_dir(&wt, &path)
     })
     .await
@@ -1320,8 +1301,8 @@ async fn rename_entry<R: EditorRoot>(
         Ok(None) => {}
         Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
-    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
-        Ok(guard) => guard,
+    let created_folders = match protected_mark_folders(&state).await {
+        Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
     let targets = [from.clone(), to.clone()];
@@ -1332,24 +1313,24 @@ async fn rename_entry<R: EditorRoot>(
         &[&targets[0], &targets[1]],
         "move",
         move |clear| {
-            if mark_guard == FolderMarkGuard::Protect {
-                check_editor_marker(
-                    &wt,
-                    &from,
-                    "from",
-                    "rename or move",
-                    dux_core::plain_folder::MarkerAccess::EntryOnly,
-                )
-                .map_err(anyhow::Error::new)?;
-                check_editor_marker(
-                    &wt,
-                    &to,
-                    "to",
-                    "replace",
-                    dux_core::plain_folder::MarkerAccess::EntryOnly,
-                )
-                .map_err(anyhow::Error::new)?;
-            }
+            check_editor_marker(
+                &wt,
+                &from,
+                &created_folders,
+                "from",
+                "rename or move",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
+            check_editor_marker(
+                &wt,
+                &to,
+                &created_folders,
+                "to",
+                "replace",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
             dux_core::worktree_file::rename_entry(&wt, &from, &to, clear)
         },
     )
@@ -1382,8 +1363,8 @@ async fn delete_entry<R: EditorRoot>(
         Ok(false) => {}
         Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
-    let mark_guard = match root_mark_guard(&state, root.changes_session()).await {
-        Ok(guard) => guard,
+    let created_folders = match protected_mark_folders(&state).await {
+        Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
     let target = path.clone();
@@ -1394,16 +1375,15 @@ async fn delete_entry<R: EditorRoot>(
         &[&target],
         "delete",
         move |clear| {
-            if mark_guard == FolderMarkGuard::Protect {
-                check_editor_marker(
-                    &wt,
-                    &path,
-                    "path",
-                    "delete",
-                    dux_core::plain_folder::MarkerAccess::EntryOnly,
-                )
-                .map_err(anyhow::Error::new)?;
-            }
+            check_editor_marker(
+                &wt,
+                &path,
+                &created_folders,
+                "path",
+                "delete",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
             dux_core::worktree_file::delete_entry(&wt, &path, clear)
         },
     )

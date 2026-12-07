@@ -754,7 +754,26 @@ pub fn check_marker_write(
     rel_path: &str,
     access: MarkerAccess,
 ) -> Result<(), MarkerProtectionError> {
+    check_marker_write_in_folders(folder, rel_path, &[folder.to_path_buf()], access)
+}
+
+/// Refuse any write under `root` at `rel_path` that would delete, move, replace, or
+/// overwrite `.dux-agent-folder` inside any folder in `created_folders`.
+///
+/// # Errors
+///
+/// Fails with [`MarkerProtectionError`] when `rel_path` targets a protected mark or
+/// its file, or when reading a relevant mark fails with an error other than its absence.
+pub fn check_marker_write_in_folders(
+    root: &Path,
+    rel_path: &str,
+    created_folders: &[PathBuf],
+    access: MarkerAccess,
+) -> Result<(), MarkerProtectionError> {
     use std::path::Component;
+    if created_folders.is_empty() {
+        return Ok(());
+    }
     let mut segments: Vec<&str> = Vec::new();
     for component in Path::new(rel_path).components() {
         match component {
@@ -772,53 +791,94 @@ pub fn check_marker_write(
         return Ok(());
     }
 
-    let root_fd = open(
-        folder,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|err| MarkerProtectionError::Io(err.into()))?;
-    let root_stat = fstat(&root_fd).map_err(|err| MarkerProtectionError::Io(err.into()))?;
-    let marker_stat = stat_marker(&root_fd).map_err(MarkerProtectionError::Io)?;
-
-    let mut parent_path = folder.to_path_buf();
-    let mut parent_is_root = true;
+    let mut parent_path = root.to_path_buf();
+    let mut step_parents: Vec<Option<(u64, u64)>> = Vec::with_capacity(segments.len());
     for (index, segment) in segments.iter().enumerate() {
-        let is_last = index + 1 == segments.len();
-        if parent_is_root {
-            if *segment == MARKER_FILE_NAME {
-                return Err(MarkerProtectionError::ProtectedMarker);
+        let id = fs::metadata(&parent_path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()));
+        step_parents.push(id);
+        if index + 1 < segments.len() {
+            parent_path.push(segment);
+        }
+    }
+    let leaf_path = parent_path.join(segments[segments.len() - 1]);
+    let leaf_meta = (access == MarkerAccess::OverwriteContent)
+        .then(|| fs::symlink_metadata(&leaf_path).ok())
+        .flatten();
+    let target_lexical = root.join(rel_path);
+
+    for folder in created_folders {
+        let folder_meta = match fs::metadata(folder) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                if crate::worktree_ops::folder_contains_lexical(folder, &target_lexical) {
+                    return Err(MarkerProtectionError::Io(err));
+                }
+                continue;
             }
-            if let Some(ref marker) = marker_stat
-                && let Ok(st) = statat(&root_fd, *segment, AtFlags::SYMLINK_NOFOLLOW)
-                && same_inode(&st, marker)
+        };
+        let folder_id = (folder_meta.dev(), folder_meta.ino());
+        let mut opened: Option<(OwnedFd, Option<Stat>)> = None;
+
+        for (index, segment) in segments.iter().enumerate() {
+            let is_last = index + 1 == segments.len();
+            if step_parents[index] == Some(folder_id) {
+                if *segment == MARKER_FILE_NAME {
+                    return Err(MarkerProtectionError::ProtectedMarker);
+                }
+                let (folder_fd, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
+                if let Some(marker) = marker_stat
+                    && let Ok(st) = statat(folder_fd, *segment, AtFlags::SYMLINK_NOFOLLOW)
+                    && same_inode(&st, marker)
+                {
+                    let distinct_hard_link = access == MarkerAccess::EntryOnly
+                        && is_last
+                        && dir_entry_names(folder_fd)
+                            .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
+                    if !distinct_hard_link {
+                        return Err(MarkerProtectionError::SameFileAsMarker);
+                    }
+                }
+            } else if is_last
+                && let Some(meta) = &leaf_meta
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.dev() == folder_meta.dev()
+                && meta.nlink() > 1
             {
-                let distinct_hard_link = access == MarkerAccess::EntryOnly
-                    && is_last
-                    && dir_entry_names(&root_fd)
-                        .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
-                if !distinct_hard_link {
+                let (_, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
+                if let Some(marker) = marker_stat
+                    && meta.dev() == marker.st_dev
+                    && meta.ino() == marker.st_ino
+                {
                     return Err(MarkerProtectionError::SameFileAsMarker);
                 }
             }
-        } else if is_last
-            && access == MarkerAccess::OverwriteContent
-            && let Some(ref marker) = marker_stat
-            && let Ok(meta) = fs::symlink_metadata(parent_path.join(segment))
-            && !meta.file_type().is_symlink()
-            && meta.dev() == marker.st_dev
-            && meta.ino() == marker.st_ino
-        {
-            return Err(MarkerProtectionError::SameFileAsMarker);
-        }
-
-        if !is_last {
-            parent_path.push(segment);
-            parent_is_root = fs::metadata(&parent_path)
-                .is_ok_and(|meta| meta.dev() == root_stat.st_dev && meta.ino() == root_stat.st_ino);
         }
     }
     Ok(())
+}
+
+fn open_folder_and_marker<'a>(
+    folder: &Path,
+    slot: &'a mut Option<(OwnedFd, Option<Stat>)>,
+) -> Result<(&'a OwnedFd, Option<&'a Stat>), MarkerProtectionError> {
+    let (fd, marker) = match slot {
+        Some(pair) => pair,
+        None => {
+            let fd = open(
+                folder,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|err| MarkerProtectionError::Io(err.into()))?;
+            let marker = stat_marker(&fd).map_err(MarkerProtectionError::Io)?;
+            slot.insert((fd, marker))
+        }
+    };
+    Ok((fd, marker.as_ref()))
 }
 
 pub(crate) fn stat_marker(root_fd: &OwnedFd) -> Result<Option<Stat>, std::io::Error> {

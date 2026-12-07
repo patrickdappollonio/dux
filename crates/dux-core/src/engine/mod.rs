@@ -5819,6 +5819,16 @@ impl Engine {
         crate::standalone_shortcuts::ShortcutInputs::snapshot(&self.projects, &self.sessions)
     }
 
+    /// Folders dux created for standalone agents, whose `.dux-agent-folder` mark
+    /// no editor write may delete, move, replace, or overwrite.
+    pub fn dux_created_standalone_folders(&self) -> Vec<PathBuf> {
+        self.sessions
+            .iter()
+            .filter(|session| session.workspace.folder_created_by_dux())
+            .map(|session| PathBuf::from(session.directory()))
+            .collect()
+    }
+
     /// Resolve what git dux may do for one agent, or `None` for an unknown id (so a route can
     /// answer 404); the companion to [`Self::branch_git_workspace`], answering all parts at once.
     pub fn session_git_access(&self, session_id: &str) -> Option<SessionGitAccess> {
