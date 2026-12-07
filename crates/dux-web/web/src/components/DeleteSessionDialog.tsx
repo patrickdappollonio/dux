@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { Check, CircleAlert, TriangleAlert } from "lucide-react"
 import { Spinner } from "@/components/Spinner"
 import { CheckboxRow } from "@/components/CheckboxRow"
+import { ErrorLine } from "@/components/ErrorLine"
 import { Notice } from "@/components/Notice"
 import { WorktreeFilesNote } from "@/components/WorktreeFilesNote"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -12,7 +13,6 @@ import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { folderWorkspace, managedWorkspace, sessionLabel } from "@/lib/agentWorkspace"
 import {
   boxCountFailures,
-  branchesCheckFailedProse,
   branchesCheckedProse,
   currentBranchCheckFailedProse,
   branchesCheckingProse,
@@ -28,6 +28,8 @@ import {
   uncommittedAnswer,
   worktreeFilesNote,
 } from "@/lib/deleteAgent"
+import { errorNotice } from "@/lib/jsonRequest"
+import type { Notice as NoticeText } from "@/lib/notify"
 import { type Prose, renderProse } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 import {
@@ -44,7 +46,7 @@ import { closeDelete, deleteSession, useDux } from "@/lib/store"
 // offered branch to the commit OID the server inspected.
 type OfferState =
   | { state: "pending" }
-  | { state: "failed"; reason: string }
+  | { state: "failed"; notice: NoticeText }
   | { state: "ready"; offer: BranchOffer }
 
 const PENDING: OfferState = { state: "pending" }
@@ -65,7 +67,10 @@ type BranchCheck =
 function branchCheck(offer: OfferState): BranchCheck {
   if (offer.state === "pending") return offer
   if (offer.state === "failed")
-    return { state: "failed", prose: branchesCheckFailedProse(offer.reason) }
+    return {
+      state: "failed",
+      prose: typeof offer.notice === "string" ? [offer.notice] : offer.notice,
+    }
   const ready = offer.offer
   if (currentBranchFailed(ready))
     return {
@@ -115,16 +120,16 @@ function countFailures(offer: BranchOffer): [string | null, string | null] {
 }
 
 function worktreeFiles(offer: OfferState, agent: string) {
+  // A failed offer is already shown in the branch-check pill, so do not repeat it here.
+  if (offer.state === "failed") return null
   return worktreeFilesNote(
     agent,
     offer.state === "pending"
       ? null
-      : offer.state === "failed"
-        ? { failed: offer.reason }
-        : uncommittedAnswer(
-            offer.offer.uncommitted_files,
-            offer.offer.uncommitted_files_error,
-          ),
+      : uncommittedAnswer(
+          offer.offer.uncommitted_files,
+          offer.offer.uncommitted_files_error,
+        ),
   )
 }
 
@@ -321,10 +326,11 @@ export function DeleteSessionDialog() {
   const [othersAnswer, setOthersAnswer] = useState<boolean | null>(null)
   const [entry, setEntry] = useState<OfferEntry | null>(null)
   const [deleteFolder, setDeleteFolder] = useState(true)
-  const [folderFiles, setFolderFiles] = useState<{
-    target: string
-    reply: FolderFilesReply
-  } | null>(null)
+  const [folderFiles, setFolderFiles] = useState<
+    | { target: string; state: "ready"; reply: FolderFilesReply }
+    | { target: string; state: "failed"; notice: NoticeText }
+    | null
+  >(null)
 
   const session = spine?.sessions.find((s) => s.id === deleteTarget)
   const ours = entry !== null && entry.target === deleteTarget ? entry : null
@@ -355,9 +361,15 @@ export function DeleteSessionDialog() {
     ready === null || current !== null || currentBranchFailed(ready)
 
   const createdFolder = folder?.created_by_dux === true ? folder : null
+  const currentFolderFiles =
+    folderFiles !== null && folderFiles.target === deleteTarget ? folderFiles : null
   const filesWarning =
-    createdFolder !== null && deleteFolder && folderFiles?.target === deleteTarget
-      ? folderFilesProse(folderFiles.reply.files)
+    createdFolder !== null && deleteFolder && currentFolderFiles?.state === "ready"
+      ? folderFilesProse(currentFolderFiles.reply.files)
+      : null
+  const filesError =
+    createdFolder !== null && deleteFolder && currentFolderFiles?.state === "failed"
+      ? currentFolderFiles.notice
       : null
 
   function reset() {
@@ -391,7 +403,7 @@ export function DeleteSessionDialog() {
       .catch((e: unknown) =>
         answered({
           state: "failed",
-          reason: e instanceof Error ? e.message : String(e),
+          notice: errorNotice(e, "dux could not check the branches."),
         }),
       )
     return () => {
@@ -399,7 +411,6 @@ export function DeleteSessionDialog() {
     }
   }, [askOffer, deleteTarget, asked])
 
-  // Counted once per open; a failed count leaves the box to speak alone.
   const askFiles = isOpen && createdFolder !== null
   useEffect(() => {
     if (!askFiles || !deleteTarget) return
@@ -407,9 +418,17 @@ export function DeleteSessionDialog() {
     sessionsApi
       .folderFiles(deleteTarget)
       .then((reply) => {
-        if (live) setFolderFiles({ target: deleteTarget, reply })
+        if (live) setFolderFiles({ target: deleteTarget, state: "ready", reply })
       })
-      .catch(() => {})
+      .catch((e: unknown) => {
+        if (live) {
+          setFolderFiles({
+            target: deleteTarget,
+            state: "failed",
+            notice: errorNotice(e, "dux could not count the files in the folder."),
+          })
+        }
+      })
     return () => {
       live = false
     }
@@ -475,6 +494,11 @@ export function DeleteSessionDialog() {
             <Notice shape="box" tone="warning" icon={TriangleAlert} announce="static">
               {renderProse(filesWarning)}
             </Notice>
+          )}
+          {filesError !== null && (
+            <ErrorLine shape="block" announce="silent">
+              {typeof filesError === "string" ? filesError : renderProse(filesError)}
+            </ErrorLine>
           )}
         </div>
       )}
