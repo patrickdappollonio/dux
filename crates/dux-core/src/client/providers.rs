@@ -722,14 +722,14 @@ mod tests {
                 headers: vec![(REASON_HEADER, "not-sent".to_string())],
                 body: r#"{"error":"not-sent","message":"Gone."}"#,
                 exit: Exit::NotRunning,
-                sentence: "This machine's dux could not hand the request to its engine, so the change was not changed.\nRestart it, then try again.",
+                sentence: "This machine's dux could not hand the request to its engine, so nothing was changed.\nRestart it, then try again.",
             },
             SaveAnswer {
                 status: 503,
                 headers: vec![(REASON_HEADER, "no-answer".to_string())],
                 body: r#"{"error":"no-answer","message":"Gone."}"#,
                 exit: Exit::Unknown,
-                sentence: "This machine's dux stopped answering before it said whether the change was changed, so it may or may not have been.\nCheck what is set now before running the command again.",
+                sentence: "This machine's dux stopped answering before it said whether the change was made, so it may or may not have been.\nCheck what is set now before running the command again.",
             },
         ]
     }

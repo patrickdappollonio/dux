@@ -221,17 +221,23 @@ fn lost_sentence(
     done: &[String],
     not_tried: &[String],
 ) -> String {
-    let field = field.map_or("the change", field_words);
-    let mut sentence = match lost {
-        Lost::NoAnswer => format!(
-            "{target} stopped answering before it said whether {field} was changed, so it may \
-             or may not have been."
+    let mut sentence = match (lost, field) {
+        (Lost::NoAnswer, Some(field)) => format!(
+            "{target} stopped answering before it said whether {} was changed, so it may or may \
+             not have been.",
+            field_words(field)
         ),
-        Lost::NotSent => {
-            format!(
-                "{target} could not hand the request to its engine, so {field} was not changed."
-            )
-        }
+        (Lost::NoAnswer, None) => format!(
+            "{target} stopped answering before it said whether the change was made, so it may or \
+             may not have been."
+        ),
+        (Lost::NotSent, Some(field)) => format!(
+            "{target} could not hand the request to its engine, so {} was not changed.",
+            field_words(field)
+        ),
+        (Lost::NotSent, None) => format!(
+            "{target} could not hand the request to its engine, so nothing was changed."
+        ),
     };
     if let Some(done) = the_fields(done) {
         let _ = write!(sentence, " Already changed before that: {done}.");
