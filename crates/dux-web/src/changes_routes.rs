@@ -311,10 +311,9 @@ async fn discard_plain_folder_entry(
         Err(refusal) => return refusal.into_response(),
     };
     if !access.lists_plain_folder() {
-        return Answer::new(
+        return Answer::prose(
             Reason::Refused,
-            "dux only discards files from this pane in a standalone folder it created that has no \
-             git repository.",
+            dux_core::plain_folder::discard_refusal_prose(),
         )
         .into_response();
     }

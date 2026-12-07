@@ -231,6 +231,78 @@ impl PlainFolderDeleteError {
     }
 }
 
+/// What a plain-folder discard removes, named the way the confirmation and the
+/// toast name it: one entry by its label, or several by how many of each kind.
+#[derive(Clone, Copy, Debug)]
+pub enum PlainDiscardTarget<'a> {
+    /// One file, folder or symlink, with the label shown for it (a folder has a
+    /// trailing slash).
+    One(&'a str),
+    /// Several entries, counted by kind.
+    Many {
+        /// How many of them are files.
+        files: usize,
+        /// How many of them are folders.
+        folders: usize,
+    },
+}
+
+impl PlainDiscardTarget<'_> {
+    fn words(self) -> String {
+        match self {
+            Self::One(name) => name.to_string(),
+            Self::Many { files, folders } => {
+                let mut parts = Vec::new();
+                if files > 0 || folders == 0 {
+                    parts.push(crate::model::count_words(files, "file", "files"));
+                }
+                if folders > 0 {
+                    parts.push(crate::model::count_words(folders, "folder", "folders"));
+                }
+                parts.join(" and ")
+            }
+        }
+    }
+}
+
+/// The confirmation's title for a plain-folder discard.
+pub fn discard_title_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new().text("Discard ");
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text("?")
+}
+
+/// The confirmation's body for a plain-folder discard.
+pub fn discard_body_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new();
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text(" will be permanently DELETED from disk. This action cannot be undone.")
+}
+
+/// The sentence that confirms a plain-folder discard deleted what it named.
+pub fn discard_done_prose(target: PlainDiscardTarget<'_>) -> Prose {
+    let mut prose = Prose::new().text("Deleted ");
+    match target {
+        PlainDiscardTarget::One(name) => prose = prose.name(name),
+        PlainDiscardTarget::Many { .. } => prose = prose.text(target.words()),
+    }
+    prose.text(" from disk.")
+}
+
+/// The refusal for a discard asked of a folder the pane does not list.
+pub fn discard_refusal_prose() -> Prose {
+    Prose::new().text(
+        "dux only discards files from this pane in a standalone folder it created that has no \
+         git repository.",
+    )
+}
+
 impl std::fmt::Display for PlainFolderDeleteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

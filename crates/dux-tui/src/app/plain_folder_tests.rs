@@ -582,10 +582,10 @@ fn plain_folder_discard_deletes_file_folder_and_link_and_refuses_occupied() {
     drain_until(&mut fx.app, |app| {
         app.engine.unstaged_files.len() == 3 && !fx.made.join("notes.md").exists()
     });
-    assert!(
-        fx.app.status.text().contains("notes.md") && fx.app.status.text().contains('.'),
-        "expected full-sentence confirmation on status line, got: {}",
-        fx.app.status.text()
+    assert_eq!(
+        fx.app.status.text(),
+        "Deleted notes.md from disk.",
+        "the success sentence names what left the disk"
     );
 
     // Confirm discard of `link-outside` (index 1): unlinks symlink, target untouched.
@@ -596,6 +596,7 @@ fn plain_folder_discard_deletes_file_folder_and_link_and_refuses_occupied() {
         app.engine.unstaged_files.len() == 2
             && fx.made.join("link-outside").symlink_metadata().is_err()
     });
+    assert_eq!(fx.app.status.text(), "Deleted link-outside from disk.");
     assert!(
         fx.outside.join("secret.txt").exists(),
         "unlinking a symlink must never touch its target"
@@ -608,6 +609,7 @@ fn plain_folder_discard_deletes_file_folder_and_link_and_refuses_occupied() {
     drain_until(&mut fx.app, |app| {
         app.engine.unstaged_files.len() == 1 && !fx.made.join("data").exists()
     });
+    assert_eq!(fx.app.status.text(), "Deleted data/ from disk.");
 
     // Confirm discard of `nested-agent/` (now index 0): refused because `occupant` lives there.
     fx.app.files_index = 0;

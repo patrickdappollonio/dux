@@ -36,6 +36,13 @@ import {
 } from "./deleteAgent"
 import { detachConfirmProse } from "./detachAgent"
 import {
+  plainDiscardBody,
+  plainDiscardDone,
+  plainDiscardRefusal,
+  plainDiscardTitle,
+  type PlainDiscardTarget,
+} from "./discardOutcome"
+import {
   leftoverBranchFateProse,
   leftoverDeleteBodyProse,
   leftoverDeleteTitle,
@@ -152,6 +159,15 @@ describe("the sentences both surfaces print", () => {
       }
     }
     return out
+  }
+
+  function plainDiscardTarget(args: Record<string, unknown>): PlainDiscardTarget {
+    if (typeof args.name === "string") return { kind: "one", name: args.name }
+    return {
+      kind: "many",
+      files: args.files as number,
+      folders: args.folders as number,
+    }
   }
 
   function build(sentence: string, args: Record<string, unknown>): Prose {
@@ -333,6 +349,14 @@ describe("the sentences both surfaces print", () => {
           path: args.path as string | undefined,
           reason: args.reason as string | undefined,
         })
+      case "plain_discard_title":
+        return plainDiscardTitle(plainDiscardTarget(args))
+      case "plain_discard_body":
+        return plainDiscardBody(plainDiscardTarget(args))
+      case "plain_discard_done":
+        return plainDiscardDone(plainDiscardTarget(args))
+      case "plain_discard_refusal":
+        return plainDiscardRefusal()
       default:
         throw new Error(`the fixture names a sentence this test cannot build: ${sentence}`)
     }

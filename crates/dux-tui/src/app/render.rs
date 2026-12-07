@@ -10167,35 +10167,23 @@ impl App {
         file_path: &str,
         kind: &dux_core::model::ChangedFileKind,
     ) -> Vec<Line<'static>> {
-        let is_folder = matches!(
-            kind,
-            dux_core::model::ChangedFileKind::Directory(_)
-                | dux_core::model::ChangedFileKind::LazyDirectory { .. }
-                | dux_core::model::ChangedFileKind::NestedRepository
-                | dux_core::model::ChangedFileKind::LinkedWorktree
-        );
-        let name = if is_folder {
-            format!("{file_path}/")
-        } else {
-            file_path.to_string()
-        };
-        vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::raw(" Discard "),
-                name_chip(&name, &self.theme),
-                Span::raw("?"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::raw(" "),
-                name_chip(&name, &self.theme),
-                Span::styled(
-                    " will be permanently DELETED from disk. This action cannot be undone.",
-                    Style::default().fg(self.theme.warning_fg),
-                ),
-            ]),
-        ]
+        let name = crate::app::changes_tree::plain_discard_entry_label(file_path, kind);
+        let target = dux_core::plain_folder::PlainDiscardTarget::One(&name);
+        let mut lines = vec![Line::from("")];
+        lines.extend(prose_lines(
+            &dux_core::plain_folder::discard_title_prose(target),
+            " ",
+            Style::default(),
+            &self.theme,
+        ));
+        lines.push(Line::from(""));
+        lines.extend(prose_lines(
+            &dux_core::plain_folder::discard_body_prose(target),
+            " ",
+            Style::default().fg(self.theme.warning_fg),
+            &self.theme,
+        ));
+        lines
     }
 
     fn discard_file_body(

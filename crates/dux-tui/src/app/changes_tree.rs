@@ -64,7 +64,7 @@ pub(crate) fn folder_label(file: &ChangedFile) -> String {
     }
 }
 
-fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
+pub(crate) fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
     let is_folder = matches!(
         kind,
         ChangedFileKind::Directory(_)
@@ -1115,9 +1115,9 @@ impl App {
             return None;
         };
         if !access.lists_plain_folder() {
-            self.set_error(
-                "dux only discards files from this pane in a standalone folder it created that \
-                 has no git repository.",
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::plain_folder::discard_refusal_prose().into(),
             );
             return None;
         }
@@ -1159,11 +1159,10 @@ impl App {
                     }
                     (
                         StatusTone::Info,
-                        dux_core::status_text![
-                            "Deleted ",
-                            q(pending.label),
-                            " from disk. This cannot be undone."
-                        ],
+                        dux_core::plain_folder::discard_done_prose(
+                            dux_core::plain_folder::PlainDiscardTarget::One(&pending.label),
+                        )
+                        .into(),
                     )
                 }
                 Err(message) => (StatusTone::Error, message),

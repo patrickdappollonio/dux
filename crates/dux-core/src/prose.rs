@@ -330,6 +330,17 @@ mod tests {
         }
     }
 
+    fn plain_discard_target(args: &Value) -> crate::plain_folder::PlainDiscardTarget<'_> {
+        if let Some(name) = args.get("name").and_then(Value::as_str) {
+            crate::plain_folder::PlainDiscardTarget::One(name)
+        } else {
+            crate::plain_folder::PlainDiscardTarget::Many {
+                files: crate::numeric::u64_to_usize(args["files"].as_u64().unwrap_or(0)),
+                folders: crate::numeric::u64_to_usize(args["folders"].as_u64().unwrap_or(0)),
+            }
+        }
+    }
+
     fn strings(value: &Value) -> Vec<String> {
         value.as_array().map_or_default(|items| {
             items
@@ -580,6 +591,16 @@ mod tests {
                 &s("repository"),
                 s("number").parse().expect("number"),
             ),
+            "plain_discard_title" => {
+                crate::plain_folder::discard_title_prose(plain_discard_target(args))
+            }
+            "plain_discard_body" => {
+                crate::plain_folder::discard_body_prose(plain_discard_target(args))
+            }
+            "plain_discard_done" => {
+                crate::plain_folder::discard_done_prose(plain_discard_target(args))
+            }
+            "plain_discard_refusal" => crate::plain_folder::discard_refusal_prose(),
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {
                 build_delete_agent_box(delete_box, args)
             }

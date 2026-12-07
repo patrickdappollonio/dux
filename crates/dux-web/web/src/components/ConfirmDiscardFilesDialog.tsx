@@ -15,7 +15,8 @@ import {
   discardConfirmation,
   discardLeftOutReason,
   firstChangedKind,
-  plainTargetsWords,
+  plainDiscardBody,
+  plainDiscardTitle,
 } from "@/lib/discardOutcome"
 import type { DiscardConfirmation } from "@/lib/git"
 import { notifyWarning } from "@/lib/notify"
@@ -185,10 +186,8 @@ export function ConfirmDiscardFilesDialog({
   const closing = "This action cannot be undone."
   const plainFiles = plainFolder ? targets.filter((f) => !isFolderRow(f)).length : 0
   const plainFolders = plainFolder ? targets.filter((f) => isFolderRow(f)).length : 0
-  const plainLabel = plainFolder ? plainTargetsWords(plainFiles, plainFolders) : ""
-  const body = plainFolder
-    ? `${plainLabel} will be permanently DELETED from disk.`
-    : sentences.join(" ")
+  const plainTarget = { kind: "many", files: plainFiles, folders: plainFolders } as const
+  const body = sentences.join(" ")
 
   return (
     <Modal
@@ -199,7 +198,7 @@ export function ConfirmDiscardFilesDialog({
       row={{ sessionId }}
       title={
         plainFolder
-          ? `Discard ${plainLabel}?`
+          ? renderProse(plainDiscardTitle(plainTarget))
           : `Discard changes to ${formatRegularCount(
               targets.reduce((sum, f) => sum + changedFileCount(f), 0),
               "file",
@@ -223,9 +222,15 @@ export function ConfirmDiscardFilesDialog({
       }}
     >
       <p className="text-sm text-destructive">
-        {body}
-        {!plainFolder && bareKept && <> {renderProse(bareKept)}</>}
-        {!plainFolder && leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
+        {plainFolder ? (
+          renderProse(plainDiscardBody(plainTarget))
+        ) : (
+          <>
+            {body}
+            {bareKept && <> {renderProse(bareKept)}</>}
+            {leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
+          </>
+        )}
       </p>
     </Modal>
   )
