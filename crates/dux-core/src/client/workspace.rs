@@ -8561,6 +8561,8 @@ mod settings_tests {
     /// [`super::perform_answered`] prints and exits with.
     struct AnsweredCase {
         route: AnsweredRoute,
+        /// The fields the row's request sends.
+        sent: &'static [&'static str],
         status: u16,
         reason: Option<&'static str>,
         subject: Option<&'static str>,
@@ -8578,32 +8580,35 @@ mod settings_tests {
     const ANSWERED_CHANGE_TABLE: &[AnsweredCase] = &[
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["startup_command", "env"],
             status: 400,
             reason: Some("invalid"),
             subject: None,
             field: Some("env"),
             done: &[],
             not_tried: &["startup_command"],
-            body: r#"{"error":"invalid","message":"Environment variable names cannot contain '='. Not attempted: the startup command."}"#,
+            body: r#"{"error":"invalid","message":"That is not a valid environment variable name: use letters, digits and underscores, not starting with a digit. Nothing was changed. Not attempted: the startup command."}"#,
             record_message: None,
             exit: Exit::Failed,
-            sentence: "Environment variable names cannot contain '='. Not attempted: the startup command.",
+            sentence: "That is not a valid environment variable name: use letters, digits and underscores, not starting with a digit. Nothing was changed. Not attempted: the startup command.",
         },
         AnsweredCase {
             route: AnsweredRoute::Agent,
+            sent: &["provider", "auto_reopen"],
             status: 400,
             reason: Some("invalid"),
             subject: None,
             field: Some("provider"),
             done: &[],
             not_tried: &["auto_reopen"],
-            body: r#"{"error":"invalid","message":"Provider \"frobnicate\" is not configured. Not attempted: whether it reopens when dux starts."}"#,
+            body: r#"{"error":"invalid","message":"Provider \"frobnicate\" is not configured. Pick one of the configured providers. Not attempted: whether it reopens when dux starts."}"#,
             record_message: None,
             exit: Exit::Failed,
-            sentence: "Provider \"frobnicate\" is not configured. Not attempted: whether it reopens when dux starts.",
+            sentence: "Provider \"frobnicate\" is not configured. Pick one of the configured providers. Not attempted: whether it reopens when dux starts.",
         },
         AnsweredCase {
             route: AnsweredRoute::Tab,
+            sent: &["provider"],
             status: 404,
             reason: Some("unknown"),
             subject: Some("tab"),
@@ -8617,32 +8622,35 @@ mod settings_tests {
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["provider", "auto_reopen_agents", "startup_command"],
             status: 409,
             reason: Some("in-the-way"),
             subject: None,
             field: Some("auto_reopen_agents"),
             done: &["provider"],
             not_tried: &["startup_command"],
-            body: r#"{"error":"in-the-way","message":"An earlier change is still being written to config.toml. Already saved before that: the default provider. Not attempted: the startup command."}"#,
+            body: r#"{"error":"in-the-way","message":"Another change is still running here: an earlier change to the same thing is still being written to config.toml (operation op-7), so dux did not make this one. Try again once dux says that write has ended. Already saved before that: the default provider. Not attempted: the startup command."}"#,
             record_message: None,
             exit: Exit::Refused,
-            sentence: "An earlier change is still being written to config.toml. Already saved before that: the default provider. Not attempted: the startup command.",
+            sentence: "Another change is still running here: an earlier change to the same thing is still being written to config.toml (operation op-7), so dux did not make this one. Try again once dux says that write has ended. Already saved before that: the default provider. Not attempted: the startup command.",
         },
         AnsweredCase {
             route: AnsweredRoute::Tab,
+            sent: &["provider"],
             status: 422,
             reason: Some("refused"),
             subject: None,
             field: Some("provider"),
             done: &[],
             not_tried: &[],
-            body: r#"{"error":"refused","message":"Provider \"frobnicate\" is not configured."}"#,
+            body: r#"{"error":"refused","message":"Provider \"frobnicate\" is not configured. Pick one of the configured providers."}"#,
             record_message: None,
             exit: Exit::Failed,
-            sentence: "Provider \"frobnicate\" is not configured.",
+            sentence: "Provider \"frobnicate\" is not configured. Pick one of the configured providers.",
         },
         AnsweredCase {
             route: AnsweredRoute::Agent,
+            sent: &["auto_reopen", "provider"],
             status: 422,
             reason: Some("refused"),
             subject: None,
@@ -8656,6 +8664,7 @@ mod settings_tests {
         },
         AnsweredCase {
             route: AnsweredRoute::Agent,
+            sent: &["auto_reopen", "provider"],
             status: 423,
             reason: Some("driven"),
             subject: None,
@@ -8669,91 +8678,98 @@ mod settings_tests {
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["provider", "startup_command"],
             status: 500,
             reason: Some("failed"),
             subject: None,
             field: Some("startup_command"),
             done: &["provider"],
             not_tried: &[],
-            body: r#"{"error":"failed","message":"The startup command for project \"app\" was not saved: disk full. Already saved before that: the default provider."}"#,
+            body: r#"{"error":"failed","message":"The startup command for project \"app\" was not saved: the session database could not be written: disk full. Already saved before that: the default provider."}"#,
             record_message: None,
             exit: Exit::Failed,
-            sentence: "The startup command for project \"app\" was not saved: disk full. Already saved before that: the default provider.",
+            sentence: "The startup command for project \"app\" was not saved: the session database could not be written: disk full. Already saved before that: the default provider.",
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["provider", "auto_reopen_agents", "startup_command"],
             status: 500,
             reason: Some("half-saved"),
             subject: None,
             field: Some("auto_reopen_agents"),
             done: &["provider"],
             not_tried: &["startup_command"],
-            body: r#"{"error":"half-saved","message":"The auto-reopen setting for project \"app\" was saved to the database, but config.toml could not be updated. Already saved before that: the default provider. Not attempted: the startup command."}"#,
+            body: r#"{"error":"half-saved","message":"The auto-reopen setting for project \"app\" was saved to the database, but config.toml could not be updated, so it can revert the next time dux starts: Permission denied (os error 13). Already saved before that: the default provider. Not attempted: the startup command."}"#,
             record_message: None,
             exit: Exit::Failed,
-            sentence: "The auto-reopen setting for project \"app\" was saved to the database, but config.toml could not be updated. Already saved before that: the default provider. Not attempted: the startup command.",
+            sentence: "The auto-reopen setting for project \"app\" was saved to the database, but config.toml could not be updated, so it can revert the next time dux starts: Permission denied (os error 13). Already saved before that: the default provider. Not attempted: the startup command.",
         },
         AnsweredCase {
             route: AnsweredRoute::Tab,
+            sent: &["provider"],
             status: 503,
             reason: Some("no-answer"),
             subject: None,
             field: Some("provider"),
             done: &[],
             not_tried: &[],
-            body: r#"{"error":"no-answer","message":"dux's engine stopped answering."}"#,
+            body: r#"{"error":"no-answer","message":"dux's engine stopped answering before it said whether the change was made, so it may or may not have been. Check what is set now before trying again."}"#,
             record_message: None,
             exit: Exit::Unknown,
             sentence: "This machine's dux stopped answering before it said whether the provider was changed, so it may or may not have been.\nCheck what is set now before running the command again.",
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["provider", "auto_reopen_agents", "startup_command"],
             status: 503,
             reason: Some("no-answer"),
             subject: None,
             field: Some("auto_reopen_agents"),
             done: &["provider"],
             not_tried: &["startup_command"],
-            body: r#"{"error":"no-answer","message":"The server stopped answering."}"#,
+            body: r#"{"error":"no-answer","message":"The server stopped answering before it said whether the auto-reopen setting was saved, so it may or may not have been. Reopen Project settings to check what is saved now. Already saved before that: the default provider. Not attempted: the startup command."}"#,
             record_message: None,
             exit: Exit::Unknown,
             sentence: "This machine's dux stopped answering before it said whether the startup auto-reopen setting was changed, so it may or may not have been. Already changed before that: the provider. Not attempted: the startup command.\nCheck what is set now before running the command again.",
         },
         AnsweredCase {
             route: AnsweredRoute::Tab,
+            sent: &["provider"],
             status: 503,
             reason: Some("not-sent"),
             subject: None,
             field: Some("provider"),
             done: &[],
             not_tried: &[],
-            body: r#"{"error":"not-sent","message":"dux could not hand the request to its engine."}"#,
+            body: r#"{"error":"not-sent","message":"dux could not hand the request to its engine, so nothing was changed. Restart it, then try again."}"#,
             record_message: None,
             exit: Exit::NotRunning,
             sentence: "This machine's dux could not hand the request to its engine, so the provider was not changed.\nRestart it, then try again.",
         },
         AnsweredCase {
             route: AnsweredRoute::Agent,
+            sent: &["auto_reopen", "provider"],
             status: 503,
             reason: Some("not-sent"),
             subject: None,
             field: Some("provider"),
             done: &["auto_reopen"],
             not_tried: &[],
-            body: r#"{"error":"not-sent","message":"dux could not hand the rest of the request to its engine."}"#,
+            body: r#"{"error":"not-sent","message":"Only part of this request was applied. dux changed whether it reopens when dux starts and that stays changed; it did not change the provider. What stopped it: dux could not hand the rest of the request to its engine, so the rest was not changed. Restart it, then try again."}"#,
             record_message: None,
             exit: Exit::Failed,
             sentence: "This machine's dux could not hand the request to its engine, so the provider was not changed. Already changed before that: the startup auto-reopen setting.\nRestart it, then try again.",
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
+            sent: &["provider", "auto_reopen_agents", "startup_command"],
             status: 202,
             reason: None,
             subject: None,
             field: Some("auto_reopen_agents"),
             done: &["provider"],
             not_tried: &["startup_command"],
-            body: r#"{"id":"op-9","kind":"config.write","state":"running","message":"Still writing. Already saved before that: the default provider. Not attempted: the startup command.","created":[],"removed":[],"parts":[]}"#,
+            body: r#"{"id":"op-9","kind":"config.write","state":"running","message":"dux is still writing the auto-reopen setting for project \"app\" to config.toml, because the disk is slow or another program or an earlier write holds the file; it says here when the write ends. Already saved before that: the default provider. Not attempted: the startup command.","created":[],"removed":[],"parts":[]}"#,
             record_message: Some(
                 "dux finished writing the auto-reopen setting for project app to config.toml. Already saved before that: the default provider. Not attempted: the startup command.",
             ),
@@ -8761,6 +8777,52 @@ mod settings_tests {
             sentence: "dux finished writing the auto-reopen setting for project app to config.toml. Already saved before that: the default provider. Not attempted: the startup command.",
         },
     ];
+
+    /// The body a row's request sends, from the fields it sends.
+    fn answered_request_body(route: AnsweredRoute, sent: &[&str]) -> Value {
+        match route {
+            AnsweredRoute::Project => {
+                let mut body = serde_json::Map::new();
+                for field in sent {
+                    let value = match *field {
+                        "provider" => json!("claude"),
+                        "auto_reopen_agents" => json!(false),
+                        "startup_command" => json!("make setup"),
+                        "env" => json!({ "1BAD": "x" }),
+                        other => panic!("a project request does not send {other}"),
+                    };
+                    body.insert((*field).to_string(), value);
+                }
+                Value::Object(body)
+            }
+            AnsweredRoute::Agent => {
+                let mut body = serde_json::Map::new();
+                for field in sent {
+                    let value = match *field {
+                        "provider" => json!("codex"),
+                        "auto_reopen" => json!(true),
+                        "title" => json!("one"),
+                        other => panic!("an agent request does not send {other}"),
+                    };
+                    body.insert((*field).to_string(), value);
+                }
+                Value::Object(body)
+            }
+            AnsweredRoute::Tab => {
+                assert_eq!(sent, ["provider"], "a tab request only sends its provider");
+                json!({ "provider": "claude" })
+            }
+        }
+    }
+
+    /// The address a row's request goes to.
+    fn answered_request_path(route: AnsweredRoute) -> &'static str {
+        match route {
+            AnsweredRoute::Project => "/api/v1/projects/p1",
+            AnsweredRoute::Agent => "/api/v1/sessions/a1",
+            AnsweredRoute::Tab => "/api/v1/sessions/a1/tabs/a1-b",
+        }
+    }
 
     /// The command line reads every answer the project, agent, and tab PATCH
     /// routes give now: exact exit code and printed sentence from status,
@@ -8806,29 +8868,13 @@ mod settings_tests {
                     _ => Reply::json(404, "{}"),
                 },
             );
-            let planned = match case.route {
-                AnsweredRoute::Project => projects_set(
-                    &fake.client,
-                    "app",
-                    &ProjectChanges {
-                        provider: Some(Some("claude".to_string())),
-                        auto_reopen: Some(false),
-                        startup_command: Some(Some("make setup".to_string())),
-                    },
-                )
-                .unwrap(),
-                AnsweredRoute::Agent => agents_set(
-                    &fake.client,
-                    "a1",
-                    Some("codex"),
-                    Some(true),
-                    IfAttached::Refuse,
-                )
-                .unwrap(),
-                AnsweredRoute::Tab => {
-                    tabs_set(&fake.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap()
-                }
-            };
+            let planned = AnsweredChange::new(
+                "Change a setting".to_string(),
+                Method::Patch,
+                answered_request_path(case.route).to_string(),
+                Some(answered_request_body(case.route, case.sent)),
+                "Changed.".to_string(),
+            );
             let error = perform_answered(&fake.client, &planned).expect_err("non-200 answer");
             assert_eq!(
                 (error.exit, error.message.as_str()),
