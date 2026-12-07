@@ -17,6 +17,10 @@ export interface AnswerRead {
   reason: Reason | Unanswered | null
   subject: Subject | null
   stopped: Stopped | null
+  /** The request field dux blamed, or null. */
+  field: string | null
+  /** The operation record the answer names, or null. */
+  operation: string | null
   /** dux's own sentence, with its names as chips when dux sent them, or the
    * app's own for a request it could not send; null when the reply carried no
    * sentence or no reply came. */
@@ -28,12 +32,22 @@ export interface AnswerRead {
 /** What `outcome` says; `null` is a request that was never sent. */
 export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
   if (outcome === null) {
-    return { reason: null, subject: null, stopped: null, said: null, unsure: false }
+    return {
+      reason: null,
+      subject: null,
+      stopped: null,
+      field: null,
+      operation: null,
+      said: null,
+      unsure: false,
+    }
   }
   return {
     reason: outcome.reason,
     subject: outcome.subject,
     stopped: outcome.stopped,
+    field: outcome.field,
+    operation: outcome.operation,
     said: saidIn(outcome),
     unsure: outcome.kind === "no-answer" && outcome.changed === "unknown",
   }
@@ -54,6 +68,8 @@ export class ReplyError extends Error {
   readonly reason: Reason | Unanswered | null
   readonly subject: Subject | null
   readonly stopped: Stopped | null
+  readonly field: string | null
+  readonly operation: string | null
   readonly said: string | Prose | null
   readonly unsure: boolean
 
@@ -64,6 +80,8 @@ export class ReplyError extends Error {
     this.reason = read.reason
     this.subject = read.subject
     this.stopped = read.stopped
+    this.field = read.field
+    this.operation = read.operation
     this.said = read.said
     this.unsure = read.unsure
   }

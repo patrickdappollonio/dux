@@ -36,6 +36,8 @@ const spineBody = {
 
 const patches: string[] = []
 let answerPatch: (() => void) | null = null
+// What dux answers the rename with, once the test lets the request finish.
+let patchAnswer: () => Response = () => reply({})
 
 function reply(body: unknown): Response {
   return {
@@ -60,7 +62,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     await new Promise<void>((done) => {
       answerPatch = done
     })
-    return reply({})
+    return patchAnswer()
   }
   if (u.includes("/api/v1/workspace")) return reply(spineBody)
   return reply({})
@@ -88,6 +90,7 @@ vi.mock("sonner", () => {
 beforeEach(() => {
   patches.length = 0
   answerPatch = null
+  patchAnswer = () => reply({})
   toasts.length = 0
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
@@ -138,5 +141,57 @@ describe("saving a rename", () => {
     expect(mod.getSnapshot().renamePending).toBe(false)
     expect(mod.getSnapshot().renameTarget).toBeNull()
     expect(toasts.filter((t) => t.tone === "error")).toEqual([])
+  })
+
+  it("closes when dux took the branch rename under its record", async () => {
+    const mod = await loadStore()
+    mod.openRename("s1")
+    mod.setRenameDraft("feat/signin")
+    patchAnswer = () =>
+      new Response(
+        JSON.stringify({ id: "op-1", state: "running", kind: "agent.rename" }),
+        {
+          status: 202,
+          headers: { "content-type": "application/json", "x-dux-operation": "op-1" },
+        },
+      )
+
+    const saving = mod.submitRename()
+    await vi.waitFor(() => expect(answerPatch).not.toBeNull())
+    answerPatch!()
+    await saving
+
+    expect(mod.getSnapshot().renameTarget).toBeNull()
+    expect(toasts.filter((t) => t.tone === "error")).toEqual([])
+  })
+
+  it("keeps the dialog and what was typed, and tells once, when its record had already failed", async () => {
+    const mod = await loadStore()
+    mod.openRename("s1")
+    mod.setRenameDraft("feat/signin")
+    patchAnswer = () =>
+      new Response(
+        JSON.stringify({
+          id: "op-1",
+          state: "failed",
+          kind: "agent.rename",
+          message: "The branch took a commit while it was being renamed.",
+        }),
+        {
+          status: 202,
+          headers: { "content-type": "application/json", "x-dux-operation": "op-1" },
+        },
+      )
+
+    const saving = mod.submitRename()
+    await vi.waitFor(() => expect(answerPatch).not.toBeNull())
+    answerPatch!()
+    await saving
+
+    expect(mod.getSnapshot().renameTarget).toBe("s1")
+    expect(mod.getSnapshot().renameDraft).toBe("feat/signin")
+    expect(toasts.filter((t) => t.tone === "error")).toEqual([
+      { tone: "error", message: "The branch took a commit while it was being renamed." },
+    ])
   })
 })

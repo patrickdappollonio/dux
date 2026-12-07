@@ -5305,7 +5305,8 @@ export async function renameSession(
     await sessionsApi.patch(sessionId, { title, rename_branch: renameBranch })
     return true
   } catch (e) {
-    notifyError(errorText(e, "Could not rename the session."))
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not rename the session."))
     return false
   }
 }
