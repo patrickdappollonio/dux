@@ -25,7 +25,7 @@ The browser UI has its own rules in `web/AGENTS.md`.
 ## Who drives a row
 
 - Every wire command is judged in `Engine::apply_wire` through `row_change`, and every engine-actor request through `request_row_change`; both matches stay exhaustive, with no wildcard arm.
-- A git or file write the web layer makes itself asks `Engine::admit_write` and checks its destinations against the folders it returns, compared canonically.
+- A git or file write the web layer makes itself asks `Engine::admit_write` and checks its destinations against the folders it returns, compared canonically; removing a link is judged at the link's own path as written, because it does not touch what the link points at.
 - A request that is not a plain read names its page in `x-dux-page`; the page drives a row when the row's driver is the seat that page's sockets share.
 - A refused change answers `423 Locked` with one sentence that names the driver; when part of the request was applied before the refusal, the `x-dux-done` header lists it.
 - `force_connected=true` (`--dangerously-ignore-connected` on the command line) goes ahead over the driver; a list of accepted blockers does not.
