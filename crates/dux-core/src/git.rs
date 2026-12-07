@@ -28,7 +28,7 @@ pub(crate) use clone::{
 };
 pub use folding::{
     ChangesSide, FolderAction, UntrackedDirectoryKind, changed_dir_children, nothing_in_folder,
-    rows_answering, untracked_directory_kind,
+    nothing_in_folder_prose, rows_answering, untracked_directory_kind,
 };
 
 /// Run `read` as a folder expansion: a git child of it stopped at its deadline
@@ -5594,23 +5594,23 @@ pub fn stage_with_report(worktree_path: &Path, file_paths: &[String]) -> Result<
     let plan = plan_stage(worktree_path, file_paths)?;
     // One path is the whole request: a path that must not be staged refuses
     // it before anything reaches the index.
-    if let Some((_, sentence)) = plan.refused.first() {
-        return Err(anyhow::Error::new(Refusal(sentence.clone())));
+    if let Some((_, prose)) = plan.refused.first() {
+        return Err(anyhow::Error::new(Refusal::prose(prose.clone())));
     }
     run_stage_plan(worktree_path, &plan)?;
     Ok(plan.report)
 }
 
 /// What [`stage_partitioned`] did: the paths it staged, what it left out of
-/// them on purpose, and each path it refused with the sentence that says why.
+/// them on purpose, and each path it refused with the prose that says why.
 #[derive(Debug, Default)]
 pub struct StagePartition {
     /// The paths staged.
     pub staged: Vec<String>,
     /// What staging left out of those paths on purpose.
     pub report: StageReport,
-    /// Each refused path, with the sentence that says why.
-    pub refused: Vec<(String, String)>,
+    /// Each refused path, with the prose that says why.
+    pub refused: Vec<(String, crate::prose::Prose)>,
 }
 
 /// Stage every path that may be staged and refuse the rest one by one, so a
@@ -5638,7 +5638,7 @@ struct StagePlan {
     staged: Vec<String>,
     excludes: Vec<Vec<u8>>,
     report: StageReport,
-    refused: Vec<(String, String)>,
+    refused: Vec<(String, crate::prose::Prose)>,
 }
 
 fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> {
@@ -5655,8 +5655,8 @@ fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> 
     };
     for path in file_paths {
         refuse_unplain_path(path, "stage")?;
-        if let Some(sentence) = stage_refusal(worktree_path, path) {
-            plan.refused.push((path.clone(), sentence));
+        if let Some(prose) = stage_refusal_prose(worktree_path, path) {
+            plan.refused.push((path.clone(), prose));
             continue;
         }
         let is_dir = fs::symlink_metadata(worktree_path.join(path)).is_ok_and(|meta| meta.is_dir());
@@ -5684,7 +5684,7 @@ fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> 
         {
             plan.refused.push((
                 path.clone(),
-                nothing_in_folder(path, repositories, worktrees, FolderAction::Stage),
+                nothing_in_folder_prose(path, repositories, worktrees, FolderAction::Stage),
             ));
             continue;
         }
@@ -5803,16 +5803,25 @@ fn refuse_unplain_path(path: &str, what: &str) -> Result<()> {
     }
 }
 
+/// Why `path` must not be staged, as prose with the folder as a chip, or `None`
+/// when it may be.
+pub fn stage_refusal_prose(worktree_path: &Path, path: &str) -> Option<crate::prose::Prose> {
+    let dir = worktree_path.join(path);
+    folding::is_linked_worktree_dir(worktree_path, &dir).then(|| {
+        crate::prose::Prose::new()
+            .text("Folder ")
+            .name(format!("{path}/"))
+            .text(
+                " is a worktree of this same repository; staging it would record a link to it, \
+                 not its files. Manage it from the worktree manager.",
+            )
+    })
+}
+
 /// Why `path` must not be staged, or `None` when it may be: today a linked worktree
 /// of this same repository, refused so the browser gets a refusal, not a git failure.
 pub fn stage_refusal(worktree_path: &Path, path: &str) -> Option<String> {
-    let dir = worktree_path.join(path);
-    folding::is_linked_worktree_dir(worktree_path, &dir).then(|| {
-        format!(
-            "\"{path}/\" is a worktree of this same repository; staging it would record a link \
-             to it, not its files. Manage it from the worktree manager."
-        )
-    })
+    stage_refusal_prose(worktree_path, path).map(|prose| prose.plain())
 }
 
 fn run_pathspec_batch(
@@ -5967,7 +5976,7 @@ fn refuse_empty_untracked_folder(worktree_path: &Path, dir: &str) -> Result<fold
     }
     // The bare repositories a delete keeps are repositories of their own too.
     let (repositories, worktrees) = inside.counts();
-    Err(anyhow::Error::new(Refusal(nothing_in_folder(
+    Err(anyhow::Error::new(Refusal::prose(nothing_in_folder_prose(
         dir,
         repositories + inside.bare.len(),
         worktrees,
@@ -6070,19 +6079,103 @@ pub enum ConfirmedEntry {
     Repository,
 }
 
-/// A git action refused on purpose, with the sentence that says why: a delete of an
+/// A git action refused on purpose, with prose that says why: a delete of an
 /// entry that is no longer what the user confirmed, or a folder action that would
-/// do nothing. A route answers it as a 400 carrying the sentence.
+/// do nothing. A route answers it as `422 refused`.
 #[derive(Debug)]
-pub struct Refusal(pub String);
+pub struct Refusal(crate::prose::Prose);
+
+impl Refusal {
+    /// Build a refusal from structured prose.
+    pub fn prose(prose: crate::prose::Prose) -> Self {
+        Self(prose)
+    }
+
+    /// The prose segments of this refusal with `worktree` redacted out.
+    pub fn redacted(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
+        redact_prose(&self.0, worktree, canonical)
+    }
+}
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.0.plain())
     }
 }
 
 impl std::error::Error for Refusal {}
+
+/// Why [`discard_classify`] refused a discard before any git or filesystem write.
+#[derive(Debug)]
+pub enum DiscardClassifyError {
+    /// The path is empty or not lexically normal inside the worktree.
+    InvalidPath(crate::prose::Prose),
+    /// The path has no unstaged change git lists.
+    NotChanged(crate::prose::Prose),
+    /// Discarding is refused on its merits (e.g. staged-only or inside a nested `.git`).
+    Refused(crate::prose::Prose),
+}
+
+impl std::fmt::Display for DiscardClassifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath(p) | Self::NotChanged(p) | Self::Refused(p) => {
+                f.write_str(&p.plain())
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiscardClassifyError {}
+
+/// A git failure whose worktree's `index.lock` was present right after git exited.
+#[derive(Debug)]
+pub struct IndexLocked {
+    detail: String,
+    note: crate::prose::Prose,
+}
+
+impl IndexLocked {
+    /// The user-facing lock explanation with `worktree` redacted out.
+    pub fn redacted_note(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
+        redact_prose(&self.note, worktree, canonical)
+    }
+}
+
+impl std::fmt::Display for IndexLocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.detail, self.note.plain())
+    }
+}
+
+impl std::error::Error for IndexLocked {}
+
+/// Redact `worktree` (and its canonical form) from every segment of `prose`.
+pub fn redact_prose(
+    prose: &crate::prose::Prose,
+    worktree: &Path,
+    canonical: Option<&Path>,
+) -> crate::prose::Prose {
+    let segments: Vec<_> = prose
+        .segments()
+        .iter()
+        .map(|seg| match seg {
+            crate::prose::ProseSegment::Text(text) => crate::prose::ProseSegment::Text(
+                redact_resolved_worktree_path(text, worktree, canonical),
+            ),
+            crate::prose::ProseSegment::Name { name, quoted } => crate::prose::ProseSegment::Name {
+                name: redact_resolved_worktree_path(name, worktree, canonical),
+                quoted: *quoted,
+            },
+        })
+        .collect();
+    crate::prose::Prose::from_segments(segments)
+}
+
+/// Whether `worktree`'s git `index.lock` file currently exists on disk.
+pub fn index_is_locked(worktree: &Path) -> bool {
+    index_lock_path(worktree).is_some_and(|path| fs::symlink_metadata(path).is_ok())
+}
 
 /// Whether git tracks a path being discarded: an untracked one is deleted, a
 /// tracked one restored.
@@ -6152,10 +6245,15 @@ pub fn discard_confirmed<'c>(
         confirmed,
         Some(ConfirmedEntry::Folder { .. } | ConfirmedEntry::Repository)
     ) {
-        return Err(anyhow::Error::new(Refusal(format!(
-            "\"{file_path}\" changed since you looked: it is now a tracked file. Nothing was \
-             discarded; refresh the changes and look again before discarding it."
-        ))));
+        return Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Entry ")
+                .name(file_path)
+                .text(
+                    " changed since you looked: it is now a tracked file. Nothing was discarded; \
+                     refresh the changes and look again before discarding it.",
+                ),
+        )));
     }
     refuse_ancestors_in_the_way(worktree_path, file_path)?;
     let full = worktree_path.join(file_path);
@@ -6164,10 +6262,15 @@ pub fn discard_confirmed<'c>(
             clear().map_err(anyhow::Error::new)?.require(&full)?;
         }
         Ok(meta) if meta.is_dir() => {
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{file_path}\" is now a folder, so dux did not restore the file over it; move \
-                 or delete the folder first if you mean to. Nothing was deleted."
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Path ")
+                    .name(file_path)
+                    .text(
+                        " is now a folder, so dux did not restore the file over it. Move or \
+                         delete the folder first if you mean to; nothing was deleted.",
+                    ),
+            )));
         }
         _ => {}
     }
@@ -6255,10 +6358,15 @@ fn discard_untracked<'c>(
     // `symlink_metadata`, so a link to a directory is removed as the link.
     let meta = fs::symlink_metadata(&full)?;
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal(format!(
-            "\"{file_path}/\" changed since you looked: it is now {now}. Nothing was \
-             deleted; refresh the changes and look again before deleting it."
-        )))
+        anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(format!(
+                    " changed since you looked: it is now {now}. Nothing was deleted; refresh \
+                     the changes and look again before deleting it."
+                )),
+        ))
     };
     if meta.is_dir() {
         return delete_untracked_directory(worktree_path, file_path, confirmed, clear);
@@ -6299,10 +6407,15 @@ fn delete_untracked_directory<'c>(
 ) -> Result<usize> {
     let full = worktree_path.join(file_path);
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal(format!(
-            "\"{file_path}/\" changed since you looked: it is now {now}. Nothing was \
-             deleted; refresh the changes and look again before deleting it."
-        )))
+        anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(format!(
+                    " changed since you looked: it is now {now}. Nothing was deleted; refresh \
+                     the changes and look again before deleting it."
+                )),
+        ))
     };
     // A directory goes only when the delete names what it is: a request that says
     // nothing must not clean a folder nobody was shown.
@@ -6311,21 +6424,29 @@ fn delete_untracked_directory<'c>(
         Some(ConfirmedEntry::Repository) => (true, 0),
         Some(ConfirmedEntry::File) => return Err(changed("a folder, not one file")),
         None => {
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{file_path}/\" is a folder; a folder is deleted only when the \
-                 delete names it as one. Refresh the changes and delete it from its own \
-                 row."
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Folder ")
+                    .name(format!("{file_path}/"))
+                    .text(
+                        " is deleted only when the delete names it as a folder. Refresh the \
+                         changes and delete it from its own row.",
+                    ),
+            )));
         }
     };
     // Re-derived now from git the way the listing decided it: a folder that only
     // looks like a repository must be cleaned, not removed whole.
     match untracked_directory_kind(worktree_path, file_path)? {
-        UntrackedDirectoryKind::LinkedWorktree => Err(anyhow!(
-            "\"{file_path}/\" is a worktree of this same repository, not a \
-                 repository of its own; remove it from the worktree manager so git \
-                 forgets it too"
-        )),
+        UntrackedDirectoryKind::LinkedWorktree => Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(
+                    " is a worktree of this same repository, not a repository of its own. Remove \
+                     it from the worktree manager so git forgets it too.",
+                ),
+        ))),
         // A repository of its own is one row, and deleting it removes
         // it whole, history included; both surfaces' dialogs say so.
         UntrackedDirectoryKind::Repository => {
@@ -6343,13 +6464,17 @@ fn delete_untracked_directory<'c>(
             let inside = refuse_empty_untracked_folder(worktree_path, file_path)?;
             let going = inside.deletable_files().count();
             if going > promised {
-                return Err(anyhow::Error::new(Refusal(format!(
-                    "\"{file_path}/\" changed since you looked: it now holds {}, more \
-                     than the {} you agreed to delete. Nothing was deleted; refresh the \
-                     changes and look again before deleting it.",
-                    crate::model::count_words(going, "file", "files"),
-                    promised
-                ))));
+                return Err(anyhow::Error::new(Refusal::prose(
+                    crate::prose::Prose::new()
+                        .text("Folder ")
+                        .name(format!("{file_path}/"))
+                        .text(format!(
+                            " changed since you looked: it now holds {}, more than the {promised} \
+                             you agreed to delete. Nothing was deleted; refresh the changes and \
+                             look again before deleting it.",
+                            crate::model::count_words(going, "file", "files"),
+                        )),
+                )));
             }
             clear().map_err(anyhow::Error::new)?.require(&full)?;
             clean_untracked_folder(worktree_path, file_path, &inside)?;
@@ -6382,12 +6507,17 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
             } else {
                 "a file"
             };
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{}\" is now {what}, so dux did not restore \"{file_path}\" beneath it (git \
-                 would remove it to make room); move it first if you mean to. Nothing was \
-                 deleted.",
-                ancestor.display()
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Path ")
+                    .name(ancestor.display().to_string())
+                    .text(format!(" is now {what}, so dux did not restore "))
+                    .name(file_path)
+                    .text(
+                        " beneath it (git would remove it to make room). Move it first if you \
+                         mean to; nothing was deleted.",
+                    ),
+            )));
         }
     }
     Ok(())
@@ -6406,7 +6536,23 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
 /// Fails when the path is not plain, git status cannot be read, the file is staged, or it has no
 /// working-tree change.
 pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
-    refuse_unplain_path(path, "discard")?;
+    if path.is_empty() {
+        return Err(anyhow::Error::new(DiscardClassifyError::InvalidPath(
+            crate::prose::Prose::new()
+                .text("Name a file path inside this working copy to discard."),
+        )));
+    }
+    if !crate::model::is_lexically_normal_path(path) {
+        return Err(anyhow::Error::new(DiscardClassifyError::InvalidPath(
+            crate::prose::Prose::new()
+                .text("Cannot discard ")
+                .name(path)
+                .text(
+                    " because it is not a plain path inside this working copy. Choose a changed \
+                     file from the list and try again.",
+                ),
+        )));
+    }
     let (staged, unstaged) = changed_files_for_decisions(worktree_path)?;
     // A path inside a folded folder is answered for by that folder's row, but only
     // a path git itself lists there is a change: an ignored, missing or nested-repo
@@ -6433,25 +6579,41 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
         && let Some(repository) =
             folding::git_directory_above(worktree_path, path, &mut HashMap::new())
     {
-        anyhow::bail!(
-            "\"{path}\" is inside \"{repository}/\", a repository's own git directory, which \
-             a delete keeps, so there is nothing to discard."
-        );
+        return Err(anyhow::Error::new(DiscardClassifyError::Refused(
+            crate::prose::Prose::new()
+                .text("File ")
+                .name(path)
+                .text(" is inside ")
+                .name(format!("{repository}/"))
+                .text(", a repository's own git directory, which a delete keeps. Nothing was discarded."),
+        )));
     }
     if under_a_folder && staged_row.is_none() && unstaged_row.is_none() {
-        anyhow::bail!(
-            "\"{path}\" is not a change git lists: it may be ignored, missing, or inside a \
-             repository of its own, so there is nothing to discard."
-        );
+        return Err(anyhow::Error::new(DiscardClassifyError::NotChanged(
+            crate::prose::Prose::new()
+                .text("File ")
+                .name(path)
+                .text(
+                    " is not a change git lists; it may be ignored, missing, or inside a \
+                     repository of its own. Refresh the changes and try again.",
+                ),
+        )));
     }
     // Reject a staged file with no separate unstaged change; both surfaces say
     // "Unstage the file first to discard changes." for this case.
     if staged_row.is_some() && unstaged_row.is_none() {
-        anyhow::bail!("Unstage the file first to discard changes.");
+        return Err(anyhow::Error::new(DiscardClassifyError::Refused(
+            crate::prose::Prose::new().text("Unstage the file first to discard changes."),
+        )));
     }
     match unstaged_row {
         Some(file) => Ok(file.status == "?"),
-        None => anyhow::bail!("No unstaged changes to discard for \"{path}\"."),
+        None => Err(anyhow::Error::new(DiscardClassifyError::NotChanged(
+            crate::prose::Prose::new()
+                .text("No unstaged changes to discard for ")
+                .name(path)
+                .text(". Refresh the changes and try again."),
+        ))),
     }
 }
 
@@ -6646,7 +6808,7 @@ impl IndexLockWait {
 
     /// The sentence a change git refused adds when the lock is there right after:
     /// another program is using the worktree, or the lock may be a crash's leftover.
-    fn refusal_note(&self) -> Option<String> {
+    fn refusal_note(&self) -> Option<crate::prose::Prose> {
         let path = self.lock.as_ref()?;
         let meta = fs::symlink_metadata(path).ok()?;
         let old = meta
@@ -6655,11 +6817,12 @@ impl IndexLockWait {
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > LEFTOVER_LOCK_AGE);
         Some(if old {
-            leftover_lock_sentence(path)
+            leftover_lock_prose(path)
         } else {
-            "Another git program, such as the agent, a terminal or an editor, is using this \
-             worktree right now. Wait for it to finish, then try again."
-                .to_string()
+            crate::prose::Prose::new().text(
+                "Another git program, such as the agent, a terminal or an editor, is using this \
+                 worktree right now. Wait for it to finish, then try again.",
+            )
         })
     }
 
@@ -6673,7 +6836,7 @@ impl IndexLockWait {
             .ok()?
             .elapsed()
             .ok()?;
-        (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_sentence(path))
+        (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_prose(path).plain())
     }
 
     /// `error` with the refusal note appended, when there is one; `redact` is the
@@ -6683,25 +6846,28 @@ impl IndexLockWait {
             return error;
         };
         let note = match redact {
-            Some(worktree) => redact_resolved_worktree_path(
-                &note,
-                worktree,
-                fs::canonicalize(worktree).ok().as_deref(),
-            ),
+            Some(worktree) => {
+                redact_prose(&note, worktree, fs::canonicalize(worktree).ok().as_deref())
+            }
             None => note,
         };
-        anyhow!("{error:#} {note}")
+        anyhow::Error::new(IndexLocked {
+            detail: format!("{error:#}"),
+            note,
+        })
     }
 }
 
 /// What to do about an index lock over a minute old, which may be a crash's leftover;
 /// dux never deletes it, because whether a git program still runs is the user's to know.
-fn leftover_lock_sentence(path: &Path) -> String {
-    format!(
-        "The lock file has been there for over a minute, so it may be left over from a git \
-         program that crashed. If nothing is using git in this worktree, delete {} and try again.",
-        path.display()
-    )
+fn leftover_lock_prose(path: &Path) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(
+            "The lock file has been there for over a minute, so it may be left over from a git \
+             program that crashed. If nothing is using git in this worktree, delete ",
+        )
+        .name(path.display().to_string())
+        .text(" and try again.")
 }
 
 /// Build the error for a failed git subprocess, carrying BOTH streams: a hook's
