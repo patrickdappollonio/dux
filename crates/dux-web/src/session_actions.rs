@@ -1028,7 +1028,7 @@ struct PatchSessionResponse {
 /// when nothing had changed, otherwise which fields changed and which did not.
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     if changed.is_empty() {
-        return ended(why) + &not_attempted(unchanged);
+        return ended(why) + &not_attempted(unchanged.get(1..).unwrap_or(&[]));
     }
     format!(
         "Only part of this request was applied. dux changed {} and that stays changed; it did \
@@ -1044,7 +1044,7 @@ fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
 /// later fields were never tried.
 fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
     let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
-        return ended(why) + &not_attempted(unknown);
+        return ended(why) + &not_attempted(unknown.get(1..).unwrap_or(&[]));
     };
     let untried = if untried.is_empty() {
         String::new()
@@ -1092,68 +1092,48 @@ async fn patch_session(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    // A branch rename outlives this answer, so the command follows it as an
-    // operation like every other change that finishes later.
-    if body.provider.is_none()
-        && body.auto_reopen.is_none()
-        && let Some(title) = body.title.clone()
-    {
-        let command = WireCommand::RenameSession {
-            session_id: id.clone(),
-            title,
-            rename_branch: body.rename_branch,
-        };
-        if operation.asked() {
-            return followed_change(
-                &state,
-                command,
-                &headers,
-                OperationKind::AgentRename,
-                &operation,
-                &force_connected,
-                &client,
-            )
-            .await;
-        }
-        if body.rename_branch {
-            let scope = scope_from_headers(&headers, &state.connections);
-            let result = state
-                .engine
-                .apply_wire_recorded(command, scope, OperationKind::AgentRename)
-                .await;
-            return crate::rest_common::recorded_answer(&state, result, &operation, |_| {
-                StatusCode::OK.into_response()
-            });
-        }
-    }
-    apply_session_fields(&state, &id, &headers, body).await
+    apply_session_fields(
+        &state,
+        &id,
+        &headers,
+        body,
+        &operation,
+        &force_connected,
+        &client,
+    )
+    .await
 }
 
-/// [`patch_session`]'s independently applied fields, in the order the browser's
-/// dialog sends them.
+/// [`patch_session`]'s independently applied fields, in the order they are
+/// applied: a branch rename outlives the answer, so it goes last and is answered
+/// with its record.
 async fn apply_session_fields(
     state: &AppState,
     id: &str,
     headers: &HeaderMap,
     body: PatchSessionBody,
+    operation: &OperationQuery,
+    force_connected: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
+    let branch_rename = body.rename_branch && body.title.is_some();
 
     // Asked once, before any field: each field is a command of its own, and
     // a request refused at its second would have applied its first.
-    let asked = [
-        (body.title.is_some(), "the name", "title"),
-        (
-            body.auto_reopen.is_some(),
-            "whether it reopens when dux starts",
-            "auto_reopen",
-        ),
-        (body.provider.is_some(), "the provider", "provider"),
-    ];
-    let fields: Vec<(&str, &str)> = asked
-        .iter()
-        .filter_map(|(asked, words, field)| asked.then_some((*words, *field)))
-        .collect();
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    if !branch_rename && body.title.is_some() {
+        fields.push(("the name", "title"));
+    }
+    if body.auto_reopen.is_some() {
+        fields.push(("whether it reopens when dux starts", "auto_reopen"));
+    }
+    if body.provider.is_some() {
+        fields.push(("the provider", "provider"));
+    }
+    if branch_rename {
+        fields.push(("the name", "title"));
+    }
     // Validate a provider before any field is saved so an invalid value cannot
     // leave earlier fields partially committed; the other fields are named as
     // never tried.
@@ -1200,7 +1180,9 @@ async fn apply_session_fields(
         stopped_at(&fields, applied, &failure)
     };
 
-    if let Some(title) = body.title {
+    if !branch_rename
+        && let Some(title) = body.title.clone()
+    {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
@@ -1244,7 +1226,7 @@ async fn apply_session_fields(
                     session_id: id.to_string(),
                     provider,
                 },
-                scope,
+                scope.clone(),
             )
             .await
         {
@@ -1253,6 +1235,44 @@ async fn apply_session_fields(
         // A provider change never kills a running agent; it takes effect on the
         // next reconnect. Tell the caller so it does not assume the live switch.
         provider_change = Some("pending_reconnect".to_string());
+        applied += 1;
+    }
+
+    if branch_rename
+        && let Some(title) = body.title.clone()
+    {
+        let command = WireCommand::RenameSession {
+            session_id: id.to_string(),
+            title,
+            rename_branch: body.rename_branch,
+        };
+        if operation.asked() {
+            return followed_change(
+                state,
+                command,
+                headers,
+                OperationKind::AgentRename,
+                operation,
+                force_connected,
+                client,
+            )
+            .await;
+        }
+        let result = state
+            .engine
+            .apply_wire_recorded(command, scope, OperationKind::AgentRename)
+            .await;
+        let result = match result {
+            Err(failure) => return stopped(applied, failure),
+            Ok(outcome) => Ok(outcome),
+        };
+        return crate::rest_common::recorded_answer(state, result, operation, |_| {
+            (
+                StatusCode::OK,
+                Json(PatchSessionResponse { provider_change }),
+            )
+                .into_response()
+        });
     }
 
     (
@@ -1941,7 +1961,7 @@ mod tests {
         asker.refuse("Another device drives it.".to_string());
         assert_eq!(
             super::partly_applied(&[], &["the name"], "Another device drives it."),
-            "Another device drives it. Not attempted: the name."
+            "Another device drives it."
         );
         assert!(
             asker.amend_refusal(|why| {
@@ -2037,7 +2057,7 @@ mod tests {
                 &["the name", "the provider"],
                 "Another device drives it."
             ),
-            "Another device drives it. Not attempted: the name or the provider."
+            "Another device drives it. Not attempted: the provider."
         );
         assert_eq!(
             super::maybe_applied(
@@ -2045,7 +2065,7 @@ mod tests {
                 &["the name", "the provider"],
                 "The engine stopped answering."
             ),
-            "The engine stopped answering. Not attempted: the name or the provider."
+            "The engine stopped answering. Not attempted: the provider."
         );
         assert_eq!(
             super::partly_applied(&["the name"], &["the provider"], "Another device drives it"),
