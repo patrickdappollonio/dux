@@ -89,6 +89,7 @@ import {
   formatRecapCount,
   isFolderRow,
   isSymlinkRow,
+  plainFolderChildrenLabel,
   actingPaths,
   groupDigits,
   type ChangedFileSelection,
@@ -129,7 +130,6 @@ import {
 import { folderKey, isExpandable, type Expansions } from "@/lib/changesTree"
 import {
   expansionsFor,
-  openedFolderSummary,
   reconcileFolders,
   retryFolderChildren,
   toggleFolder,
@@ -1218,7 +1218,6 @@ interface ChangesListProps {
 }
 
 function summarizePlainFolder(
-  sessionId: string,
   section: ChangesSection,
   rows: readonly ChangedFileView[],
   expansions: Expansions,
@@ -1236,12 +1235,6 @@ function summarizePlainFolder(
         const node = expansions.get(folderKey(section, file.path))
         if (node?.children !== null && node?.children !== undefined) {
           visit(node.children)
-        } else {
-          const opened = openedFolderSummary(sessionId, section, file)
-          if (opened) {
-            summary.count += opened.fileCount
-            summary.additions += opened.additions
-          }
         }
         continue
       }
@@ -1583,10 +1576,10 @@ function ChangesList({
     if (item.kind === "header") {
       const heading = plainFolder ? "Files" : section === "staged" ? "Staged" : "Unstaged"
       const headerRecap = plainFolder
-        ? summarizePlainFolder(sessionId, section, filtered[section], expansions)
+        ? summarizePlainFolder(section, filtered[section], expansions)
         : recap[section]
       const total = plainFolder
-        ? summarizePlainFolder(sessionId, section, changed[section], expansions).count
+        ? summarizePlainFolder(section, changed[section], expansions).count
         : changed[section].reduce((sum, file) => sum + changedFileCount(file), 0)
       return (
         <div
@@ -1626,10 +1619,19 @@ function ChangesList({
         />
       )
     }
-    const opened =
-      plainFolder && item.file.kind === "directory" && item.file.file_count === undefined
-        ? openedFolderSummary(sessionId, section, item.file)
+    const loadedOpenChildren =
+      plainFolder && item.expanded && item.file.kind === "directory" && item.file.file_count === undefined
+        ? (expansions.get(folderKey(section, item.file.path))?.children ?? null)
         : null
+    const openedCountLabel =
+      loadedOpenChildren !== null ? plainFolderChildrenLabel(loadedOpenChildren) : null
+    const openedAdditions =
+      loadedOpenChildren !== null
+        ? loadedOpenChildren.reduce(
+            (sum, child) => (child.binary || child.diff_excluded ? sum : sum + child.additions),
+            0,
+          )
+        : 0
     return (
       <FileRow
         file={item.file}
@@ -1650,8 +1652,8 @@ function ChangesList({
         needle={query.trim().toLowerCase()}
         writeBlocked={writeBlocked}
         plainFolder={plainFolder}
-        openedCountLabel={opened?.countLabel ?? null}
-        openedAdditions={opened?.additions ?? 0}
+        openedCountLabel={openedCountLabel}
+        openedAdditions={openedAdditions}
       />
     )
   }

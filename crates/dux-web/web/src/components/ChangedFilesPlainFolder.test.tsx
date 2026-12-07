@@ -508,7 +508,7 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(within(nestedAfterRemove).getByText("+4")).toBeTruthy()
   })
 
-  it("counts direct files in opened folders, forgets counts of gone folders, and tallies listed files in the Files heading", async () => {
+  it("shows no count on folded folders, shows direct file count on open folders, and tallies only listed files in the Files heading", async () => {
     fetchFolderChildren.mockImplementation(async (_id: string, dir: string) => {
       if (dir === "data") {
         return {
@@ -568,29 +568,20 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(within(headerRow()).getByText("+18")).toBeTruthy()
     expect(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByText("1 file")).toBeTruthy()
 
-    // Collapse `data/`: count stays remembered while `data/` still exists.
+    // Fold `data/sub1/`: folded folder shows no count or +N, and Files heading drops back to 2 (+13).
+    fireEvent.click(within(screen.getByText("sub1/").closest('[role="row"]') as HTMLElement).getByRole("button", { name: /^sub1\// }))
+    await waitFor(() => expect(screen.queryByText("deep.txt")).toBeNull())
+    const foldedSub1 = screen.getByText("sub1/").closest('[role="row"]') as HTMLElement
+    expect(foldedSub1.textContent).not.toMatch(/file|folder|\+\d/)
+    expect(within(headerRow()).getByText("2")).toBeTruthy()
+    expect(within(headerRow()).getByText("+13")).toBeTruthy()
+
+    // Fold `data/`: folded folder shows no count or +N, and Files heading drops back to 1 (+10).
     fireEvent.click(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByRole("button", { name: /^data\// }))
     await waitFor(() => expect(screen.queryByText("only.csv")).toBeNull())
-    expect(within(screen.getByText("data/").closest('[role="row"]') as HTMLElement).getByText("1 file")).toBeTruthy()
-
-    // `data/` disappears from disk, then a brand-new `data/` appears later with the same fingerprint:
-    // the gone folder's count must have been forgotten.
-    mockState = {
-      ...plainFolderState([topNotes]),
-      changes: { ...plainFolderState([topNotes]).changes, rev: 2 },
-    }
-    publishMockState()
-    await waitFor(() => expect(screen.queryByText("data/")).toBeNull())
+    const foldedData = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    expect(foldedData.textContent).not.toMatch(/file|folder|\+\d/)
     expect(within(headerRow()).getByText("1")).toBeTruthy()
-
-    mockState = {
-      ...plainFolderState([topNotes, topData]),
-      changes: { ...plainFolderState([topNotes, topData]).changes, rev: 3 },
-    }
-    publishMockState()
-    await waitFor(() => expect(screen.getByText("data/")).toBeTruthy())
-    const rebornData = screen.getByText("data/").closest('[role="row"]') as HTMLElement
-    expect(rebornData.textContent).not.toMatch(/file|folder/)
-    expect(within(headerRow()).getByText("1")).toBeTruthy()
+    expect(within(headerRow()).getByText("+10")).toBeTruthy()
   })
 })
