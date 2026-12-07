@@ -396,9 +396,8 @@ pub fn resolve_worktree_path_for_read(
     // its parent, so the canonical check would miss `.git/new-file`.
     let is_git_literal = crate::git::has_git_component(rp);
 
-    // Canonicalize the FULL path so intermediate-directory symlinks are followed and
-    // containment is checked against the real location; when canonicalize fails, walk
-    // component-by-component so escapes through loops or unreadable folders stay flagged.
+    // Canonicalize the full path to catch intermediate-directory symlinks; on error,
+    // walk components so escapes through loops or unreadable folders stay flagged.
     let real_worktree = std::fs::canonicalize(worktree).context("cannot canonicalize worktree")?;
     match std::fs::canonicalize(&joined) {
         Ok(real) => {

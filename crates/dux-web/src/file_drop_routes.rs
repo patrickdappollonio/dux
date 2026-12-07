@@ -544,8 +544,8 @@ async fn receive_drop_upload(
     Ok((query, pty, bytes))
 }
 
-/// Takes the raw request so query, `drop_pty`, and size-limit refusals all drain the
-/// unread body before answering, and the ownership check runs again once the body is in.
+/// Takes the raw request so query and `drop_pty` refusals drain the unread body (within
+/// limits) before answering, while oversize bodies stop at once; ownership is re-checked after.
 async fn upload_dropped_file(State(state): State<AppState>, request: Request) -> Response {
     let (query, pty, bytes) = match receive_drop_upload(&state, request).await {
         Ok(received) => received,
