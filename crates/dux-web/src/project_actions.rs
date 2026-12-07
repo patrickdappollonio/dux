@@ -601,7 +601,13 @@ async fn unconfigured_provider_refusal(
         .filter(|(other, _)| *other != index)
         .map(|(_, field)| field.clone())
         .collect();
-    require_configured_provider(&state.engine, provider, Reason::Refused, not_tried, &others)
+    require_configured_provider(
+        &state.engine,
+        provider,
+        Reason::Refused,
+        not_tried,
+        the_settings(&others).as_deref(),
+    )
         .await
         .err()
         .map(|rejection| rejection.into_response())

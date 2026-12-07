@@ -697,10 +697,9 @@ pub(crate) async fn require_configured_provider(
     provider: &str,
     reason: dux_core::answer::Reason,
     not_tried: Vec<String>,
-    not_attempted: &[&str],
+    not_attempted: Option<&str>,
 ) -> Result<(), Box<crate::answer::Answer>> {
-    let others =
-        the_settings(not_attempted).map_or_default(|others| format!(" Not attempted: {others}."));
+    let others = not_attempted.map_or_default(|others| format!(" Not attempted: {others}."));
     match engine
         .bootstrap()
         .await

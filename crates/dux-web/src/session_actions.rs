@@ -1083,13 +1083,18 @@ fn full_stop(why: &str) -> &'static str {
     }
 }
 
+/// `a`, `a and b`, `a, b and c`; `None` for no fields.
+fn join_fields(fields: &[&str]) -> Option<String> {
+    match fields {
+        [] => None,
+        [one] => Some((*one).to_string()),
+        [init @ .., last] => Some(format!("{} and {last}", init.join(", "))),
+    }
+}
+
 /// The fields never tried, after a sentence that stopped before them.
 fn not_attempted(fields: &[&str]) -> String {
-    if fields.is_empty() {
-        String::new()
-    } else {
-        format!(" Not attempted: {}.", fields.join(" or "))
-    }
+    join_fields(fields).map_or_default(|joined| format!(" Not attempted: {joined}."))
 }
 
 async fn patch_session(
@@ -1312,7 +1317,7 @@ async fn unconfigured_provider_refusal(
         .iter()
         .enumerate()
         .filter(|(other, _)| *other != index)
-        .map(|(_, (words, _))| words.strip_prefix("the ").unwrap_or(words))
+        .map(|(_, (words, _))| *words)
         .collect();
     let not_tried: Vec<String> = fields
         .iter()
@@ -1325,7 +1330,7 @@ async fn unconfigured_provider_refusal(
         provider,
         dux_core::answer::Reason::Invalid,
         not_tried,
-        &others,
+        join_fields(&others).as_deref(),
     )
     .await
     .err()
@@ -2175,6 +2180,32 @@ mod tests {
             "Only part of this request was applied. dux changed the name and that stays \
              changed; it did not change the provider. What stopped it: Another device drives \
              it."
+        );
+        assert_eq!(
+            super::partly_applied(
+                &[],
+                &[
+                    "the name",
+                    "whether it reopens when dux starts",
+                    "the provider"
+                ],
+                "Another device drives it."
+            ),
+            "Another device drives it. Not attempted: whether it reopens when dux starts and the \
+             provider."
+        );
+        assert_eq!(
+            super::maybe_applied(
+                &[],
+                &[
+                    "the name",
+                    "whether it reopens when dux starts",
+                    "the provider"
+                ],
+                "The engine stopped answering."
+            ),
+            "The engine stopped answering. Not attempted: whether it reopens when dux starts and \
+             the provider."
         );
     }
 

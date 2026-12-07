@@ -5121,6 +5121,57 @@ mod tests {
         );
     }
 
+    /// Every combination of other fields beside an unconfigured provider reads
+    /// as plain English with no spurious "the" before `auto_reopen`.
+    #[tokio::test]
+    async fn session_patch_unconfigured_provider_phrases_every_combination_of_other_fields() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let cases = [
+            (
+                r#"{"auto_reopen":true,"provider":"frobnicate"}"#,
+                vec!["auto_reopen"],
+                "Not attempted: whether it reopens when dux starts.",
+            ),
+            (
+                r#"{"auto_reopen":true,"provider":"frobnicate","title":"x","rename_branch":true}"#,
+                vec!["auto_reopen", "title"],
+                "Not attempted: whether it reopens when dux starts and the name.",
+            ),
+            (
+                r#"{"title":"x","provider":"frobnicate"}"#,
+                vec!["title"],
+                "Not attempted: the name.",
+            ),
+            (
+                r#"{"title":"x","auto_reopen":true,"provider":"frobnicate"}"#,
+                vec!["title", "auto_reopen"],
+                "Not attempted: the name and whether it reopens when dux starts.",
+            ),
+        ];
+
+        for (payload, expected_not_tried, expected_tail) in cases {
+            let reply = patch_as_a_program(app.clone(), "/api/v1/sessions/s1", payload).await;
+            assert_eq!(reply.status, 400, "{payload}");
+            let (answered, body) = answered(&reply);
+            let answered = answered.expect("a reason");
+            assert_eq!(answered.reason, Reason::Invalid, "{payload}");
+            assert_eq!(answered.field.as_deref(), Some("provider"), "{payload}");
+            assert_eq!(answered.not_tried, expected_not_tried, "{payload}");
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(
+                !message.contains("the whether"),
+                "{payload}: {message}"
+            );
+            assert!(
+                message.ends_with(expected_tail),
+                "{payload}: got {message:?}, expected tail {expected_tail:?}"
+            );
+        }
+    }
+
     /// With auth off the gate passes; an unknown session resolves to 404 (the
     /// handler is wired and resolves the worktree before doing any git work).
     #[tokio::test]
