@@ -404,13 +404,20 @@ fn read_plain_folder_event_with(
     let status = repo_status(&path);
     if status != crate::git::FolderRepoStatus::NoRepo {
         if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
-            log(
-                PlainFolderLogKind::Info,
-                &format!(
-                    "plain-folder listing recovered for {}: folder status is now {status:?}",
-                    path.display()
-                ),
-            );
+            if status == crate::git::FolderRepoStatus::Missing {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!("plain-folder folder is gone for {}", path.display()),
+                );
+            } else {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!(
+                        "plain-folder listing recovered for {}: folder status is now {status:?}",
+                        path.display()
+                    ),
+                );
+            }
         }
         return WorkerEvent::FolderRepoStatusReady { session_id, status };
     }
@@ -8386,6 +8393,62 @@ mod tests {
             "recovery must log once when the failure ends, not every tick: {logs:?}"
         );
         assert_eq!(logs[1].0, PlainFolderLogKind::Info);
+    }
+
+    #[test]
+    fn a_failing_plain_folder_that_disappears_logs_the_folder_is_gone_not_a_recovery() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
+        );
+
+        let mut logs: Vec<(PlainFolderLogKind, String)> = Vec::new();
+        let run_tick = |logs: &mut Vec<(PlainFolderLogKind, String)>| {
+            let (event, _) = poll_changed_files_tick_with(
+                &engine.watched_worktree,
+                &engine.changed_files_refresh,
+                &mut |p| crate::git::folder_repo_status(p),
+                &mut |kind, line| logs.push((kind, line.to_string())),
+            );
+            event.expect("plain-folder tick must emit an event")
+        };
+
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let _ = run_tick(&mut logs);
+        assert!(logs.is_empty(), "a readable tick logs nothing: {logs:?}");
+
+        // A regular file where the folder was makes the listing fail.
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+        let _ = run_tick(&mut logs);
+        assert_eq!(logs.len(), 1, "the failure logs once: {logs:?}");
+        assert_eq!(logs[0].0, PlainFolderLogKind::Error);
+
+        // The folder itself goes away: that ends the failure, but it is not a recovery.
+        std::fs::remove_file(&created.path).unwrap();
+        let _ = run_tick(&mut logs);
+        assert_eq!(logs.len(), 2, "the end of the failure logs once: {logs:?}");
+        assert_eq!(logs[1].0, PlainFolderLogKind::Info);
+        assert!(
+            logs[1].1.contains("folder is gone"),
+            "the log must say the folder is gone, got: {logs:?}"
+        );
+        assert!(
+            !logs[1].1.contains("recovered"),
+            "a vanished folder is not a recovery, got: {logs:?}"
+        );
     }
 
     #[test]
