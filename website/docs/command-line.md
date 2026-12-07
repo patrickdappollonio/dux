@@ -143,7 +143,9 @@ quote it (`'#123'`): your shell reads a word starting with `#` as a comment and 
 rest of the line. A number two of its pull requests share, say `77` in two repositories,
 is refused with both links, so you can name one as `owner/repo#77` or by its link. The
 links are what `dux agents prs ls -q` prints, so its output feeds the other commands.
-`attach` takes the same forms, and a bare number there means the agent's own repository.
+`attach` takes the same forms, and for a project agent a bare number means the agent's own
+repository; for a standalone agent a bare number is refused, so name the pull request by its
+link or as `owner/repo#123`.
 
 - `detach` is for pull requests you attached and `hide` for the ones dux found; asking for
   the other one is refused before anything is asked, naming the command that does it.
@@ -155,8 +157,9 @@ links are what `dux agents prs ls -q` prints, so its output feeds the other comm
 - A move while the order is automatic switches to your own order, starting from the order
   you were looking at, and replaces any order you had saved; `sort <agent> manual` without
   a move brings a saved order back.
-- A standalone agent has no branch of its own and so no pull requests: every
-  `dux agents prs` command refuses it before anything is asked.
+- A standalone agent has no branch of its own, so `dux agents prs branches` refuses it
+  before anything is asked. Every other `dux agents prs` command works on pull requests you
+  attach to it by hand.
 - There is no command that opens a pull request: the command line may be talking to a dux
   on another machine, so it prints the links instead.
 

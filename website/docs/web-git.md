@@ -233,14 +233,20 @@ Ctrl-n goes to the agent, where shells and most CLIs use it for their history.
 
 ### Attaching a PR by hand
 
-dux finds the pull requests on the agent's branches itself. When one lives somewhere it
+dux finds the pull requests on a project agent's branches itself. When one lives somewhere it
 does not look (a fork, another repository entirely, or a head branch that no longer
-matches), attach it: **Attach pull request…** at the bottom of the Pull requests dialog, or
-the attach key in the terminal UI's picker. The field takes a full PR URL, `owner/repo#123`,
-or a bare number resolved against the project's remote.
+matches), or when you want to track a pull request on a standalone agent, attach it:
+**Attach pull request…** at the bottom of the Pull requests dialog, or the attach action in
+the terminal UI's picker. For a project agent the field takes a full PR URL, `owner/repo#123`,
+or a bare number resolved against the project's remote. A standalone agent has no repository
+of its own, so a bare number is refused and you name the pull request by its link or as
+`owner/repo#123`; dux never looks for pull requests on a standalone agent by itself, and its
+dialog has no **Branches** view.
 
 Attaching **adds** to the agent's list; it never replaces a pull request it already has,
-and autodetection keeps running beside it. A pull request from another repository works
+and autodetection keeps running beside it on project agents. Attached pull requests on a
+standalone agent show on the row, stay fresh in the background, and can be reordered or
+detached the same way. A pull request from another repository works
 too, and the list names it with its repository (`acme/infra#77`) so it is never confused
 with one of the agent's own. Agent Info lists the pull requests the agent shows, not the hidden ones, in the browser
 and the terminal UI alike, and marks the ones you attached as manually attached.

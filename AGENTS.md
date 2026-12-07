@@ -65,7 +65,7 @@ When a change conflicts with a rule here, the rule wins.
 
 - An agent's workspace is a managed working copy or a folder (standalone) that the user chose or dux created; every question about it is a named method with an exhaustive match, never a `matches!` at a call site.
 - Every git action resolves the workspace through the engine's chokepoint, which refuses with a sentence; an unclassified folder refuses every write.
-- A standalone agent has no branch features (push, pull, fork, pull requests, worktree manager, startup command, project environment): they are absent, not disabled.
+- A standalone agent has no branch features (push, pull, fork, pull-request detection, creating an agent from a pull request, worktree manager, startup command, project environment): they are absent, not disabled. A pull request is attached to it only by hand, named by its link or by repository and number.
 - Every background enumerator (branch sync, pull-request sync, the changes watcher) checks the workspace before enrolling an agent. A plain folder is read only when dux created it, and only while a surface shows its agent's Changes pane.
 - A tab is a provider session inside its agent's one worktree, never a list row of its own; every tab, the first included, has a stable id for its whole life.
 - Whether a tab is the first is answered only by the session's pointer through the shared resolvers; never compare a tab id with a session id.
