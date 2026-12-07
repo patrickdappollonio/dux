@@ -6,19 +6,29 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::agent_folders::MARKER_FILE_NAME;
-use crate::destructive::{Cleared, Refused};
+use crate::destructive::Cleared;
 use crate::git::{DiffStat, UNTRACKED_STATS_MAX_FILES, untracked_file_stat};
 use crate::logger;
 use crate::model::{ChangedFile, ChangedFileKind, is_lexically_normal_path};
+use crate::prose::Prose;
 
 /// Why listing one level of a plain folder failed.
 #[derive(Debug)]
 pub enum PlainFolderListError {
-    /// The requested subdirectory path is malformed, names the folder marker,
-    /// traverses a symlink, or resolves outside the agent's folder.
-    InvalidPath(String),
-    /// The requested directory does not exist or is not a directory.
-    NotADirectory(String),
+    /// The requested subdirectory path is malformed (empty, absolute, `.` or `..`).
+    InvalidPath,
+    /// The requested path names the folder's `.dux-agent-folder` marker.
+    ProtectedMarker,
+    /// The requested entry is a symbolic link.
+    Symlink,
+    /// An ancestor component of the requested path is a symbolic link.
+    SymlinkTraversal,
+    /// The requested path resolves outside the agent's folder.
+    EscapesFolder,
+    /// No entry exists at the requested path.
+    NotFound,
+    /// The entry at the requested path is not a directory.
+    NotADirectory,
     /// Reading the directory failed.
     Io(std::io::Error),
 }
@@ -26,7 +36,13 @@ pub enum PlainFolderListError {
 impl std::fmt::Display for PlainFolderListError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidPath(message) | Self::NotADirectory(message) => f.write_str(message),
+            Self::InvalidPath => f.write_str("invalid folder path inside the agent's folder"),
+            Self::ProtectedMarker => f.write_str("cannot list the dux folder marker"),
+            Self::Symlink => f.write_str("entry is a symbolic link"),
+            Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
+            Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
+            Self::NotFound => f.write_str("folder does not exist"),
+            Self::NotADirectory => f.write_str("entry is not a folder"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -36,7 +52,13 @@ impl std::error::Error for PlainFolderListError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::InvalidPath(_) | Self::NotADirectory(_) => None,
+            Self::InvalidPath
+            | Self::ProtectedMarker
+            | Self::Symlink
+            | Self::SymlinkTraversal
+            | Self::EscapesFolder
+            | Self::NotFound
+            | Self::NotADirectory => None,
         }
     }
 }
@@ -55,7 +77,7 @@ pub enum PlainFolderDeleteError {
     /// No entry exists at that path.
     NotFound,
     /// Another agent, worktree, or project occupies the target path.
-    Occupied(Refused),
+    Occupied(Prose),
     /// Removing the entry failed on disk.
     Io(std::io::Error),
 }
@@ -68,7 +90,7 @@ impl std::fmt::Display for PlainFolderDeleteError {
             Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("entry does not exist"),
-            Self::Occupied(refused) => refused.fmt(f),
+            Self::Occupied(prose) => f.write_str(&prose.plain()),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -77,13 +99,13 @@ impl std::fmt::Display for PlainFolderDeleteError {
 impl std::error::Error for PlainFolderDeleteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Occupied(refused) => Some(refused),
             Self::Io(err) => Some(err),
             Self::InvalidPath
             | Self::ProtectedMarker
             | Self::SymlinkTraversal
             | Self::EscapesFolder
-            | Self::NotFound => None,
+            | Self::NotFound
+            | Self::Occupied(_) => None,
         }
     }
 }
@@ -98,9 +120,8 @@ impl std::error::Error for PlainFolderDeleteError {
 pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, PlainFolderListError> {
     let abs_dir = resolve_list_dir(folder, rel_dir)?;
     let read_dir = fs::read_dir(&abs_dir).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-            PlainFolderListError::NotADirectory(format!("folder does not exist: {rel_dir}"))
-        }
+        std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
+        std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
         _ => PlainFolderListError::Io(err),
     })?;
 
@@ -172,43 +193,36 @@ fn resolve_list_dir(folder: &Path, rel_dir: &str) -> Result<PathBuf, PlainFolder
         return Ok(folder.to_path_buf());
     }
     if !is_lexically_normal_path(rel_dir) {
-        return Err(PlainFolderListError::InvalidPath(format!(
-            "\"{rel_dir}\" is not a plain path inside this folder"
-        )));
+        return Err(PlainFolderListError::InvalidPath);
     }
     if rel_dir == MARKER_FILE_NAME {
-        return Err(PlainFolderListError::InvalidPath(format!(
-            "\"{rel_dir}\" is not a folder"
-        )));
+        return Err(PlainFolderListError::ProtectedMarker);
     }
     let canon_root = folder.canonicalize().map_err(PlainFolderListError::Io)?;
     let mut current = folder.to_path_buf();
-    for segment in rel_dir.split('/') {
+    let segments: Vec<&str> = rel_dir.split('/').collect();
+    for (index, segment) in segments.iter().enumerate() {
+        let is_last = index + 1 == segments.len();
         current.push(segment);
         let meta = fs::symlink_metadata(&current).map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-                PlainFolderListError::NotADirectory(format!(
-                    "\"{rel_dir}/\" is not a folder in this directory"
-                ))
-            }
+            std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
+            std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
             _ => PlainFolderListError::Io(err),
         })?;
         if meta.file_type().is_symlink() {
-            return Err(PlainFolderListError::InvalidPath(format!(
-                "\"{rel_dir}\" traverses a symbolic link and cannot be expanded"
-            )));
+            return Err(if is_last {
+                PlainFolderListError::Symlink
+            } else {
+                PlainFolderListError::SymlinkTraversal
+            });
         }
         if !meta.is_dir() {
-            return Err(PlainFolderListError::NotADirectory(format!(
-                "\"{rel_dir}\" is not a folder"
-            )));
+            return Err(PlainFolderListError::NotADirectory);
         }
     }
     let canon_dir = current.canonicalize().map_err(PlainFolderListError::Io)?;
     if !canon_dir.starts_with(&canon_root) {
-        return Err(PlainFolderListError::InvalidPath(format!(
-            "\"{rel_dir}\" resolves outside this folder"
-        )));
+        return Err(PlainFolderListError::EscapesFolder);
     }
     Ok(current)
 }
@@ -243,7 +257,7 @@ fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
 pub fn delete_entry<'c>(
     folder: &Path,
     rel_path: &str,
-    clear: impl FnOnce() -> Result<Cleared<'c>, Refused>,
+    clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
 ) -> Result<(), PlainFolderDeleteError> {
     if !is_lexically_normal_path(rel_path) {
         return Err(PlainFolderDeleteError::InvalidPath);
@@ -317,9 +331,14 @@ pub fn delete_entry<'c>(
     }
 
     let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
-    cleared
-        .require(&target)
-        .map_err(|err| PlainFolderDeleteError::Occupied(Refused(err.to_string())))?;
+    cleared.require(&target).map_err(|_| {
+        PlainFolderDeleteError::Occupied(
+            Prose::new()
+                .text("dux did not touch ")
+                .name(crate::home_path::shorten_home(&target))
+                .text(": it was not the folder that was checked for anything living in it."),
+        )
+    })?;
 
     if meta.file_type().is_symlink() || meta.is_file() {
         fs::remove_file(&target).map_err(PlainFolderDeleteError::Io)?;
@@ -485,19 +504,19 @@ mod tests {
 
         assert!(matches!(
             list_level(&root, "../outside"),
-            Err(PlainFolderListError::InvalidPath(_))
+            Err(PlainFolderListError::InvalidPath)
         ));
         assert!(matches!(
             list_level(&root, "/etc"),
-            Err(PlainFolderListError::InvalidPath(_))
+            Err(PlainFolderListError::InvalidPath)
         ));
         assert!(matches!(
             list_level(&root, "escape"),
-            Err(PlainFolderListError::InvalidPath(_))
+            Err(PlainFolderListError::Symlink)
         ));
         assert!(matches!(
             list_level(&root, MARKER_FILE_NAME),
-            Err(PlainFolderListError::InvalidPath(_))
+            Err(PlainFolderListError::ProtectedMarker)
         ));
     }
 
@@ -554,7 +573,7 @@ mod tests {
 
         // Occupancy refusal stops the delete before touching disk.
         assert!(matches!(
-            delete_entry(root, "notes.md", || Err(Refused("occupied".to_string()))),
+            delete_entry(root, "notes.md", || Err(Prose::new().text("occupied"))),
             Err(PlainFolderDeleteError::Occupied(_))
         ));
         assert!(root.join("notes.md").exists());

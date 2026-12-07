@@ -869,7 +869,10 @@ impl ChangesService {
                 )
                 .await;
             }
-            Ok(Err(dux_core::plain_folder::PlainFolderListError::NotADirectory(_))) => {
+            Ok(Err(
+                dux_core::plain_folder::PlainFolderListError::NotFound
+                | dux_core::plain_folder::PlainFolderListError::NotADirectory,
+            )) => {
                 self.store_ok_and_maybe_emit(
                     session_id,
                     generation,

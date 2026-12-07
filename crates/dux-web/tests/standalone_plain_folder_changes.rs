@@ -840,3 +840,202 @@ async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver()
     assert_eq!(resp.status().as_u16(), 200);
     assert!(!made.path.join("notes.md").exists());
 }
+
+async fn get_answer(
+    addr: SocketAddr,
+    path: &str,
+) -> (u16, Option<String>, Option<String>, serde_json::Value) {
+    let resp = reqwest::get(format!("http://{addr}{path}"))
+        .await
+        .expect("GET");
+    let status = resp.status().as_u16();
+    let reason = resp
+        .headers()
+        .get("x-dux-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let subject = resp
+        .headers()
+        .get("x-dux-subject")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let json_body = resp.json().await.unwrap_or(serde_json::Value::Null);
+    (status, reason, subject, json_body)
+}
+
+fn assert_answer_sentence(
+    body: &serde_json::Value,
+    expected_reason: &str,
+    expected_chip: Option<&str>,
+) {
+    assert_eq!(body["error"], expected_reason, "body={body}");
+    let message = body["message"].as_str().expect("message string");
+    assert!(
+        message.ends_with('.'),
+        "answer must be a full sentence ending in a period: {message:?}"
+    );
+    assert!(
+        !message.contains('"'),
+        "answer must never quote names: {message:?}"
+    );
+    if let Some(chip) = expected_chip {
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == chip)),
+            "expected name chip {chip:?} in segments: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_chips() {
+    let fx = boot_with_timings(None).await;
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("escape-dir")).unwrap();
+    std::os::unix::fs::symlink(fx.outside.join("victim.txt"), fx.made.join("escape-file")).unwrap();
+
+    // Listing a folder: staged side, empty dir, traversal, symlink, non-dir, missing.
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data&side=staged",
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", None);
+
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", None);
+
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=../outside&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", Some("../outside"));
+
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=escape-dir&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some("escape-dir"));
+
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=notes.md&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", Some("notes.md"));
+
+    let (status, reason, subject, body) = get_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=missing&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(reason.as_deref(), Some("unknown"));
+    assert_eq!(subject.as_deref(), Some("folder"));
+    assert_answer_sentence(&body, "unknown", Some("missing/"));
+
+    // Diff route: traversal, missing, directory, symlink, marker, bad encoding.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "../outside/victim.txt" }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", Some("../outside/victim.txt"));
+
+    let (status, reason, subject, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "missing.md" }),
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(reason.as_deref(), Some("unknown"));
+    assert_eq!(subject.as_deref(), Some("file"));
+    assert_answer_sentence(&body, "unknown", Some("missing.md"));
+
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "data" }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some("data/"));
+
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "escape-file" }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some("escape-file"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not follow links"),
+        "{body}"
+    );
+
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": MARKER_FILE_NAME }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some(MARKER_FILE_NAME));
+
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": "notes.md", "encoding": "bogus-enc" }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(reason.as_deref(), Some("invalid"));
+    assert_answer_sentence(&body, "invalid", Some("bogus-enc"));
+
+    // Discard route with unreadable JSON body answers through DuxJson (`x-dux-reason: invalid`).
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/sessions/made/changes/discard", fx.addr))
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .expect("POST bad json");
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_eq!(
+        resp.headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok()),
+        Some("invalid")
+    );
+    let body: serde_json::Value = resp.json().await.expect("json error body");
+    assert_answer_sentence(&body, "invalid", None);
+}

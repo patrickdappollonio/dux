@@ -632,39 +632,138 @@ pub fn file_diff_contents_as(
     }
 }
 
+/// Why reading one file of a plain (non-repository) folder for display failed.
+#[derive(Debug)]
+pub enum PlainFileDiffError {
+    /// The path is malformed (empty, absolute, `.` or `..`).
+    InvalidPath,
+    /// The path names `.dux-agent-folder`.
+    ProtectedMarker,
+    /// The entry is a symbolic link.
+    Symlink,
+    /// An ancestor component of the path is a symbolic link.
+    SymlinkTraversal,
+    /// The path resolves outside the agent's folder.
+    EscapesFolder,
+    /// No entry exists at the path.
+    NotFound,
+    /// The entry at the path is a directory.
+    IsADirectory,
+    /// The entry at the path is not a regular file (e.g. FIFO or socket).
+    NotARegularFile,
+    /// The file exceeds [`MAX_EDITABLE_BYTES`].
+    TooLarge {
+        /// File size in bytes.
+        bytes: u64,
+        /// Maximum supported byte size.
+        limit: u64,
+    },
+    /// Reading the file failed on disk.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for PlainFileDiffError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath => f.write_str("invalid path inside the agent's folder"),
+            Self::ProtectedMarker => f.write_str("cannot open the dux folder marker"),
+            Self::Symlink => f.write_str("entry is a symbolic link"),
+            Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
+            Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
+            Self::NotFound => f.write_str("file does not exist"),
+            Self::IsADirectory => f.write_str("entry is a folder, not a file"),
+            Self::NotARegularFile => f.write_str("entry is not a regular file"),
+            Self::TooLarge { bytes, limit } => {
+                write!(f, "file too large to display ({bytes} bytes; limit {limit})")
+            }
+            Self::Io(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PlainFileDiffError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
 /// Read one file of a plain (non-repository) folder as an all-insert diff
 /// (`original` empty, `modified` on disk) without running git.
 ///
 /// # Errors
 ///
-/// Fails when the path escapes the folder, is missing, is a symlink, exceeds
-/// [`MAX_EDITABLE_BYTES`] ([`DiffTooLarge`]), or cannot be read.
+/// Fails with [`PlainFileDiffError`] when the path is invalid, names the folder
+/// marker, is or traverses a symlink, leaves the folder, is missing or not a
+/// regular file, exceeds [`MAX_EDITABLE_BYTES`], or cannot be read.
 pub fn plain_file_diff_contents_as(
     folder: &Path,
     rel_path: &str,
     encoding: Option<&'static encoding_rs::Encoding>,
-) -> anyhow::Result<DiffContents> {
-    let working_path = crate::git::resolve_worktree_path(folder, rel_path)?;
-    let meta = match std::fs::symlink_metadata(&working_path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            anyhow::bail!("file not found in the folder: {rel_path}");
+) -> Result<DiffContents, PlainFileDiffError> {
+    if !crate::model::is_lexically_normal_path(rel_path) {
+        return Err(PlainFileDiffError::InvalidPath);
+    }
+    if rel_path == crate::agent_folders::MARKER_FILE_NAME {
+        return Err(PlainFileDiffError::ProtectedMarker);
+    }
+    let canon_root = folder.canonicalize().map_err(PlainFileDiffError::Io)?;
+    let canon_marker = canon_root.join(crate::agent_folders::MARKER_FILE_NAME);
+    let segments: Vec<&str> = rel_path.split('/').collect();
+    let mut cursor = folder.to_path_buf();
+    for segment in &segments[..segments.len() - 1] {
+        cursor.push(segment);
+        let meta = std::fs::symlink_metadata(&cursor).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                PlainFileDiffError::NotFound
+            }
+            _ => PlainFileDiffError::Io(e),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(PlainFileDiffError::SymlinkTraversal);
         }
-        Err(e) => return Err(e).with_context(|| format!("could not stat {rel_path}")),
-    };
+        if !meta.is_dir() {
+            return Err(PlainFileDiffError::NotFound);
+        }
+    }
+
+    let working_path = folder.join(rel_path);
+    let meta = std::fs::symlink_metadata(&working_path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            PlainFileDiffError::NotFound
+        }
+        _ => PlainFileDiffError::Io(e),
+    })?;
     if meta.file_type().is_symlink() {
-        anyhow::bail!("refusing to diff through a symlink: {rel_path}");
+        return Err(PlainFileDiffError::Symlink);
+    }
+    let canon = working_path.canonicalize().map_err(PlainFileDiffError::Io)?;
+    if !canon.starts_with(&canon_root) {
+        return Err(PlainFileDiffError::EscapesFolder);
+    }
+    if canon == canon_marker {
+        return Err(PlainFileDiffError::ProtectedMarker);
+    }
+    if meta.is_dir() {
+        return Err(PlainFileDiffError::IsADirectory);
+    }
+    if !meta.is_file() {
+        return Err(PlainFileDiffError::NotARegularFile);
     }
     if meta.len() > MAX_EDITABLE_BYTES {
-        return Err(anyhow::Error::new(DiffTooLarge {
-            message: format!(
-                "file too large to diff: {} bytes (limit {MAX_EDITABLE_BYTES})",
-                meta.len()
-            ),
-        }));
+        return Err(PlainFileDiffError::TooLarge {
+            bytes: meta.len(),
+            limit: MAX_EDITABLE_BYTES,
+        });
     }
-    let bytes = crate::worktree_file::read_nofollow(&working_path)
-        .with_context(|| format!("could not read {rel_path}"))?;
+    let bytes = crate::worktree_file::read_nofollow(&working_path).map_err(|err| {
+        match err.downcast::<std::io::Error>() {
+            Ok(io) => PlainFileDiffError::Io(io),
+            Err(other) => PlainFileDiffError::Io(std::io::Error::other(other.to_string())),
+        }
+    })?;
     match decode_diff_side(&bytes, encoding) {
         Some(modified) => Ok(DiffContents {
             path: rel_path.to_string(),

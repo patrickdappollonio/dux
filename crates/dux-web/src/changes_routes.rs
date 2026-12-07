@@ -23,7 +23,7 @@ use dux_core::viewmodel::ChangedFileView;
 use crate::answer::Answer;
 use crate::changes::GitError;
 use crate::git_routes::{Landing, refresh_changed_files_now, refuse_landing, resolve_worktree};
-use crate::rest_common::{blocking_failed, id_within_bound, unknown_session};
+use crate::rest_common::{DuxJson, blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
@@ -164,11 +164,17 @@ async fn get_children(
         "staged" => dux_core::git::ChangesSide::Staged,
         "unstaged" => dux_core::git::ChangesSide::Unstaged,
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "side must be \"staged\" or \"unstaged\"",
+            return Answer::prose(
+                Reason::Invalid,
+                Prose::new()
+                    .text("The side must be ")
+                    .name("staged")
+                    .text(" or ")
+                    .name("unstaged")
+                    .text("."),
             )
-                .into_response();
+            .field("side")
+            .into_response();
         }
     };
     // Resolved from the agent's folder: git repos read through git, dux-created
@@ -234,7 +240,7 @@ async fn get_children(
 async fn discard_plain_folder_entry(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(op): Json<PlainDiscardOp>,
+    DuxJson(op): DuxJson<PlainDiscardOp>,
 ) -> Response {
     if !id_within_bound(&id) {
         return crate::answer::unknown(Subject::Session).into_response();
@@ -279,7 +285,13 @@ async fn discard_plain_folder_entry(
                 &root_for_claim,
                 dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
             )
-            .map_err(|refused| refused.sentence("delete the entry").to_string())?;
+            .map_err(|refused| {
+                let (message, segments) = refused.sentence("delete the entry").into_parts();
+                match segments {
+                    Some(segments) => Prose::from_segments(segments),
+                    None => Prose::new().text(message),
+                }
+            })?;
         let claim = ops
             .claim_for_destructive_as(
                 &target_for_claim,
@@ -287,18 +299,18 @@ async fn discard_plain_folder_entry(
                 "a changes-pane delete",
             )
             .map_err(|reason| {
-                format!(
-                    "dux did not delete {}: {reason}.",
-                    dux_core::home_path::shorten_home(&target_for_claim)
-                )
+                Prose::new()
+                    .text("dux did not delete ")
+                    .name(dux_core::home_path::shorten_home(&target_for_claim))
+                    .text(format!(": {reason}."))
             })?;
-        Ok::<_, String>((root_hold, claim))
+        Ok::<_, Prose>((root_hold, claim))
     })
     .await;
     let (root_hold, claim) = match claimed {
         Ok(Ok(guards)) => guards,
-        Ok(Err(sentence)) => {
-            return Answer::new(Reason::InTheWay, sentence).into_response();
+        Ok(Err(prose)) => {
+            return Answer::prose(Reason::InTheWay, prose).into_response();
         }
         Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
     };
@@ -313,7 +325,7 @@ async fn discard_plain_folder_entry(
         let _root_hold = root_hold;
         let claims = [&claim];
         dux_core::plain_folder::delete_entry(&folder_for_delete, &path_for_delete, || {
-            check.clear(&claims, "delete")
+            check.clear_prose(&claims, "delete")
         })
     })
     .await;
@@ -334,17 +346,16 @@ async fn list_plain_folder_children(
     side: dux_core::git::ChangesSide,
 ) -> Response {
     if side == dux_core::git::ChangesSide::Staged {
-        return (
-            StatusCode::BAD_REQUEST,
-            "this folder has no git repository, so it has no staged files",
+        return Answer::new(
+            Reason::Invalid,
+            "This folder has no git repository, so it has no staged files.",
         )
-            .into_response();
+        .field("side")
+        .into_response();
     }
     if dir.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            "name a subfolder to list its contents",
-        )
+        return Answer::new(Reason::Invalid, "Name a subfolder to list its contents.")
+            .field("dir")
             .into_response();
     }
     let dir_for_list = dir.clone();
@@ -359,20 +370,68 @@ async fn list_plain_folder_children(
             children: crate::changes::sorted_views(&children),
         })
         .into_response(),
-        Ok(Err(
-            PlainFolderListError::InvalidPath(why) | PlainFolderListError::NotADirectory(why),
-        )) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Ok(Err(PlainFolderListError::Io(err))) => {
-            dux_core::logger::warn(&format!("[web] could not list a plain folder: {err}"));
-            (
-                StatusCode::CONFLICT,
-                [(header::RETRY_AFTER, RETRY_AFTER_SECS.to_string())],
-                "Could not list the folder right now. Try again in a moment; the details are in \
-                 dux.log.",
-            )
-                .into_response()
+        Ok(Err(err)) => plain_list_error_response(&dir, err),
+        Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
+    }
+}
+
+fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
+    match err {
+        PlainFolderListError::InvalidPath => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(dir)
+                .text(" is not a valid folder path inside this agent's folder."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::ProtectedMarker => Answer::prose(
+            Reason::Invalid,
+            Prose::new().name(dir).text(" is not a folder."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::Symlink => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" is a symbolic link; dux does not follow links in this list."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::SymlinkTraversal => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" goes through a symbolic link; dux does not follow links in this list."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::EscapesFolder => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(dir)
+                .text(" leaves this agent's folder, so dux did not list it."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::NotFound => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(format!("{dir}/"))
+                .text(" is not in this folder anymore; it may have been removed."),
+        )
+        .subject(Subject::Folder)
+        .into_response(),
+        PlainFolderListError::NotADirectory => Answer::prose(
+            Reason::Invalid,
+            Prose::new().name(dir).text(" is not a folder."),
+        )
+        .field("dir")
+        .into_response(),
+        PlainFolderListError::Io(err) => {
+            crate::answer::from_io(&err, Subject::Folder, "list the folder").into_response()
         }
-        Err(e) => blocking_failed("folder", &e),
     }
 }
 
@@ -404,8 +463,8 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
         )
         .subject(Subject::File)
         .into_response(),
-        PlainFolderDeleteError::Occupied(refused) => {
-            Answer::new(Reason::Refused, refused.0).into_response()
+        PlainFolderDeleteError::Occupied(prose) => {
+            Answer::prose(Reason::Refused, prose).into_response()
         }
         PlainFolderDeleteError::Io(err) => {
             crate::answer::from_io(&err, Subject::File, "delete the file").into_response()

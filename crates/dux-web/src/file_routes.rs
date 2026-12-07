@@ -543,17 +543,28 @@ async fn diff_contents(
             let path = op.path;
             let requested = match requested_encoding(op.encoding.as_deref()) {
                 Ok(requested) => requested,
-                Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+                Err(_) => {
+                    let bad = op.encoding.as_deref().unwrap_or_default();
+                    return crate::answer::Answer::prose(
+                        dux_core::answer::Reason::Invalid,
+                        dux_core::prose::Prose::new()
+                            .name(bad)
+                            .text(" is not a text encoding dux recognises."),
+                    )
+                    .field("encoding")
+                    .into_response();
+                }
             };
+            let path_for_read = path.clone();
             return match tokio::task::spawn_blocking(move || {
-                dux_core::diff::plain_file_diff_contents_as(&folder, &path, requested)
+                dux_core::diff::plain_file_diff_contents_as(&folder, &path_for_read, requested)
                     .map(DiffAnswer::Contents)
             })
             .await
             {
                 Ok(Ok(answer)) => Json(answer).into_response(),
-                Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-                Err(e) => blocking_failed("diff", &e),
+                Ok(Err(err)) => plain_file_diff_error_response(&path, err),
+                Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
             };
         }
         Err(r) => return r.into_response(),
@@ -600,6 +611,95 @@ async fn diff_contents(
         // also lands here as 400, matching `read_file`.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("diff", &e),
+    }
+}
+
+fn plain_file_diff_error_response(
+    path: &str,
+    err: dux_core::diff::PlainFileDiffError,
+) -> Response {
+    use dux_core::answer::{Reason, Subject};
+    use dux_core::diff::PlainFileDiffError;
+    use dux_core::prose::Prose;
+    use crate::answer::Answer;
+    match err {
+        PlainFileDiffError::InvalidPath => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is not a valid path inside this agent's folder."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::ProtectedMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    " marks this folder as one dux created, so dux does not open it from the \
+                     Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::Symlink => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is a symbolic link; dux does not follow links in this list."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::SymlinkTraversal => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" goes through a symbolic link; dux does not follow links in this list."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::EscapesFolder => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" leaves this agent's folder, so dux did not open it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::NotFound => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(path)
+                .text(" is not in this folder anymore; it may have been removed."),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        PlainFileDiffError::IsADirectory => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(format!("{path}/"))
+                .text(" is a folder, not a file."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::NotARegularFile => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is not a regular file, so dux cannot open it."),
+        )
+        .field("path")
+        .into_response(),
+        PlainFileDiffError::TooLarge { bytes, limit } => Answer::prose(
+            Reason::TooLarge,
+            Prose::new()
+                .name(path)
+                .text(format!(" is too large to display ({bytes} bytes; limit {limit} bytes).")),
+        )
+        .into_response(),
+        PlainFileDiffError::Io(err) => {
+            crate::answer::from_io(&err, Subject::File, "read the file").into_response()
+        }
     }
 }
 
