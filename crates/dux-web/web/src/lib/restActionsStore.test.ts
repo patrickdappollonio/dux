@@ -514,28 +514,37 @@ describe("store write actions route to REST", () => {
     expect(result.notTried).toEqual(["env"])
   })
 
-  it("updateProjectSettings hands a refusal to its dialog and never claims it saved", async () => {
+  it("updateProjectSettings hands an unreadable-request refusal (400 invalid) to its dialog and never claims it saved", async () => {
     const mod = await loadStore()
     actionFails = true
+    actionStatus = 400
+    actionReason = "invalid"
     const result = await mod.updateProjectSettings("p1", { startup_command: "make" })
     if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
     expect(result.tone).toBe("error")
     expect(String(result.said)).toBe("the server said no")
+    expect(result.sticky).toBe(false)
     expect(toast.error).not.toHaveBeenCalled()
     expect(raised).toEqual([])
   })
 
-  it.each(["half-saved", "failed", "refused"] as const)(
-    "updateProjectSettings keeps the dialog open with dux's sentence for a %s refusal",
-    async (reason) => {
+  it.each([
+    ["invalid", 400, false],
+    ["refused", 422, false],
+    ["half-saved", 500, true],
+    ["failed", 500, true],
+  ] as const)(
+    "updateProjectSettings keeps the dialog open with dux's sentence and stickiness for a %s refusal",
+    async (reason, status, sticky) => {
       const mod = await loadStore()
       actionFails = true
       actionReason = reason
-      actionStatus = reason === "refused" ? 422 : 500
+      actionStatus = status
       const result = await mod.updateProjectSettings("p1", { startup_command: "make" })
       if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
       expect(result.tone).toBe("error")
       expect(String(result.said)).toBe("the server said no")
+      expect(result.sticky).toBe(sticky)
       expect(toast.error).not.toHaveBeenCalled()
     },
   )

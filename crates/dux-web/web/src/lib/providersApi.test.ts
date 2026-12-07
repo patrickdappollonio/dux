@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { SetChangedError } from "./configApi"
 import { RecordFailedError, ReplyError } from "./jsonRequest"
-import { providersApi, type ProvidersSnapshot } from "./providersApi"
+import { ProvidersApiError, providersApi, type ProvidersSnapshot } from "./providersApi"
 import { isRowDriven } from "./rowDriven"
 
 afterEach(() => {
@@ -151,16 +151,47 @@ describe("providersApi.save", () => {
     expect((err as Error).message).toContain("provider list changed")
   })
 
+  it.each([
+    ["another subject", "config-file"],
+    ["no subject", null],
+  ] as const)(
+    "throws ProvidersApiError rather than SetChangedError on 409 changed with %s",
+    async (_label, subject) => {
+      const sentence = "Something else changed while saving."
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          new Response(JSON.stringify({ error: "changed", message: sentence }), {
+            status: 409,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "changed",
+              ...(subject === null ? {} : { "x-dux-subject": subject }),
+            },
+          }),
+        ),
+      )
+
+      const err = await providersApi
+        .save({ providers: [], version: "stale" })
+        .catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ProvidersApiError)
+      expect(err).not.toBeInstanceOf(SetChangedError)
+      expect(err).toMatchObject({ status: 409, reason: "changed", subject, said: sentence })
+    },
+  )
+
   it("throws an error recognized by isRowDriven on 423 Locked", async () => {
     const sentence =
       'This would also change the agent "alpha", which is being driven from Firefox right now.'
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({
-        ok: false,
-        status: 423,
-        text: async () => sentence,
-      })),
+      vi.fn(async () =>
+        new Response(sentence, {
+          status: 423,
+          headers: { "x-dux-reason": "driven" },
+        }),
+      ),
     )
 
     const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
