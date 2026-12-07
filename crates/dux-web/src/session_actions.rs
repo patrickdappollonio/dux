@@ -4255,6 +4255,133 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
+    /// Standalone agent PR routes: a bare number is refused with 422, reason
+    /// `refused`, and prose `segments` carrying chips (no lookup); a qualified
+    /// reference is accepted (202); sort works (200); and branches stays refused (422).
+    #[tokio::test]
+    async fn standalone_agent_pull_request_routes_enforce_bare_number_chips_and_allow_manual_prs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let folder = tmp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        let now = chrono::Utc::now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: "sa1".to_string(),
+                slot_tab_id: "sa1-slot".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: Some("notes".to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(folder.to_string_lossy().into_owned()),
+                ),
+            })
+            .unwrap();
+        drop(store);
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        engine.github_integration_enabled = true;
+        engine.gh_status = dux_core::model::GhStatus::Available;
+        engine.gh_probe.program =
+            dux_core::gh::probe_test_support::stand_in_gh_serving(tmp.path(), &["github.com"])
+                .into();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        // 1. Bare number is refused synchronously with segments for chips.
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/sa1/pull-requests",
+            Some(serde_json::json!({ "pr": "123" })),
+        )
+        .await;
+        let status = resp.status();
+        let reason = resp
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reason.as_deref(), Some("refused"), "{body}");
+        assert_eq!(body["error"], "refused", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("standalone agent")
+                    && m.contains("no repository of its own")
+                    && m.contains("owner/repo#123")),
+            "{body}"
+        );
+        let segments = body["segments"]
+            .as_array()
+            .expect("bare-number refusal must include prose segments for chips");
+        assert!(
+            segments.contains(&serde_json::json!({ "name": "notes", "quoted": true }))
+                && segments
+                    .contains(&serde_json::json!({ "name": "owner/repo#123", "quoted": false })),
+            "expected agent and example chips in {segments:?}"
+        );
+
+        // 2. Manual PR sort works on standalone agent.
+        let resp = send_json(
+            &app,
+            "PUT",
+            "/api/v1/sessions/sa1/pull-requests/sort",
+            Some(serde_json::json!({ "mode": "manual" })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 3. Branches route stays refused on standalone agent.
+        let resp = send_json(
+            &app,
+            "GET",
+            "/api/v1/sessions/sa1/pull-requests/branches",
+            None,
+        )
+        .await;
+        let status = resp.status();
+        let reason = resp
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reason.as_deref(), Some("refused"), "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("standalone agent")),
+            "{body}"
+        );
+
+        // 4. Qualified reference is accepted with 202 and an attach operation record.
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/sa1/pull-requests",
+            Some(serde_json::json!({ "pr": "https://github.com/acme/repo/pull/77" })),
+        )
+        .await;
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert_eq!(record["kind"], "pr.attach", "{record}");
+    }
+
     /// Each ordering route answers `?operation=1`, as the command line sends it,
     /// with `202` and a finished record of its own kind.
     #[tokio::test]

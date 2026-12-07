@@ -80,6 +80,24 @@ pub struct ResolvedPullRequest {
     pub project_remote: Option<crate::git::GitHubRemote>,
 }
 
+/// A pull request `gh` resolved for a manual attach; needs no project, so
+/// standalone agents share the path.
+#[derive(Clone, Debug)]
+pub struct ResolvedAttachPullRequest {
+    /// The host the pull request lives on, such as `github.com`.
+    pub host: String,
+    /// The repository as `owner/repo`.
+    pub owner_repo: String,
+    /// The pull request's number.
+    pub number: u64,
+    /// The pull request's title.
+    pub title: String,
+    /// The pull request's state as `gh` reports it (`OPEN`, `MERGED`, `CLOSED`).
+    pub state: String,
+    /// The project's own remote, when the attach target belongs to a project.
+    pub project_remote: Option<crate::git::GitHubRemote>,
+}
+
 /// Whether the user agreed that an agent from a pull request may be made on a
 /// review copy of it: a dux branch a push lands on instead of the pull request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -873,6 +891,15 @@ pub enum WorkerEvent {
         /// handler; `None` for the TUI, which keeps its prompt-after-resolution flow.
         status_op_id: Option<String>,
     },
+    /// A `gh pr view` lookup for a manual attach finished.
+    PullRequestAttachResolved {
+        /// The agent the pull request is attached to.
+        session_id: String,
+        /// The resolved pull request, or why it could not be resolved.
+        result: Result<ResolvedAttachPullRequest, crate::status_text::StatusText>,
+        /// Correlation id for the keyed attach op.
+        status_op_id: Option<String>,
+    },
     /// Background `git worktree remove` for a session-initiated delete has
     /// finished; on error the session record must be preserved so the user can retry.
     WorktreeRemoveCompleted {
@@ -1203,16 +1230,26 @@ pub struct PrStatusResult {
     pub(crate) own_repo: Option<crate::git::GitHubRemote>,
 }
 
-/// Snapshot of one agent shared with the pull-request sync worker.
+/// Branch-discovery inputs for a managed agent's pull-request sync.
 #[derive(Clone, Debug)]
-pub struct PrSyncEntry {
-    pub(crate) session_id: String,
+pub(crate) struct PrSyncDiscovery {
     pub(crate) worktree_path: String,
     /// The branch the worktree is on now.
     pub(crate) current: PrSyncBranch,
     /// Every other branch the worktree has been on, except the project's
     /// leading branch.
     pub(crate) history: Vec<PrSyncBranch>,
+    /// `[ui] pr_history_branches_per_cycle`, already clamped.
+    pub(crate) history_per_cycle: usize,
+}
+
+/// Snapshot of one agent shared with the pull-request sync worker.
+#[derive(Clone, Debug)]
+pub struct PrSyncEntry {
+    pub(crate) session_id: String,
+    /// `Some` for a managed agent (which discovers pull requests by branch),
+    /// `None` for a standalone agent (which only refreshes attached ones).
+    pub(crate) discovery: Option<PrSyncDiscovery>,
     /// Every pull request the agent has, found or attached, hidden included.
     pub(crate) known: Vec<crate::model::AgentPr>,
     /// Whether the agent process has exited: its closed pull requests, and a
@@ -1221,8 +1258,6 @@ pub struct PrSyncEntry {
     /// Whether the agent sits in the list's INACTIVE tail, as `flat_list::is_inactive`
     /// decides; the blind poll puts these entries on the inactive clock.
     pub inactive: bool,
-    /// `[ui] pr_history_branches_per_cycle`, already clamped.
-    pub(crate) history_per_cycle: usize,
     /// `[ui] pr_settled_recheck_seconds`, already clamped.
     pub(crate) settled_recheck: chrono::TimeDelta,
 }

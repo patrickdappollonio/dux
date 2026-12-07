@@ -922,9 +922,19 @@ impl AgentWorkspace {
     }
 
     /// Whether the branch-identity git features exist for this agent: push, pull,
-    /// fork, pull requests, rename, provenance, the worktree manager. NOT the
-    /// changes panel, which is folder-driven and answered live.
+    /// fork, pull-request branch detection, rename, provenance, the worktree manager.
+    /// NOT the changes panel (folder-driven and answered live) and NOT manually
+    /// attached pull requests.
     pub fn supports_branch_git(&self) -> bool {
+        match self {
+            Self::Managed(_) => true,
+            Self::Folder(_) => false,
+        }
+    }
+
+    /// Whether this workspace has a repository of its own for resolving bare
+    /// pull-request numbers and discovering pull requests by branch.
+    pub fn has_own_pr_repository(&self) -> bool {
         match self {
             Self::Managed(_) => true,
             Self::Folder(_) => false,
@@ -1078,6 +1088,12 @@ impl AgentSession {
     /// [`AgentWorkspace::supports_branch_git`].
     pub fn supports_branch_git(&self) -> bool {
         self.workspace.supports_branch_git()
+    }
+
+    /// Whether this agent has a repository of its own for resolving bare
+    /// pull-request numbers and discovering pull requests by branch.
+    pub fn has_own_pr_repository(&self) -> bool {
+        self.workspace.has_own_pr_repository()
     }
 
     /// When the branch this agent is on was born, if dux minted it: the agent's

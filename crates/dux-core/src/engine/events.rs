@@ -4939,48 +4939,65 @@ impl Engine {
                 }
             },
             crate::worker::PrLookupPurpose::Attach { session_id } => {
-                self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-                let outcome = self.apply_resolved_pr_attach(&session_id, result);
-                let attached = matches!(
-                    outcome,
-                    crate::engine::PrAttachOutcome::Attached { .. }
-                        | crate::engine::PrAttachOutcome::Held { .. }
-                );
-                if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
-                    (&status_op_id, &outcome)
-                {
-                    self.operations.finish_awaiting_as(
-                        id,
-                        crate::operations::OperationState::Partial,
-                        message.message(),
-                        message.segments(),
-                        std::time::Instant::now(),
-                    );
-                }
-                let final_reaction = if let Some(id) = status_op_id
-                    && let Some(op) = self.pending_pr_attach_ops.remove(&id)
-                {
-                    op.resolve(&outcome).into_reaction()
-                } else {
-                    match outcome {
-                        crate::engine::PrAttachOutcome::Attached { message } => {
-                            EventReaction::Status(StatusUpdate::info(message))
-                        }
-                        crate::engine::PrAttachOutcome::Held { message }
-                        | crate::engine::PrAttachOutcome::Failed { message } => {
-                            EventReaction::Status(StatusUpdate::error(message))
-                        }
-                        // No op to resolve and nothing to say: the answer is
-                        // dropped whole.
-                        crate::engine::PrAttachOutcome::AgentGone => EventReaction::Nothing,
-                    }
-                };
-                if attached {
-                    EventReaction::Multi(vec![final_reaction, EventReaction::RebuildLeftItems])
-                } else {
-                    final_reaction
-                }
+                let result = result.map(|pr| crate::worker::ResolvedAttachPullRequest {
+                    host: pr.host,
+                    owner_repo: pr.owner_repo,
+                    number: pr.number,
+                    title: pr.title,
+                    state: pr.state,
+                    project_remote: pr.project_remote,
+                });
+                self.process_pull_request_attach_resolved(session_id, result, status_op_id)
             }
+        }
+    }
+
+    fn process_pull_request_attach_resolved(
+        &mut self,
+        session_id: String,
+        result: Result<crate::worker::ResolvedAttachPullRequest, StatusText>,
+        status_op_id: Option<String>,
+    ) -> EventReaction {
+        self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
+        let outcome = self.apply_resolved_pr_attach(&session_id, result);
+        let attached = matches!(
+            outcome,
+            crate::engine::PrAttachOutcome::Attached { .. }
+                | crate::engine::PrAttachOutcome::Held { .. }
+        );
+        if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
+            (&status_op_id, &outcome)
+        {
+            self.operations.finish_awaiting_as(
+                id,
+                crate::operations::OperationState::Partial,
+                message.message(),
+                message.segments(),
+                std::time::Instant::now(),
+            );
+        }
+        let final_reaction = if let Some(id) = status_op_id
+            && let Some(op) = self.pending_pr_attach_ops.remove(&id)
+        {
+            op.resolve(&outcome).into_reaction()
+        } else {
+            match outcome {
+                crate::engine::PrAttachOutcome::Attached { message } => {
+                    EventReaction::Status(StatusUpdate::info(message))
+                }
+                crate::engine::PrAttachOutcome::Held { message }
+                | crate::engine::PrAttachOutcome::Failed { message } => {
+                    EventReaction::Status(StatusUpdate::error(message))
+                }
+                // No op to resolve and nothing to say: the answer is
+                // dropped whole.
+                crate::engine::PrAttachOutcome::AgentGone => EventReaction::Nothing,
+            }
+        };
+        if attached {
+            EventReaction::Multi(vec![final_reaction, EventReaction::RebuildLeftItems])
+        } else {
+            final_reaction
         }
     }
 
@@ -4989,7 +5006,7 @@ impl Engine {
     fn apply_resolved_pr_attach(
         &mut self,
         session_id: &str,
-        result: Result<ResolvedPullRequest, StatusText>,
+        result: Result<crate::worker::ResolvedAttachPullRequest, StatusText>,
     ) -> crate::engine::PrAttachOutcome {
         if !self.sessions.iter().any(|session| session.id == session_id) {
             crate::logger::debug(&format!(
@@ -5335,6 +5352,11 @@ impl Engine {
                 status_op_id,
                 purpose,
             } => self.process_pull_request_resolved(result, purpose, status_op_id),
+            WorkerEvent::PullRequestAttachResolved {
+                session_id,
+                result,
+                status_op_id,
+            } => self.process_pull_request_attach_resolved(session_id, result, status_op_id),
             WorkerEvent::BrowserEntriesReady { dir, entries } => {
                 EventReaction::BrowserEntriesArrived { dir, entries }
             }
@@ -6957,7 +6979,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.current.name.clone())
+            .filter_map(|entry| entry.discovery.as_ref().map(|d| d.current.name.clone()))
             .collect();
         assert_eq!(planned, vec!["new".to_string()]);
         assert!(
@@ -7383,7 +7405,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.current.name.clone())
+            .filter_map(|entry| entry.discovery.as_ref().map(|d| d.current.name.clone()))
             .collect();
         assert_eq!(planned, vec!["new-branch".to_string()]);
         assert!(
@@ -7395,6 +7417,9 @@ mod tests {
         // that survives a restart.
         let created_at = engine.sessions[0].created_at;
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, Some(created_at));
@@ -7408,6 +7433,9 @@ mod tests {
             "develop".to_string(),
         )]));
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, None);
@@ -7424,6 +7452,9 @@ mod tests {
             ),
         });
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, None);
@@ -9039,7 +9070,7 @@ mod tests {
         let minted = |id: &str| {
             plan.iter()
                 .find(|e| e.session_id == id)
-                .map(|e| e.current.identity_at)
+                .map(|e| e.discovery.as_ref().unwrap().current.identity_at)
         };
         assert_eq!(minted("live"), Some(Some(live_created_at)));
         assert_eq!(
@@ -9088,20 +9119,24 @@ mod tests {
         engine.update_pr_sync_sessions();
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        assert_eq!(live.current.former_names, vec!["feat/a0".to_string()]);
-        let history: Vec<(&str, &[String])> = live
+        let live_discovery = live.discovery.as_ref().unwrap();
+        assert_eq!(
+            live_discovery.current.former_names,
+            vec!["feat/a0".to_string()]
+        );
+        let history: Vec<(&str, &[String])> = live_discovery
             .history
             .iter()
             .map(|b| (b.name.as_str(), b.former_names.as_slice()))
             .collect();
         assert_eq!(history, vec![("spike", &["spike-0".to_string()][..])]);
         assert_eq!(
-            live.history[0].identity_at,
+            live_discovery.history[0].identity_at,
             chrono::DateTime::from_timestamp(1_790_000_000, 0)
         );
-        assert_eq!(live.history[0].tip, Some("b".repeat(40)));
-        assert_eq!(live.history[0].last_ask, None);
-        assert_eq!(live.history_per_cycle, 50, "clamped");
+        assert_eq!(live_discovery.history[0].tip, Some("b".repeat(40)));
+        assert_eq!(live_discovery.history[0].last_ask, None);
+        assert_eq!(live_discovery.history_per_cycle, 50, "clamped");
         assert_eq!(live.settled_recheck, chrono::TimeDelta::seconds(600));
 
         let record = crate::worker::BranchAskRecord {
@@ -9118,7 +9153,7 @@ mod tests {
         ]));
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        assert_eq!(live.history[0].last_ask, Some(record));
+        assert_eq!(live.discovery.as_ref().unwrap().history[0].last_ask, Some(record));
     }
 
     #[test]

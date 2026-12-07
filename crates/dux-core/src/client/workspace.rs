@@ -86,6 +86,20 @@ enum Workspace {
     },
 }
 
+impl Workspace {
+    /// Who made the standalone folder, or `None` for a managed worktree.
+    fn folder_made_by(&self) -> Option<crate::engine::FolderMadeBy> {
+        match self {
+            Self::Managed { .. } => None,
+            Self::Folder { created_by_dux, .. } => Some(if *created_by_dux {
+                crate::engine::FolderMadeBy::Dux
+            } else {
+                crate::engine::FolderMadeBy::User
+            }),
+        }
+    }
+}
+
 /// What the dux found when it looked at a managed agent's folder.
 #[derive(Deserialize)]
 struct WorkingCopyLook {
@@ -995,10 +1009,9 @@ fn find_pr<'a>(agent: &'a Agent, query: &str) -> Result<&'a Pr, CliError> {
 ///
 /// # Errors
 ///
-/// Fails when the dux cannot be reached or refuses, or `query` names no single agent or a
-/// standalone one.
+/// Fails when the dux cannot be reached or refuses, or `query` names no single agent.
 pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliError> {
-    let agent = pr_agent(client, query)?;
+    let agent = find_agent(client, query)?;
     let positions = (1..).map(Some).take(agent.prs.len());
     let rows = agent
         .prs
@@ -1069,7 +1082,7 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
 /// Fails when the dux cannot be reached or refuses, or `query` names no single agent or a
 /// standalone one.
 pub fn prs_branches(client: &Client, query: &str, shape: Shape) -> Result<String, CliError> {
-    let agent = pr_agent(client, query)?;
+    let agent = branch_pr_agent(client, query)?;
     let answer: BranchesAnswer = client.get_json(&format!(
         "/api/v1/sessions/{}/pull-requests/branches",
         segment(&agent.id)
@@ -3084,10 +3097,15 @@ pub fn agents_recreate(
         ..
     } = &listed.workspace
     else {
+        let made_by = listed
+            .workspace
+            .folder_made_by()
+            .unwrap_or(crate::engine::FolderMadeBy::User);
         return Err(CliError::new(
             Exit::Usage,
-            crate::engine::standalone_agent_refusal(
+            crate::engine::standalone_agent_refusal_in_folder(
                 &listed.name(),
+                made_by,
                 "recreate a working copy for",
                 "dux recreates only a worktree it manages for a project's agent.",
             ),
@@ -3182,10 +3200,15 @@ pub fn agents_startup_rerun(
         ..
     } = &agent.workspace
     else {
+        let made_by = agent
+            .workspace
+            .folder_made_by()
+            .unwrap_or(crate::engine::FolderMadeBy::User);
         return Err(CliError::new(
             Exit::Usage,
-            crate::engine::standalone_agent_refusal(
+            crate::engine::standalone_agent_refusal_in_folder(
                 &name,
+                made_by,
                 "run a startup command for",
                 "A startup command provisions a new worktree, and this agent runs in a folder \
                  that already exists. Add its folder as a project if you want dux to provision \
@@ -3279,19 +3302,17 @@ pub fn agents_startup_logs(
     pick: LogPick<'_>,
 ) -> Result<String, CliError> {
     let agent = find_agent(client, query)?;
-    match &agent.workspace {
-        Workspace::Managed { .. } => {}
-        Workspace::Folder { .. } => {
-            return Err(CliError::new(
-                Exit::Usage,
-                crate::engine::standalone_agent_refusal(
-                    &agent.name(),
-                    "read startup command logs of",
-                    "A startup command runs only in a worktree dux makes for a project's agent, \
-                     so this agent has no startup command and no logs.",
-                ),
-            ));
-        }
+    if let Some(made_by) = agent.workspace.folder_made_by() {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::standalone_agent_refusal_in_folder(
+                &agent.name(),
+                made_by,
+                "read startup command logs of",
+                "A startup command runs only in a worktree dux makes for a project's agent, \
+                 so this agent has no startup command and no logs.",
+            ),
+        ));
     }
     startup_logs(
         client,
@@ -3415,10 +3436,15 @@ pub fn agents_rename(
     let agent = find_agent(client, query)?;
     let branch = agent.branch_name().map(str::to_string);
     if branch.is_none() && rename_branch == crate::engine::BranchRename::AlsoTheBranch {
+        let made_by = agent
+            .workspace
+            .folder_made_by()
+            .unwrap_or(crate::engine::FolderMadeBy::User);
         return Err(CliError::new(
             Exit::Usage,
-            crate::engine::standalone_agent_refusal(
+            crate::engine::standalone_agent_refusal_in_folder(
                 &agent.name(),
+                made_by,
                 "rename in git",
                 "Leave out --rename-branch to rename only the agent.",
             ),
@@ -3681,14 +3707,26 @@ pub fn tabs_set(
 }
 
 /// `dux agents prs attach <a> <ref>`. The reference goes as typed: the dux
-/// resolves a bare number against the agent's own repository.
+/// resolves a bare number against a project agent's own repository, and refuses
+/// a bare number for a standalone agent before anything is asked.
 ///
 /// # Errors
 ///
-/// Fails when the dux cannot be reached or refuses, or `query` names no single agent or a
-/// standalone one.
+/// Fails when the dux cannot be reached or refuses, `query` names no single agent,
+/// or a bare number is given for a standalone agent.
 pub fn prs_attach(client: &Client, query: &str, reference: &str) -> Result<Planned, CliError> {
-    let agent = pr_agent(client, query)?;
+    let agent = find_agent(client, query)?;
+    if agent.workspace.folder_made_by().is_some()
+        && let Ok(parsed) = crate::pr_reference::parse_typed_reference(reference)
+        && parsed.owner_repo.is_none()
+        && let Some(number) = parsed.number
+    {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::pull_requests::standalone_bare_pr_number_refusal(&agent.name(), number)
+                .plain(),
+        ));
+    }
     Ok(Planned::new(
         format!("Attach pull request {reference} to agent {}", agent.name()),
         Method::Post,
@@ -3697,26 +3735,27 @@ pub fn prs_attach(client: &Client, query: &str, reference: &str) -> Result<Plann
     ))
 }
 
-/// The agent `query` names, refused before anything is asked when it is a standalone one (no pull
-/// requests), in the sentence the dux itself refuses with.
-fn pr_agent(client: &Client, query: &str) -> Result<Agent, CliError> {
+/// The agent `query` names, refused before anything is asked when it is a standalone one (no
+/// branches), in the sentence the dux itself refuses with.
+fn branch_pr_agent(client: &Client, query: &str) -> Result<Agent, CliError> {
     let agent = find_agent(client, query)?;
-    match agent.workspace {
-        Workspace::Managed { .. } => Ok(agent),
-        Workspace::Folder { .. } => Err(CliError::new(
+    if let Some(made_by) = agent.workspace.folder_made_by() {
+        return Err(CliError::new(
             Exit::Usage,
-            crate::engine::standalone_agent_refusal(
+            crate::engine::standalone_agent_refusal_in_folder(
                 &agent.name(),
-                crate::engine::pull_requests::PR_FEATURE,
+                made_by,
+                crate::engine::pull_requests::PR_BRANCHES_FEATURE,
                 crate::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
             ),
-        )),
+        ));
     }
+    Ok(agent)
 }
 
 /// The agent a pull-request verb acts on and the pull request it names.
 fn pr_address(client: &Client, query: &str, reference: &str) -> Result<(Agent, Pr), CliError> {
-    let agent = pr_agent(client, query)?;
+    let agent = find_agent(client, query)?;
     let pr = find_pr(&agent, reference)?.clone();
     Ok((agent, pr))
 }
@@ -3808,14 +3847,13 @@ pub fn prs_unhide(client: &Client, query: &str, reference: &str) -> Result<Plann
 ///
 /// # Errors
 ///
-/// Fails when the dux cannot be reached or refuses, or `query` names no single agent or a
-/// standalone one.
+/// Fails when the dux cannot be reached or refuses, or `query` names no single agent.
 pub fn prs_sort(
     client: &Client,
     query: &str,
     mode: crate::wire::PullRequestSort,
 ) -> Result<Planned, CliError> {
-    let agent = pr_agent(client, query)?;
+    let agent = find_agent(client, query)?;
     let order = match mode {
         crate::wire::PullRequestSort::Automatic => "automatic order",
         crate::wire::PullRequestSort::Manual => "your own order",
@@ -6658,25 +6696,20 @@ mod pull_request_tests {
             );
         }
 
-        let standalone = "Agent \"notes\" is a standalone agent: it runs in a folder you chose \
-                          and has no branch of its own, so there is nothing to attach, detach or \
-                          track a pull request for. Add its folder as a project if you want dux \
-                          to manage branches and worktrees for it.";
-        let refusals = [
-            prs_ls(&dux.client, "a2", Shape::Table).map(|_| ()),
-            prs_branches(&dux.client, "a2", Shape::Json).map(|_| ()),
-            prs_attach(&dux.client, "a2", "#1").map(|_| ()),
-            prs_detach(&dux.client, "a2", "#1").map(|_| ()),
-            prs_hide(&dux.client, "a2", "#1").map(|_| ()),
-            prs_unhide(&dux.client, "a2", "#1").map(|_| ()),
-            prs_sort(&dux.client, "a2", PullRequestSort::Manual).map(|_| ()),
-            prs_move(&dux.client, "a2", "#1", PullRequestMove::Position(1)).map(|_| ()),
-        ];
-        for refusal in refusals {
-            let refusal = refusal.unwrap_err();
-            assert_eq!(refusal.exit, Exit::Usage);
-            assert_eq!(refusal.message, standalone);
-        }
+        let branches_refusal = prs_branches(&dux.client, "a2", Shape::Json).unwrap_err();
+        assert_eq!(branches_refusal.exit, Exit::Usage);
+        assert_eq!(
+            branches_refusal.message,
+            "Agent \"notes\" is a standalone agent: it runs in a folder you chose and has no \
+             branch of its own, so there is nothing to list branches for. Add its folder as a \
+             project if you want dux to manage branches and worktrees for it."
+        );
+        let bare_refusal = prs_attach(&dux.client, "a2", "#1").unwrap_err();
+        assert_eq!(bare_refusal.exit, Exit::Usage);
+        assert_eq!(
+            bare_refusal.message,
+            crate::engine::pull_requests::standalone_bare_pr_number_refusal("notes", 1).plain()
+        );
         assert!(dux.fake.seen().iter().all(|seen| seen.method == "GET"));
     }
 
@@ -6749,6 +6782,167 @@ mod pull_request_tests {
             let failed = perform(&dux.client, &planned, Some(Duration::from_secs(5))).unwrap_err();
             assert_eq!(failed.exit, Exit::Failed, "{}", failed.message);
             assert!(failed.message.contains(FINISHED), "{}", failed.message);
+        }
+    }
+
+    #[test]
+    fn standalone_agent_prs_work_except_branches_and_bare_number_attach() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let attached = pr(77, "acme/infra", "open", None, "attached");
+        let second = pr(88, "acme/api", "draft", None, "attached");
+        let sessions = json!([{
+            "id": "sa1",
+            "title": "notes",
+            "provider": "claude",
+            "status": "active",
+            "workspace": {
+                "kind": "folder",
+                "folder_path": "/home/me/notes",
+                "folder_label": "~/notes",
+                "created_by_dux": false,
+            },
+            "pr_sort": "automatic",
+            "pr": attached,
+            "prs": [attached, second],
+            "prs_hidden": [],
+        }])
+        .to_string();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => Reply::json(200, "[]"),
+            "/api/v1/sessions" => Reply::json(200, &sessions),
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+
+        // Listing works on standalone agent and shows attached PRs.
+        let table = prs_ls(&client, "sa1", Shape::Table).expect("prs_ls works on standalone");
+        assert!(table.contains("acme/infra#77"), "{table}");
+        assert!(table.contains("acme/api#88"), "{table}");
+
+        // Attach accepts link and owner/repo#number.
+        let by_url = prs_attach(&client, "sa1", "https://github.com/acme/repo/pull/99")
+            .expect("attach by URL");
+        assert_eq!(by_url.path, "/api/v1/sessions/sa1/pull-requests");
+        let by_repo = prs_attach(&client, "sa1", "acme/repo#99").expect("attach by owner/repo#num");
+        assert_eq!(by_repo.path, "/api/v1/sessions/sa1/pull-requests");
+
+        // Bare number is refused before asking with the exact shared sentence.
+        for bare in ["123", "#123"] {
+            let err = prs_attach(&client, "sa1", bare).unwrap_err();
+            assert_eq!(err.exit, Exit::Usage);
+            assert_eq!(
+                err.message,
+                crate::engine::pull_requests::standalone_bare_pr_number_refusal("notes", 123)
+                    .plain()
+            );
+        }
+
+        // Detach, sort, move all plan cleanly on standalone.
+        assert_eq!(
+            prs_detach(&client, "sa1", "acme/infra#77").unwrap().path,
+            "/api/v1/sessions/sa1/pull-requests/detach"
+        );
+        assert_eq!(
+            prs_sort(&client, "sa1", PullRequestSort::Manual).unwrap().path,
+            "/api/v1/sessions/sa1/pull-requests/sort"
+        );
+        assert_eq!(
+            prs_move(&client, "sa1", "acme/api#88", PullRequestMove::Named(PullRequestMoveNamed::Top))
+                .unwrap()
+                .path,
+            "/api/v1/sessions/sa1/pull-requests/move"
+        );
+
+        // Branches still refuses standalone.
+        let err = prs_branches(&client, "sa1", Shape::Table).unwrap_err();
+        assert_eq!(err.exit, Exit::Usage);
+        assert!(err.message.contains("standalone agent"), "{}", err.message);
+        assert!(err.message.contains("a folder you chose"), "{}", err.message);
+    }
+
+    #[test]
+    fn standalone_branch_feature_refusals_name_who_created_the_folder() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let sessions = json!([
+            {
+                "id": "made",
+                "title": "made-agent",
+                "provider": "claude",
+                "status": "active",
+                "workspace": {
+                    "kind": "folder",
+                    "folder_path": "/home/me/.config/dux/agents/made-agent",
+                    "folder_label": "~/.config/dux/agents/made-agent",
+                    "created_by_dux": true,
+                },
+            },
+            {
+                "id": "chosen",
+                "title": "chosen-agent",
+                "provider": "claude",
+                "status": "active",
+                "workspace": {
+                    "kind": "folder",
+                    "folder_path": "/home/me/notes",
+                    "folder_label": "~/notes",
+                    "created_by_dux": false,
+                },
+            }
+        ])
+        .to_string();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => Reply::json(200, "[]"),
+            "/api/v1/sessions" => Reply::json(200, &sessions),
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+
+        for (id, expected_folder) in [
+            ("made", "a folder dux created"),
+            ("chosen", "a folder you chose"),
+        ] {
+            let refusals = [
+                ("recreate", agents_recreate(&client, id, RestartTabs::Leave, IfAttached::Refuse).map(|_| ())),
+                ("startup_rerun", agents_startup_rerun(&client, id, IfAttached::Refuse).map(|_| ())),
+                ("startup_logs", agents_startup_logs(&client, id, LogPick::Newest).map(|_| ())),
+                ("rename_branch", agents_rename(&client, id, "next", crate::engine::BranchRename::AlsoTheBranch, IfAttached::Refuse).map(|_| ())),
+                ("prs_branches", prs_branches(&client, id, Shape::Table).map(|_| ())),
+            ];
+            for (what, result) in refusals {
+                let err = result.unwrap_err();
+                assert_eq!(err.exit, Exit::Usage, "{id} {what}");
+                assert!(
+                    err.message.contains(expected_folder),
+                    "{id} {what}: expected {expected_folder:?} in {:?}",
+                    err.message
+                );
+            }
         }
     }
 }
@@ -9162,8 +9356,9 @@ mod repair_tests {
             (
                 agents_recreate(c, "notes", RestartTabs::Leave, IfAttached::Refuse).unwrap_err(),
                 Exit::Usage,
-                crate::engine::standalone_agent_refusal(
+                crate::engine::standalone_agent_refusal_in_folder(
                     "notes",
+                    crate::engine::FolderMadeBy::User,
                     "recreate a working copy for",
                     "dux recreates only a worktree it manages for a project's agent.",
                 ),
@@ -9171,8 +9366,9 @@ mod repair_tests {
             (
                 agents_startup_rerun(c, "notes", IfAttached::Refuse).unwrap_err(),
                 Exit::Usage,
-                crate::engine::standalone_agent_refusal(
+                crate::engine::standalone_agent_refusal_in_folder(
                     "notes",
+                    crate::engine::FolderMadeBy::User,
                     "run a startup command for",
                     "A startup command provisions a new worktree, and this agent runs in a \
                      folder that already exists. Add its folder as a project if you want dux \
@@ -9189,8 +9385,9 @@ mod repair_tests {
             (
                 agents_startup_logs(c, "notes", LogPick::Newest).unwrap_err(),
                 Exit::Usage,
-                crate::engine::standalone_agent_refusal(
+                crate::engine::standalone_agent_refusal_in_folder(
                     "notes",
+                    crate::engine::FolderMadeBy::User,
                     "read startup command logs of",
                     "A startup command runs only in a worktree dux makes for a project's agent, \
                      so this agent has no startup command and no logs.",

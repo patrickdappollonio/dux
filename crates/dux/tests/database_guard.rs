@@ -171,12 +171,17 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the host, repository and number typed text names",
     ),
     (
-        "dux_core::engine::standalone_agent_refusal",
+        "dux_core::engine::FolderMadeBy",
+        Vetted::Data,
+        "whether a standalone agent's folder was chosen by the user or created by dux; it has no code of its own",
+    ),
+    (
+        "dux_core::engine::standalone_agent_refusal_in_folder",
         Vetted::Function(
             "crates/dux-core/src/engine/mod.rs",
-            "standalone_agent_refusal",
+            "standalone_agent_refusal_in_folder",
         ),
-        "formats the sentence a standalone agent is refused a branch feature with",
+        "formats the sentence a standalone agent is refused a branch feature with, naming who made its folder",
     ),
     (
         "dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY",
@@ -207,9 +212,17 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "formats the one refusal for a provider name that has no [providers] block",
     ),
     (
-        "dux_core::engine::pull_requests::PR_FEATURE",
+        "dux_core::engine::pull_requests::PR_BRANCHES_FEATURE",
         Vetted::Data,
-        "the words a standalone agent's pull-request refusal names the feature with",
+        "the words a standalone agent's pull-request branch-list refusal names the feature with",
+    ),
+    (
+        "dux_core::engine::pull_requests::standalone_bare_pr_number_refusal",
+        Vetted::Function(
+            "crates/dux-core/src/engine/pull_requests.rs",
+            "standalone_bare_pr_number_refusal",
+        ),
+        "formats the prose refusal when a bare pull-request number is given for a standalone agent",
     ),
     (
         "dux_core::engine::pull_requests::hidden_move_refusal",

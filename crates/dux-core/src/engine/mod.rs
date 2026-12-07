@@ -1989,13 +1989,8 @@ pub(crate) enum FolderMadeBy {
 }
 
 /// The refusal every branch-identity git feature gives for a standalone agent: a
-/// sentence in the user's terms, with `feature` and `remedy` filled in.
-pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
-    standalone_agent_refusal_in_folder(agent_name, FolderMadeBy::User, feature, remedy)
-}
-
-/// The same refusal, saying who made the standalone folder: "a folder you chose"
-/// only for one the person chose, "a folder dux created" for one dux made.
+/// sentence in the user's terms, saying who made the standalone folder ("a folder
+/// you chose" or "a folder dux created") with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal_in_folder(
     agent_name: &str,
     made_by: FolderMadeBy,
@@ -3500,11 +3495,13 @@ fn report_missing_pr_sync_worktrees(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let gone: Vec<(String, std::path::PathBuf)> = guard
         .iter()
-        .map(|entry| {
-            (
-                entry.session_id.clone(),
-                std::path::PathBuf::from(&entry.worktree_path),
-            )
+        .filter_map(|entry| {
+            entry.discovery.as_ref().map(|discovery| {
+                (
+                    entry.session_id.clone(),
+                    std::path::PathBuf::from(&discovery.worktree_path),
+                )
+            })
         })
         .filter(|(_, path)| {
             crate::git::directory_presence(path) == crate::git::DirectoryPresence::Missing
@@ -5147,18 +5144,12 @@ impl Engine {
         if self.is_in_flight(&InFlightKey::PrCheck(session_id.to_string())) {
             return false;
         }
-        // A standalone agent has no branch, so there is no pull request to check;
-        // refused here, before the debounce stamp, because several triggers route straight here.
-        if !self
-            .sessions
-            .iter()
-            .any(|s| s.id == session_id && s.supports_branch_git())
-        {
+        // Only agents eligible for PR sync (managed with a present working copy,
+        // or standalone with at least one attached PR) pass here, before the debounce stamp.
+        let Some(session) = self.session_by_id(session_id) else {
             return false;
-        }
-        // A working copy that is gone is skipped in the same place and for the
-        // same reason: the check runs git in that directory.
-        if self.working_copy_missing(session_id) {
+        };
+        if !self.session_enrols_in_pr_sync(session) {
             return false;
         }
         // Rate-limit: skip if checked more recently than `min_interval` ago.
@@ -5172,8 +5163,6 @@ impl Engine {
         let Some(session) = self.session_by_id(session_id) else {
             return false;
         };
-        // The workspace gate above already refused a standalone id, so a
-        // managed workspace is guaranteed here.
         let Some(entry) =
             self.pr_sync_entry(session, self.minted_branch_rename(session_id).as_deref())
         else {
@@ -5593,63 +5582,96 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
-    /// What the pull-request sync asks about `session`: the branch it is on now, every other
-    /// branch it has been on except the leading branch, and every pull request it has.
+    /// Whether `session` should be enrolled in background pull-request sync:
+    /// a managed agent whose working copy is on disk, or a standalone agent
+    /// with at least one attached pull request.
+    fn session_enrols_in_pr_sync(&self, session: &crate::model::AgentSession) -> bool {
+        if session.has_own_pr_repository() {
+            !self.working_copy_missing(&session.id)
+        } else {
+            self.agent_prs
+                .get(&session.id)
+                .is_some_and(|rows| !rows.is_empty())
+        }
+    }
+
+    /// What the pull-request sync asks about `session`: for a managed agent, the
+    /// branch it is on now, every other branch it has been on except the leading
+    /// branch, and every pull request it has; for a standalone agent, only the
+    /// pull requests attached to it (and `None` when none are attached).
     fn pr_sync_entry(
         &self,
         session: &crate::model::AgentSession,
         minted_rename: Option<&str>,
     ) -> Option<PrSyncEntry> {
-        let managed = session.workspace.as_managed()?;
-        let history = self
-            .branch_histories
-            .get(&session.id)
-            .map_or(&[][..], Vec::as_slice);
-        let asks = self.pr_branch_asks.get(&session.id);
-        let last_ask = |name: &str| asks.and_then(|asks| asks.get(name)).cloned();
-        // The leading branch is where everybody's work lands, so its pull
-        // requests are not this agent's. Unknown, nothing is excluded by name.
-        let leading = self
-            .projects
-            .iter()
-            .find(|p| p.id == managed.project_id)
-            .and_then(|p| p.leading_branch.as_deref());
-        let current_entry = history
-            .iter()
-            .find(|entry| entry.name == managed.branch_name);
-        let current = crate::worker::PrSyncBranch {
-            name: managed.branch_name.clone(),
-            former_names: current_entry.map_or_else(Vec::new, |e| e.former_names.clone()),
-            identity_at: session.branch_minted_at(minted_rename),
-            tip: None,
-            last_ask: last_ask(&managed.branch_name),
+        let known = self.agent_prs.get(&session.id).cloned().unwrap_or_default();
+        let discovery = match &session.workspace {
+            crate::model::AgentWorkspace::Managed(managed) => {
+                if self.working_copy_missing(&session.id) {
+                    return None;
+                }
+                let history = self
+                    .branch_histories
+                    .get(&session.id)
+                    .map_or(&[][..], Vec::as_slice);
+                let asks = self.pr_branch_asks.get(&session.id);
+                let last_ask = |name: &str| asks.and_then(|asks| asks.get(name)).cloned();
+                // The leading branch is where everybody's work lands, so its pull
+                // requests are not this agent's. Unknown, nothing is excluded by name.
+                let leading = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == managed.project_id)
+                    .and_then(|p| p.leading_branch.as_deref());
+                let current_entry = history
+                    .iter()
+                    .find(|entry| entry.name == managed.branch_name);
+                let current = crate::worker::PrSyncBranch {
+                    name: managed.branch_name.clone(),
+                    former_names: current_entry.map_or_else(Vec::new, |e| e.former_names.clone()),
+                    identity_at: session.branch_minted_at(minted_rename),
+                    tip: None,
+                    last_ask: last_ask(&managed.branch_name),
+                };
+                let history = history
+                    .iter()
+                    .filter(|entry| entry.name != managed.branch_name)
+                    .filter(|entry| leading != Some(entry.name.as_str()))
+                    .map(|entry| crate::worker::PrSyncBranch {
+                        name: entry.name.clone(),
+                        former_names: entry.former_names.clone(),
+                        identity_at: entry
+                            .identity
+                            .as_ref()
+                            .and_then(|identity| chrono::DateTime::from_timestamp(identity.unix, 0)),
+                        tip: entry.tip.clone(),
+                        last_ask: last_ask(&entry.name),
+                    })
+                    .collect();
+                Some(crate::worker::PrSyncDiscovery {
+                    worktree_path: managed.worktree_path.clone(),
+                    current,
+                    history,
+                    history_per_cycle: usize::from(
+                        crate::config::effective_pr_history_branches_per_cycle(
+                            self.config.ui.pr_history_branches_per_cycle,
+                        ),
+                    ),
+                })
+            }
+            crate::model::AgentWorkspace::Folder(_) => {
+                if known.is_empty() {
+                    return None;
+                }
+                None
+            }
         };
-        let history = history
-            .iter()
-            .filter(|entry| entry.name != managed.branch_name)
-            .filter(|entry| leading != Some(entry.name.as_str()))
-            .map(|entry| crate::worker::PrSyncBranch {
-                name: entry.name.clone(),
-                former_names: entry.former_names.clone(),
-                identity_at: entry
-                    .identity
-                    .as_ref()
-                    .and_then(|identity| chrono::DateTime::from_timestamp(identity.unix, 0)),
-                tip: entry.tip.clone(),
-                last_ask: last_ask(&entry.name),
-            })
-            .collect();
         Some(PrSyncEntry {
             session_id: session.id.clone(),
-            worktree_path: managed.worktree_path.clone(),
-            current,
-            history,
-            known: self.agent_prs.get(&session.id).cloned().unwrap_or_default(),
+            discovery,
+            known,
             agent_exited: !self.providers.contains_key(session.slot_tab_id()),
             inactive: crate::flat_list::is_inactive(session),
-            history_per_cycle: usize::from(crate::config::effective_pr_history_branches_per_cycle(
-                self.config.ui.pr_history_branches_per_cycle,
-            )),
             settled_recheck: chrono::TimeDelta::seconds(i64::from(
                 crate::config::effective_pr_settled_recheck_seconds(
                     self.config.ui.pr_settled_recheck_seconds,
@@ -5753,8 +5775,9 @@ impl Engine {
     /// # Errors
     ///
     /// Returns the refusal when the GitHub integration or `gh` is unavailable,
-    /// the session is unknown or standalone, an attach is already running for
-    /// it, its project is gone, or the input is empty.
+    /// the session is unknown, an attach is already running for it, a project
+    /// agent's project is gone, the input is empty, or a bare number is given
+    /// for a standalone agent.
     pub fn dispatch_attach_pull_request(
         &mut self,
         session_id: &str,
@@ -5772,31 +5795,43 @@ impl Engine {
             return Err(unknown_session(session_id));
         };
         let agent_name = session.display_label();
-        // A standalone agent has no branch and never has a pull request; refused here,
-        // before the one-attach-at-a-time guard, so the answer is about the feature, not a wait.
-        let _ = self.branch_git_workspace(
-            session_id,
-            pull_requests::PR_FEATURE,
-            STANDALONE_ADD_AS_PROJECT_REMEDY,
-        )?;
         // One attach at a time per agent, so arrival order cannot decide which pin wins.
         // Only `PrAttach` blocks: a running check must never stop a manual attach.
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             return Err(pr_attach_in_flight(&agent_name));
         }
-        let Some(project) = session
-            .project_id()
-            .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
-            .cloned()
-        else {
-            anyhow::bail!(
-                "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
-                 dux no longer knows."
-            );
+        let target = if session.has_own_pr_repository() {
+            let Some(project) = session
+                .project_id()
+                .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
+                .cloned()
+            else {
+                anyhow::bail!(
+                    "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
+                     dux no longer knows."
+                );
+            };
+            if raw_input.trim().is_empty() {
+                anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
+            }
+            crate::gh::AttachLookupTarget::Project(project)
+        } else {
+            if raw_input.trim().is_empty() {
+                anyhow::bail!("Enter a GitHub PR URL or owner/repo#123.");
+            }
+            if let Ok(reference) = crate::pr_reference::parse_typed_reference(raw_input)
+                && reference.owner_repo.is_none()
+                && let Some(number) = reference.number
+            {
+                return Err(crate::answer::Refused::prose(
+                    pull_requests::standalone_bare_pr_number_refusal(&agent_name, number),
+                )
+                .into());
+            }
+            crate::gh::AttachLookupTarget::Standalone {
+                agent_name: agent_name.clone(),
+            }
         };
-        if raw_input.trim().is_empty() {
-            anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
-        }
 
         // Validation is done and the worker is about to spawn, so mark the agent's other
         // pull-request operations blocked from here, never on a refusal path.
@@ -5828,7 +5863,7 @@ impl Engine {
             let op_id_panic = op_id_for_worker.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 crate::gh::run_attach_pull_request_lookup_job(
-                    project,
+                    target,
                     sid,
                     &raw,
                     &worker_tx,
@@ -5838,11 +5873,9 @@ impl Engine {
             })) {
                 let reason = crate::engine::format_panic_payload(&*payload);
                 crate::logger::error(&format!("pr-attach lookup worker panicked: {reason}"));
-                let _ = tx_panic.send(crate::worker::WorkerEvent::PullRequestResolved {
+                let _ = tx_panic.send(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                    session_id: sid_panic,
                     result: Err(format!("Worker panicked: {reason}").into()),
-                    purpose: crate::worker::PrLookupPurpose::Attach {
-                        session_id: sid_panic,
-                    },
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -5856,9 +5889,9 @@ impl Engine {
             let (session_id, op_id) = unstarted;
             let _ = self
                 .worker_tx
-                .send(crate::worker::WorkerEvent::PullRequestResolved {
+                .send(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                    session_id,
                     result: Err(format!("Could not start background worker: {err}").into()),
-                    purpose: crate::worker::PrLookupPurpose::Attach { session_id },
                     status_op_id: Some(op_id),
                 });
         }
@@ -8493,59 +8526,59 @@ mod tests {
         ));
     }
 
-    /// Every pull-request route refuses a standalone id with a purposeful
-    /// message rather than an accidental error, and refuses it BEFORE the
-    /// one-attach-at-a-time mutual block: the ordering is existence, then
-    /// workspace, then in-flight, so a standalone agent is never told to "wait
-    /// for the attach to finish" about a feature it does not have.
+    /// Branch-history reads refuse a standalone agent before the in-flight check,
+    /// while manual pull-request changes enforce the one-attach-at-a-time guard
+    /// on a standalone agent just as on a project agent.
     #[test]
-    fn every_pull_request_route_refuses_a_standalone_agent_before_the_in_flight_check() {
+    fn standalone_agent_pr_branches_refuses_while_manual_pr_changes_respect_in_flight() {
         let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
         engine.github_integration_enabled = true;
         engine.gh_status = crate::model::GhStatus::Available;
-        // Arm the mutual block that the workspace gate must beat.
+        // Arm the mutual block.
         engine.mark_in_flight(InFlightKey::PrAttach("sa1".to_string()));
 
-        let key = crate::model::PrKey::new("github.com", "o/r", 1);
-        let detach = engine.detach_pull_request("sa1", &key).unwrap_err();
-        let hide = engine.hide_pull_request("sa1", &key).unwrap_err();
-        let show = engine.show_pull_request("sa1", &key).unwrap_err();
-        let sort = engine
-            .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
-            .unwrap_err();
-        let moved = engine
-            .move_pull_request("sa1", &key, crate::pr_list::MoveTo::Top)
-            .unwrap_err();
-        let reorder = engine
-            .reorder_pull_requests("sa1", std::slice::from_ref(&key))
-            .unwrap_err();
-        let branches = engine.pull_request_branches("sa1").unwrap_err();
-        let attach = engine
-            .dispatch_attach_pull_request("sa1", "https://github.com/o/r/pull/1")
-            .unwrap_err();
+        let branches = engine.pull_request_branches("sa1").unwrap_err().to_string();
+        assert!(
+            branches.contains("standalone agent")
+                && branches.contains("no branch")
+                && !branches.contains("still resolving"),
+            "branches must refuse on the workspace before the in-flight block, got {branches:?}"
+        );
 
+        let key = crate::model::PrKey::new("github.com", "o/r", 1);
         for (what, err) in [
-            ("detach", detach),
-            ("hide", hide),
-            ("show", show),
-            ("sort", sort),
-            ("move", moved),
-            ("reorder", reorder),
-            ("branches", branches),
-            ("attach", attach),
+            ("detach", engine.detach_pull_request("sa1", &key).unwrap_err()),
+            ("hide", engine.hide_pull_request("sa1", &key).unwrap_err()),
+            ("show", engine.show_pull_request("sa1", &key).unwrap_err()),
+            (
+                "sort",
+                engine
+                    .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
+                    .unwrap_err(),
+            ),
+            (
+                "move",
+                engine
+                    .move_pull_request("sa1", &key, crate::pr_list::MoveTo::Top)
+                    .unwrap_err(),
+            ),
+            (
+                "reorder",
+                engine
+                    .reorder_pull_requests("sa1", std::slice::from_ref(&key))
+                    .unwrap_err(),
+            ),
+            (
+                "attach",
+                engine
+                    .dispatch_attach_pull_request("sa1", "https://github.com/o/r/pull/1")
+                    .unwrap_err(),
+            ),
         ] {
             let message = err.to_string();
             assert!(
-                message.contains("standalone agent"),
-                "{what} must say what this agent is, got {message:?}"
-            );
-            assert!(
-                message.contains("no branch"),
-                "{what} must say why there is no pull request, got {message:?}"
-            );
-            assert!(
-                !message.contains("still resolving"),
-                "{what} must refuse on the workspace before the in-flight block, got {message:?}"
+                message.contains("already being attached"),
+                "{what} on standalone must enforce the one-attach-at-a-time guard, got {message:?}"
             );
         }
     }
@@ -8596,6 +8629,189 @@ mod tests {
             enrolled,
             vec!["s1".to_string()],
             "a folder has no branch to open a pull request from"
+        );
+    }
+
+    #[test]
+    fn standalone_agent_refuses_bare_pr_number_with_one_chipped_sentence_and_no_lookup() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+
+        for input in ["123", "#123"] {
+            let err = engine
+                .dispatch_attach_pull_request("sa1", input)
+                .expect_err("bare number must be refused for a standalone agent");
+            assert!(
+                !engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())),
+                "{input}: nothing may be looked up"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("standalone agent") && msg.contains("no repository of its own"),
+                "{input}: got {msg:?}"
+            );
+            assert!(
+                msg.contains("owner/repo#123"),
+                "{input}: must show owner/repo#123, got {msg:?}"
+            );
+            assert_eq!(
+                msg.matches('.').count(),
+                1,
+                "{input}: must be one sentence, got {msg:?}"
+            );
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(reasoned.reason, crate::answer::Reason::Refused);
+            assert!(
+                reasoned.segments.as_deref().is_some_and(|parts| {
+                    parts.contains(&crate::prose::ProseSegment::Name {
+                        name: "sa1-title".to_string(),
+                        quoted: true,
+                    }) && parts.contains(&crate::prose::ProseSegment::Name {
+                        name: "owner/repo#123".to_string(),
+                        quoted: false,
+                    })
+                }),
+                "{input}: names must be chips, got {:?}",
+                reasoned.segments
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_agent_accepts_manual_pr_lifecycle_sync_enrolment_and_persists_across_restart() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+
+        // With nothing attached, the standalone agent is not enrolled in background PR work.
+        engine.update_pr_sync_sessions();
+        assert!(
+            !engine
+                .pr_sync_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.session_id == "sa1"),
+            "standalone agent with no PRs must not be enrolled"
+        );
+        assert!(
+            !engine.spawn_pr_check_for_session("sa1", Duration::ZERO),
+            "standalone agent with no PRs must not spawn a PR check"
+        );
+
+        // With integration off or gh unavailable, standalone attach is refused by the same gate.
+        engine.github_integration_enabled = false;
+        let off_err = engine
+            .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
+            .unwrap_err()
+            .to_string();
+        assert!(off_err.contains("gh CLI"), "got {off_err:?}");
+        engine.github_integration_enabled = true;
+
+        // Dispatching a valid link starts the attach op and marks in-flight.
+        let (op_id, _) = engine
+            .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
+            .expect("dispatch standalone attach");
+        assert!(engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
+        let reaction = engine.process_worker_event(
+            crate::worker::WorkerEvent::PullRequestAttachResolved {
+                session_id: "sa1".to_string(),
+                result: Ok(crate::worker::ResolvedAttachPullRequest {
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/repo".to_string(),
+                    number: 77,
+                    title: "First attached".to_string(),
+                    state: "OPEN".to_string(),
+                    project_remote: None,
+                }),
+                status_op_id: Some(op_id),
+            },
+        );
+        assert!(
+            !engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())),
+            "resolved attach clears in-flight"
+        );
+        assert!(
+            matches!(reaction, EventReaction::Multi(_)),
+            "resolved attach updates status and rebuilds rows"
+        );
+        let second = engine
+            .apply_pr_attach(
+                "sa1",
+                "github.com",
+                "acme/other",
+                88,
+                "Second attached",
+                "OPEN",
+                "",
+            )
+            .expect("attach second PR");
+        assert!(matches!(second, PrAttachMade::Saved(_)));
+
+        // Shows in the viewmodel (row, list) and is enrolled in background PR sync.
+        let view = engine.session_view("sa1").expect("standalone view");
+        assert_eq!(view.prs.len(), 2);
+        assert!(view.pr.is_some());
+        assert!(
+            engine
+                .pr_sync_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.session_id == "sa1"),
+            "standalone agent with attached PRs must be enrolled in PR sync"
+        );
+
+        // Sort, move, reorder, hide refusal (attached-only), and detach all work on standalone.
+        let key77 = crate::model::PrKey::new("github.com", "acme/repo", 77);
+        let key88 = crate::model::PrKey::new("github.com", "acme/other", 88);
+        engine
+            .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
+            .expect("sort manual");
+        engine
+            .move_pull_request("sa1", &key88, crate::pr_list::MoveTo::Top)
+            .expect("move to top");
+        engine
+            .reorder_pull_requests("sa1", &[key77.clone(), key88.clone()])
+            .expect("reorder");
+        let hide_status = engine
+            .hide_pull_request("sa1", &key77)
+            .expect("hide attached-only returns info, not standalone refusal");
+        assert!(
+            hide_status.message.contains("attached by you"),
+            "got {}",
+            hide_status.message
+        );
+        let show_status = engine
+            .show_pull_request("sa1", &key77)
+            .expect("show non-hidden returns info, not standalone refusal");
+        assert!(
+            show_status.message.contains("not hidden"),
+            "got {}",
+            show_status.message
+        );
+
+        // Survives a restart: reloading from SQLite restores both attached PRs.
+        engine.agent_prs.clear();
+        engine.seed_pull_requests_from_store();
+        assert_eq!(
+            engine.agent_prs.get("sa1").map(Vec::len),
+            Some(2),
+            "attached PRs on a standalone agent must survive restart"
+        );
+
+        // Detaching both removes the standalone agent from background PR sync again.
+        engine.detach_pull_request("sa1", &key77).expect("detach 77");
+        engine.detach_pull_request("sa1", &key88).expect("detach 88");
+        assert!(
+            !engine
+                .pr_sync_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.session_id == "sa1"),
+            "standalone agent with all PRs detached must leave PR sync"
         );
     }
 
