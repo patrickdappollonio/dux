@@ -37,8 +37,8 @@ const clients = [
     requestWithBody: () => projectsApi.patch("p1", { provider: "codex" }),
     requestWithSerializationFailure: (value: unknown) =>
       projectsApi.patch("p1", value as never),
+    requestAnsweringBody: () => projectsApi.worktreeCounts(),
     mapsSerializationFailure: false,
-    resolvesBody: true,
   },
   {
     name: "sessionsApi",
@@ -47,8 +47,8 @@ const clients = [
     requestWithBody: () => sessionsApi.patch("s1", { provider: "codex" }),
     requestWithSerializationFailure: (value: unknown) =>
       sessionsApi.patch("s1", value as never),
+    requestAnsweringBody: () => sessionsApi.startupLogs("s1"),
     mapsSerializationFailure: false,
-    resolvesBody: true,
   },
   {
     name: "tabsApi",
@@ -58,8 +58,8 @@ const clients = [
     requestWithBody: () => tabsApi.patch("s1", "tab1", "codex"),
     requestWithSerializationFailure: (value: unknown) =>
       tabsApi.patch("s1", "tab1", value as never),
+    requestAnsweringBody: () => tabsApi.reorder("s1", ["tab1"]),
     mapsSerializationFailure: true,
-    resolvesBody: false,
   },
   {
     name: "terminalsApi",
@@ -68,8 +68,8 @@ const clients = [
     requestWithBody: () => terminalsApi.reorder(["terminal1"]),
     requestWithSerializationFailure: (value: unknown) =>
       terminalsApi.reorder([value as never]),
+    requestAnsweringBody: () => terminalsApi.list(),
     mapsSerializationFailure: true,
-    resolvesBody: true,
   },
 ]
 
@@ -138,29 +138,27 @@ describe.each(clients)("$name JSON transport", (client) => {
     }
   })
 
-  const itBody = client.resolvesBody ? it : it.skip
-
-  itBody("parses a successful JSON response", async () => {
+  it("parses a successful JSON response", async () => {
     const { text } = stubResponse(200, JSON.stringify({ current: true }))
 
-    await expect(client.requestWithoutBody()).resolves.toEqual({ current: true })
+    await expect(client.requestAnsweringBody()).resolves.toEqual({ current: true })
     expect(text).toHaveBeenCalledOnce()
   })
 
-  itBody.each([
+  it.each([
     ["an empty body", ""],
     ["malformed JSON", "{"],
     ["an unreadable body", new Error("read failed")],
   ])("resolves undefined for %s on a successful response", async (_label, body) => {
     stubResponse(200, body)
 
-    await expect(client.requestWithoutBody()).resolves.toBeUndefined()
+    await expect(client.requestAnsweringBody()).resolves.toBeUndefined()
   })
 
-  itBody("does not read a 204 response body", async () => {
+  it("does not read a 204 response body", async () => {
     const { text } = stubResponse(204, new Error("body must not be read"))
 
-    await expect(client.requestWithoutBody()).resolves.toBeUndefined()
+    await expect(client.requestAnsweringBody()).resolves.toBeUndefined()
     expect(text).not.toHaveBeenCalled()
   })
 
@@ -244,6 +242,17 @@ describe.each(clients)("$name JSON transport", (client) => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("tabsApi close", () => {
+  it("takes a 200 whose body is malformed as a close that promoted no tab", async () => {
+    stubResponse(200, "{")
+
+    await expect(tabsApi.remove("s1", "tab1")).resolves.toEqual({
+      accepted: { kind: "made", operation: null },
+      promoted: null,
+    })
   })
 })
 
