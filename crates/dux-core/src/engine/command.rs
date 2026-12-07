@@ -1735,8 +1735,19 @@ impl Engine {
         // The worker below answers a pull already running with its
         // already-running status and starts nothing.
         if already_running {
-            self.declined = Some(crate::wire::NotMade::InTheWay);
+            self.declined = Some(match self.operations.holder_of(&in_flight_key) {
+                Some(holder) => crate::wire::NotMade::HeldBy {
+                    operation: holder.id,
+                },
+                None => crate::wire::NotMade::InTheWay,
+            });
         }
+        // A session pull that starts under a record holds its key there, so a
+        // pull refused behind it can name that record.
+        let held_by_record = (matches!(target, PullTarget::Session) && !already_running)
+            .then(|| self.operation_in_dispatch.clone())
+            .flatten()
+            .map(|record| (record, in_flight_key.clone()));
         let repo_key_for_panic = repo_key.clone();
         let target_for_panic = target.clone();
         let op = match &target {
@@ -1759,7 +1770,7 @@ impl Engine {
         let origin_for_panic = origin.clone();
         let guard = self.checkout_move_guard();
         let timeout = self.config.git.network_timeout();
-        self.spawn_command_worker(
+        let reaction = self.spawn_command_worker(
             CommandWorkerSpec {
                 label: format!("pull:{repo_key}"),
                 in_flight_key: Some(in_flight_key),
@@ -1801,7 +1812,12 @@ impl Engine {
                     status,
                 });
             },
-        )
+        );
+        if let Some((record, key)) = held_by_record {
+            self.operations
+                .hold(&record, &crate::operations::Hold::exclusive(key));
+        }
+        reaction
     }
 
     fn remove_project_keep_worktrees(

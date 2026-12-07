@@ -1153,7 +1153,8 @@ async fn pull(
 /// A push or pull of agent `id`'s branch under a record of `kind` that ends
 /// with the push's or pull's own final: `202` with the record while it runs,
 /// `200` when it ended succeeded at dispatch, `409` when something holds the
-/// branch, and a refusal by its reason (a standalone agent has no branch).
+/// branch, naming in `x-dux-operation` the record of a pull already running
+/// under one, and a refusal by its reason (a standalone agent has no branch).
 async fn branch_action(
     state: &AppState,
     headers: &HeaderMap,

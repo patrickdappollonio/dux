@@ -252,6 +252,10 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
     let reason = match outcome.not_made {
         Some(NotMade::Refused) => Reason::Refused,
         Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::HeldBy { operation: holder }) => {
+            operation = Some(holder);
+            Reason::InTheWay
+        }
         Some(NotMade::ListChanged) => {
             subject = Some(dux_core::answer::Subject::List);
             Reason::Changed
@@ -1083,6 +1087,42 @@ mod tests {
         )));
         assert_eq!(typed.status(), StatusCode::CONFLICT);
         assert_eq!(typed.headers()[dux_core::answer::REASON_HEADER], "changed");
+    }
+
+    /// A change something running holds is answered in the way, naming the
+    /// record of what holds it when the engine names one.
+    #[test]
+    fn a_change_held_by_a_running_change_names_its_record() {
+        let held = |not_made| {
+            error_outcome(WireCommandOutcome {
+                status: Some(dux_core::wire::WireStatus::new(
+                    "warning",
+                    "Pull already in progress for this worktree.",
+                )),
+                not_made: Some(not_made),
+                ..WireCommandOutcome::default()
+            })
+        };
+        let named = held(dux_core::wire::NotMade::HeldBy {
+            operation: "op-7".to_string(),
+        });
+        assert_eq!(named.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            named.headers()[dux_core::answer::REASON_HEADER],
+            "in-the-way"
+        );
+        assert_eq!(
+            named.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        let unnamed = held(dux_core::wire::NotMade::InTheWay);
+        assert_eq!(unnamed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            unnamed
+                .headers()
+                .get(dux_core::client::stated::OPERATION_HEADER),
+            None
+        );
     }
 
     /// A change dux accepted whose record cannot be found is accepted without

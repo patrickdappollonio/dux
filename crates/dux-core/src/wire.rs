@@ -1403,6 +1403,12 @@ pub enum NotMade {
     /// Declined while something it needs is busy: the same request can
     /// succeed once that ends.
     InTheWay,
+    /// [`Self::InTheWay`], while the running change whose record is
+    /// `operation` holds what it needs.
+    HeldBy {
+        /// The record that follows the change in the way.
+        operation: String,
+    },
     /// Declined while another agent create or fork holds the one-at-a-time
     /// guard.
     CreateInFlight {
@@ -6988,6 +6994,33 @@ mod tests {
             Some(NotMade::InTheWay),
             "{:?}",
             outcome.status
+        );
+    }
+
+    /// A pull of an agent's branch refused because a pull dux follows under a
+    /// record is already running names that record.
+    #[test]
+    fn a_pull_refused_behind_a_followed_pull_names_its_record() {
+        let repo = init_repo_with_commit();
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(session_in_repo("s1", repo.path()));
+        let pull = || WireCommand::Pull {
+            session_id: "s1".to_string(),
+        };
+        let first = engine
+            .apply_wire_recorded(pull(), crate::operations::OperationKind::AgentPull)
+            .expect("the first pull starts");
+        assert_eq!(first.not_made, None, "{:?}", first.status);
+        let running = first.operation_id.expect("the first pull's record");
+
+        let second = engine
+            .apply_wire_recorded(pull(), crate::operations::OperationKind::AgentPull)
+            .expect("apply_wire");
+        assert_eq!(
+            second.not_made,
+            Some(NotMade::HeldBy { operation: running }),
+            "{:?}",
+            second.status
         );
     }
 
