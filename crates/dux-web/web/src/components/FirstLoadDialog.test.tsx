@@ -384,7 +384,7 @@ describe("FirstLoadDialog", () => {
       expect(screen.queryByText(NO_NOTES_EXPLANATION)).toBeNull()
     })
 
-    it("shows a failed fetch in the body, not just as a vanished toast", () => {
+    it("shows a failed fetch in the body as the only telling, directly inside the body slot", () => {
       seed({
         screen: "whats_new",
         automatic: false,
@@ -394,9 +394,8 @@ describe("FirstLoadDialog", () => {
       const block = screen.getByTestId("whats-new-error")
       expect(block.textContent).toBe("GitHub returned HTTP 503")
       expect(block.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
-      // The toast already said it.
-      expect(block.hasAttribute("role")).toBe(false)
-      expect(screen.queryByRole("alert")).toBeNull()
+      expect(block.getAttribute("role")).toBe("alert")
+      expect(block.parentElement?.getAttribute("data-slot")).toBe("first-load-body")
       expect(
         screen.queryByText("Fetching the release notes from GitHub…"),
       ).toBeNull()

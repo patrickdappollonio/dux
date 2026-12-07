@@ -11,8 +11,9 @@ import { WorkspaceFetchError, fetchWorkspace } from "./workspaceApi"
 import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
-const { notices } = vi.hoisted(() => ({
+const { notices, dismissed } = vi.hoisted(() => ({
   notices: [] as { tone: string; message: unknown }[],
+  dismissed: [] as unknown[],
 }))
 
 vi.mock("./notify", async (importOriginal) => {
@@ -34,6 +35,13 @@ vi.mock("./notify", async (importOriginal) => {
     notifySuccess: (message: unknown) => {
       notices.push({ tone: "success", message })
       return "id"
+    },
+    notifyStatus: (tone: string, message: unknown) => {
+      notices.push({ tone, message })
+      return "id"
+    },
+    dismissNotification: (id?: unknown) => {
+      dismissed.push(id)
     },
   }
 })
@@ -120,6 +128,7 @@ const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
 
 beforeEach(() => {
   notices.length = 0
+  dismissed.length = 0
   handler = () => null
   vi.stubGlobal("location", { host: "localhost:0", pathname: "/", search: "", hash: "" })
   vi.stubGlobal("localStorage", {
@@ -466,23 +475,39 @@ describe("missing subjects vs passing failures", () => {
     expect(mod.getSnapshot().startupLogsErrorKind).toBe("missing")
   })
 
-  it("classifies release notes 404 unknown/release-notes as missing with tag chip and no error toast, and 503 unavailable as retryable", async () => {
+  it("tells release notes missing, unavailable and failed once in the dialog and suppresses server release-notes-fetch status on first try and every retry", async () => {
     const missingTag = [
       "GitHub has no published release for tag ",
       chip("v1.2.3"),
       ", so there are no release notes to show.",
     ]
     const transient = ["dux could not fetch the release notes right now. Try again."]
-    let mode: "missing" | "unavailable" = "missing"
+    const crashed = ["dux could not fetch the release notes because its background work stopped unexpectedly."]
+    let mode: "missing" | "unavailable" | "failed" = "missing"
     handler = (url) => {
       if (!url.includes("/api/v1/release-notes")) return null
-      return mode === "missing"
-        ? duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missingTag)
-        : duxAnswer(503, { "x-dux-reason": "unavailable" }, transient)
+      if (mode === "missing") {
+        return duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missingTag)
+      }
+      if (mode === "unavailable") {
+        return duxAnswer(503, { "x-dux-reason": "unavailable" }, transient)
+      }
+      return duxAnswer(500, { "x-dux-reason": "failed" }, crashed)
     }
 
     const mod = await loadStore()
+    const replayStatus = (tone: string, message: string) => {
+      mod.eventsSocket.onEvent({
+        event: "status",
+        key: "release-notes-fetch",
+        tone,
+        message,
+      } as never)
+    }
+
     mod.openReleaseNotes()
+    replayStatus("busy", "Fetching the release notes from GitHub...")
+    replayStatus("error", proseText(missingTag))
     await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
     expect(mod.getSnapshot().firstLoad?.error).toEqual(missingTag)
     expect(mod.getSnapshot().firstLoad?.errorKind).toBe("missing")
@@ -490,13 +515,21 @@ describe("missing subjects vs passing failures", () => {
 
     mode = "unavailable"
     mod.openReleaseNotes()
+    replayStatus("busy", "Fetching the release notes from GitHub...")
+    replayStatus("error", proseText(transient))
     await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
     expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
     expect(mod.getSnapshot().firstLoad?.errorKind).toBe("retryable")
-    expect(notices).toHaveLength(1)
-    expect(proseText(notices[0].message as Parameters<typeof proseText>[0])).toContain(
-      "could not fetch the release notes",
-    )
+    expect(notices).toEqual([])
+
+    mode = "failed"
+    mod.openReleaseNotes()
+    replayStatus("busy", "Fetching the release notes from GitHub...")
+    replayStatus("error", proseText(crashed))
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(crashed)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("failed")
+    expect(notices).toEqual([])
   })
 
   it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {

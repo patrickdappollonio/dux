@@ -213,15 +213,16 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
             {typeof state.error === "string" ? state.error : renderProse(state.error)}
           </p>
         ) : (
-          <div className="flex flex-col items-start gap-3">
-            {/* Silent because the failed fetch already announced itself via a toast. */}
-            <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
+          <>
+            <ErrorLine shape="block" data-testid="whats-new-error">
               {typeof state.error === "string" ? state.error : renderProse(state.error)}
             </ErrorLine>
             {state.errorKind === "retryable" ? (
-              <RetryButton onRetry={() => openReleaseNotes()} />
+              <div className="self-start">
+                <RetryButton onRetry={() => openReleaseNotes()} />
+              </div>
             ) : null}
-          </div>
+          </>
         )
       ) : notes && !hasRenderableBody(notes) ? (
         <p className="text-sm text-muted-foreground">{NO_NOTES_EXPLANATION}</p>
