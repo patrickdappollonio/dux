@@ -1035,9 +1035,9 @@ function setState(
   if (held !== null && next.endedInViewTab !== held) next.endedInViewTab = held
   if (
     opts?.syncChanges !== false &&
-    isDocumentVisible() &&
     next.changes.phase !== "idle" &&
-    !shouldWatchChanges(next, next.selectedSessionId)
+    !shouldWatchChanges(next, next.selectedSessionId) &&
+    !shouldKeepHiddenChanges(next)
   ) {
     next.changes = emptyChanges()
   }
@@ -1451,11 +1451,23 @@ function isDocumentVisible(): boolean {
   )
 }
 
-function isChangesPaneDisplayed(s: DuxState): boolean {
+function isChangesPaneOpen(s: DuxState): boolean {
   if (s.standaloneEditor) return false
-  if (!isDocumentVisible()) return false
   if (isMobileViewport()) return s.mobileScreen === "changes"
   return changesPaneShown(s, isNarrowComputerLayout())
+}
+
+function isChangesPaneDisplayed(s: DuxState): boolean {
+  return isDocumentVisible() && isChangesPaneOpen(s)
+}
+
+function shouldKeepHiddenChanges(s: DuxState): boolean {
+  return (
+    !isDocumentVisible() &&
+    isChangesPaneOpen(s) &&
+    s.selectedSessionId !== null &&
+    s.changes.sessionId === s.selectedSessionId
+  )
 }
 
 function isPlainFolderOrPending(workspace: SessionView["workspace"]): boolean {
@@ -1486,7 +1498,21 @@ export function syncChangesSubscription(): void {
   const want = shouldWatchChanges(state, state.selectedSessionId)
     ? state.selectedSessionId
     : null
-  if (want === subscribedChangesSession) return
+  if (want === subscribedChangesSession) {
+    if (
+      want === null &&
+      state.changes.phase !== "idle" &&
+      !shouldKeepHiddenChanges(state)
+    ) {
+      syncingChangesSubscription = true
+      try {
+        setState({ changes: emptyChanges() }, { syncChanges: false })
+      } finally {
+        syncingChangesSubscription = false
+      }
+    }
+    return
+  }
   const prev = subscribedChangesSession
   subscribedChangesSession = want
   syncingChangesSubscription = true
@@ -1494,9 +1520,9 @@ export function syncChangesSubscription(): void {
     if (prev !== null) eventsSocket.unsubscribe([changesTopic(prev)])
     if (want === null) {
       supersedeChangesFetch()
-      // A hidden tab stops reading but keeps showing what it had, so coming back
-      // does not flash an empty pane while the fresh read runs.
-      if (isDocumentVisible() && state.changes.phase !== "idle") {
+      // A hidden tab stops reading but keeps showing the selected agent's list,
+      // so coming back does not flash an empty pane while the fresh read runs.
+      if (!shouldKeepHiddenChanges(state) && state.changes.phase !== "idle") {
         setState({ changes: emptyChanges() }, { syncChanges: false })
       }
       return
@@ -1647,8 +1673,10 @@ export async function forceRefreshChanges(): Promise<void> {
   try {
     await git.refreshChanges(id)
   } finally {
-    await restartChanges(id)
-    refreshAllExpandedFolders(id)
+    if (state.selectedSessionId === id && shouldWatchChanges(state, id)) {
+      await restartChanges(id)
+      refreshAllExpandedFolders(id)
+    }
   }
 }
 

@@ -445,4 +445,36 @@ describe("plain-folder Changes pane visibility gating", () => {
     })
     expect(mod.eventsSocket.topics).toContain("session:made:changes")
   })
+
+  it("clears the kept list when nothing is selected or the Changes pane is hidden while the tab is hidden", async () => {
+    const mod = await loadStore()
+    mod.selectSession("made")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+
+    visibilityState = "hidden"
+    emitDocument("visibilitychange")
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
+
+    // Clearing selection while hidden drops the old list immediately.
+    mod.selectSession(null)
+    expect(mod.getSnapshot().selectedSessionId).toBeNull()
+    expect(mod.getSnapshot().changes.phase).toBe("idle")
+    expect(mod.getSnapshot().changes.unstaged).toEqual([])
+
+    // Hiding the Changes pane while hidden also drops the old list immediately.
+    visibilityState = "visible"
+    emitDocument("visibilitychange")
+    mod.selectSession("made")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+    visibilityState = "hidden"
+    emitDocument("visibilitychange")
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    mod.toggleChangesPane()
+    expect(mod.getSnapshot().changes.phase).toBe("idle")
+    expect(mod.getSnapshot().changes.unstaged).toEqual([])
+  })
 })
