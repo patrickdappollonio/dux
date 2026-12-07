@@ -110,7 +110,7 @@ beforeEach(() => {
   setRenameDraft.mockReset()
   setRenameBranch.mockReset()
   patch.mockReset()
-  patch.mockResolvedValue({})
+  patch.mockResolvedValue({ accepted: { kind: "made", operation: null }, body: {} })
   branchPushed.mockReset()
   branchPushed.mockResolvedValue({ pushed: false })
 })
@@ -181,9 +181,9 @@ describe("RenameSessionDialog", () => {
   })
 
   it("sends the branch flag with the title", async () => {
-    await store.renameSession("s1", "next", true)
+    expect(await store.renameSession("s1", "next", true)).toBe(true)
     expect(patch).toHaveBeenCalledWith("s1", { title: "next", rename_branch: true })
-    await store.renameSession("s1", "")
+    expect(await store.renameSession("s1", "")).toBe(true)
     expect(patch).toHaveBeenLastCalledWith("s1", { title: "", rename_branch: false })
   })
 

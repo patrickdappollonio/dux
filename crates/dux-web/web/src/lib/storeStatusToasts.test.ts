@@ -656,7 +656,6 @@ describe("a refusal dux answers", () => {
     )
 
     const answer = await mod.changeAgentProvider("s1", "nope")
-    expect(sessionPatchAnswer).not.toBeNull()
     const { toast } = await import("sonner")
     expect(toast.error).not.toHaveBeenCalled()
     if (answer.kind !== "refused") throw new Error(`expected a refusal, got ${answer.kind}`)
@@ -711,12 +710,12 @@ describe("a refusal dux answers", () => {
     expect(String(body)).toContain("dux took the tab's provider change, but keeps no record of it.")
   })
 
-  it("tells dux's sentence once when a tab provider change could not be asked", async () => {
+  it("tells dux's sentence once when dux did not answer a tab provider change", async () => {
     const mod = await loadStoreWithBootstrap()
     const { toast } = await import("sonner")
     sessionPatchAnswer = duxAnswer(
       503,
-      { "x-dux-reason": "not-sent", "x-dux-field": "provider" },
+      { "x-dux-reason": "no-answer", "x-dux-field": "provider" },
       ["The engine did not answer the request to change the tab's provider. It may already be changed, so look at the tab before trying again."],
     )
 
@@ -726,6 +725,23 @@ describe("a refusal dux answers", () => {
     const html =
       typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
     expect(html).toContain("The engine did not answer the request to change the tab&#x27;s provider.")
+  })
+
+  it("tells dux's sentence once when a tab provider change never reached the engine", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+    sessionPatchAnswer = duxAnswer(
+      503,
+      { "x-dux-reason": "not-sent", "x-dux-field": "provider" },
+      ["dux could not hand the request to its engine, so nothing was changed. Restart dux, then try again."],
+    )
+
+    expect(await mod.retargetTab("s1", "b2", "codex")).toBe(false)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    const [body] = vi.mocked(toast.error).mock.calls[0]
+    const html =
+      typeof body === "string" ? body : renderToStaticMarkup(body as ReactElement)
+    expect(html).toContain("dux could not hand the request to its engine, so nothing was changed.")
   })
 
   it("tells dux's sentence once when a tab provider change is unreadable", async () => {
