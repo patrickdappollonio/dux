@@ -25,15 +25,19 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::answer::Reason;
 use dux_core::operations::{OperationKind, OperationState};
+use dux_core::prose::Prose;
 use dux_core::wire::WireCommand;
+
+use crate::answer::{self, Answer};
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
@@ -657,15 +661,13 @@ async fn session_branch_unpushed(
         Ok(None) => return unknown_session(),
         Err(unanswered) => return unanswered.into_response(),
     };
-    let Ok(offer) =
-        tokio::task::spawn_blocking(move || dux_core::branch_history::delete_branch_offer(&inputs))
-            .await
-    else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the branch check stopped unexpectedly",
-        )
-            .into_response();
+    let offer = match tokio::task::spawn_blocking(move || {
+        dux_core::branch_history::delete_branch_offer(&inputs)
+    })
+    .await
+    {
+        Ok(offer) => offer,
+        Err(error) => return answer::task_failed("check the agent's branches", &error).into_response(),
     };
     state
         .engine
@@ -720,16 +722,15 @@ async fn session_uncommitted_files(
         Ok(None) => return unknown_session(),
         Err(unanswered) => return unanswered.into_response(),
     };
-    let Ok(answer) = tokio::task::spawn_blocking(move || {
+    let answer = match tokio::task::spawn_blocking(move || {
         dux_core::branch_history::worktree_uncommitted_files(std::path::Path::new(&worktree))
     })
     .await
-    else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the uncommitted-file check stopped unexpectedly",
-        )
-            .into_response();
+    {
+        Ok(answer) => answer,
+        Err(error) => {
+            return answer::task_failed("check uncommitted files", &error).into_response();
+        }
     };
     let (uncommitted_files, uncommitted_files_error) = match answer {
         Ok(count) => (Some(count), None),
@@ -765,11 +766,12 @@ async fn session_folder_files(State(state): State<AppState>, Path(id): Path<Stri
     let (path, created_by_dux) = match answer {
         crate::engine_actor::StandaloneFolderAnswer::UnknownSession => return unknown_session(),
         crate::engine_actor::StandaloneFolderAnswer::InWorktree => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "This agent runs in a worktree, not in a standalone agent's folder.",
+            return Answer::new(
+                Reason::Refused,
+                "This agent runs in a worktree, not in a standalone agent's folder. Check its \
+                 Changes pane or worktree instead.",
             )
-                .into_response();
+            .into_response();
         }
         crate::engine_actor::StandaloneFolderAnswer::Folder {
             path,
@@ -821,15 +823,22 @@ struct NewFolderResponse {
 /// called `name` would get and whether the name is taken, by the create's own rules.
 async fn standalone_new_folder(
     State(state): State<AppState>,
-    Query(query): Query<NewFolderQuery>,
+    DuxQuery(query): DuxQuery<NewFolderQuery>,
 ) -> Response {
     let typed = query.name.trim();
     if !typed.is_empty() && !dux_core::git::is_valid_agent_name(typed) {
-        return (
-            StatusCode::BAD_REQUEST,
-            dux_core::git::invalid_agent_name_refusal(typed),
+        return Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text("Invalid agent name ")
+                .name(typed)
+                .text(
+                    ". An agent name must be a name git accepts as a branch: no spaces, none of \
+                     ~ ^ : ? * [ \\, no .., and it cannot start with - or end with /, . or .lock.",
+                ),
         )
-            .into_response();
+        .field("name")
+        .into_response();
     }
     let lookup = match state.engine.new_folder_lookup(typed.to_string()).await {
         Ok(lookup) => lookup,
@@ -861,10 +870,7 @@ async fn standalone_new_folder(
     .await;
     match answer {
         Ok(answer) => axum::Json(answer).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the folder lookup stopped unexpectedly",
-        )
+        Err(error) => answer::task_failed("look up the standalone agent folder", &error)
             .into_response(),
     }
 }
@@ -1645,19 +1651,15 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     let observed = match looked {
         Ok(Ok(observed)) => observed,
         Ok(Err(join)) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("dux could not look at the agent's working copy: {join}"),
-            )
-                .into_response();
+            return answer::task_failed("look at the agent's working copy", &join).into_response();
         }
         Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
+            return Answer::new(
+                Reason::Unavailable,
                 "dux could not look at the agent's working copy within 10 seconds. Check that \
                  its disk answers, then try again.",
             )
-                .into_response();
+            .into_response();
         }
     };
     if observed != known {
@@ -4978,6 +4980,166 @@ mod tests {
             "a confirmed attach must pass the preflight"
         );
     }
+
+    #[tokio::test]
+    async fn read_routes_answer_by_scheme() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .sessions
+            .push(crate::test_support::sample_agent("s1"));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        let send = |router: axum::Router,
+                    method: &'static str,
+                    uri: &'static str,
+                    body: &'static str| async move {
+            let mut builder = axum::http::Request::builder().method(method).uri(uri);
+            if !body.is_empty() {
+                builder = builder.header("content-type", "application/json");
+            }
+            let resp = router
+                .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+                panic!(
+                    "expected JSON answer from {method} {uri} ({status}), got {:?}: {err}",
+                    String::from_utf8_lossy(&bytes)
+                )
+            });
+            (status, headers, json)
+        };
+        let header = |h: &axum::http::HeaderMap, name: &str| {
+            h.get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+
+        // Worktree agent asked for standalone folder files -> 422 refused.
+        let (status, headers, body) = send(
+            app.clone(),
+            "GET",
+            "/api/v1/sessions/s1/folder-files",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("refused")
+        );
+        assert_eq!(body["error"], "refused");
+
+        // Invalid standalone agent name -> 400 invalid, field name, name chip.
+        let (status, headers, body) = send(
+            app.clone(),
+            "GET",
+            "/api/v1/standalone-agents/new-folder?name=..",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&headers, dux_core::client::stated::FIELD_HEADER).as_deref(),
+            Some("name")
+        );
+        assert_eq!(body["error"], "invalid");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "..")),
+            "{body}"
+        );
+
+        // PR resolve with gh unavailable -> 503 unavailable; malformed JSON -> 400 invalid.
+        let (status, headers, body) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/pull-requests/resolve",
+            r#"{"reference":"https://github.com/acme/widget/pull/1"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("unavailable")
+        );
+        assert_eq!(body["error"], "unavailable");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gh")),
+            "{body}"
+        );
+
+        let (status, headers, body) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/pull-requests/resolve",
+            "{bad",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("invalid")
+        );
+
+        // PR clone-destination: empty path -> 400 invalid field path; gh unavailable -> 503 unavailable; malformed JSON -> 400 invalid.
+        let (status, headers, body) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/pull-requests/clone-destination",
+            r#"{"path":"  ","host":"github.com","owner_repo":"acme/widget"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&headers, dux_core::client::stated::FIELD_HEADER).as_deref(),
+            Some("path")
+        );
+
+        let (status, headers, body) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/pull-requests/clone-destination",
+            r#"{"path":"/tmp/dest","host":"github.com","owner_repo":"acme/widget"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("unavailable")
+        );
+
+        let (status, headers, body) = send(
+            app,
+            "POST",
+            "/api/v1/pull-requests/clone-destination",
+            "{bad",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("invalid")
+        );
+    }
 }
 
 // ── Pull-request reference resolution ────────────────────────────────────────
@@ -5021,26 +5183,49 @@ struct ResolvePullRequestReply {
     clone_unavailable: Option<String>,
 }
 
+fn gh_unavailable_answer() -> Response {
+    Answer::prose(
+        Reason::Unavailable,
+        Prose::new()
+            .text("GitHub pull request agent creation requires GitHub integration and an authenticated ")
+            .name("gh")
+            .text(" CLI. Enable GitHub integration and sign in with ")
+            .name("gh auth login")
+            .text(", then try again."),
+    )
+    .into_response()
+}
+
 /// Read a typed pull-request reference and match it against every project's
 /// configured address. The parse is pure and answers inline; the match shells out
 /// to git, so it runs in `spawn_blocking`.
 async fn resolve_pull_request_reference(
     State(state): State<AppState>,
-    Json(body): Json<ResolvePullRequestBody>,
+    DuxJson(body): DuxJson<ResolvePullRequestBody>,
 ) -> Response {
     let reference = match dux_core::pr_reference::parse_typed_reference(&body.reference) {
         Ok(reference) => reference,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        Err(message) => {
+            return Answer::new(Reason::Invalid, message)
+                .field("reference")
+                .into_response();
+        }
     };
     // A bare number names no repository, so there is nothing a git call could
     // find; refused with the reason rather than an empty match set.
     if reference.owner_repo.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            "A pull request number on its own does not say which repository it is in. \
-             Paste a link, type owner/repo#123, or choose an existing project first.",
+        return Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .text(
+                    "A pull request number on its own does not say which repository it is in. \
+                     Paste a link, type ",
+                )
+                .name("owner/repo#123")
+                .text(", or choose an existing project first."),
         )
-            .into_response();
+        .field("reference")
+        .into_response();
     }
 
     let inputs = match state.engine.pull_request_resolution_inputs().await {
@@ -5058,21 +5243,21 @@ async fn resolve_pull_request_reference(
     // The same gate the create carries: a raw or stale client must not reach a
     // resolution the create would then refuse.
     if !gh_available {
-        return (
-            StatusCode::BAD_REQUEST,
-            "GitHub PR agent creation requires GitHub integration and an authenticated gh CLI.",
-        )
-            .into_response();
+        return gh_unavailable_answer();
     }
     if let Some(host) = reference.host.as_deref()
         && !policy.allows(host)
     {
-        // The status's words, in their plain spelling: this is an HTTP refusal.
-        return (
-            StatusCode::BAD_REQUEST,
-            dux_core::gh::host_not_signed_in(host).to_string(),
+        return Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .text("dux cannot look up pull requests on ")
+                .name(host)
+                .text(". Sign in to that host with ")
+                .name(format!("gh auth login --hostname {host}"))
+                .text(", or paste a reference from a host you are already signed in to."),
         )
-            .into_response();
+        .into_response();
     }
 
     let repository = reference.repository_label();
@@ -5118,11 +5303,9 @@ async fn resolve_pull_request_reference(
             })
             .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("resolving the pull request reference failed: {e}"),
-        )
-            .into_response(),
+        Err(error) => {
+            answer::task_failed("resolve the pull request reference", &error).into_response()
+        }
     }
 }
 
@@ -5163,18 +5346,22 @@ struct PullRequestCloneDestinationReply {
 /// offer the clone or add that will run. A read; git runs off the async reactor.
 async fn check_pull_request_clone_destination(
     State(state): State<AppState>,
-    Json(body): Json<PullRequestCloneDestinationBody>,
+    DuxJson(body): DuxJson<PullRequestCloneDestinationBody>,
 ) -> Response {
+    if body.path.trim().is_empty() {
+        return Answer::new(
+            Reason::Invalid,
+            "Choose a destination folder path before continuing.",
+        )
+        .field("path")
+        .into_response();
+    }
     let inputs = match state.engine.pull_request_resolution_inputs().await {
         Ok(inputs) => inputs,
         Err(unanswered) => return unanswered.into_response(),
     };
     if !inputs.gh_available {
-        return (
-            StatusCode::BAD_REQUEST,
-            "GitHub PR agent creation requires GitHub integration and an authenticated gh CLI.",
-        )
-            .into_response();
+        return gh_unavailable_answer();
     }
     let target = dux_core::pr_reference::PullRequestCloneTarget {
         host: body.host,
@@ -5224,11 +5411,15 @@ async fn check_pull_request_clone_destination(
             review_copy: check.review_copy,
         })
         .into_response(),
-        Ok(Err(refused)) => (StatusCode::BAD_REQUEST, refused.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("checking the folder failed: {e}"),
-        )
+        Ok(Err(refused)) => {
+            let (message, segments) = refused.into_parts();
+            let mut answer = Answer::new(Reason::Refused, message);
+            if let Some(segments) = segments {
+                answer = answer.segments(segments);
+            }
+            answer.into_response()
+        }
+        Err(error) => answer::task_failed("check the clone destination folder", &error)
             .into_response(),
     }
 }

@@ -139,7 +139,10 @@ async fn boot_with_lookup(
     (addr, tmp)
 }
 
-async fn resolve(addr: SocketAddr, reference: &str) -> (reqwest::StatusCode, String) {
+async fn resolve_with_headers(
+    addr: SocketAddr,
+    reference: &str,
+) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
     let res = reqwest::Client::new()
         .post(format!("http://{addr}/api/v1/pull-requests/resolve"))
         .json(&serde_json::json!({ "reference": reference }))
@@ -147,14 +150,20 @@ async fn resolve(addr: SocketAddr, reference: &str) -> (reqwest::StatusCode, Str
         .await
         .expect("resolve");
     let status = res.status();
-    (status, res.text().await.expect("body"))
+    let headers = res.headers().clone();
+    (status, headers, res.text().await.expect("body"))
 }
 
-async fn check_destination(
+async fn resolve(addr: SocketAddr, reference: &str) -> (reqwest::StatusCode, String) {
+    let (status, _, body) = resolve_with_headers(addr, reference).await;
+    (status, body)
+}
+
+async fn check_destination_with_headers(
     addr: SocketAddr,
     path: &Path,
     owner_repo: &str,
-) -> (reqwest::StatusCode, String) {
+) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
     let res = reqwest::Client::new()
         .post(format!(
             "http://{addr}/api/v1/pull-requests/clone-destination"
@@ -168,7 +177,21 @@ async fn check_destination(
         .await
         .expect("check the folder");
     let status = res.status();
-    (status, res.text().await.expect("body"))
+    let headers = res.headers().clone();
+    (status, headers, res.text().await.expect("body"))
+}
+
+async fn check_destination(
+    addr: SocketAddr,
+    path: &Path,
+    owner_repo: &str,
+) -> (reqwest::StatusCode, String) {
+    let (status, _, body) = check_destination_with_headers(addr, path, owner_repo).await;
+    (status, body)
+}
+
+fn header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
 }
 
 fn matched_names(body: &str) -> Vec<String> {
@@ -307,16 +330,24 @@ async fn the_folder_check_tells_checkouts_apart(
     // turns the temporary directory's /var into /private/var.
     let canonical = std::fs::canonicalize(&hand_made).expect("the checkout has a canonical path");
     assert_eq!(value["path"], canonical.to_string_lossy().as_ref());
-    let (status, body) = check_destination(addr, &hand_made, "acme/other").await;
-    assert_eq!(status, 400, "{body}");
+    let (status, headers, body) =
+        check_destination_with_headers(addr, &hand_made, "acme/other").await;
+    assert_eq!(status, 422, "{body}");
     assert_eq!(
-        body,
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("refused")
+    );
+    let value: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+    assert_eq!(value["error"], "refused", "{body}");
+    assert_eq!(
+        value["message"],
         format!(
             "{} already holds something that isn't a checkout of github.com/acme/other. \
              Pick another folder.",
             canonical.display()
         )
     );
+    assert!(value["segments"].is_array(), "{body}");
     let not_yet = root.join("not-yet");
     let (status, body) = check_destination(addr, &not_yet, "acme/unknown").await;
     assert_eq!(status, 200, "{body}");
@@ -639,15 +670,32 @@ async fn a_bare_number_is_refused_with_the_reason_and_never_resolved() {
     .await;
 
     for reference in ["123", "#123"] {
-        let (status, body) = resolve(addr, reference).await;
+        let (status, headers, body) = resolve_with_headers(addr, reference).await;
         assert_eq!(status, 400, "{reference}: {body}");
+        assert_eq!(
+            header(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header(&headers, dux_core::client::stated::FIELD_HEADER),
+            Some("reference")
+        );
+        let value: serde_json::Value = serde_json::from_str(&body).expect("JSON answer");
+        assert_eq!(value["error"], "invalid");
+        let message = value["message"].as_str().unwrap_or_default();
         assert!(
-            body.contains("does not say which repository"),
+            message.contains("does not say which repository"),
             "{reference}: {body}"
         );
         assert!(
-            body.contains("choose an existing project"),
+            message.contains("choose an existing project"),
             "the refusal must point at the way out: {body}"
+        );
+        assert!(
+            value["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "owner/repo#123")),
+            "{reference}: {body}"
         );
     }
 }
@@ -660,9 +708,24 @@ async fn text_that_names_nothing_is_refused_before_any_git_call() {
     )
     .await;
 
-    let (status, body) = resolve(addr, "not a reference").await;
+    let (status, headers, body) = resolve_with_headers(addr, "not a reference").await;
     assert_eq!(status, 400, "{body}");
-    assert!(body.contains("Enter a pull request URL"), "{body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("invalid")
+    );
+    assert_eq!(
+        header(&headers, dux_core::client::stated::FIELD_HEADER),
+        Some("reference")
+    );
+    let value: serde_json::Value = serde_json::from_str(&body).expect("JSON answer");
+    assert_eq!(value["error"], "invalid");
+    assert!(
+        value["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Enter a pull request URL")),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -673,9 +736,27 @@ async fn a_host_dux_may_not_ask_about_is_refused_by_name() {
     )
     .await;
 
-    let (status, body) = resolve(addr, "https://gitlab.com/acme/widget/pull/1").await;
-    assert_eq!(status, 400, "{body}");
-    assert!(body.contains("gitlab.com"), "{body}");
+    let (status, headers, body) =
+        resolve_with_headers(addr, "https://gitlab.com/acme/widget/pull/1").await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        header(&headers, dux_core::answer::REASON_HEADER),
+        Some("refused")
+    );
+    let value: serde_json::Value = serde_json::from_str(&body).expect("JSON answer");
+    assert_eq!(value["error"], "refused");
+    assert!(
+        value["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("gitlab.com")),
+        "{body}"
+    );
+    assert!(
+        value["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"] == "gitlab.com")),
+        "{body}"
+    );
 }
 
 #[tokio::test]
