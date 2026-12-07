@@ -988,37 +988,7 @@ async fn resolve_diff_directory(
     state: &AppState,
     session_id: String,
 ) -> Result<crate::git_routes::ChangesDirectory, RouteRejection> {
-    let access = match state.engine.session_git_access(session_id.clone()).await {
-        Ok(Some(access)) => access,
-        Ok(None) => {
-            return match state
-                .engine
-                .operations()
-                .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
-            {
-                Some(in_the_way) => Err(crate::rest_common::refusal(
-                    crate::engine_actor::WireError::of(&in_the_way.into()),
-                )
-                .into()),
-                None => Err(unknown_session().into()),
-            };
-        }
-        Err(unanswered) => return Err(unanswered.into_response().into()),
-    };
-    if access.changes_panel_works() {
-        return Ok(crate::git_routes::ChangesDirectory::Git(
-            access.directory().to_path_buf(),
-        ));
-    }
-    if access.lists_plain_folder() {
-        return Ok(crate::git_routes::ChangesDirectory::PlainFolder(
-            access.directory().to_path_buf(),
-        ));
-    }
-    let prose = access
-        .quiet_reason_prose()
-        .unwrap_or_else(|| Prose::new().text("dux cannot work with git in this folder."));
-    Err(Answer::prose(Reason::Refused, prose).into_response().into())
+    crate::git_routes::resolve_changes_directory(state, session_id).await
 }
 
 /// What the diff endpoint answers with: the two sides, or the head of git's own patch

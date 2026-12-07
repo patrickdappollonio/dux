@@ -8,7 +8,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -22,21 +22,30 @@ use dux_core::viewmodel::ChangedFileView;
 
 use crate::answer::Answer;
 use crate::changes::GitError;
-use crate::git_routes::{refresh_changed_files_now, resolve_worktree};
+use crate::git_routes::{
+    refresh_changed_files_now, resolve_worktree, session_missing_or_deleting,
+};
 use crate::rest_common::{
-    DuxJson, DuxQuery, Landing, blocking_failed, guard_destructive_targets_answered,
-    id_within_bound, refuse_landing_answered, unknown_session,
+    DuxJson, DuxQuery, Landing, guard_destructive_targets_answered, id_within_bound,
+    refuse_landing_answered, unknown_session,
 };
 use crate::server::AppState;
 
-/// `Retry-After` seconds returned with a 409 so a client backs off before
+/// `Retry-After` seconds returned with a 503 so a client backs off before
 /// refetching during a transient git lock or rebase.
 const RETRY_AFTER_SECS: u64 = 2;
 
-/// The 409 body when the changed files cannot be read: it names what dux cannot
-/// do and leaves git's text to dux.log, where every failed read is written.
-const CHANGES_UNREADABLE: &str = "dux cannot list the changed files for this agent right now. \
-                                  Try again in a moment; the details are in dux.log.";
+/// The 503 prose when the changed files cannot be read: it names what dux cannot
+/// do and leaves git's text to `dux.log`, where every failed read is written.
+fn changes_unreadable_prose() -> Prose {
+    Prose::new()
+        .text(
+            "Cannot list the changed files for this agent right now. Try again in a moment; the \
+             details are in ",
+        )
+        .name("dux.log")
+        .text(".")
+}
 
 /// The dedicated 200 body. Distinct from `ChangedFilesView` (no global
 /// `watched_session_id`; carries `rev`). The per-file [`ChangedFileView`] is reused.
@@ -82,7 +91,7 @@ struct ChildrenResponseBody {
 
 /// Why a folder may not be listed, in words for the browser.
 enum ChildrenError {
-    Refused(String),
+    InvalidDir(Prose),
     Git(String),
 }
 
@@ -98,10 +107,21 @@ fn list_children(
     )>,
 ) -> Result<Vec<dux_core::model::ChangedFile>, ChildrenError> {
     use dux_core::git::{ChangesSide, changed_dir_children, rows_answering};
-    if dir.is_empty() || !dux_core::model::is_lexically_normal_path(dir) {
-        return Err(ChildrenError::Refused(format!(
-            "\"{dir}\" is not a plain path inside the worktree"
+    if dir.is_empty() {
+        return Err(ChildrenError::InvalidDir(Prose::new().text(
+            "Choose a folder inside this working copy to list its changes.",
         )));
+    }
+    if !dux_core::model::is_lexically_normal_path(dir) {
+        return Err(ChildrenError::InvalidDir(
+            Prose::new()
+                .text("Cannot list ")
+                .name(dir)
+                .text(
+                    " because it is not a plain path inside this working copy. Choose a folder \
+                     from the changes list and try again.",
+                ),
+        ));
     }
     // What is at the path, not followed through a link. A refusal names a
     // directory with its trailing slash and anything else as it is.
@@ -117,7 +137,6 @@ fn list_children(
     } else {
         dir.to_string()
     };
-    let refused = |why: &str| ChildrenError::Refused(format!("\"{shown}\" {why}"));
     // The listing the pane shows (the service's cache), or a fresh read in the
     // worktree's lane when nothing is cached; a folder inside a folded one is asked of git.
     let (staged, unstaged) = match listing {
@@ -137,8 +156,14 @@ fn list_children(
         None => false,
     };
     if !listed {
-        return Err(refused(
-            "is not a folder the changes list shows; refresh the changes and expand it from its row",
+        return Err(ChildrenError::InvalidDir(
+            Prose::new()
+                .text("Cannot expand ")
+                .name(&shown)
+                .text(
+                    " because it is not a folder the changes list shows. Refresh the changes and \
+                     expand a folder from its row.",
+                ),
         ));
     }
     // The unstaged side lists the working tree, so the folder must be a real
@@ -148,7 +173,15 @@ fn list_children(
         ChangesSide::Staged => !is_symlink,
     };
     if !listable {
-        return Err(refused("is not a folder in the worktree"));
+        return Err(ChildrenError::InvalidDir(
+            Prose::new()
+                .text("Cannot expand ")
+                .name(&shown)
+                .text(
+                    " because it is not a folder in this working copy. Refresh the changes and \
+                     expand a folder from its row.",
+                ),
+        ));
     }
     changed_dir_children(worktree, dir, side).map_err(|e| ChildrenError::Git(format!("{e:#}")))
 }
@@ -213,28 +246,27 @@ async fn get_children(
             children: crate::changes::sorted_views(&children),
         })
         .into_response(),
-        Ok(Err((ChildrenError::Refused(why), canonical))) => (
-            StatusCode::BAD_REQUEST,
-            dux_core::git::redact_resolved_worktree_path(&why, &worktree, canonical.as_deref()),
-        )
+        Ok(Err((ChildrenError::InvalidDir(prose), _))) => Answer::prose(Reason::Invalid, prose)
+            .field("dir")
             .into_response(),
         Ok(Err((ChildrenError::Git(detail), canonical))) => {
             dux_core::logger::warn(&format!("[web] could not list a folder: {detail}"));
-            (
-                StatusCode::CONFLICT,
-                [(header::RETRY_AFTER, RETRY_AFTER_SECS.to_string())],
-                format!(
-                    "Could not list the folder. {}",
-                    dux_core::git::redact_resolved_worktree_path(
-                        &detail,
-                        &worktree,
-                        canonical.as_deref(),
-                    )
-                ),
-            )
+            let redacted = dux_core::git::redact_resolved_worktree_path(
+                &detail,
+                &worktree,
+                canonical.as_deref(),
+            );
+            let redacted = redacted.trim();
+            let message = if redacted.ends_with(['.', '!', '?']) {
+                format!("Could not list the folder right now. {redacted} Try again in a moment.")
+            } else {
+                format!("Could not list the folder right now. {redacted}. Try again in a moment.")
+            };
+            Answer::new(Reason::Unavailable, message)
+                .retry_after(RETRY_AFTER_SECS)
                 .into_response()
         }
-        Err(e) => blocking_failed("git", &e),
+        Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
 
@@ -501,14 +533,11 @@ async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> R
         })
         .into_response(),
         // The session vanished between the resolve and the read.
-        Err(GitError::SessionNotFound) => crate::rest_common::unknown_session(),
+        Err(GitError::SessionNotFound) => session_missing_or_deleting(&state, id).into_response(),
         Err(GitError::Unanswered(unanswered)) => unanswered.into_response(),
         // A git lock/rebase (or other git failure): the service already logged it.
-        Err(GitError::Git) => (
-            StatusCode::CONFLICT,
-            [(header::RETRY_AFTER, RETRY_AFTER_SECS.to_string())],
-            CHANGES_UNREADABLE,
-        )
+        Err(GitError::Git) => Answer::prose(Reason::Unavailable, changes_unreadable_prose())
+            .retry_after(RETRY_AFTER_SECS)
             .into_response(),
     }
 }

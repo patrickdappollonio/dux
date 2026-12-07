@@ -135,6 +135,22 @@ pub(crate) fn refresh_changed_files_now(state: &AppState, session_id: String, wo
     state.changes.invalidate(session_id);
 }
 
+pub(crate) fn session_missing_or_deleting(state: &AppState, session_id: String) -> RouteRejection {
+    // An agent a delete took off the list while it still runs is not unknown:
+    // the change in the way is named.
+    match state
+        .engine
+        .operations()
+        .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
+    {
+        Some(in_the_way) => crate::rest_common::refusal(crate::engine_actor::WireError::of(
+            &in_the_way.into(),
+        ))
+        .into(),
+        None => unknown_session().into(),
+    }
+}
+
 pub(crate) async fn resolve_worktree(
     state: &AppState,
     session_id: String,
@@ -142,20 +158,31 @@ pub(crate) async fn resolve_worktree(
     match state.engine.session_worktree(session_id.clone()).await {
         Ok(Some(w)) => Ok(PathBuf::from(w)),
         Err(unanswered) => Err(unanswered.into_response().into()),
-        // An agent a delete took off the list while it still runs is not unknown:
-        // the change in the way is named.
-        Ok(None) => match state
-            .engine
-            .operations()
-            .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
-        {
-            Some(in_the_way) => Err(crate::rest_common::refusal(
-                crate::engine_actor::WireError::of(&in_the_way.into()),
-            )
-            .into()),
-            None => Err(unknown_session().into()),
-        },
+        Ok(None) => Err(session_missing_or_deleting(state, session_id)),
     }
+}
+
+async fn resolve_session_git_access(
+    state: &AppState,
+    session_id: String,
+) -> Result<dux_core::engine::SessionGitAccess, RouteRejection> {
+    match state.engine.session_git_access(session_id.clone()).await {
+        Ok(Some(access)) => Ok(access),
+        Ok(None) => Err(session_missing_or_deleting(state, session_id)),
+        Err(unanswered) => Err(unanswered.into_response().into()),
+    }
+}
+
+fn quiet_changes_refusal(access: &dux_core::engine::SessionGitAccess) -> RouteRejection {
+    let prose = access.quiet_reason_prose().unwrap_or_else(|| {
+        dux_core::prose::Prose::new().text(
+            "Cannot work with git in this folder. Check that the folder is a git repository and \
+             try again.",
+        )
+    });
+    crate::answer::Answer::prose(dux_core::answer::Reason::Refused, prose)
+        .into_response()
+        .into()
 }
 
 /// Resolve the directory the editor may root at for an agent. Refused with `422`
@@ -191,16 +218,12 @@ pub(crate) enum ChangesDirectory {
 }
 
 /// Resolve the directory a changes-panel read route works in: a git working copy,
-/// a dux-created standalone folder with no repository, or `409` with its sentence.
+/// a dux-created standalone folder with no repository, or `422 refused` with its sentence.
 pub(crate) async fn resolve_changes_directory(
     state: &AppState,
     session_id: String,
 ) -> Result<ChangesDirectory, RouteRejection> {
-    let access = match state.engine.session_git_access(session_id).await {
-        Ok(Some(access)) => access,
-        Ok(None) => return Err(unknown_session().into()),
-        Err(unanswered) => return Err(unanswered.into_response().into()),
-    };
+    let access = resolve_session_git_access(state, session_id).await?;
     if access.changes_panel_works() {
         return Ok(ChangesDirectory::Git(access.directory().to_path_buf()));
     }
@@ -209,38 +232,20 @@ pub(crate) async fn resolve_changes_directory(
             access.directory().to_path_buf(),
         ));
     }
-    Err((
-        StatusCode::CONFLICT,
-        access
-            .quiet_reason()
-            .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
-    )
-        .into_response()
-        .into())
+    Err(quiet_changes_refusal(&access))
 }
 
 /// The directory a git-mutation route writes in, gated on the engine's mutation
-/// predicate: a read-only or plain-folder view refuses git mutations.
+/// predicate: a read-only or plain-folder view refuses git mutations with `422 refused`.
 pub(crate) async fn resolve_mutation_worktree(
     state: &AppState,
     session_id: String,
 ) -> Result<PathBuf, RouteRejection> {
-    let access = match state.engine.session_git_access(session_id).await {
-        Ok(Some(access)) => access,
-        Ok(None) => return Err(unknown_session().into()),
-        Err(unanswered) => return Err(unanswered.into_response().into()),
-    };
+    let access = resolve_session_git_access(state, session_id).await?;
     if access.mutations_allowed() {
         return Ok(access.directory().to_path_buf());
     }
-    Err((
-        StatusCode::CONFLICT,
-        access
-            .quiet_reason()
-            .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
-    )
-        .into_response()
-        .into())
+    Err(quiet_changes_refusal(&access))
 }
 
 pub(crate) use crate::rest_common::Landing;
@@ -934,19 +939,12 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
         return unknown_session();
     }
     let session_id = id.clone();
-    let access = match state.engine.session_git_access(id).await {
-        Ok(Some(access)) => access,
-        Ok(None) => return unknown_session(),
-        Err(unanswered) => return unanswered.into_response(),
+    let access = match resolve_session_git_access(&state, id).await {
+        Ok(access) => access,
+        Err(resp) => return resp.into_response(),
     };
     if !access.changes_panel_works() && !access.lists_plain_folder() {
-        return (
-            StatusCode::CONFLICT,
-            access
-                .quiet_reason()
-                .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
-        )
-            .into_response();
+        return quiet_changes_refusal(&access).into_response();
     }
     let worktree = access.directory().to_path_buf();
     // Re-probe a standalone folder before invalidating so a `git init` or deleted
@@ -2385,12 +2383,21 @@ mod tests {
                 )))
                 .await
                 .unwrap();
-            let status = resp.status();
-            let body = body_text(resp).await;
-            assert_eq!(status, StatusCode::CONFLICT, "{agent} {dir}: {body}");
-            assert!(!body.contains("a.js"), "{agent} {dir}: {body}");
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{agent} {dir}: {body}"
+            );
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("refused"),
+                "{agent} {dir}: {body}"
+            );
+            let msg = body["message"].as_str().unwrap_or_default();
+            assert!(!msg.contains("a.js"), "{agent} {dir}: {body}");
             assert!(
-                !body.contains("Could not list the folder"),
+                !msg.contains("Could not list the folder"),
                 "{agent} {dir}: {body}"
             );
         }
@@ -2435,10 +2442,25 @@ mod tests {
             .oneshot(get_req(&children_uri("node_modules/top.js", "unstaged")))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = body_text(resp).await;
-        assert!(body.contains("\"node_modules/top.js\""), "{body}");
-        assert!(!body.contains("top.js/"), "{body}");
+        let (status, headers, body) = read_answer(resp).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+            Some("invalid")
+        );
+        assert_eq!(
+            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
+            Some("dir")
+        );
+        let msg = body["message"].as_str().unwrap();
+        assert!(msg.contains("node_modules/top.js"), "{body}");
+        assert!(!msg.contains("top.js/"), "{body}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|seg| seg["name"] == "node_modules/top.js")),
+            "{body}"
+        );
     }
 
     /// Only a folder the live listing shows (or one inside it that git lists
@@ -3049,5 +3071,172 @@ mod tests {
             scratch.display()
         );
         assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    }
+
+    async fn read_answer(resp: Response) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let text = body_text(resp).await;
+        let json = serde_json::from_str(&text).unwrap_or_else(|err| {
+            panic!("expected JSON answer (status {status}), got {text:?}: {err}");
+        });
+        (status, headers, json)
+    }
+
+    #[tokio::test]
+    async fn changes_and_children_reads_follow_the_answer_scheme() {
+        let (tmp, app, state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        std::fs::remove_dir_all(tmp.path().join("doomed")).unwrap();
+
+        // Unknown agent -> 404 unknown/session.
+        for uri in [
+            "/api/v1/sessions/nobody/changes",
+            "/api/v1/sessions/nobody/changes/children?dir=node_modules&side=unstaged",
+        ] {
+            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("unknown"),
+                "{uri}"
+            );
+            assert_eq!(
+                headers.get("x-dux-subject").and_then(|v| v.to_str().ok()),
+                Some("session"),
+                "{uri}"
+            );
+            assert_eq!(body["error"], "unknown");
+        }
+
+        // Bad side -> 400 invalid, field side; bad dir -> 400 invalid, field dir with chip.
+        let resp = app
+            .clone()
+            .oneshot(get_req(&children_uri("node_modules", "sideways")))
+            .await
+            .unwrap();
+        let (status, headers, body) = read_answer(resp).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+            Some("invalid")
+        );
+        assert_eq!(
+            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
+            Some("side")
+        );
+
+        for dir in ["../outside", "missing_dir"] {
+            let resp = app
+                .clone()
+                .oneshot(get_req(&children_uri(dir, "unstaged")))
+                .await
+                .unwrap();
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{dir}: {body}");
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("invalid"),
+                "{dir}"
+            );
+            assert_eq!(
+                headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
+                Some("dir"),
+                "{dir}"
+            );
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+                "{dir}: {body}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|s| s.iter().any(|seg| seg["name"] == dir)),
+                "{dir}: {body}"
+            );
+        }
+
+        // Folder with no repository or missing working copy -> 422 refused.
+        for uri in [
+            "/api/v1/sessions/sa1/changes/children?dir=sub&side=unstaged",
+            "/api/v1/sessions/sa3/changes/children?dir=sub&side=unstaged",
+        ] {
+            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("refused"),
+                "{uri}"
+            );
+            assert_eq!(body["error"], "refused");
+        }
+
+        // Agent being deleted -> 409 in-the-way on both /changes and /changes/children.
+        let deleting_id = "deleting-agent";
+        let op_id = "op-deleting";
+        state.engine.operations().open(
+            op_id,
+            dux_core::operations::OperationKind::AgentDelete,
+            dux_core::operations::OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            std::time::Instant::now(),
+        );
+        state
+            .engine
+            .operations()
+            .admit(
+                Some(op_id),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::Agent(deleting_id.to_string()),
+                )],
+            )
+            .unwrap();
+        for uri in [
+            format!("/api/v1/sessions/{deleting_id}/changes"),
+            format!("/api/v1/sessions/{deleting_id}/changes/children?dir=sub&side=unstaged"),
+        ] {
+            let resp = app.clone().oneshot(get_req(&uri)).await.unwrap();
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{uri}: {body}");
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("in-the-way"),
+                "{uri}"
+            );
+            assert_eq!(
+                headers.get("x-dux-operation").and_then(|v| v.to_str().ok()),
+                Some(op_id),
+                "{uri}"
+            );
+        }
+
+        // Git failure on /changes and /changes/children -> 503 unavailable + Retry-After.
+        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
+        for uri in [
+            "/api/v1/sessions/s1/changes",
+            "/api/v1/sessions/s1/changes/children?dir=sub&side=unstaged",
+        ] {
+            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
+            let (status, headers, body) = read_answer(resp).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert_eq!(
+                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
+                Some("unavailable"),
+                "{uri}"
+            );
+            assert!(headers.get("retry-after").is_some(), "{uri}");
+            assert_eq!(body["error"], "unavailable");
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+                "{uri}: {body}"
+            );
+        }
     }
 }
