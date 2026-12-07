@@ -761,17 +761,17 @@ fn save_answer(
         message.push('.');
     }
     message.push_str(closing);
-    let closing = if full_stop {
+    let initial_closing = if full_stop {
         format!(".{closing}")
     } else {
         closing.to_string()
     };
     let segments = segments.map(|segments| {
-        if closing.is_empty() {
+        if initial_closing.is_empty() {
             return segments;
         }
         dux_core::prose::Prose::from_segments(segments)
-            .text(&closing)
+            .text(&initial_closing)
             .into_segments()
     });
     if let Some(reason) = reason {
@@ -795,7 +795,7 @@ fn save_answer(
             .into_response();
     }
     let record = operation.and_then(|key| {
-        operations.say_with_closing(&key, &message, segments.as_deref(), &closing);
+        operations.say_with_closing(&key, &message, segments.as_deref(), closing);
         operations.peek(&key, std::time::Instant::now())
     });
     let mut response = operation_accepted(record.as_ref());

@@ -657,7 +657,7 @@ mod tests {
     /// sentence it must produce.
     fn provider_save_answers() -> Vec<SaveAnswer> {
         use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
-        use crate::client::stated::{DONE_HEADER, FIELD_HEADER, OPERATION_HEADER};
+        use crate::client::stated::{FIELD_HEADER, OPERATION_HEADER};
         vec![
             SaveAnswer {
                 status: 500,
@@ -668,17 +668,6 @@ mod tests {
                 body: r#"{"error":"half-saved","message":"Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts."}"#,
                 exit: Exit::Failed,
                 sentence: "Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts.",
-            },
-            SaveAnswer {
-                status: 500,
-                headers: vec![
-                    (REASON_HEADER, "half-saved".to_string()),
-                    (FIELD_HEADER, "provider".to_string()),
-                    (DONE_HEADER, "providers".to_string()),
-                ],
-                body: r#"{"error":"half-saved","message":"Saved the provider list to config.toml, but the session database could not take it."}"#,
-                exit: Exit::Failed,
-                sentence: "Saved the provider list to config.toml, but the session database could not take it. Already saved before that: providers.",
             },
             SaveAnswer {
                 status: 500,

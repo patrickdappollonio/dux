@@ -1546,14 +1546,10 @@ fn still_writing(
     wait: Duration,
 ) -> Result<String, CliError> {
     let (stated, record) = wait_for_the_write(client, reply, wait)?;
-    let others = stated.others_sentence_not_in(&record.message);
     if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
         return Ok(format!("{}\n", change.success));
     }
-    Err(CliError::new(
-        Exit::Failed,
-        format!("{}{others}", record.message),
-    ))
+    Err(CliError::new(Exit::Failed, record.message))
 }
 
 /// What a reply that answered "still being written" stated, and the record it
@@ -8091,18 +8087,20 @@ mod settings_tests {
     }
 
     /// A change that stopped at a field still being written, leaving fields after
-    /// it unattempted, exits as partly applied and says which parts, even once
-    /// that field is saved.
+    /// it unattempted, exits as partly applied and prints the record's sentence
+    /// as it is, even once that field is saved.
     #[test]
     fn a_change_stopped_at_a_field_still_being_written_is_partly_applied() {
+        const RECORD_MESSAGE: &str = "dux finished writing the auto-reopen setting for project \
+                                      app to config.toml. Already saved before that: the default \
+                                      provider. Not attempted: the startup command.";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("PATCH", "/api/v1/projects/p1") => {
                 still_writing_reply("auto_reopen_agents", &["provider"], &["startup_command"])
             }
-            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => record(
-                "succeeded",
-                "dux finished writing the auto-reopen setting for project app to config.toml.",
-            ),
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => {
+                record("succeeded", RECORD_MESSAGE)
+            }
             _ => Reply::json(404, "{}"),
         });
         let planned = projects_set(
@@ -8117,11 +8115,7 @@ mod settings_tests {
         .unwrap();
         let partly = perform_answered(&dux.client, &planned).expect_err("partly applied");
         assert_eq!(partly.exit, Exit::Failed);
-        assert_eq!(
-            partly.message,
-            "dux finished writing the auto-reopen setting for project app to config.toml. \
-             Already saved before that: the provider. Not attempted: the startup command."
-        );
+        assert_eq!(partly.message, RECORD_MESSAGE);
     }
 
     /// A sentence that already names what was saved and what was never tried is
@@ -8159,6 +8153,64 @@ mod settings_tests {
         let refused = perform_answered(&dux.client, &planned).expect_err("refused");
         assert_eq!(refused.exit, Exit::Failed);
         assert_eq!(refused.message, SAID);
+    }
+
+    /// An agent partial stop whose sentence uses "dux changed … and that stays
+    /// changed" is printed once with no clause appended by the command line.
+    #[test]
+    fn an_agent_partial_stop_is_printed_once_without_duplicating_applied_parts() {
+        const DRIVEN: &str = "Only part of this request was applied. dux changed whether it \
+                              reopens when dux starts and that stays changed; it did not change \
+                              the provider. What stopped it: This agent is being driven from \
+                              Firefox on Linux right now.";
+        const REFUSED: &str = "Only part of this request was applied. dux changed whether it \
+                               reopens when dux starts and that stays changed; it did not change \
+                               the provider. What stopped it: Agent \"one\" is being deleted.";
+        let driven_dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                423,
+                &stated("driven", "provider", &["auto_reopen"], &[]),
+                DRIVEN,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = agents_set(
+            &driven_dux.client,
+            "a1",
+            Some("codex"),
+            Some(true),
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        let error = perform_answered(&driven_dux.client, &planned).expect_err("driven");
+        assert_eq!(error.exit, Exit::Refused);
+        assert_eq!(
+            error.message,
+            format!(
+                "{DRIVEN}\nThe command line cannot take over. Add \
+                 --dangerously-ignore-connected to make the change anyway."
+            )
+        );
+
+        let refused_dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                422,
+                &stated("refused", "provider", &["auto_reopen"], &[]),
+                &serde_json::json!({ "error": "refused", "message": REFUSED }).to_string(),
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = agents_set(
+            &refused_dux.client,
+            "a1",
+            Some("codex"),
+            Some(true),
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        let error = perform_answered(&refused_dux.client, &planned).expect_err("refused");
+        assert_eq!(error.exit, Exit::Failed);
+        assert_eq!(error.message, REFUSED);
     }
 
     /// A record whose message already names what was saved and what was never

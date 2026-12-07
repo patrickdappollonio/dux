@@ -593,10 +593,15 @@ fn close_end(end: &mut End, said: Option<&(String, Option<Vec<ProseSegment>>)>, 
     if closing.is_empty() {
         return;
     }
-    end.message.push_str(closing);
+    let tail = if end.message.ends_with(['.', '!', '?']) {
+        closing.to_string()
+    } else {
+        format!(".{closing}")
+    };
+    end.message.push_str(&tail);
     end.segments = end.segments.take().map(|segments| {
         crate::prose::Prose::from_segments(segments)
-            .text(closing)
+            .text(&tail)
             .into_segments()
     });
 }

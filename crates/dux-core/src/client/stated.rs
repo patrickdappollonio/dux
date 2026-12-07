@@ -128,13 +128,6 @@ impl Stated {
         }
     }
 
-    /// What the request saved before the field it stopped at and never tried
-    /// after it, as sentences to follow another; empty when neither, or when
-    /// `message` already says it.
-    pub(crate) fn others_sentence_not_in(&self, message: &str) -> String {
-        others_sentence_not_in(message, &self.done, &self.not_tried)
-    }
-
     /// The sentence a command prints for a failure whose body is only the
     /// browser's, built from what the dux stated; `None` when the body is the
     /// dux's own reason and is printed as it is.
@@ -191,13 +184,6 @@ impl Answered {
                 .header("retry-after")
                 .and_then(|seconds| seconds.trim().parse().ok()),
         })
-    }
-
-    /// What the request applied before the stop and never tried after it, as
-    /// sentences to follow another; empty when neither, or when `message`
-    /// already says it.
-    pub(crate) fn others_sentence_not_in(&self, message: &str) -> String {
-        others_sentence_not_in(message, &self.done, &self.not_tried)
     }
 
     /// The sentence a command prints for a request the engine was never handed
@@ -271,21 +257,6 @@ fn header_list(reply: &Response, name: &str) -> Vec<String> {
             .map(str::to_string)
             .collect()
     })
-}
-
-fn others_sentence_not_in(message: &str, done: &[String], not_tried: &[String]) -> String {
-    let mut sentence = String::new();
-    let saved_said = message.contains("Already saved before that:")
-        || message.contains("Already changed before that:");
-    if !saved_said && let Some(done) = the_fields(done) {
-        let _ = write!(sentence, " Already saved before that: {done}.");
-    }
-    if !message.contains("Not attempted:")
-        && let Some(not_tried) = the_fields(not_tried)
-    {
-        let _ = write!(sentence, " Not attempted: {not_tried}.");
-    }
-    sentence
 }
 
 /// The sentence the project settings route answers the browser with for a
