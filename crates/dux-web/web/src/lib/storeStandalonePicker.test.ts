@@ -147,6 +147,10 @@ describe("standalone picker reads", () => {
     expect(store.getSnapshot().standaloneProjectShortcuts).toBeNull()
     pendingShortcuts[0].reject(new Error("boom"))
     await vi.waitFor(() => expect(notifyErrorMock).toHaveBeenCalled())
+    const { proseText } = await import("./prose")
+    expect(proseText(notifyErrorMock.mock.calls[0][0])).toBe(
+      "Could not list your projects as shortcuts: Could not reach the server.",
+    )
     expect(store.getSnapshot().standaloneProjectShortcuts?.rows).toEqual([])
   })
 

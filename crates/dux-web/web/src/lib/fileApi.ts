@@ -6,7 +6,7 @@ import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
 import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
-import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
+import { type Outcome, bodyOr, jsonBodyOr, send } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
 // edited. Mirrors the Rust `Unwritable`.
@@ -229,7 +229,6 @@ function fileError(outcome: Outcome<unknown>): Error {
   return new FileApiError(outcome.reply.status, outcome.message, read)
 }
 
-// A request the network lost rejects with the network's own error.
 // Every file route is a POST, so each caller says whether it reads or changes.
 type FileRequest = "read" | "change"
 
@@ -238,11 +237,7 @@ async function postFileOutcome<T>(
   body: Record<string, unknown>,
   request: FileRequest,
 ): Promise<Outcome<T>> {
-  const outcome = await send<T>("POST", path, { change: request === "change", json: body })
-  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
-    throw outcome.cause
-  }
-  return outcome
+  return send<T>("POST", path, { change: request === "change", json: body })
 }
 
 async function postFile<T>(

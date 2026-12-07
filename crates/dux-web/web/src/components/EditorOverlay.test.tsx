@@ -2487,6 +2487,28 @@ describe("when the file changes on disk underneath the editor", () => {
     expect(screen.queryByRole("status")).toBeNull()
   })
 
+  it("raises the deleted banner when a background re-read finds the file gone", async () => {
+    const view = await mountOne()
+    put(PATH, AGENT_TEXT, "2026-02-02T00:00:00+00:00")
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    readMock.mockRejectedValueOnce(
+      new FileApiError(404, `${PATH} is not there.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "unknown",
+        subject: "file",
+        said: `${PATH} is not there.`,
+      }),
+    )
+    setTabs([tab(TAB_ID, PATH)], TAB_ID, slice(9, 1))
+    view.rerender(<Overlay />)
+
+    const banner = await screen.findByRole("status")
+    expect(banner.textContent).toContain("deleted on disk")
+    expect(editor().value).toBe(ON_DISK)
+  })
+
   // The no-op movers. The user's own save moves the signal too, and so does
   // the changes slice merely refetching; neither may cost anything.
   it("checks but does not re-read when the signal moved and the file did not", async () => {
@@ -2807,8 +2829,40 @@ describe("when the file changes on disk underneath the editor", () => {
     expect(writeMock.mock.calls[1][3]).toBeUndefined()
   })
 
-  // The gap between deciding "this buffer is clean, reload it" and the bytes
-  // arriving is a whole network round trip, and the user is typing through it.
+  it("says nothing was written, with no overwrite offer, when the tab moved on during a refused save", async () => {
+    const { FileConflictError } = await import("@/lib/fileApi")
+    let fail!: (e: Error) => void
+    writeMock.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        fail = reject
+      }),
+    )
+    const view = await mountOne(true)
+    fireEvent.change(editor(), { target: { value: TYPED } })
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(writeMock).toHaveBeenCalled())
+
+    setTabs([tab(TAB_B, OTHER)], TAB_B)
+    view.rerender(<Overlay />)
+    fail(
+      new FileConflictError({
+        modified: "2026-02-02T00:00:00+00:00",
+        size: AGENT_TEXT.length,
+        deleted: false,
+      }),
+    )
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `The file ${PATH} changed on disk after you opened it, so nothing was written.`,
+    )
+    expect(notice.container.textContent).not.toContain("overwrite")
+    notice.unmount()
+    expect(screen.queryByText(/changed after you opened it/i)).toBeNull()
+  })
+
+
   // Deciding once, at request time, throws those keystrokes away and leaves
   // the tab reading clean, so the loss is invisible. The decision has to be
   // taken again when the answer lands.
@@ -2940,6 +2994,11 @@ describe("when the file changes on disk underneath the editor", () => {
     fail(new Error("the disk went away"))
     await waitFor(() => expect(editor().getAttribute("data-read-only")).toBe("false"))
     expect(editor().value).toBe(ON_DISK)
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Could not reload ${PATH} from disk: the disk went away.`,
+    )
+    notice.unmount()
   })
 
   // The interleaving: a check goes out against the pre-save stamp, the save
@@ -3860,7 +3919,10 @@ describe("a file that is not plain UTF-8", () => {
     expect((await encodingButton()).textContent).toContain("Shift_JIS")
   })
 
-  it("keeps the diff as it was when a picked encoding is refused", async () => {
+  it("keeps the diff as it was when a picked encoding is refused, naming the file and encoding", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
     diffMock.mockResolvedValue({
       path: PATH,
       head: {
@@ -3876,9 +3938,24 @@ describe("a file that is not plain UTF-8", () => {
     } as unknown as Awaited<ReturnType<typeof diffMock>>)
     await mountWithTab(PATH, "diff")
     await screen.findByTestId("diff-head-viewer")
-    diffMock.mockRejectedValueOnce(new Error("the diff is not valid UTF-8"))
+    const said = [chip(PATH), " cannot be read as UTF-8."]
+    diffMock.mockRejectedValueOnce(
+      new FileApiError(422, `${PATH} cannot be read as UTF-8.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "refused",
+        subject: "file",
+        said,
+      }),
+    )
     await pick(/reopen with encoding/i, /^UTF-8$/)
     await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Couldn't read the diff of ${PATH} as UTF-8: ${PATH} cannot be read as UTF-8. It is still shown as it was.`,
+    )
+    expect(notice.container.querySelector("code")?.textContent).toBe(PATH)
+    notice.unmount()
     expect(screen.getByTestId("diff-head-viewer").getAttribute("data-text")).toContain(
       "caf\u00e9",
     )
@@ -4242,6 +4319,33 @@ describe("a file that is not plain UTF-8", () => {
     await pick(/reopen with encoding/i, /^UTF-8$/)
     await waitFor(() => expect(toastError).toHaveBeenCalled())
     expect(box.value).toBe("café\n")
+    expect((await encodingButton()).textContent).toContain("Windows-1252")
+  })
+
+  it("names the file and encoding, keeps dux's sentence, and says the old text stands when a reopen fails", async () => {
+    const { FileApiError } = await import("@/lib/fileApi")
+    const { answerRead } = await import("@/lib/jsonRequest")
+    const { chip } = await import("@/lib/prose")
+    await mountWithTab(PATH)
+    await loaded("café\n")
+    const said = [chip(PATH), " cannot be read as UTF-8."]
+    readMock.mockRejectedValueOnce(
+      new FileApiError(422, `${PATH} cannot be read as UTF-8.`, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "refused",
+        subject: "file",
+        said,
+      }),
+    )
+    await pick(/reopen with encoding/i, /^UTF-8$/)
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      `Couldn't reopen ${PATH} as UTF-8: ${PATH} cannot be read as UTF-8. It is still open as it was.`,
+    )
+    expect(notice.container.querySelector("code")?.textContent).toBe(PATH)
+    notice.unmount()
     expect((await encodingButton()).textContent).toContain("Windows-1252")
   })
 
@@ -4856,6 +4960,17 @@ describe("structured file answers across open, save, rename, delete, and freshne
     } as DuxState
     return render(<EditorOverlay />)
   }
+
+  it("says the search index could not be built, and why", async () => {
+    listMock.mockRejectedValueOnce(new Error("the server is busy"))
+    await mountEditor("notes.md")
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    const notice = render(<>{toastError.mock.calls.at(-1)![0] as ReactNode}</>)
+    expect(notice.container.textContent).toBe(
+      "Could not index this folder's files for search: the server is busy.",
+    )
+    notice.unmount()
+  })
 
   it("shows dux's sentence with chips on open when the file is gone", async () => {
     const { FileApiError } = await import("@/lib/fileApi")

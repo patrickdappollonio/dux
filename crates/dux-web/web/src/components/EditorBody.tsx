@@ -25,7 +25,7 @@ import {
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import { type Notice, notify, notifyBusy, notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
-import { chip, prose, renderProse } from "@/lib/prose"
+import { chip, endProse, prose, renderProse } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { fileApi } from "@/lib/fileApi"
 import { errorNotice } from "@/lib/jsonRequest"
@@ -750,7 +750,10 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         setSearchTruncated(result.truncated ?? false)
       })
       .catch((e) => {
-        notifyError(errorNotice(e, "could not index worktree files for search"))
+        const said = errorNotice(e, "the server did not say why")
+        notifyError(
+          prose`Could not index this folder's files for search: ${endProse(typeof said === "string" ? [said] : said)}`,
+        )
       })
   }
 

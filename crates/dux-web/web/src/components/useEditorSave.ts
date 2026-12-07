@@ -176,9 +176,14 @@ export function useEditorSave({
       })
       .catch((error) => {
         if (error instanceof FileConflictError) {
-          // Tab moved to another reading: report the error without offering to overwrite it.
+          // The tab moved to another reading: the old save's answer is about a
+          // file nobody is looking at, so there is no overwrite to offer.
           if (!applies()) {
-            notifyError(errorNotice(error, "could not save file"))
+            notifyError(
+              error.deleted
+                ? prose`The file ${chip(path)} was deleted on disk after you opened it, so nothing was written.`
+                : prose`The file ${chip(path)} changed on disk after you opened it, so nothing was written.`,
+            )
             return
           }
           raiseDiskBanner(

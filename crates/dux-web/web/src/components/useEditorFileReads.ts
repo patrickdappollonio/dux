@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import { fileApi, isEntryGoneError, type WorktreeFile } from "@/lib/fileApi"
-import { ReplyError, errorNotice } from "@/lib/jsonRequest"
+import { errorNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   changeSignalFor,
@@ -265,15 +265,9 @@ export function useEditorFileReads({
         if (!applies()) return
         setLock(null)
         if (reopenAs !== null) {
-          if (error instanceof ReplyError && error.said !== null) {
-            const said = typeof error.said === "string" ? [error.said] : error.said
-            notifyError(prose`${endProse(said)} It is still open as it was.`)
-            return
-          }
-          const reason =
-            error instanceof Error ? error.message : "the read failed"
+          const said = errorNotice(error, "the read failed")
           notifyError(
-            prose`Couldn't reopen ${chip(path)} as ${encodingLabel(reopenAs, false)}: ${reason}. It is still open as it was.`,
+            prose`Couldn't reopen ${chip(path)} as ${encodingLabel(reopenAs, false)}: ${endProse(typeof said === "string" ? [said] : said)} It is still open as it was.`,
           )
           return
         }
@@ -286,14 +280,9 @@ export function useEditorFileReads({
           }
           return
         }
-        if (error instanceof ReplyError && error.said !== null) {
-          notifyError(error.said)
-          return
-        }
+        const said = errorNotice(error, "the server did not say why")
         notifyError(
-          error instanceof Error
-            ? `could not reload from disk: ${error.message}`
-            : "could not reload from disk",
+          prose`Could not reload ${chip(path)} from disk: ${endProse(typeof said === "string" ? [said] : said)}`,
         )
       })
       .finally(release)

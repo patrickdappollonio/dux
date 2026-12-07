@@ -6019,12 +6019,9 @@ export function openStandaloneAgentPicker(): void {
       if (!current()) return
       // Empty list (not null, which holds loading space) so the explorer remains usable.
       setState({ standaloneProjectShortcuts: { caption: "", rows: [] } })
+      const said = errorNotice(e, "the server did not say why")
       notifyError(
-        e instanceof ReplyError && e.said !== null
-          ? errorNotice(e, "Could not list your projects as shortcuts.")
-          : e instanceof Error
-            ? `Could not list your projects as shortcuts: ${e.message}`
-            : "Could not list your projects as shortcuts.",
+        prose`Could not list your projects as shortcuts: ${endProse(typeof said === "string" ? [said] : said)}`,
       )
     })
 }

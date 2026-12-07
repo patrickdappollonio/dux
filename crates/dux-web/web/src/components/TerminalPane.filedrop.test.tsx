@@ -173,11 +173,20 @@ vi.mock("@/lib/ptySocket", async (importOriginal) => {
 })
 
 /// The upload, stubbed at the API boundary. Each call resolves with a saved
-/// file at the requested name unless a test overrides it.
+/// file at the requested name unless a test overrides it. `useReal` runs the
+/// real reader against the stubbed fetch instead, for refusals that must be
+/// classified from dux's headers rather than from a hand-built error.
+const realUpload = vi.hoisted(() => ({ use: false }))
 const uploadDroppedFile = vi.fn()
 vi.mock("@/lib/fileDropApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/fileDropApi")>()
-  return { ...actual, uploadDroppedFile: (...a: unknown[]) => uploadDroppedFile(...a) }
+  return {
+    ...actual,
+    uploadDroppedFile: (...a: unknown[]) =>
+      realUpload.use
+        ? (actual.uploadDroppedFile as (...x: unknown[]) => unknown)(...a)
+        : uploadDroppedFile(...a),
+  }
 })
 
 let mockState: DuxState
@@ -384,6 +393,7 @@ beforeEach(() => {
   TermStub.instances = []
   TermStub.pastes = []
   uploadDroppedFile.mockReset()
+  realUpload.use = false
   vi.mocked(toast.success).mockClear()
   vi.mocked(toast.warning).mockClear()
   vi.mocked(toast.error).mockClear()
@@ -1135,22 +1145,18 @@ describe("when a file cannot be pasted", () => {
   })
 
   it("stops the rest of a multi-file drop on 423 driven and tells the refusal once", async () => {
-    const { FileDropApiError } = await import("@/lib/fileDropApi")
-    const { answerRead } = await import("@/lib/jsonRequest")
+    const { duxAnswer } = await import("@/test/duxAnswer")
     const held =
       "Another device is driving this terminal, so the path could not be pasted. Take over input and drop the file again."
-    uploadDroppedFile.mockRejectedValue(
-      new FileDropApiError(held, 423, "driven", {
-        ...answerRead(null),
-        kind: "driven",
-        reason: "driven",
-        said: held,
-      }),
+    realUpload.use = true
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => duxAnswer(423, { "x-dux-reason": "driven" }, [held])),
     )
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
     await drop([file("a.png"), file("b.png"), file("c.png")])
 
-    expect(uploadDroppedFile).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1)
     const message = toastText(vi.mocked(toast.error).mock.calls[0][0])
     expect(message.split(held.slice(0, -1))).toHaveLength(2)
