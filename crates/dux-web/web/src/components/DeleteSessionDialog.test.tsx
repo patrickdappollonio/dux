@@ -223,7 +223,9 @@ describe("DeleteSessionDialog", () => {
       tickWorktree()
       act(() => vi.advanceTimersByTime(5000))
       const pill = screen.getByRole("status")
-      expect(pill.textContent).toBe("git could not be run")
+      expect(pill.textContent).toBe(
+        "dux could not check the branches (git could not be run), so they will be kept.",
+      )
       expect(chipsIn(pill)).toEqual([])
       expect(currentBox().getAttribute("aria-disabled")).toBe("true")
       expect(currentBox().getAttribute("aria-checked")).toBe("false")
@@ -241,7 +243,7 @@ describe("DeleteSessionDialog", () => {
     )
   })
 
-  it("shows a failed branch-unpushed reply with dux's sentence and chips once, not duplicated under the worktree box", async () => {
+  it("wraps a failed branch-unpushed reply with dux's sentence and chips in both the pill and the worktree note", async () => {
     const failed = [
       "dux could not check branches for ",
       chip("quacky-mallard"),
@@ -261,18 +263,16 @@ describe("DeleteSessionDialog", () => {
     tickWorktree()
     const pill = screen.getByRole("status")
     expect(pill.textContent).toBe(
-      "dux could not check branches for quacky-mallard: engine stopped.",
+      "dux could not check the branches (dux could not check branches for quacky-mallard: engine stopped.), so they will be kept.",
     )
     expect(chipsIn(pill)).toEqual(["quacky-mallard"])
-    expect(
-      screen.getAllByText(
-        (_, el) =>
-          el?.textContent ===
-            "dux could not check branches for quacky-mallard: engine stopped." &&
-          el.tagName === "SPAN",
-      ),
-    ).toHaveLength(1)
-    expect(screen.queryByText(/uncommitted files/)).toBeNull()
+    const noteText =
+      "dux could not look for uncommitted files in quacky-mallard (dux could not check branches for quacky-mallard: engine stopped.); check it before deleting it."
+    const note = screen
+      .getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
+      .at(-1)!
+    expect(chipsIn(note)).toEqual(["quacky-mallard", "quacky-mallard"])
+    expect(note.closest("[role='alert'],[role='status']")).toBeNull()
   })
 
   it("fails the first box alone when git could not read the current branch", async () => {
@@ -659,6 +659,15 @@ describe("DeleteSessionDialog", () => {
       "dux could not look for uncommitted files in quacky-mallard (fatal: not a git repository); check it before deleting it.",
     )
     unmount()
+
+    branchUnpushed.mockRejectedValue(new Error("git could not be run"))
+    render(<DeleteSessionDialog />)
+    tickWorktree()
+    await waitFor(() =>
+      failedBlock(
+        "dux could not look for uncommitted files in quacky-mallard (git could not be run); check it before deleting it.",
+      ),
+    )
   })
 
   // Whether a missing first box is the project's own branch is decided from

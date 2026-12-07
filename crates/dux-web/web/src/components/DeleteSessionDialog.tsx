@@ -13,6 +13,7 @@ import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { folderWorkspace, managedWorkspace, sessionLabel } from "@/lib/agentWorkspace"
 import {
   boxCountFailures,
+  branchesCheckFailedProse,
   branchesCheckedProse,
   currentBranchCheckFailedProse,
   branchesCheckingProse,
@@ -30,7 +31,7 @@ import {
 } from "@/lib/deleteAgent"
 import { errorNotice } from "@/lib/jsonRequest"
 import type { Notice as NoticeText } from "@/lib/notify"
-import { type Prose, renderProse } from "@/lib/prose"
+import { joinProse, type Prose, renderProse } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 import {
   type BranchBoxAnswer,
@@ -64,13 +65,34 @@ type BranchCheck =
   | { state: "none"; prose: Prose }
   | { state: "failed"; prose: Prose }
 
+const REASON_SLOT = "\0"
+
+function withProseReason(template: Prose, reason: Prose): Prose {
+  const pieces: Prose[] = []
+  for (const segment of template) {
+    if (typeof segment !== "string" || !segment.includes(REASON_SLOT)) {
+      pieces.push([segment])
+      continue
+    }
+    segment.split(REASON_SLOT).forEach((part, index) => {
+      if (index > 0) pieces.push(reason)
+      if (part !== "") pieces.push([part])
+    })
+  }
+  return joinProse(pieces, "")
+}
+
 function branchCheck(offer: OfferState): BranchCheck {
   if (offer.state === "pending") return offer
-  if (offer.state === "failed")
+  if (offer.state === "failed") {
     return {
       state: "failed",
-      prose: typeof offer.notice === "string" ? [offer.notice] : offer.notice,
+      prose:
+        typeof offer.notice === "string"
+          ? branchesCheckFailedProse(offer.notice)
+          : withProseReason(branchesCheckFailedProse(REASON_SLOT), offer.notice),
     }
+  }
   const ready = offer.offer
   if (currentBranchFailed(ready))
     return {
@@ -120,8 +142,17 @@ function countFailures(offer: BranchOffer): [string | null, string | null] {
 }
 
 function worktreeFiles(offer: OfferState, agent: string) {
-  // A failed offer is already shown in the branch-check pill, so do not repeat it here.
-  if (offer.state === "failed") return null
+  if (offer.state === "failed") {
+    return typeof offer.notice === "string"
+      ? worktreeFilesNote(agent, { failed: offer.notice })
+      : {
+          prose: withProseReason(
+            worktreeFilesNote(agent, { failed: REASON_SLOT })!.prose,
+            offer.notice,
+          ),
+          tone: "failed" as const,
+        }
+  }
   return worktreeFilesNote(
     agent,
     offer.state === "pending"
@@ -403,7 +434,7 @@ export function DeleteSessionDialog() {
       .catch((e: unknown) =>
         answered({
           state: "failed",
-          notice: errorNotice(e, "dux could not check the branches."),
+          notice: errorNotice(e, "the request failed"),
         }),
       )
     return () => {
