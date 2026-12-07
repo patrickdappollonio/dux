@@ -3693,49 +3693,21 @@ impl Engine {
             .collect()
     }
 
-    /// Apply a live repository verdict for a standalone folder, returning whether
-    /// its effective status changed.
-    pub fn record_folder_repo_status(
+    /// Record a live repository verdict for any session, re-enrolling branch
+    /// and pull-request watchers and updating the watched worktree on change.
+    pub(super) fn apply_folder_repo_status(
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        let Some(session) = self.session_by_id(session_id) else {
-            return false;
-        };
-        if session.workspace.folder_path().is_none() {
-            return false;
-        }
-        let changed = self.folder_repo_status(session_id) != status;
-        self.folder_repo_statuses
-            .insert(session_id.to_string(), status);
-        if !changed {
-            return false;
-        }
-        if self.watched_session_id.as_deref() == Some(session_id)
-            && let Some(worktree) = self.set_watched_session(Some(session_id))
-        {
-            self.spawn_changed_files_refresh(worktree);
-        }
-        true
-    }
-
-    /// Apply a disk-existence verdict for a managed agent, returning whether its
-    /// effective status changed.
-    pub fn record_managed_worktree_status(
-        &mut self,
-        session_id: &str,
-        status: crate::git::FolderRepoStatus,
-    ) -> bool {
-        let Some(worktree) = self
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .and_then(|session| session.workspace.managed_worktree())
-            .map(PathBuf::from)
+        let Some(directory) = self
+            .session_by_id(session_id)
+            .map(|session| PathBuf::from(session.directory()))
         else {
             return false;
         };
+        // Compared against the effective previous verdict, not the raw map entry:
+        // a managed agent answers WorkingRepo before its first probe.
         let changed = self.folder_repo_status(session_id) != status;
         self.folder_repo_statuses
             .insert(session_id.to_string(), status);
@@ -3745,7 +3717,7 @@ impl Engine {
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         if self.watched_session_id.as_deref() == Some(session_id) {
-            let watched = status.changes_panel_works().then_some(worktree);
+            let watched = status.changes_panel_works().then_some(directory);
             self.watched_worktree
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3756,6 +3728,38 @@ impl Engine {
             }
         }
         true
+    }
+
+    /// Apply a live repository verdict for a standalone folder, returning whether
+    /// its effective status changed.
+    pub fn record_folder_repo_status(
+        &mut self,
+        session_id: &str,
+        status: crate::git::FolderRepoStatus,
+    ) -> bool {
+        if !self
+            .session_by_id(session_id)
+            .is_some_and(|session| session.workspace.folder_path().is_some())
+        {
+            return false;
+        }
+        self.apply_folder_repo_status(session_id, status)
+    }
+
+    /// Apply a disk-existence verdict for a managed agent, returning whether its
+    /// effective status changed.
+    pub fn record_managed_worktree_status(
+        &mut self,
+        session_id: &str,
+        status: crate::git::FolderRepoStatus,
+    ) -> bool {
+        if !self
+            .session_by_id(session_id)
+            .is_some_and(|session| session.workspace.managed_worktree().is_some())
+        {
+            return false;
+        }
+        self.apply_folder_repo_status(session_id, status)
     }
 
     /// Ask, off the engine thread, what is at the directory an agent lives in, and post the
@@ -7759,6 +7763,56 @@ mod tests {
             let other = engine.session_git_access("made").unwrap();
             assert!(!other.lists_plain_folder(), "{status:?} -> {other:?}");
         }
+    }
+
+    #[test]
+    fn recording_folder_repo_status_re_enrols_branch_and_pr_sync_watchers() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.checkout_repos.insert(
+            "s1".to_string(),
+            crate::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "acme/repo".to_string(),
+            },
+        );
+        // Clear both watcher lists so only a call to the shared status recorder can populate them.
+        engine.branch_sync_sessions.lock().expect("lock").clear();
+        engine.pr_sync_sessions.lock().expect("lock").clear();
+
+        assert!(
+            engine.record_folder_repo_status("sa1", crate::git::FolderRepoStatus::WorkingRepo)
+        );
+        assert_eq!(
+            engine.branch_sync_sessions.lock().expect("lock").len(),
+            1,
+            "record_folder_repo_status must re-enrol branch sync through the shared status recorder"
+        );
+        assert_eq!(
+            engine.pr_sync_sessions.lock().expect("lock").len(),
+            1,
+            "record_folder_repo_status must re-enrol PR sync through the shared status recorder"
+        );
+
+        // Moving the managed session to Missing through the same shared recorder withdraws it.
+        assert!(
+            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing)
+        );
+        assert!(
+            engine.branch_sync_sessions.lock().expect("lock").is_empty(),
+            "missing managed worktree must leave branch sync"
+        );
+        assert!(
+            engine.pr_sync_sessions.lock().expect("lock").is_empty(),
+            "missing managed worktree must leave PR sync"
+        );
+
+        // Recovering through FolderRepoStatusReady re-enrols both watchers again.
+        let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
+            session_id: "s1".to_string(),
+            status: crate::git::FolderRepoStatus::WorkingRepo,
+        });
+        assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
+        assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);
     }
 
     /// A provider the client made up is refused, rather than being spawned as a
