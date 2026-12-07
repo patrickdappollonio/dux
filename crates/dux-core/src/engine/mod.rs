@@ -764,9 +764,10 @@ pub struct Engine {
     /// `DispatchCreateAgentRequest` in this `apply_wire` call; `None` for every other command.
     pub last_created_op_id: Option<String>,
 
-    /// Why the command [`Engine::apply`] last carried out was not made, when it
-    /// answered with an error-toned status rather than an error: set by the
-    /// create and removal paths that decline, and taken by `apply_wire`.
+    /// Why the change the engine last carried out was not made, or not wholly,
+    /// when it answered with a status, error- or warning-toned, rather than an
+    /// error: set by each path that declines that way, and taken by
+    /// `apply_wire`.
     pub declined: Option<crate::wire::NotMade>,
 
     /// What a client that asked for a change can learn about how it ended. See

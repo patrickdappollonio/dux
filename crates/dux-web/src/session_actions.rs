@@ -1412,8 +1412,9 @@ async fn recreate_working_copy(
     }
     let restart_tabs = body.is_some_and(|DuxJson(body)| body.restart_tabs);
     if operation.asked() {
-        // The other followed agent changes answer an unknown id at their
-        // `resolve_worktree`, which this route cannot call.
+        // A followed recreate asks first whether dux knows the agent; the
+        // engine refuses an unknown id with the same 404 when the change is
+        // not followed.
         match state.engine.session(id.clone()).await {
             Err(unanswered) => return unanswered.into_response(),
             Ok(None) => return unknown_session(),
