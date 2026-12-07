@@ -235,9 +235,9 @@ fn lost_sentence(
             "{target} could not hand the request to its engine, so {} was not changed.",
             field_words(field)
         ),
-        (Lost::NotSent, None) => format!(
-            "{target} could not hand the request to its engine, so nothing was changed."
-        ),
+        (Lost::NotSent, None) => {
+            format!("{target} could not hand the request to its engine, so nothing was changed.")
+        }
     };
     if let Some(done) = the_fields(done) {
         let _ = write!(sentence, " Already changed before that: {done}.");
