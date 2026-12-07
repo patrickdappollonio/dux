@@ -1028,13 +1028,14 @@ struct PatchSessionResponse {
 /// when nothing had changed, otherwise which fields changed and which did not.
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     if changed.is_empty() {
-        return why.to_string();
+        return ended(why) + &not_attempted(unchanged);
     }
     format!(
         "Only part of this request was applied. dux changed {} and that stays changed; it did \
-         not change {}. What stopped it: {why}",
+         not change {}. What stopped it: {}",
         changed.join(" and "),
         unchanged.join(" or "),
+        ended(why),
     )
 }
 
@@ -1043,7 +1044,7 @@ fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
 /// later fields were never tried.
 fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
     let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
-        return why.to_string();
+        return ended(why) + &not_attempted(unknown);
     };
     let untried = if untried.is_empty() {
         String::new()
@@ -1052,9 +1053,28 @@ fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
     };
     format!(
         "dux changed {} and that stays changed; it is not known whether it changed \
-         {asked}{untried}. What stopped it: {why}",
+         {asked}{untried}. What stopped it: {}",
         changed.join(" and "),
+        ended(why),
     )
+}
+
+/// `why` as a sentence of its own, with a full stop when it has none.
+fn ended(why: &str) -> String {
+    if why.ends_with(['.', '!', '?']) {
+        why.to_string()
+    } else {
+        format!("{why}.")
+    }
+}
+
+/// The fields never tried, after a sentence that stopped before them.
+fn not_attempted(fields: &[&str]) -> String {
+    if fields.is_empty() {
+        String::new()
+    } else {
+        format!(" Not attempted: {}.", fields.join(" or "))
+    }
 }
 
 async fn patch_session(
@@ -1260,7 +1280,12 @@ fn stopped_at(
     crate::row_asker::RowAsker::current()
         .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
     let reason = failure.reason();
-    let why = failure.sentence();
+    let why = match failure {
+        crate::engine_actor::WireFailure::NotSent if applied > 0 => {
+            crate::answer::not_sent_after_saved_sentence()
+        }
+        _ => failure.sentence(),
+    };
     let message = match failure {
         crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
         _ => partly_applied(changed, unchanged, &why),
@@ -1916,7 +1941,7 @@ mod tests {
         asker.refuse("Another device drives it.".to_string());
         assert_eq!(
             super::partly_applied(&[], &["the name"], "Another device drives it."),
-            "Another device drives it."
+            "Another device drives it. Not attempted: the name."
         );
         assert!(
             asker.amend_refusal(|why| {
@@ -2002,6 +2027,36 @@ mod tests {
         assert_eq!(body["segments"][1]["name"], "p1", "{body}");
     }
 
+    /// A stop before any field changed names the fields never tried, and two
+    /// clauses are separated by a full stop.
+    #[test]
+    fn a_stop_before_anything_names_the_fields_not_tried() {
+        assert_eq!(
+            super::partly_applied(
+                &[],
+                &["the name", "the provider"],
+                "Another device drives it."
+            ),
+            "Another device drives it. Not attempted: the name or the provider."
+        );
+        assert_eq!(
+            super::maybe_applied(
+                &[],
+                &["the name", "the provider"],
+                "The engine stopped answering."
+            ),
+            "The engine stopped answering. Not attempted: the name or the provider."
+        );
+        assert_eq!(
+            super::partly_applied(&["the name"], &["the provider"], "Another device drives it"),
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: Another device drives \
+             it."
+        );
+    }
+
+    /// A request that never reached the engine after a field was changed says
+    /// what happened to the rest, never that nothing was changed.
     #[tokio::test]
     async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
         let (_tmp, app) = router_no_auth();

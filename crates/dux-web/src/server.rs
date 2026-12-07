@@ -4015,6 +4015,7 @@ mod tests {
         assert!(
             message.starts_with("The startup command for project \"p1\" was not saved")
                 && message.contains("disk full")
+                && message.contains(". Already saved before that")
                 && message.ends_with(
                     "Already saved before that: the default provider. \
                      Not attempted: the environment."
@@ -4614,6 +4615,42 @@ mod tests {
              known whether it changed the provider. What stopped it: dux's engine stopped \
              answering before it said whether the change was made, so it may or may not have \
              been. Check what is set now before trying again."
+        );
+    }
+
+    /// A request that never reached the engine after a field was changed says
+    /// what happened to the rest, never that nothing was changed.
+    #[tokio::test]
+    async fn session_patch_not_sent_after_a_field_changed_names_what_was_done() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
+                Pass::ForwardThenClose
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1",
+            r#"{"title":"renamed","provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::NotSent);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, vec!["title".to_string()]);
+        assert_eq!(
+            body["message"],
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: dux could not hand the \
+             rest of the request to its engine, so the rest was not changed. Restart it, then \
+             try again."
         );
     }
 

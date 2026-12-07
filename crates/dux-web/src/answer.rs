@@ -313,6 +313,15 @@ pub fn not_sent_sentence() -> String {
     )
 }
 
+/// The sentence for a request whose earlier parts were applied but whose next
+/// part never reached the engine.
+pub fn not_sent_after_saved_sentence() -> String {
+    format!(
+        "dux could not hand the rest of the request to its engine, so the rest was not changed. {}",
+        dux_core::answer::NOT_SENT_ADVICE
+    )
+}
+
 /// The sentence of a [`no_answer`]: the engine took the request and stopped
 /// answering, so nobody can say whether the change was made.
 pub const NO_ANSWER_SENTENCE: &str = "dux's engine stopped answering before it said whether the \

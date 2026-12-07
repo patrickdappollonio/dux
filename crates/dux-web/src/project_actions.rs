@@ -664,7 +664,7 @@ struct SaveStopped {
 /// What a project setting's failed save answers with: the reason and its
 /// sentence, or, for a save accepted while its config.toml write still runs,
 /// no reason, its sentence and the operation record that ends with the write.
-fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
+fn save_failure(failure: ProjectSaveFailure, setting: &str, after_saved: bool) -> SaveStopped {
     let failed = |reason: Reason, message: String| SaveStopped {
         reason: Some(reason),
         message,
@@ -703,7 +703,14 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
         ProjectSaveFailure::NoAnswer => {
             failed(Reason::NoAnswer, project_no_answer_sentence(setting))
         }
-        ProjectSaveFailure::NotSent => failed(Reason::NotSent, crate::answer::not_sent_sentence()),
+        ProjectSaveFailure::NotSent => failed(
+            Reason::NotSent,
+            if after_saved {
+                crate::answer::not_sent_after_saved_sentence()
+            } else {
+                crate::answer::not_sent_sentence()
+            },
+        ),
     }
 }
 
@@ -729,13 +736,22 @@ fn save_answer(
         operation,
         attached,
     } = stopped;
+    let full_stop = !closing.is_empty() && !message.ends_with(['.', '!', '?']);
+    if full_stop {
+        message.push('.');
+    }
     message.push_str(closing);
+    let closing = if full_stop {
+        format!(".{closing}")
+    } else {
+        closing.to_string()
+    };
     let segments = segments.map(|segments| {
         if closing.is_empty() {
             return segments;
         }
         dux_core::prose::Prose::from_segments(segments)
-            .text(closing)
+            .text(&closing)
             .into_segments()
     });
     if let Some(reason) = reason {
@@ -755,7 +771,7 @@ fn save_answer(
         return answer.field(field).done(done).not_tried(not_tried).into_response();
     }
     let record = operation.and_then(|key| {
-        operations.say_with_closing(&key, &message, segments.as_deref(), closing);
+        operations.say_with_closing(&key, &message, segments.as_deref(), &closing);
         operations.peek(&key, std::time::Instant::now())
     });
     let mut response = operation_accepted(record.as_ref());
@@ -788,7 +804,7 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let stopped = save_failure(failure, settings[index]);
+    let stopped = save_failure(failure, settings[index], index > 0);
     let others = the_other_fields(&settings[..index], &settings[index + 1..]);
     save_answer(
         operations,
@@ -857,7 +873,7 @@ async fn change_project_env_var(
         Ok(()) => StatusCode::OK.into_response(),
         Err(failure) => save_answer(
             state.engine.operations(),
-            save_failure(failure, "environment"),
+            save_failure(failure, "environment", false),
             "",
             "env".to_string(),
             Vec::new(),
@@ -868,7 +884,10 @@ async fn change_project_env_var(
 
 /// A field's failure, followed by the fields the same PATCH saved before it
 /// and the ones after it that it never tried.
-fn with_the_other_fields(error: String, saved: &[&str], not_attempted: &[&str]) -> String {
+fn with_the_other_fields(mut error: String, saved: &[&str], not_attempted: &[&str]) -> String {
+    if !error.is_empty() && !error.ends_with(['.', '!', '?']) {
+        error.push('.');
+    }
     error + &the_other_fields(saved, not_attempted)
 }
 
@@ -1161,6 +1180,43 @@ mod tests {
              the default provider."
         );
         assert_eq!(body["segments"][1]["name"], "p1", "{body}");
+    }
+
+    /// A project save that never reached the engine after a field was saved
+    /// says what happened to the rest, never that nothing was changed.
+    #[tokio::test]
+    async fn a_stop_after_a_saved_field_says_the_rest_was_not_changed() {
+        let response = super::stopped_at(
+            &dux_core::operations::Operations::default(),
+            crate::engine_actor::ProjectSaveFailure::NotSent,
+            1,
+            &["default provider", "startup command"],
+            &["provider".to_string(), "startup_command".to_string()],
+        );
+
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "not-sent"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "startup_command"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "provider"
+        );
+        let body = json_body(response).await;
+        assert_eq!(
+            body["message"],
+            "dux could not hand the rest of the request to its engine, so the rest was not \
+             changed. Restart it, then try again. Already saved before that: the default \
+             provider."
+        );
     }
 
     /// The JSON body of `resp`.
