@@ -10121,6 +10121,11 @@ impl App {
                     dux_core::model::count_words(contents.deletable_files(), "file", "files")
                 )),
             ],
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => vec![
+                Span::raw(" Discard "),
+                name_chip(&format!("{file_path}/"), &self.theme),
+                Span::raw("?"),
+            ],
             dux_core::model::ChangedFileKind::NestedRepository => vec![
                 Span::raw(" Delete "),
                 name_chip(&format!("{file_path}/"), &self.theme),
@@ -10140,7 +10145,8 @@ impl App {
         let mut bare_note: Option<Line<'static>> = None;
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
-            dux_core::model::ChangedFileKind::File => {}
+            dux_core::model::ChangedFileKind::File
+            | dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
                 if contents.nested_repositories > 0 {
                     notes.push(format!(

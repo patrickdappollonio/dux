@@ -1233,6 +1233,13 @@ pub enum ChangedFileKind {
     /// with nothing tracked inside it, exactly what `git status` reports; on the
     /// staged side, one HEAD lacks whose every staged entry is newly added.
     Directory(FolderContents),
+    /// A folder of a plain (non-repository) directory, shown folded without reading
+    /// inside it until opened; its count is unknown until opened.
+    LazyDirectory {
+        /// A cheap stat fingerprint of the directory entry itself so adding or
+        /// removing a child inside an open folder is noticed without recursing.
+        fingerprint: Option<u64>,
+    },
     /// An untracked directory holding a repository of its own, which git does not
     /// look inside, so there is no count and nothing to expand.
     NestedRepository,
@@ -1315,6 +1322,7 @@ impl ChangedFile {
         match self.kind {
             ChangedFileKind::File => false,
             ChangedFileKind::Directory { .. }
+            | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => true,
         }
@@ -1323,7 +1331,7 @@ impl ChangedFile {
     /// True for a folder row whose contents can be listed underneath it.
     pub fn is_expandable(&self) -> bool {
         match self.kind {
-            ChangedFileKind::Directory { .. } => true,
+            ChangedFileKind::Directory { .. } | ChangedFileKind::LazyDirectory { .. } => true,
             ChangedFileKind::File
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => false,
@@ -1337,6 +1345,7 @@ impl ChangedFile {
     pub fn file_count(&self) -> usize {
         match self.kind {
             ChangedFileKind::File
+            | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => 1,
             ChangedFileKind::Directory(ref contents) => contents.file_count,
@@ -1348,6 +1357,7 @@ impl ChangedFile {
         match &self.kind {
             ChangedFileKind::Directory(contents) => Some(contents),
             ChangedFileKind::File
+            | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => None,
         }
@@ -1421,7 +1431,7 @@ pub fn count_words(count: usize, one: &str, many: &str) -> String {
 /// row, which carries line counts instead.
 pub fn folder_count_label(file: &ChangedFile) -> Option<String> {
     match &file.kind {
-        ChangedFileKind::File => None,
+        ChangedFileKind::File | ChangedFileKind::LazyDirectory { .. } => None,
         ChangedFileKind::Directory(contents) => Some(folder_contents_words(contents)),
         ChangedFileKind::NestedRepository => Some("nested repository".to_string()),
         ChangedFileKind::LinkedWorktree => Some("worktree of this repository".to_string()),

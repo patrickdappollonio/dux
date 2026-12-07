@@ -1784,6 +1784,15 @@ pub enum SessionGitAccess {
         /// The agent's folder.
         directory: PathBuf,
     },
+    /// A standalone agent whose folder dux created and has no git repository:
+    /// no branch features and no git mutations, while the web Changes pane lists
+    /// the folder's files lazily and can discard (delete) them.
+    PlainFolder {
+        /// The agent's folder.
+        directory: PathBuf,
+        /// The sentence a git-only surface or mutation refusal shows.
+        quiet_reason: String,
+    },
     /// A standalone agent with no repository to work in: no branch features and a
     /// quiet changes region, with `quiet_reason` saying why in the user's terms.
     NoRepository {
@@ -1799,7 +1808,9 @@ impl SessionGitAccess {
     pub fn directory(&self) -> &Path {
         match self {
             Self::Full { worktree } | Self::WorkingCopyMissing { worktree } => worktree,
-            Self::ChangesOnly { directory } | Self::NoRepository { directory, .. } => directory,
+            Self::ChangesOnly { directory }
+            | Self::PlainFolder { directory, .. }
+            | Self::NoRepository { directory, .. } => directory,
         }
     }
 
@@ -1807,7 +1818,21 @@ impl SessionGitAccess {
     pub fn changes_panel_works(&self) -> bool {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => true,
-            Self::WorkingCopyMissing { .. } | Self::NoRepository { .. } => false,
+            Self::WorkingCopyMissing { .. }
+            | Self::PlainFolder { .. }
+            | Self::NoRepository { .. } => false,
+        }
+    }
+
+    /// Whether the changes panel lists plain folder files (dux-created folder
+    /// with no git repository).
+    pub fn lists_plain_folder(&self) -> bool {
+        match self {
+            Self::PlainFolder { .. } => true,
+            Self::Full { .. }
+            | Self::WorkingCopyMissing { .. }
+            | Self::ChangesOnly { .. }
+            | Self::NoRepository { .. } => false,
         }
     }
 
@@ -1816,7 +1841,9 @@ impl SessionGitAccess {
     pub fn mutations_allowed(&self) -> bool {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => true,
-            Self::WorkingCopyMissing { .. } | Self::NoRepository { .. } => false,
+            Self::WorkingCopyMissing { .. }
+            | Self::PlainFolder { .. }
+            | Self::NoRepository { .. } => false,
         }
     }
 
@@ -1827,7 +1854,9 @@ impl SessionGitAccess {
             // A managed agent keeps its branch identity when the directory goes:
             // the branch is still in the repository. A missing directory is the feature's own refusal.
             | Self::WorkingCopyMissing { .. } => true,
-            Self::ChangesOnly { .. } | Self::NoRepository { .. } => false,
+            Self::ChangesOnly { .. }
+            | Self::PlainFolder { .. }
+            | Self::NoRepository { .. } => false,
         }
     }
 
@@ -1838,7 +1867,9 @@ impl SessionGitAccess {
             Self::WorkingCopyMissing { worktree } => {
                 Some(crate::working_copy::missing_working_copy_reason(worktree))
             }
-            Self::NoRepository { quiet_reason, .. } => Some(quiet_reason.clone()),
+            Self::PlainFolder { quiet_reason, .. } | Self::NoRepository { quiet_reason, .. } => {
+                Some(quiet_reason.clone())
+            }
         }
     }
 
@@ -3660,6 +3691,33 @@ impl Engine {
                 ))
             })
             .collect()
+    }
+
+    /// Apply a live repository verdict for a standalone folder, returning whether
+    /// its effective status changed.
+    pub fn record_folder_repo_status(
+        &mut self,
+        session_id: &str,
+        status: crate::git::FolderRepoStatus,
+    ) -> bool {
+        let Some(session) = self.session_by_id(session_id) else {
+            return false;
+        };
+        if session.workspace.folder_path().is_none() {
+            return false;
+        }
+        let changed = self.folder_repo_status(session_id) != status;
+        self.folder_repo_statuses
+            .insert(session_id.to_string(), status);
+        if !changed {
+            return false;
+        }
+        if self.watched_session_id.as_deref() == Some(session_id)
+            && let Some(worktree) = self.set_watched_session(Some(session_id))
+        {
+            self.spawn_changed_files_refresh(worktree);
+        }
+        true
     }
 
     /// Apply a disk-existence verdict for a managed agent, returning whether its
@@ -5758,14 +5816,24 @@ impl Engine {
                 if status.changes_panel_works() {
                     SessionGitAccess::ChangesOnly { directory }
                 } else {
-                    SessionGitAccess::NoRepository {
-                        quiet_reason: crate::working_copy::quiet_reason(
-                            status,
-                            &directory,
-                            crate::model::AgentWorkspaceKind::Folder,
-                        )
-                        .unwrap_or_else(|| status.quiet_reason().to_string()),
-                        directory,
+                    let quiet_reason = crate::working_copy::quiet_reason(
+                        status,
+                        &directory,
+                        crate::model::AgentWorkspaceKind::Folder,
+                    )
+                    .unwrap_or_else(|| status.quiet_reason().to_string());
+                    if status == crate::git::FolderRepoStatus::NoRepo
+                        && session.workspace.folder_created_by_dux()
+                    {
+                        SessionGitAccess::PlainFolder {
+                            directory,
+                            quiet_reason,
+                        }
+                    } else {
+                        SessionGitAccess::NoRepository {
+                            quiet_reason,
+                            directory,
+                        }
                     }
                 }
             }
@@ -7612,6 +7680,70 @@ mod tests {
         }
 
         assert!(engine.session_git_access("nope").is_none());
+    }
+
+    #[test]
+    fn session_git_access_returns_plain_folder_only_for_dux_created_no_repo() {
+        let (mut engine, _tmp, _chosen_folder) = engine_with_a_standalone_agent();
+        let created_tmp = crate::test_scratch::ScratchDir::new();
+        let created =
+            crate::agent_folders::create_agent_folder(created_tmp.path(), "made").unwrap();
+        let now = chrono::Utc::now();
+        let made = AgentSession {
+            id: "made".to_string(),
+            slot_tab_id: "made-slot".to_string(),
+            provider: ProviderKind::new("claude"),
+            title: Some("made".to_string()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+            workspace: crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+                folder_path: created.path.to_string_lossy().into_owned(),
+                origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+            }),
+        };
+        engine.sessions.push(made);
+
+        // Still unprobed: must stay quiet until probed.
+        assert!(!engine.session_git_access("made").unwrap().lists_plain_folder());
+
+        // Probed as NoRepo: dux-created folder gets PlainFolder; user-chosen stays NoRepository.
+        assert!(engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
+        assert!(!engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo));
+        let access = engine.session_git_access("made").unwrap();
+        assert!(matches!(access, SessionGitAccess::PlainFolder { .. }), "{access:?}");
+        assert!(access.lists_plain_folder());
+        assert!(!access.changes_panel_works());
+        assert!(!access.mutations_allowed());
+
+        engine
+            .folder_repo_statuses
+            .insert("sa1".to_string(), crate::git::FolderRepoStatus::NoRepo);
+        let chosen_access = engine.session_git_access("sa1").unwrap();
+        assert!(matches!(chosen_access, SessionGitAccess::NoRepository { .. }));
+        assert!(!chosen_access.lists_plain_folder());
+
+        // Once git init runs, WorkingRepo upgrades PlainFolder to ChangesOnly.
+        assert!(engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::WorkingRepo));
+        let git_access = engine.session_git_access("made").unwrap();
+        assert!(matches!(git_access, SessionGitAccess::ChangesOnly { .. }));
+        assert!(!git_access.lists_plain_folder());
+        assert!(git_access.changes_panel_works());
+
+        // Missing or nested-repo dux-created folder stays quiet.
+        for status in [
+            crate::git::FolderRepoStatus::Missing,
+            crate::git::FolderRepoStatus::InsideRepoRootedElsewhere,
+            crate::git::FolderRepoStatus::Indeterminate,
+        ] {
+            engine.folder_repo_statuses.insert("made".to_string(), status);
+            let other = engine.session_git_access("made").unwrap();
+            assert!(!other.lists_plain_folder(), "{status:?} -> {other:?}");
+        }
     }
 
     /// A provider the client made up is refused, rather than being spawned as a

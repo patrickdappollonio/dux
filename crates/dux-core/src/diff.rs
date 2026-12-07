@@ -632,6 +632,55 @@ pub fn file_diff_contents_as(
     }
 }
 
+/// Read one file of a plain (non-repository) folder as an all-insert diff
+/// (`original` empty, `modified` on disk) without running git.
+///
+/// # Errors
+///
+/// Fails when the path escapes the folder, is missing, is a symlink, exceeds
+/// [`MAX_EDITABLE_BYTES`] ([`DiffTooLarge`]), or cannot be read.
+pub fn plain_file_diff_contents_as(
+    folder: &Path,
+    rel_path: &str,
+    encoding: Option<&'static encoding_rs::Encoding>,
+) -> anyhow::Result<DiffContents> {
+    let working_path = crate::git::resolve_worktree_path(folder, rel_path)?;
+    let meta = match std::fs::symlink_metadata(&working_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("file not found in the folder: {rel_path}");
+        }
+        Err(e) => return Err(e).with_context(|| format!("could not stat {rel_path}")),
+    };
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("refusing to diff through a symlink: {rel_path}");
+    }
+    if meta.len() > MAX_EDITABLE_BYTES {
+        return Err(anyhow::Error::new(DiffTooLarge {
+            message: format!(
+                "file too large to diff: {} bytes (limit {MAX_EDITABLE_BYTES})",
+                meta.len()
+            ),
+        }));
+    }
+    let bytes = crate::worktree_file::read_nofollow(&working_path)
+        .with_context(|| format!("could not read {rel_path}"))?;
+    match decode_diff_side(&bytes, encoding) {
+        Some(modified) => Ok(DiffContents {
+            path: rel_path.to_string(),
+            original: String::new(),
+            modified,
+            binary: false,
+        }),
+        None => Ok(DiffContents {
+            path: rel_path.to_string(),
+            original: String::new(),
+            modified: String::new(),
+            binary: true,
+        }),
+    }
+}
+
 /// One side of a diff as text, in the encoding the editor tab was reopened in
 /// when it decodes cleanly, else by the automatic rules. The fallback is safe
 /// because a diff is read-only, and refusing instead would hide the change in a
@@ -1261,5 +1310,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not found"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn plain_file_diff_contents_reads_working_file_without_git() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        std::fs::write(dir.path().join("notes.md"), "hello\nworld\n").unwrap();
+        std::fs::write(dir.path().join("img.bin"), [0_u8, 1, 2, 3]).unwrap();
+
+        let text = plain_file_diff_contents_as(dir.path(), "notes.md", None).expect("text diff");
+        assert_eq!(text.path, "notes.md");
+        assert_eq!(text.original, "");
+        assert_eq!(text.modified, "hello\nworld\n");
+        assert!(!text.binary);
+
+        let bin = plain_file_diff_contents_as(dir.path(), "img.bin", None).expect("binary diff");
+        assert!(bin.binary);
+        assert_eq!(bin.original, "");
+        assert_eq!(bin.modified, "");
+
+        assert!(plain_file_diff_contents_as(dir.path(), "missing.md", None).is_err());
+        assert!(plain_file_diff_contents_as(dir.path(), "../escape", None).is_err());
     }
 }

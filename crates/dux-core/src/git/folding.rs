@@ -505,7 +505,9 @@ fn folders_not_whole<'a>(
                 {
                     Some((contents.nested_repositories, contents.linked_worktrees))
                 }
-                ChangedFileKind::Directory(_) | ChangedFileKind::File => None,
+                ChangedFileKind::Directory(_)
+                | ChangedFileKind::LazyDirectory { .. }
+                | ChangedFileKind::File => None,
             };
             if let Some((repositories, worktrees)) = repositories {
                 left_out.push((file, repositories, worktrees));

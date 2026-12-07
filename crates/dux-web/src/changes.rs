@@ -1033,7 +1033,16 @@ fn model_from_view(view: &ChangedFileView) -> ChangedFile {
         Some(FolderView::NestedRepository) => ChangedFileKind::NestedRepository,
         Some(FolderView::LinkedWorktree) => ChangedFileKind::LinkedWorktree,
         Some(FolderView::Directory {
-            file_count,
+            file_count: None,
+            fingerprint,
+            ..
+        }) => ChangedFileKind::LazyDirectory {
+            fingerprint: fingerprint
+                .as_deref()
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
+        },
+        Some(FolderView::Directory {
+            file_count: Some(file_count),
             nested_repositories,
             linked_worktrees,
             fingerprint,

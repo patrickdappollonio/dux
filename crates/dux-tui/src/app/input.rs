@@ -3059,6 +3059,7 @@ impl App {
             }
             dux_core::model::ChangedFileKind::File
             | dux_core::model::ChangedFileKind::Directory(_)
+            | dux_core::model::ChangedFileKind::LazyDirectory { .. }
             | dux_core::model::ChangedFileKind::NestedRepository => {}
         }
         // Capture only the path; the tracked/untracked branch is re-derived from

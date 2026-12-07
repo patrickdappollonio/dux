@@ -96,7 +96,7 @@ pub fn create_agent_branch_preflight(repo_path: &Path, name: &str) -> CreateAgen
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum DiffStat {
+pub(crate) enum DiffStat {
     Text(usize, usize),
     Binary,
 }
@@ -122,7 +122,7 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 /// Past this many, untracked rows are still listed in full with their status,
 /// but carry no line counts, rendering as an empty file does, and stay out of
 /// the panel's totals.
-const UNTRACKED_STATS_MAX_FILES: usize = 2000;
+pub(crate) const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 
 /// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
 /// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
@@ -5162,7 +5162,7 @@ fn apply_unstaged_stats(
 /// `git diff --no-index` subprocess per file, and a poller reads the panel. The rules
 /// are git's own: a NUL within the first [`BINARY_SNIFF_BYTES`] is binary, otherwise
 /// every line counts, and a `-diff` attribute is deliberately not consulted.
-fn untracked_file_stat(path: &Path) -> DiffStat {
+pub(crate) fn untracked_file_stat(path: &Path) -> DiffStat {
     // Only a regular file is opened. A symlink is counted as git counts one: its
     // content is the target path, one line, and the target is never read. A FIFO,
     // socket or device has no lines, and opening a FIFO would block the listing.
