@@ -1068,11 +1068,22 @@ fn maybe_applied_frame(changed: &[&str], unknown: &[&str], why: &str) -> (String
         format!(", and it did not change {}", untried.join(" or "))
     };
     let prefix = format!(
-        "dux changed {} and that stays changed; it is not known whether it changed \
-         {asked}{untried}. What stopped it: ",
+        "dux changed {} and that stays changed; it is not known whether {}{untried}. What \
+         stopped it: ",
         changed.join(" and "),
+        may_have_changed(asked),
     );
     (prefix, stop.to_string())
+}
+
+/// What a part dux may or may not have changed is said to be, after "it is not
+/// known whether".
+fn may_have_changed(part: &str) -> String {
+    if part == "whether it reopens when dux starts" {
+        "it now reopens when dux starts".to_string()
+    } else {
+        format!("it changed {part}")
+    }
 }
 
 /// A full stop to append after `why` when it ends without sentence punctuation.
@@ -2149,6 +2160,39 @@ mod tests {
                     "name chip kept for applied={applied}: {segments:?}"
                 );
             }
+        }
+    }
+
+    /// A part dux may or may not have changed is named in plain English for
+    /// each of an agent's parts.
+    #[test]
+    fn a_part_dux_may_have_changed_is_named_in_plain_english() {
+        let why = "The engine stopped answering.";
+        for (changed, asked, expected) in [
+            (
+                "the provider",
+                "the name",
+                "dux changed the provider and that stays changed; it is not known whether it \
+                 changed the name. What stopped it: The engine stopped answering.",
+            ),
+            (
+                "the name",
+                "the provider",
+                "dux changed the name and that stays changed; it is not known whether it changed \
+                 the provider. What stopped it: The engine stopped answering.",
+            ),
+            (
+                "the name",
+                "whether it reopens when dux starts",
+                "dux changed the name and that stays changed; it is not known whether it now \
+                 reopens when dux starts. What stopped it: The engine stopped answering.",
+            ),
+        ] {
+            assert_eq!(
+                super::maybe_applied(&[changed], &[asked], why),
+                expected,
+                "{asked}"
+            );
         }
     }
 
