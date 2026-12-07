@@ -758,14 +758,40 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
             "a plain folder's files are on screen, so {action:?} must not say there are none: {msg:?}"
         );
     }
-    for action in [Action::PushToRemote, Action::PullFromRemote] {
+    let push_refusal = format!(
+        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
+         of its own, so there is nothing to push. {}",
+        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
+    );
+    let pull_refusal = format!(
+        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
+         of its own, so there is nothing to pull into. {}",
+        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
+    );
+    for (action, expected) in [
+        (Action::PushToRemote, push_refusal.as_str()),
+        (Action::PullFromRemote, pull_refusal.as_str()),
+    ] {
         fx.app.status =
             crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
         fx.app.handle_key(first_bound_key(action)).unwrap();
-        let msg = fx.app.status.text();
-        assert!(
-            !msg.is_empty() && msg.ends_with('.'),
-            "reaching {action:?} on a plain folder must refuse with a full sentence, got: {msg:?}"
+        assert_eq!(
+            fx.app.status.text(),
+            expected,
+            "reaching {action:?} must say who made the standalone folder"
         );
     }
+
+    // A folder the person chose says who chose it.
+    select_session(&mut fx.app, "chosen");
+    fx.app.status =
+        crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+    fx.app
+        .handle_key(first_bound_key(Action::PushToRemote))
+        .unwrap();
+    let chosen_msg = fx.app.status.text();
+    assert!(
+        chosen_msg.contains("a folder you chose") && !chosen_msg.contains("a folder dux created"),
+        "a chosen folder's refusal must say so, got: {chosen_msg:?}"
+    );
 }

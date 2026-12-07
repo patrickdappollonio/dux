@@ -1982,8 +1982,24 @@ impl SessionGitAccess {
 /// The refusal every branch-identity git feature gives for a standalone agent: a
 /// sentence in the user's terms, with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
+    standalone_agent_refusal_in_folder(agent_name, false, feature, remedy)
+}
+
+/// The same refusal, saying who made the standalone folder: "a folder you chose"
+/// only for one the person chose, "a folder dux created" for one dux made.
+pub(crate) fn standalone_agent_refusal_in_folder(
+    agent_name: &str,
+    folder_created_by_dux: bool,
+    feature: &str,
+    remedy: &str,
+) -> String {
+    let folder = if folder_created_by_dux {
+        "a folder dux created"
+    } else {
+        "a folder you chose"
+    };
     format!(
-        "Agent \"{agent_name}\" is a standalone agent: it runs in a folder you chose and has \
+        "Agent \"{agent_name}\" is a standalone agent: it runs in {folder} and has \
          no branch of its own, so there is nothing to {feature}. {remedy}"
     )
 }
@@ -6136,8 +6152,9 @@ impl Engine {
         };
         match session.workspace.as_managed() {
             Some(managed) => Ok(managed),
-            None => anyhow::bail!(standalone_agent_refusal(
+            None => anyhow::bail!(standalone_agent_refusal_in_folder(
                 &session.display_label(),
+                session.workspace.folder_created_by_dux(),
                 feature,
                 remedy
             )),
