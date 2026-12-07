@@ -1870,7 +1870,7 @@ pub(crate) enum AttachLookupContext<'a> {
 
 /// Target for [`run_attach_pull_request_lookup_job`].
 pub(crate) enum AttachLookupTarget {
-    Project(Project),
+    Project { path: String, name: String },
     Standalone { agent_name: String },
 }
 
@@ -1980,18 +1980,18 @@ pub fn host_not_signed_in(host: &str) -> StatusText {
 /// Resolve a PR reference for a manual attach and post
 /// [`WorkerEvent::PullRequestAttachResolved`] on a background thread.
 pub(crate) fn run_attach_pull_request_lookup_job(
-    target: AttachLookupTarget,
+    target: &AttachLookupTarget,
     session_id: String,
     raw_input: &str,
     worker_tx: &Sender<WorkerEvent>,
     status_op_id: Option<String>,
     policy: &GithubHostPolicy,
 ) {
-    let (lookup_result, project_remote) = match &target {
-        AttachLookupTarget::Project(project) => {
-            let resolution = git::resolve_remote_github_repo(Path::new(&project.path), policy);
+    let (lookup_result, project_remote) = match target {
+        AttachLookupTarget::Project { path, name } => {
+            let resolution = git::resolve_remote_github_repo(Path::new(path), policy);
             let ctx = AttachLookupContext::Project {
-                project_name: &project.name,
+                project_name: name,
                 resolution: &resolution,
             };
             let lookup = parse_attach_pull_request_lookup(raw_input, &ctx, policy);

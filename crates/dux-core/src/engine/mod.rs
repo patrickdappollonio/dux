@@ -5887,6 +5887,47 @@ impl Engine {
 }
 
 impl Engine {
+    fn resolve_attach_lookup_target(
+        &self,
+        session: &crate::model::AgentSession,
+        agent_name: &str,
+        raw_input: &str,
+    ) -> anyhow::Result<crate::gh::AttachLookupTarget> {
+        if session.has_own_pr_repository() {
+            let Some(project) = session
+                .project_id()
+                .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
+            else {
+                anyhow::bail!(
+                    "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
+                     dux no longer knows."
+                );
+            };
+            if raw_input.trim().is_empty() {
+                anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
+            }
+            return Ok(crate::gh::AttachLookupTarget::Project {
+                path: project.path.clone(),
+                name: project.name.clone(),
+            });
+        }
+        if raw_input.trim().is_empty() {
+            anyhow::bail!("Enter a GitHub PR URL or owner/repo#123.");
+        }
+        if let Ok(reference) = crate::pr_reference::parse_typed_reference(raw_input)
+            && reference.owner_repo.is_none()
+            && let Some(number) = reference.number
+        {
+            return Err(crate::answer::Refused::prose(
+                pull_requests::standalone_bare_pr_number_refusal(agent_name, number),
+            )
+            .into());
+        }
+        Ok(crate::gh::AttachLookupTarget::Standalone {
+            agent_name: agent_name.to_string(),
+        })
+    }
+
     /// Dispatch the shared resolve→attach flow: validate synchronously, mint the one
     /// keyed op that spans both, and spawn the lookup worker. Returns the op id and its pending busy.
     ///
@@ -5918,38 +5959,7 @@ impl Engine {
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             return Err(pr_attach_in_flight(&agent_name));
         }
-        let target = if session.has_own_pr_repository() {
-            let Some(project) = session
-                .project_id()
-                .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
-                .cloned()
-            else {
-                anyhow::bail!(
-                    "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
-                     dux no longer knows."
-                );
-            };
-            if raw_input.trim().is_empty() {
-                anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
-            }
-            crate::gh::AttachLookupTarget::Project(project)
-        } else {
-            if raw_input.trim().is_empty() {
-                anyhow::bail!("Enter a GitHub PR URL or owner/repo#123.");
-            }
-            if let Ok(reference) = crate::pr_reference::parse_typed_reference(raw_input)
-                && reference.owner_repo.is_none()
-                && let Some(number) = reference.number
-            {
-                return Err(crate::answer::Refused::prose(
-                    pull_requests::standalone_bare_pr_number_refusal(&agent_name, number),
-                )
-                .into());
-            }
-            crate::gh::AttachLookupTarget::Standalone {
-                agent_name: agent_name.clone(),
-            }
-        };
+        let target = self.resolve_attach_lookup_target(session, &agent_name, raw_input)?;
 
         // Validation is done and the worker is about to spawn, so mark the agent's other
         // pull-request operations blocked from here, never on a refusal path.
@@ -5981,7 +5991,7 @@ impl Engine {
             let op_id_panic = op_id_for_worker.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 crate::gh::run_attach_pull_request_lookup_job(
-                    target,
+                    &target,
                     sid,
                     &raw,
                     &worker_tx,
@@ -8893,24 +8903,20 @@ mod tests {
         let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
         engine.github_integration_enabled = true;
         engine.gh_status = crate::model::GhStatus::Available;
-
-        // With nothing attached, the standalone agent is not enrolled in background PR work.
-        engine.update_pr_sync_sessions();
-        assert!(
-            !engine
-                .pr_sync_sessions
+        let enrolled = |e: &Engine| {
+            e.pr_sync_sessions
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|e| e.session_id == "sa1"),
-            "standalone agent with no PRs must not be enrolled"
-        );
-        assert!(
-            !engine.spawn_pr_check_for_session("sa1", Duration::ZERO),
-            "standalone agent with no PRs must not spawn a PR check"
-        );
+                .any(|entry| entry.session_id == "sa1")
+        };
 
-        // With integration off or gh unavailable, standalone attach is refused by the same gate.
+        // With nothing attached, the standalone agent is not enrolled in background PR work.
+        engine.update_pr_sync_sessions();
+        assert!(!enrolled(&engine), "unattached standalone must not enrol");
+        assert!(!engine.spawn_pr_check_for_session("sa1", Duration::ZERO));
+
+        // With integration off, standalone attach is refused by the same gate.
         engine.github_integration_enabled = false;
         let off_err = engine
             .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
@@ -8919,7 +8925,7 @@ mod tests {
         assert!(off_err.contains("gh CLI"), "got {off_err:?}");
         engine.github_integration_enabled = true;
 
-        // Dispatching a valid link starts the attach op and marks in-flight.
+        // Dispatching a valid link starts the attach op, resolves, and enrolls sync.
         let (op_id, _) = engine
             .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
             .expect("dispatch standalone attach");
@@ -8937,42 +8943,19 @@ mod tests {
                 }),
                 status_op_id: Some(op_id),
             });
-        assert!(
-            !engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())),
-            "resolved attach clears in-flight"
-        );
-        assert!(
-            matches!(reaction, EventReaction::Multi(_)),
-            "resolved attach updates status and rebuilds rows"
-        );
-        let second = engine
-            .apply_pr_attach(
-                "sa1",
-                "github.com",
-                "acme/other",
-                88,
-                "Second attached",
-                "OPEN",
-                "",
-            )
-            .expect("attach second PR");
-        assert!(matches!(second, PrAttachMade::Saved(_)));
+        assert!(!engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
+        assert!(matches!(reaction, EventReaction::Multi(_)));
+        assert!(matches!(
+            engine.apply_pr_attach("sa1", "github.com", "acme/other", 88, "Second", "OPEN", ""),
+            Ok(PrAttachMade::Saved(_))
+        ));
 
-        // Shows in the viewmodel (row, list) and is enrolled in background PR sync.
         let view = engine.session_view("sa1").expect("standalone view");
         assert_eq!(view.prs.len(), 2);
         assert!(view.pr.is_some());
-        assert!(
-            engine
-                .pr_sync_sessions
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.session_id == "sa1"),
-            "standalone agent with attached PRs must be enrolled in PR sync"
-        );
+        assert!(enrolled(&engine), "attached standalone must enrol in sync");
 
-        // Sort, move, reorder, hide refusal (attached-only), and detach all work on standalone.
+        // Sort, move, reorder, hide/show info, restart persistence, and detach all work.
         let key77 = crate::model::PrKey::new("github.com", "acme/repo", 77);
         let key88 = crate::model::PrKey::new("github.com", "acme/other", 88);
         engine
@@ -8984,48 +8967,22 @@ mod tests {
         engine
             .reorder_pull_requests("sa1", &[key77.clone(), key88.clone()])
             .expect("reorder");
-        let hide_status = engine
-            .hide_pull_request("sa1", &key77)
-            .expect("hide attached-only returns info, not standalone refusal");
-        assert!(
-            hide_status.message.contains("attached by you"),
-            "got {}",
-            hide_status.message
-        );
-        let show_status = engine
-            .show_pull_request("sa1", &key77)
-            .expect("show non-hidden returns info, not standalone refusal");
-        assert!(
-            show_status.message.contains("not hidden"),
-            "got {}",
-            show_status.message
-        );
+        let hide_msg = engine.hide_pull_request("sa1", &key77).unwrap().message;
+        assert!(hide_msg.contains("attached by you"), "got {hide_msg}");
+        let show_msg = engine.show_pull_request("sa1", &key77).unwrap().message;
+        assert!(show_msg.contains("not hidden"), "got {show_msg}");
 
-        // Survives a restart: reloading from SQLite restores both attached PRs.
         engine.agent_prs.clear();
         engine.seed_pull_requests_from_store();
-        assert_eq!(
-            engine.agent_prs.get("sa1").map(Vec::len),
-            Some(2),
-            "attached PRs on a standalone agent must survive restart"
-        );
+        assert_eq!(engine.agent_prs.get("sa1").map(Vec::len), Some(2));
 
-        // Detaching both removes the standalone agent from background PR sync again.
         engine
             .detach_pull_request("sa1", &key77)
             .expect("detach 77");
         engine
             .detach_pull_request("sa1", &key88)
             .expect("detach 88");
-        assert!(
-            !engine
-                .pr_sync_sessions
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.session_id == "sa1"),
-            "standalone agent with all PRs detached must leave PR sync"
-        );
+        assert!(!enrolled(&engine), "detaching all PRs must leave PR sync");
     }
 
     /// A created agent joins the pull-request plan the moment its row is

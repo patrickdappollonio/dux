@@ -4954,19 +4954,19 @@ impl Engine {
                     state: pr.state,
                     project_remote: pr.project_remote,
                 });
-                self.process_pull_request_attach_resolved(session_id, result, status_op_id)
+                self.process_pull_request_attach_resolved(&session_id, result, status_op_id)
             }
         }
     }
 
     fn process_pull_request_attach_resolved(
         &mut self,
-        session_id: String,
+        session_id: &str,
         result: Result<crate::worker::ResolvedAttachPullRequest, StatusText>,
         status_op_id: Option<String>,
     ) -> EventReaction {
-        self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-        let outcome = self.apply_resolved_pr_attach(&session_id, result);
+        self.clear_in_flight(&InFlightKey::PrAttach(session_id.to_string()));
+        let outcome = self.apply_resolved_pr_attach(session_id, result);
         let attached = matches!(
             outcome,
             crate::engine::PrAttachOutcome::Attached { .. }
@@ -5363,7 +5363,7 @@ impl Engine {
                 session_id,
                 result,
                 status_op_id,
-            } => self.process_pull_request_attach_resolved(session_id, result, status_op_id),
+            } => self.process_pull_request_attach_resolved(&session_id, result, status_op_id),
             WorkerEvent::BrowserEntriesReady { dir, entries } => {
                 EventReaction::BrowserEntriesArrived { dir, entries }
             }
@@ -9080,16 +9080,8 @@ mod tests {
                 .map(|e| e.discovery.as_ref().unwrap().current.identity_at)
         };
         assert_eq!(minted("live"), Some(Some(live_created_at)));
-        assert_eq!(
-            minted("detached"),
-            Some(None),
-            "a branch that predates the agent"
-        );
-        assert_eq!(
-            minted("exited"),
-            Some(None),
-            "the agent has moved off its own branch"
-        );
+        assert_eq!(minted("detached"), Some(None), "branch predates the agent");
+        assert_eq!(minted("exited"), Some(None), "moved off its own branch");
 
         // Every branch the worktree has been on is in the plan, under every
         // name it had, except the project's leading branch; what the last
@@ -9126,24 +9118,21 @@ mod tests {
         engine.update_pr_sync_sessions();
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        let live_discovery = live.discovery.as_ref().unwrap();
-        assert_eq!(
-            live_discovery.current.former_names,
-            vec!["feat/a0".to_string()]
-        );
-        let history: Vec<(&str, &[String])> = live_discovery
+        let live_disc = live.discovery.as_ref().unwrap();
+        assert_eq!(live_disc.current.former_names, vec!["feat/a0".to_string()]);
+        let history: Vec<(&str, &[String])> = live_disc
             .history
             .iter()
             .map(|b| (b.name.as_str(), b.former_names.as_slice()))
             .collect();
         assert_eq!(history, vec![("spike", &["spike-0".to_string()][..])]);
         assert_eq!(
-            live_discovery.history[0].identity_at,
+            live_disc.history[0].identity_at,
             chrono::DateTime::from_timestamp(1_790_000_000, 0)
         );
-        assert_eq!(live_discovery.history[0].tip, Some("b".repeat(40)));
-        assert_eq!(live_discovery.history[0].last_ask, None);
-        assert_eq!(live_discovery.history_per_cycle, 50, "clamped");
+        assert_eq!(live_disc.history[0].tip, Some("b".repeat(40)));
+        assert_eq!(live_disc.history[0].last_ask, None);
+        assert_eq!(live_disc.history_per_cycle, 50, "clamped");
         assert_eq!(live.settled_recheck, chrono::TimeDelta::seconds(600));
 
         let record = crate::worker::BranchAskRecord {
