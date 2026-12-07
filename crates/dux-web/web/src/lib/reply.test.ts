@@ -214,9 +214,15 @@ describe("the older answers", () => {
     expect(outcome).toMatchObject({ kind: "running", operation: "op-3", taken: true })
   })
 
-  it("reads a 202 whose body is no record as running under no operation, keeping the body", async () => {
+  it("reads a 202 whose body is no record as running under no operation, keeping the body and never its raw JSON as a sentence", async () => {
     const outcome = await readReply(json(202, { op_id: "op-9" }), change)
-    expect(outcome).toMatchObject({ kind: "running", operation: null, body: { op_id: "op-9" } })
+    expect(outcome).toMatchObject({
+      kind: "running",
+      operation: null,
+      body: { op_id: "op-9" },
+      message: "",
+      prose: "",
+    })
   })
 
   it("reads a 202 with a sentence as running with that sentence", async () => {
@@ -232,7 +238,7 @@ describe("the older answers", () => {
     ["failed", "failed"],
   ])("reads a 202 whose record %s as %s", async (state, kind) => {
     const outcome = await readReply(json(202, { id: "op-1", state, created: [] }), change)
-    expect(outcome).toMatchObject({ kind, operation: "op-1", taken: true })
+    expect(outcome).toMatchObject({ kind, operation: "op-1", taken: true, message: "", prose: "" })
   })
 
   it.each([
@@ -261,6 +267,30 @@ describe("the older answers", () => {
       change,
     )
     expect(outcome).toMatchObject({ kind: "partly-done", taken: true })
+  })
+
+  it("reads a 202 without a record that also skipped fields as partly done with dux's sentence, never raw JSON", async () => {
+    const sentence = "dux took the request, but its record is no longer there."
+    const outcome = await readReply(
+      json(
+        202,
+        { message: sentence },
+        {
+          "x-dux-accepted": "without-record",
+          "x-dux-field": "startup_command",
+          "x-dux-not-tried": "env",
+        },
+      ),
+      change,
+    )
+    expect(outcome).toMatchObject({
+      kind: "partly-done",
+      taken: true,
+      field: "startup_command",
+      stopped: { field: "startup_command", done: [], notTried: ["env"] },
+      message: sentence,
+      prose: sentence,
+    })
   })
 })
 

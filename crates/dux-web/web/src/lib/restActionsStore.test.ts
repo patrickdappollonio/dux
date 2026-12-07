@@ -475,6 +475,31 @@ describe("store write actions route to REST", () => {
     expect(alerts).toEqual([])
   })
 
+  it("updateProjectSettings shows dux's sentence, never raw JSON, for a 202 without a record that skipped parts", async () => {
+    const mod = await loadStore()
+    actionAnswer = () =>
+      json(
+        { message: UNRECORDED },
+        202,
+        {
+          "x-dux-accepted": "without-record",
+          "x-dux-field": "startup_command",
+          "x-dux-not-tried": "env",
+        },
+      )
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("warning")
+    expect(result.said).toBe(UNRECORDED)
+    expect(result.field).toBe("startup_command")
+    expect(result.done).toEqual([])
+    expect(result.notTried).toEqual(["env"])
+    expect(raised).toEqual([])
+  })
+
   it("updateProjectSettings says in its own words what dux did not try when dux's record gives no sentence", async () => {
     const mod = await loadStore()
     actionAnswer = stillWriting("", { "x-dux-not-tried": "env" })
