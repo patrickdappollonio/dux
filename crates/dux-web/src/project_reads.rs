@@ -478,12 +478,129 @@ fn answer_from_status_text(reason: Reason, text: dux_core::status_text::StatusTe
     answer
 }
 
-fn ensure_sentence(message: String) -> String {
+fn ensure_sentence(message: &str) -> String {
     let trimmed = message.trim_end();
     if trimmed.ends_with(['.', '!', '?']) {
         trimmed.to_string()
     } else {
         format!("{trimmed}.")
+    }
+}
+
+fn delete_worktree_response(
+    requested_path: &str,
+    result: Result<
+        Result<
+            dux_core::worktree_manager::RemovalOutcome,
+            dux_core::worktree_manager::RemovalError,
+        >,
+        tokio::task::JoinError,
+    >,
+) -> Response {
+    use dux_core::worktree_manager::{RemovalError, RemovalOutcome};
+    match result {
+        // 404: dux will not remove a directory it was not asked about, and an
+        // external worktree or the source checkout is not the manager's to touch.
+        Ok(Ok(RemovalOutcome::NotManaged)) => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(requested_path)
+                .text(" is not a managed worktree of this project. Refresh the worktree list to see what exists now."),
+        )
+        .subject(Subject::Worktree)
+        .into_response(),
+        // 409, defence in depth: removing a worktree from under a live agent
+        // leaves a broken session; deleting the agent is the supported route.
+        Ok(Ok(RemovalOutcome::Attached)) => Answer::prose(
+            Reason::InTheWay,
+            Prose::new()
+                .text("An agent is working in ")
+                .name(requested_path)
+                .text(
+                    ", or one is being created on it. Delete that agent first (deleting a \
+                     standalone agent leaves its folder in place).",
+                ),
+        )
+        .into_response(),
+        // 409: the agent that owned it was just deleted and its removal is under way,
+        // or something dux started still runs in the folder.
+        Ok(Ok(RemovalOutcome::Busy { reason })) => Answer::prose(
+            Reason::InTheWay,
+            Prose::new()
+                .text("Nothing was removed from ")
+                .name(requested_path)
+                .text(format!(
+                    ": {reason}. Try again once it has stopped (close that terminal, or wait for \
+                     the deleted agent to finish stopping)."
+                )),
+        )
+        .into_response(),
+        Ok(Ok(RemovalOutcome::BeingRemoved)) => Answer::prose(
+            Reason::InTheWay,
+            Prose::new()
+                .name(requested_path)
+                .text(
+                    " is already being removed because the agent that owned it was just deleted. \
+                     Wait for that removal to finish.",
+                ),
+        )
+        .into_response(),
+        Ok(Ok(RemovalOutcome::Removed { path, branch })) => {
+            if let Some(branch_outcome) = &branch
+                && matches!(
+                    branch_outcome.deletion,
+                    dux_core::git::BranchDeletion::Refused { .. }
+                )
+            {
+                let report = dux_core::worktree_manager::removal_report(
+                    &path.to_string_lossy(),
+                    Some(branch_outcome),
+                );
+                let reply = BranchOutcomeReply::from_core(
+                    branch_outcome.name.clone(),
+                    &branch_outcome.deletion,
+                );
+                return answer_from_status_text(Reason::Refused, report.message)
+                    .done(["worktree"])
+                    .field("delete_branch")
+                    .data("branch", reply)
+                    .into_response();
+            }
+            // 200 with a body rather than a bare 204: the client must be told what
+            // happened to the branch, which it cannot infer from the checkbox it sent.
+            Json(DeleteWorktreeReply {
+                branch: branch
+                    .map(|branch| BranchOutcomeReply::from_core(branch.name, &branch.deletion)),
+            })
+            .into_response()
+        }
+        Ok(Err(RemovalError::InTheWay(message))) => {
+            Answer::new(Reason::InTheWay, ensure_sentence(&message)).into_response()
+        }
+        Ok(Err(RemovalError::LeftoverFolder(message))) => {
+            dux_core::logger::warn(&format!(
+                "worktree removal left folder behind at {requested_path}: {message}"
+            ));
+            Answer::new(Reason::Failed, ensure_sentence(&message))
+                .done(["registration"])
+                .into_response()
+        }
+        Ok(Err(RemovalError::Failed(message))) => {
+            dux_core::logger::warn(&format!(
+                "could not remove worktree {requested_path}: {message}"
+            ));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new()
+                    .text("dux could not remove the worktree at ")
+                    .name(requested_path)
+                    .text(format!(
+                        ": {message}. Check the repository and try again; dux's log has the details."
+                    )),
+            )
+            .into_response()
+        }
+        Err(error) => answer::task_failed("remove the worktree", &error).into_response(),
     }
 }
 
@@ -530,114 +647,7 @@ async fn delete_worktree(
             tokio::task::spawn_blocking(move || ticket.run()).await
         }
     };
-
-    use dux_core::worktree_manager::{RemovalError, RemovalOutcome};
-    match result {
-        // 404: dux will not remove a directory it was not asked about, and an
-        // external worktree or the source checkout is not the manager's to touch.
-        Ok(Ok(RemovalOutcome::NotManaged)) => Answer::prose(
-            Reason::Unknown,
-            Prose::new()
-                .name(&query.path)
-                .text(" is not a managed worktree of this project. Refresh the worktree list to see what exists now."),
-        )
-        .subject(Subject::Worktree)
-        .into_response(),
-        // 409, defence in depth: removing a worktree from under a live agent
-        // leaves a broken session; deleting the agent is the supported route.
-        Ok(Ok(RemovalOutcome::Attached)) => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .text("An agent is working in ")
-                .name(&query.path)
-                .text(
-                    ", or one is being created on it. Delete that agent first (deleting a \
-                     standalone agent leaves its folder in place).",
-                ),
-        )
-        .into_response(),
-        // 409: the agent that owned it was just deleted and its removal is under way,
-        // or something dux started still runs in the folder.
-        Ok(Ok(RemovalOutcome::Busy { reason })) => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .text("Nothing was removed from ")
-                .name(&query.path)
-                .text(format!(
-                    ": {reason}. Try again once it has stopped (close that terminal, or wait for \
-                     the deleted agent to finish stopping)."
-                )),
-        )
-        .into_response(),
-        Ok(Ok(RemovalOutcome::BeingRemoved)) => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .name(&query.path)
-                .text(
-                    " is already being removed because the agent that owned it was just deleted. \
-                     Wait for that removal to finish.",
-                ),
-        )
-        .into_response(),
-        Ok(Ok(RemovalOutcome::Removed { path, branch })) => {
-            if let Some(branch_outcome) = &branch
-                && matches!(
-                    branch_outcome.deletion,
-                    dux_core::git::BranchDeletion::Refused { .. }
-                )
-            {
-                let report = dux_core::worktree_manager::removal_report(
-                    &path.to_string_lossy(),
-                    Some(branch_outcome),
-                );
-                let reply = BranchOutcomeReply::from_core(
-                    branch_outcome.name.clone(),
-                    &branch_outcome.deletion,
-                );
-                return answer_from_status_text(Reason::Refused, report.message)
-                    .done(["worktree"])
-                    .field("delete_branch")
-                    .data("branch", reply)
-                    .into_response();
-            }
-            // 200 with a body rather than a bare 204: the client must be told what
-            // happened to the branch, which it cannot infer from the checkbox it sent.
-            Json(DeleteWorktreeReply {
-                branch: branch
-                    .map(|branch| BranchOutcomeReply::from_core(branch.name, &branch.deletion)),
-            })
-            .into_response()
-        }
-        Ok(Err(RemovalError::InTheWay(message))) => {
-            Answer::new(Reason::InTheWay, ensure_sentence(message)).into_response()
-        }
-        Ok(Err(RemovalError::LeftoverFolder(message))) => {
-            dux_core::logger::warn(&format!(
-                "worktree removal left folder behind at {}: {message}",
-                query.path
-            ));
-            Answer::new(Reason::Failed, ensure_sentence(message))
-                .done(["registration"])
-                .into_response()
-        }
-        Ok(Err(RemovalError::Failed(message))) => {
-            dux_core::logger::warn(&format!(
-                "could not remove worktree {}: {message}",
-                query.path
-            ));
-            Answer::prose(
-                Reason::Failed,
-                Prose::new()
-                    .text("dux could not remove the worktree at ")
-                    .name(&query.path)
-                    .text(format!(
-                        ": {message}. Check the repository and try again; dux's log has the details."
-                    )),
-            )
-            .into_response()
-        }
-        Err(error) => answer::task_failed("remove the worktree", &error).into_response(),
-    }
+    delete_worktree_response(&query.path, result)
 }
 
 // ── Inspect ──────────────────────────────────────────────────────────────────
@@ -675,6 +685,87 @@ struct InspectReply {
     /// `false` for an unborn HEAD, so the UI offers an initial commit; a transient git
     /// failure also yields `false`, and the add path re-checks fail-closed.
     has_commits: bool,
+}
+
+fn inspect_repo_blocking(repo: &Path) -> Result<InspectReply, String> {
+    // Classify first so the add flow can tell a plain folder from a repo subfolder,
+    // git-internal dir or repo root; indeterminate falls through to the probes.
+    let kind = dux_core::git::repo_path_kind(repo);
+    match kind {
+        dux_core::git::RepoPathKind::NotARepo => {
+            let gitignore_candidates = dux_core::gitignore_seed::matched_candidates(repo)
+                .iter()
+                .map(|c| c.dir.to_string())
+                .collect();
+            return Ok(InspectReply {
+                kind: "plain",
+                repo_root: None,
+                gitignore_candidates,
+                current_branch: None,
+                warning: None,
+                has_commits: false,
+            });
+        }
+        dux_core::git::RepoPathKind::InsideWorkTree { root } => {
+            return Ok(InspectReply {
+                kind: "repo_subdir",
+                repo_root: Some(root.to_string_lossy().to_string()),
+                gitignore_candidates: Vec::new(),
+                current_branch: None,
+                warning: None,
+                has_commits: true,
+            });
+        }
+        dux_core::git::RepoPathKind::InsideGitDir { .. } => {
+            // Same blocked treatment client-side; the panel copy degrades
+            // to not naming a root.
+            return Ok(InspectReply {
+                kind: "repo_subdir",
+                repo_root: None,
+                gitignore_candidates: Vec::new(),
+                current_branch: None,
+                warning: None,
+                has_commits: true,
+            });
+        }
+        dux_core::git::RepoPathKind::BareRoot
+        | dux_core::git::RepoPathKind::WorkTreeRoot
+        | dux_core::git::RepoPathKind::Indeterminate => {}
+    }
+    let reply_kind = match kind {
+        dux_core::git::RepoPathKind::BareRoot => "bare",
+        _ => "repo",
+    };
+    let branch = dux_core::git::current_branch_opt(repo).map_err(|e| format!("{e:#}"))?;
+    let has_commits = dux_core::git::repo_has_commits(repo);
+    // Only the warning selection is the shared core decision; `kind` comes from
+    // `RepoPathKind` and `has_commits` drives the initial-commit offer.
+    let branch_warning = branch
+        .as_deref()
+        .and_then(|b| dux_core::git::branch_warning_kind(repo, b));
+    let inspection = dux_core::add_project_plan::AddProjectInspection {
+        path_kind: kind,
+        current_branch: branch.clone(),
+        branch_warning,
+        has_commits,
+    };
+    let warning = match dux_core::add_project_plan::add_project_plan(&inspection).warning {
+        dux_core::add_project_plan::AddProjectWarning::NotOnDefaultBranch { default_branch } => {
+            Some(BranchWarningView::Known { default_branch })
+        }
+        dux_core::add_project_plan::AddProjectWarning::NotOnDefaultBranchUnknown => {
+            Some(BranchWarningView::Heuristic)
+        }
+        dux_core::add_project_plan::AddProjectWarning::None => None,
+    };
+    Ok(InspectReply {
+        kind: reply_kind,
+        repo_root: None,
+        gitignore_candidates: Vec::new(),
+        current_branch: branch,
+        warning,
+        has_commits,
+    })
 }
 
 async fn inspect_path(
@@ -715,88 +806,7 @@ async fn inspect_path(
     let path_for_error = path.clone();
     // Bounded git plumbing reads with no working-tree writes, off the reactor; a
     // detached HEAD yields a null branch and no warning.
-    let result = tokio::task::spawn_blocking(move || {
-        let repo = Path::new(&path);
-        // Classify first so the add flow can tell a plain folder from a repo subfolder,
-        // git-internal dir or repo root; indeterminate falls through to the probes.
-        let kind = dux_core::git::repo_path_kind(repo);
-        match kind {
-            dux_core::git::RepoPathKind::NotARepo => {
-                let gitignore_candidates = dux_core::gitignore_seed::matched_candidates(repo)
-                    .iter()
-                    .map(|c| c.dir.to_string())
-                    .collect();
-                return Ok(InspectReply {
-                    kind: "plain",
-                    repo_root: None,
-                    gitignore_candidates,
-                    current_branch: None,
-                    warning: None,
-                    has_commits: false,
-                });
-            }
-            dux_core::git::RepoPathKind::InsideWorkTree { root } => {
-                return Ok(InspectReply {
-                    kind: "repo_subdir",
-                    repo_root: Some(root.to_string_lossy().to_string()),
-                    gitignore_candidates: Vec::new(),
-                    current_branch: None,
-                    warning: None,
-                    has_commits: true,
-                });
-            }
-            dux_core::git::RepoPathKind::InsideGitDir { .. } => {
-                // Same blocked treatment client-side; the panel copy degrades
-                // to not naming a root.
-                return Ok(InspectReply {
-                    kind: "repo_subdir",
-                    repo_root: None,
-                    gitignore_candidates: Vec::new(),
-                    current_branch: None,
-                    warning: None,
-                    has_commits: true,
-                });
-            }
-            dux_core::git::RepoPathKind::BareRoot
-            | dux_core::git::RepoPathKind::WorkTreeRoot
-            | dux_core::git::RepoPathKind::Indeterminate => {}
-        }
-        let reply_kind = match kind {
-            dux_core::git::RepoPathKind::BareRoot => "bare",
-            _ => "repo",
-        };
-        let branch = dux_core::git::current_branch_opt(repo).map_err(|e| format!("{e:#}"))?;
-        let has_commits = dux_core::git::repo_has_commits(repo);
-        // Only the warning selection is the shared core decision; `kind` comes from
-        // `RepoPathKind` and `has_commits` drives the initial-commit offer.
-        let branch_warning = branch
-            .as_deref()
-            .and_then(|b| dux_core::git::branch_warning_kind(repo, b));
-        let inspection = dux_core::add_project_plan::AddProjectInspection {
-            path_kind: kind.clone(),
-            current_branch: branch.clone(),
-            branch_warning,
-            has_commits,
-        };
-        let warning = match dux_core::add_project_plan::add_project_plan(&inspection).warning {
-            dux_core::add_project_plan::AddProjectWarning::NotOnDefaultBranch {
-                default_branch,
-            } => Some(BranchWarningView::Known { default_branch }),
-            dux_core::add_project_plan::AddProjectWarning::NotOnDefaultBranchUnknown => {
-                Some(BranchWarningView::Heuristic)
-            }
-            dux_core::add_project_plan::AddProjectWarning::None => None,
-        };
-        Ok::<_, String>(InspectReply {
-            kind: reply_kind,
-            repo_root: None,
-            gitignore_candidates: Vec::new(),
-            current_branch: branch,
-            warning,
-            has_commits,
-        })
-    })
-    .await;
+    let result = tokio::task::spawn_blocking(move || inspect_repo_blocking(Path::new(&path))).await;
 
     match result {
         Ok(Ok(reply)) => Json(reply).into_response(),
@@ -1383,233 +1393,232 @@ mod tests {
         assert_eq!(body["error"], "invalid");
     }
 
-    #[tokio::test]
-    async fn leftover_outcome_response_maps_every_outcome_by_type() {
-        use dux_core::leftover_folders::{
-            BranchFate, LeftoverBranchOutcome, LeftoverRemovalOutcome,
-        };
+    struct LeftoverCase {
+        outcome: dux_core::leftover_folders::LeftoverRemovalOutcome,
+        status: StatusCode,
+        reason: Option<&'static str>,
+        subject: Option<&'static str>,
+        done: Option<&'static str>,
+    }
 
-        async fn unpack(
-            outcome: LeftoverRemovalOutcome,
-        ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
-            let resp = leftover_outcome_response("/tmp/wt/foo", outcome);
+    async fn assert_leftover_cases(cases: Vec<LeftoverCase>) {
+        for case in cases {
+            let label = format!("{:?}", case.outcome);
+            let resp = leftover_outcome_response("/tmp/wt/foo", case.outcome);
             let status = resp.status();
             let headers = resp.headers().clone();
             let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            (status, headers, serde_json::from_slice(&bytes).unwrap())
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, case.status, "{label}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                case.reason,
+                "{label}: {body}"
+            );
+            assert_eq!(
+                header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+                case.subject,
+                "{label}: {body}"
+            );
+            assert_eq!(
+                header_str(&headers, dux_core::client::stated::DONE_HEADER),
+                case.done,
+                "{label}: {body}"
+            );
+            if let Some(reason) = case.reason {
+                assert_eq!(body["error"], reason, "{label}: {body}");
+                assert!(body["segments"].is_array(), "{label}: {body}");
+            }
         }
+    }
 
-        let cases: Vec<(
-            LeftoverRemovalOutcome,
-            StatusCode,
-            Option<&str>,
-            Option<&str>,
-            Option<&str>,
-        )> = vec![
-            (
-                LeftoverRemovalOutcome::NotManaged,
+    impl LeftoverCase {
+        fn new(
+            outcome: dux_core::leftover_folders::LeftoverRemovalOutcome,
+            status: StatusCode,
+            reason: Option<&'static str>,
+            subject: Option<&'static str>,
+            done: Option<&'static str>,
+        ) -> Self {
+            Self {
+                outcome,
+                status,
+                reason,
+                subject,
+                done,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn leftover_outcome_response_maps_declined_busy_and_failed_outcomes() {
+        use dux_core::leftover_folders::LeftoverRemovalOutcome as O;
+        let sub = PathBuf::from("/tmp/wt/foo/sub");
+        let denied = "permission denied".to_string();
+        let err = |o, status, reason| LeftoverCase::new(o, status, Some(reason), None, None);
+        let cases = vec![
+            LeftoverCase::new(
+                O::NotManaged,
                 StatusCode::NOT_FOUND,
                 Some("unknown"),
                 Some("folder"),
                 None,
             ),
-            (
-                LeftoverRemovalOutcome::NotLeftover,
+            LeftoverCase::new(
+                O::NotLeftover,
                 StatusCode::NOT_FOUND,
                 Some("unknown"),
                 Some("folder"),
                 None,
             ),
-            (
-                LeftoverRemovalOutcome::HoldsProjectCheckout,
+            err(
+                O::HoldsProjectCheckout,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                None,
+                "refused",
             ),
-            (
-                LeftoverRemovalOutcome::Symlink,
+            err(O::Symlink, StatusCode::UNPROCESSABLE_ENTITY, "refused"),
+            err(O::Registered, StatusCode::UNPROCESSABLE_ENTITY, "refused"),
+            err(
+                O::HoldsCheckout { path: sub.clone() },
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                None,
+                "refused",
             ),
-            (
-                LeftoverRemovalOutcome::Registered,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                None,
-            ),
-            (
-                LeftoverRemovalOutcome::HoldsCheckout {
-                    path: PathBuf::from("/tmp/wt/foo/sub"),
-                },
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                None,
-                None,
-            ),
-            (
-                LeftoverRemovalOutcome::BeingRemoved,
-                StatusCode::CONFLICT,
-                Some("in-the-way"),
-                None,
-                None,
-            ),
-            (
-                LeftoverRemovalOutcome::Busy {
-                    reason: "a terminal is open".to_string(),
+            err(O::BeingRemoved, StatusCode::CONFLICT, "in-the-way"),
+            err(
+                O::Busy {
+                    reason: "a terminal is open".into(),
                 },
                 StatusCode::CONFLICT,
-                Some("in-the-way"),
-                None,
-                None,
+                "in-the-way",
             ),
-            (
-                LeftoverRemovalOutcome::Unreadable {
-                    reason: "permission denied".to_string(),
+            err(
+                O::Unreadable {
+                    reason: denied.clone(),
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Some("failed"),
-                None,
-                None,
+                "failed",
             ),
-            (
-                LeftoverRemovalOutcome::GitUnknown {
-                    reason: "git failed".to_string(),
+            err(
+                O::GitUnknown {
+                    reason: "git failed".into(),
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Some("failed"),
-                None,
-                None,
+                "failed",
             ),
-            (
-                LeftoverRemovalOutcome::Unlookable {
-                    path: PathBuf::from("/tmp/wt/foo/sub"),
-                    reason: "permission denied".to_string(),
+            err(
+                O::Unlookable {
+                    path: sub,
+                    reason: denied.clone(),
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Some("failed"),
-                None,
-                None,
+                "failed",
             ),
-            (
-                LeftoverRemovalOutcome::StillThere {
-                    leftovers: vec!["lock".to_string()],
+            LeftoverCase::new(
+                O::StillThere {
+                    leftovers: vec!["lock".into()],
                     more: 2,
-                    error: "permission denied".to_string(),
+                    error: denied,
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed"),
                 None,
                 Some("folder"),
             ),
-            (
-                LeftoverRemovalOutcome::Removed {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Deleted,
-                    }],
+        ];
+        assert_leftover_cases(cases).await;
+    }
+
+    #[tokio::test]
+    async fn leftover_outcome_response_maps_removed_and_already_gone_branch_outcomes() {
+        use dux_core::leftover_folders::{
+            BranchFate, LeftoverBranchOutcome, LeftoverRemovalOutcome as O,
+        };
+        let br = |fate| {
+            vec![LeftoverBranchOutcome {
+                name: "feat".into(),
+                fate,
+            }]
+        };
+        let refused = || BranchFate::Refused {
+            reason: "checked out".into(),
+        };
+        let failed = || BranchFate::CheckFailed {
+            reason: "git broke".into(),
+        };
+        let cases = vec![
+            LeftoverCase::new(
+                O::Removed {
+                    branches: br(BranchFate::Deleted),
                 },
                 StatusCode::OK,
                 None,
                 None,
                 None,
             ),
-            (
-                LeftoverRemovalOutcome::Removed {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Refused {
-                            reason: "checked out".to_string(),
-                        },
-                    }],
+            LeftoverCase::new(
+                O::Removed {
+                    branches: br(refused()),
                 },
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("refused"),
                 None,
                 Some("folder"),
             ),
-            (
-                LeftoverRemovalOutcome::Removed {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Moved,
-                    }],
+            LeftoverCase::new(
+                O::Removed {
+                    branches: br(BranchFate::Moved),
                 },
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("refused"),
                 None,
                 Some("folder"),
             ),
-            (
-                LeftoverRemovalOutcome::Removed {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Unverifiable,
-                    }],
+            LeftoverCase::new(
+                O::Removed {
+                    branches: br(BranchFate::Unverifiable),
                 },
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("refused"),
                 None,
                 Some("folder"),
             ),
-            (
-                LeftoverRemovalOutcome::Removed {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::CheckFailed {
-                            reason: "git broke".to_string(),
-                        },
-                    }],
+            LeftoverCase::new(
+                O::Removed {
+                    branches: br(failed()),
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed"),
                 None,
                 Some("folder"),
             ),
-            (
-                LeftoverRemovalOutcome::FolderAlreadyGone { branches: vec![] },
+            LeftoverCase::new(
+                O::FolderAlreadyGone { branches: vec![] },
                 StatusCode::NOT_FOUND,
                 Some("unknown"),
                 Some("folder"),
                 None,
             ),
-            (
-                LeftoverRemovalOutcome::FolderAlreadyGone {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Deleted,
-                    }],
+            LeftoverCase::new(
+                O::FolderAlreadyGone {
+                    branches: br(BranchFate::Deleted),
                 },
                 StatusCode::NOT_FOUND,
                 Some("unknown"),
                 Some("folder"),
                 Some("branches"),
             ),
-            (
-                LeftoverRemovalOutcome::FolderAlreadyGone {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::Refused {
-                            reason: "checked out".to_string(),
-                        },
-                    }],
+            LeftoverCase::new(
+                O::FolderAlreadyGone {
+                    branches: br(refused()),
                 },
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("refused"),
                 None,
                 None,
             ),
-            (
-                LeftoverRemovalOutcome::FolderAlreadyGone {
-                    branches: vec![LeftoverBranchOutcome {
-                        name: "feat".to_string(),
-                        fate: BranchFate::CheckFailed {
-                            reason: "git broke".to_string(),
-                        },
-                    }],
+            LeftoverCase::new(
+                O::FolderAlreadyGone {
+                    branches: br(failed()),
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed"),
@@ -1617,31 +1626,7 @@ mod tests {
                 None,
             ),
         ];
-
-        for (outcome, want_status, want_reason, want_subject, want_done) in cases {
-            let label = format!("{outcome:?}");
-            let (status, headers, body) = unpack(outcome).await;
-            assert_eq!(status, want_status, "{label}: {body}");
-            assert_eq!(
-                header_str(&headers, dux_core::answer::REASON_HEADER),
-                want_reason,
-                "{label}: {body}"
-            );
-            assert_eq!(
-                header_str(&headers, dux_core::answer::SUBJECT_HEADER),
-                want_subject,
-                "{label}: {body}"
-            );
-            assert_eq!(
-                header_str(&headers, dux_core::client::stated::DONE_HEADER),
-                want_done,
-                "{label}: {body}"
-            );
-            if let Some(reason) = want_reason {
-                assert_eq!(body["error"], reason, "{label}: {body}");
-                assert!(body["segments"].is_array(), "{label}: {body}");
-            }
-        }
+        assert_leftover_cases(cases).await;
     }
 }
 
@@ -1773,18 +1758,17 @@ fn leftover_outcome_response(
         }
         LeftoverRemovalOutcome::FolderAlreadyGone { branches } => {
             let deleted_any = branches.iter().any(|b| b.fate == BranchFate::Deleted);
-            let mut answer = match classify_leftover_branches(&branches) {
-                Some(reason) => answer_from_status_text(reason, report.message)
+            let mut answer = if let Some(reason) = classify_leftover_branches(&branches) {
+                answer_from_status_text(reason, report.message)
                     .field("delete_branches")
-                    .data("branches", leftover_branch_views(&branches)),
-                None => {
-                    let mut answer = answer_from_status_text(Reason::Unknown, report.message)
-                        .subject(Subject::Folder);
-                    if !branches.is_empty() {
-                        answer = answer.data("branches", leftover_branch_views(&branches));
-                    }
-                    answer
+                    .data("branches", leftover_branch_views(&branches))
+            } else {
+                let mut answer = answer_from_status_text(Reason::Unknown, report.message)
+                    .subject(Subject::Folder);
+                if !branches.is_empty() {
+                    answer = answer.data("branches", leftover_branch_views(&branches));
                 }
+                answer
             };
             if deleted_any {
                 answer = answer.done(["branches"]);

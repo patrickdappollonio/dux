@@ -39,7 +39,7 @@ struct Cached {
     rows: Vec<ResourceStatsView>,
 }
 
-type SampleResult = Result<Vec<ResourceStatsView>, Answer>;
+type SampleResult = Result<Vec<ResourceStatsView>, Box<Answer>>;
 
 /// The resource-monitor sampler behind `GET /api/v1/resources`, with a
 /// single-flight walk and a short cache.
@@ -79,7 +79,7 @@ impl ResourceService {
     pub(crate) async fn get(self: &Arc<Self>) -> SampleResult {
         if self.engine.is_stopped() {
             *lock(&self.cache) = None;
-            return Err(not_sent());
+            return Err(Box::new(not_sent()));
         }
         if let Some(rows) = self.read_fresh() {
             return Ok(rows);
@@ -123,7 +123,7 @@ impl ResourceService {
                     }
                     if self.engine.is_stopped() {
                         *lock(&self.cache) = None;
-                        return Err(not_sent());
+                        return Err(Box::new(not_sent()));
                     }
                 }
             }
@@ -164,7 +164,7 @@ impl ResourceService {
             Ok(targets) => targets,
             Err(unanswered) => {
                 *lock(&self.cache) = None;
-                return Err(Answer::from(unanswered));
+                return Err(Box::new(Answer::from(unanswered)));
             }
         };
 
@@ -192,7 +192,7 @@ impl ResourceService {
             }
             Err(join_err) => {
                 *lock(&self.cache) = None;
-                Err(task_failed("read the resource usage", &join_err))
+                Err(Box::new(task_failed("read the resource usage", &join_err)))
             }
         }
     }
@@ -217,7 +217,7 @@ async fn get_resources(State(state): State<AppState>) -> Response {
 async fn resources_response(resources: &Arc<ResourceService>) -> Response {
     match resources.get().await {
         Ok(rows) => Json(ResourcesResponseBody { rows }).into_response(),
-        Err(answer) => answer.into_response(),
+        Err(answer) => (*answer).into_response(),
     }
 }
 

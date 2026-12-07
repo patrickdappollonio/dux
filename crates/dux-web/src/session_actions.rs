@@ -4981,8 +4981,40 @@ mod tests {
         );
     }
 
+    async fn send_json_read(
+        router: axum::Router,
+        method: &'static str,
+        uri: &'static str,
+        body: &'static str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if !body.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let resp = router
+            .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            panic!(
+                "expected JSON answer from {method} {uri} ({status}), got {:?}: {err}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, headers, json)
+    }
+
+    fn header_str<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
     #[tokio::test]
-    async fn read_routes_answer_by_scheme() {
+    async fn standalone_folder_reads_answer_by_scheme() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine
@@ -4991,50 +5023,17 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
-        let send = |router: axum::Router,
-                    method: &'static str,
-                    uri: &'static str,
-                    body: &'static str| async move {
-            let mut builder = axum::http::Request::builder().method(method).uri(uri);
-            if !body.is_empty() {
-                builder = builder.header("content-type", "application/json");
-            }
-            let resp = router
-                .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
-                .await
-                .unwrap();
-            let status = resp.status();
-            let headers = resp.headers().clone();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
-                panic!(
-                    "expected JSON answer from {method} {uri} ({status}), got {:?}: {err}",
-                    String::from_utf8_lossy(&bytes)
-                )
-            });
-            (status, headers, json)
-        };
-        let header = |h: &axum::http::HeaderMap, name: &str| {
-            h.get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        };
-
-        // Worktree agent asked for standalone folder files -> 422 refused.
         let (status, headers, body) =
-            send(app.clone(), "GET", "/api/v1/sessions/s1/folder-files", "").await;
+            send_json_read(app.clone(), "GET", "/api/v1/sessions/s1/folder-files", "").await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("refused")
         );
         assert_eq!(body["error"], "refused");
 
-        // Invalid standalone agent name -> 400 invalid, field name, name chip.
-        let (status, headers, body) = send(
-            app.clone(),
+        let (status, headers, body) = send_json_read(
+            app,
             "GET",
             "/api/v1/standalone-agents/new-folder?name=..",
             "",
@@ -5042,11 +5041,11 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("invalid")
         );
         assert_eq!(
-            header(&headers, dux_core::client::stated::FIELD_HEADER).as_deref(),
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
             Some("name")
         );
         assert_eq!(body["error"], "invalid");
@@ -5056,9 +5055,13 @@ mod tests {
                 .is_some_and(|segs| segs.iter().any(|s| s["name"] == "..")),
             "{body}"
         );
+    }
 
-        // PR resolve with gh unavailable -> 503 unavailable; malformed JSON -> 400 invalid.
-        let (status, headers, body) = send(
+    #[tokio::test]
+    async fn pull_request_reads_answer_by_scheme() {
+        let (_tmp, app) = router_no_auth();
+
+        let (status, headers, body) = send_json_read(
             app.clone(),
             "POST",
             "/api/v1/pull-requests/resolve",
@@ -5067,7 +5070,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("unavailable")
         );
         assert_eq!(body["error"], "unavailable");
@@ -5079,15 +5082,14 @@ mod tests {
         );
 
         let (status, headers, body) =
-            send(app.clone(), "POST", "/api/v1/pull-requests/resolve", "{bad").await;
+            send_json_read(app.clone(), "POST", "/api/v1/pull-requests/resolve", "{bad").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("invalid")
         );
 
-        // PR clone-destination: empty path -> 400 invalid field path; gh unavailable -> 503 unavailable; malformed JSON -> 400 invalid.
-        let (status, headers, body) = send(
+        let (status, headers, body) = send_json_read(
             app.clone(),
             "POST",
             "/api/v1/pull-requests/clone-destination",
@@ -5096,15 +5098,15 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("invalid")
         );
         assert_eq!(
-            header(&headers, dux_core::client::stated::FIELD_HEADER).as_deref(),
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
             Some("path")
         );
 
-        let (status, headers, body) = send(
+        let (status, headers, body) = send_json_read(
             app.clone(),
             "POST",
             "/api/v1/pull-requests/clone-destination",
@@ -5113,11 +5115,11 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("unavailable")
         );
 
-        let (status, headers, body) = send(
+        let (status, headers, body) = send_json_read(
             app,
             "POST",
             "/api/v1/pull-requests/clone-destination",
@@ -5126,7 +5128,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
-            header(&headers, dux_core::answer::REASON_HEADER).as_deref(),
+            header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("invalid")
         );
     }

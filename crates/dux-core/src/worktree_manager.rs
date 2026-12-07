@@ -473,7 +473,7 @@ impl AdmittedRemoval {
             )
             .map_err(RemovalError::InTheWay)
         };
-        let attempt = || {
+        let outcome = remove_after_last_look_typed(look, || {
             remove_managed_worktree_once(
                 &project,
                 &paths,
@@ -494,29 +494,33 @@ impl AdmittedRemoval {
                     err,
                 )
             })
-        };
-        let classify_git_error = |err: anyhow::Error| {
-            if err.downcast_ref::<git::LeftoverWorktreeFolder>().is_some() {
-                RemovalError::LeftoverFolder(format!("{err:#}"))
-            } else {
-                RemovalError::Failed(format!("{err:#}"))
-            }
-        };
-        let outcome = match look() {
-            Err(error) => Err(error),
-            Ok(()) => match attempt() {
-                Err(err) if err.downcast_ref::<git::RemovalWorthRetrying>().is_some() => {
-                    std::thread::sleep(git::WORKTREE_REMOVAL_RETRY_PAUSE);
-                    match look() {
-                        Err(error) => Err(error),
-                        Ok(()) => attempt().map_err(classify_git_error),
-                    }
-                }
-                other => other.map_err(classify_git_error),
-            },
-        };
+        });
         lease.finish(lease_outcome(&outcome));
         outcome
+    }
+}
+
+/// Run `remove` after `look`, retrying once on a retryable git failure, and
+/// classify the final error into a typed [`RemovalError`].
+fn remove_after_last_look_typed(
+    look: impl Fn() -> Result<(), RemovalError>,
+    remove: impl Fn() -> anyhow::Result<RemovalOutcome>,
+) -> Result<RemovalOutcome, RemovalError> {
+    let classify = |err: anyhow::Error| {
+        if err.downcast_ref::<git::LeftoverWorktreeFolder>().is_some() {
+            RemovalError::LeftoverFolder(format!("{err:#}"))
+        } else {
+            RemovalError::Failed(format!("{err:#}"))
+        }
+    };
+    look()?;
+    match remove() {
+        Err(err) if err.downcast_ref::<git::RemovalWorthRetrying>().is_some() => {
+            std::thread::sleep(git::WORKTREE_REMOVAL_RETRY_PAUSE);
+            look()?;
+            remove().map_err(classify)
+        }
+        other => other.map_err(classify),
     }
 }
 
