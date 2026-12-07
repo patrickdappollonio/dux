@@ -557,17 +557,18 @@ mod tests {
     /// A wait long enough for any answer here.
     const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-    /// A save still being written, whose record `op-7` reads `state` when asked.
+    /// A save still being written, answered by the record itself, which `op-7`
+    /// reads `state` from when asked.
     fn still_writing_then(state: &'static str, message: &'static str) -> impl Fn(&Seen) -> Reply {
         move |seen| {
             if seen.method == "PUT" {
                 return Reply::with_headers(
                     202,
                     &[
-                        (FAILURE_HEADER, Failure::StillWriting.token().to_string()),
                         (crate::client::stated::OPERATION_HEADER, "op-7".to_string()),
+                        ("location", "/api/v1/operations/op-7".to_string()),
                     ],
-                    r#"{"version":"v1","message":"dux is still writing the provider settings to config.toml, because the disk is slow or another program or an earlier write holds the file; it says here when the write ends."}"#,
+                    r#"{"id":"op-7","kind":"config.write","state":"running","message":"dux is still writing the provider settings to config.toml, because the disk is slow or another program or an earlier write holds the file; it says here when the write ends.","created":[],"removed":[],"parts":[]}"#,
                 );
             }
             Reply::json(
@@ -644,6 +645,104 @@ mod tests {
         let refused = send(&client, &planned, IfAttached::Refuse, WAIT).unwrap_err();
         assert_eq!(refused.exit, Exit::Refused, "{}", refused.message);
         assert!(refused.message.contains("still being written"));
+    }
+
+    /// Every answer a provider save can get is read by its reason: a half-saved
+    /// or failed write is a failure, a busy or driven save is refused, and a
+    /// list that changed underneath is the stale refusal.
+    #[test]
+    fn every_provider_save_answer_is_read_by_its_reason() {
+        use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
+        use crate::client::stated::OPERATION_HEADER;
+
+        struct Case {
+            status: u16,
+            headers: Vec<(&'static str, String)>,
+            body: &'static str,
+            exit: Exit,
+            needle: &'static str,
+        }
+        let cases = [
+            Case {
+                status: 500,
+                headers: vec![
+                    (REASON_HEADER, "half-saved".to_string()),
+                    (OPERATION_HEADER, "op-3".to_string()),
+                ],
+                body: r#"{"error":"half-saved","message":"Saved the provider list to config.toml, but the session database could not take it. It holds until dux restarts."}"#,
+                exit: Exit::Failed,
+                needle: "It holds until dux restarts.",
+            },
+            Case {
+                status: 500,
+                headers: vec![(REASON_HEADER, "failed".to_string())],
+                body: r#"{"error":"failed","message":"Could not write the provider settings to config.toml."}"#,
+                exit: Exit::Failed,
+                needle: "Could not write the provider settings",
+            },
+            Case {
+                status: 409,
+                headers: vec![
+                    (REASON_HEADER, "in-the-way".to_string()),
+                    (OPERATION_HEADER, "op-2".to_string()),
+                ],
+                body: r#"{"error":"in-the-way","message":"An earlier write holds config.toml."}"#,
+                exit: Exit::Refused,
+                needle: "earlier write",
+            },
+            Case {
+                status: 409,
+                headers: vec![
+                    (REASON_HEADER, "changed".to_string()),
+                    (SUBJECT_HEADER, "set".to_string()),
+                ],
+                body: r#"{"error":"changed","message":"The provider list changed while you were editing it."}"#,
+                exit: Exit::Refused,
+                needle: "changed after this command read it",
+            },
+            Case {
+                status: 423,
+                headers: vec![(REASON_HEADER, "driven".to_string())],
+                body: "Another device is driving this workspace.",
+                exit: Exit::Refused,
+                needle: "Another device",
+            },
+            Case {
+                status: 422,
+                headers: vec![(REASON_HEADER, "refused".to_string())],
+                body: r#"{"error":"refused","message":"A custom provider cannot take a built-in provider's name."}"#,
+                exit: Exit::Failed,
+                needle: "built-in provider",
+            },
+        ];
+        for Case {
+            status,
+            headers,
+            body,
+            exit,
+            needle,
+        } in cases
+        {
+            let dir = private_dir();
+            let (_fake, _lock, client) = running(dir.path(), move |_| {
+                Reply::with_headers(status, &headers, body)
+            });
+            let planned = planned(
+                &client,
+                &Change::SetDefault {
+                    name: "claude".into(),
+                },
+            )
+            .unwrap();
+            let failed = send(&client, &planned, IfAttached::Refuse, WAIT)
+                .expect_err("every answer here is a failure or refusal");
+            assert_eq!(failed.exit, exit, "{status}: {}", failed.message);
+            assert!(
+                failed.message.contains(needle),
+                "{status}: {}",
+                failed.message
+            );
+        }
     }
 
     fn planned(client: &Client, change: &Change) -> Result<Planned, CliError> {
