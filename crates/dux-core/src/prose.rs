@@ -330,6 +330,45 @@ mod tests {
         }
     }
 
+    fn build_attached_entry(args: &Value) -> Prose {
+        use crate::attachments::{Surface, TargetKind};
+        let s = |key: &str| args[key].as_str().expect(key).to_string();
+        crate::attached_prose::attached_entry_prose(&crate::attached_prose::AttachedEntry {
+            device: args["device"].as_str().map(str::to_string),
+            surface: match s("surface").as_str() {
+                "browser" => Surface::Browser,
+                "terminal_ui" => Surface::TerminalUi,
+                other => panic!("unknown surface {other}"),
+            },
+            address: args["address"].as_str().map(str::to_string),
+            verified: args["verified"].as_bool().expect("verified"),
+            driving: args["driving"].as_bool().expect("driving"),
+            target_kind: match s("target_kind").as_str() {
+                "tab" => TargetKind::Tab,
+                "terminal" => TargetKind::Terminal,
+                other => panic!("unknown target kind {other}"),
+            },
+            target_label: s("target_label"),
+            agent_label: args["agent_label"].as_str().map(str::to_string),
+        })
+    }
+
+    fn build_plain_discard(sentence: &str, args: &Value) -> Prose {
+        match sentence {
+            "plain_discard_title" => {
+                crate::plain_folder::discard_title_prose(plain_discard_target(args))
+            }
+            "plain_discard_body" => {
+                crate::plain_folder::discard_body_prose(plain_discard_target(args))
+            }
+            "plain_discard_done" => {
+                crate::plain_folder::discard_done_prose(plain_discard_target(args))
+            }
+            "plain_discard_refusal" => crate::plain_folder::discard_refusal_prose(),
+            other => panic!("not a plain-discard sentence: {other}"),
+        }
+    }
+
     fn plain_discard_target(args: &Value) -> crate::plain_folder::PlainDiscardTarget<'_> {
         if let Some(name) = args.get("name").and_then(Value::as_str) {
             crate::plain_folder::PlainDiscardTarget::One(name)
@@ -591,43 +630,14 @@ mod tests {
                 &s("repository"),
                 s("number").parse().expect("number"),
             ),
-            "plain_discard_title" => {
-                crate::plain_folder::discard_title_prose(plain_discard_target(args))
-            }
-            "plain_discard_body" => {
-                crate::plain_folder::discard_body_prose(plain_discard_target(args))
-            }
-            "plain_discard_done" => {
-                crate::plain_folder::discard_done_prose(plain_discard_target(args))
-            }
-            "plain_discard_refusal" => crate::plain_folder::discard_refusal_prose(),
+            plain if plain.starts_with("plain_discard_") => build_plain_discard(plain, args),
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {
                 build_delete_agent_box(delete_box, args)
             }
             "close_terminal_confirm" => build_close_terminal(args),
             "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
-            "attached_entry" => {
-                use crate::attachments::{Surface, TargetKind};
-                crate::attached_prose::attached_entry_prose(&crate::attached_prose::AttachedEntry {
-                    device: args["device"].as_str().map(str::to_string),
-                    surface: match s("surface").as_str() {
-                        "browser" => Surface::Browser,
-                        "terminal_ui" => Surface::TerminalUi,
-                        other => panic!("unknown surface {other}"),
-                    },
-                    address: args["address"].as_str().map(str::to_string),
-                    verified: args["verified"].as_bool().expect("verified"),
-                    driving: args["driving"].as_bool().expect("driving"),
-                    target_kind: match s("target_kind").as_str() {
-                        "tab" => TargetKind::Tab,
-                        "terminal" => TargetKind::Terminal,
-                        other => panic!("unknown target kind {other}"),
-                    },
-                    target_label: s("target_label"),
-                    agent_label: args["agent_label"].as_str().map(str::to_string),
-                })
-            }
+            "attached_entry" => build_attached_entry(args),
             other => panic!("the fixture names a sentence this test cannot build: {other}"),
         }
     }

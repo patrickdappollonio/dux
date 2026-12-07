@@ -393,6 +393,30 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
 /// Every way the Changes pane leaves the screen must stop a plain folder's open
 /// folders from being listed again: a refresh that lands meanwhile replaces no
 /// rows the user cannot see.
+fn assert_nothing_relisted(app: &mut App, what: &str) {
+    app.sync_changes_pane_visibility();
+    assert!(
+        !app.changes_pane_is_visible(),
+        "{what}: the pane must be off screen"
+    );
+    assert!(
+        app.engine.watched_worktree_path().is_none(),
+        "{what}: a hidden pane must not watch the plain folder"
+    );
+    app.engine.changed_files_revision = app.engine.changed_files_revision.wrapping_add(1);
+    app.reconcile_changes_tree();
+    assert!(
+        app.changes_tree.pending_listings.is_empty(),
+        "{what}: an open folder must not be listed while the pane is off screen"
+    );
+    assert!(
+        app.changes_rows(RightSection::Unstaged)
+            .iter()
+            .any(|row| row.file().is_some_and(|f| f.path == "data/input.json")),
+        "{what}: the rows already on screen stay put"
+    );
+}
+
 #[test]
 fn plain_folder_refresh_does_not_relist_open_folders_while_the_pane_is_off_screen() {
     let mut fx = plain_fixture();
@@ -410,30 +434,6 @@ fn plain_folder_refresh_does_not_relist_open_folders_while_the_pane_is_off_scree
         app.changes_tree.pending_listings.is_empty()
             && app.changes_row_count(RightSection::Unstaged) == 2
     });
-
-    fn assert_nothing_relisted(app: &mut App, what: &str) {
-        app.sync_changes_pane_visibility();
-        assert!(
-            !app.changes_pane_is_visible(),
-            "{what}: the pane must be off screen"
-        );
-        assert!(
-            app.engine.watched_worktree_path().is_none(),
-            "{what}: a hidden pane must not watch the plain folder"
-        );
-        app.engine.changed_files_revision = app.engine.changed_files_revision.wrapping_add(1);
-        app.reconcile_changes_tree();
-        assert!(
-            app.changes_tree.pending_listings.is_empty(),
-            "{what}: an open folder must not be listed while the pane is off screen"
-        );
-        assert!(
-            app.changes_rows(RightSection::Unstaged)
-                .iter()
-                .any(|row| row.file().is_some_and(|f| f.path == "data/input.json")),
-            "{what}: the rows already on screen stay put"
-        );
-    }
 
     // The pane toggled away.
     fx.app.toggle_git_pane_removed();
@@ -757,6 +757,72 @@ fn plain_folder_discard_deletes_file_folder_and_link_and_refuses_occupied() {
     );
 }
 
+/// Reaching git-only actions by key refuses each with the shared words, and never
+/// with the "no changes to show" a git-empty pane would use; push and pull say
+/// who made the standalone folder.
+fn refuse_git_only_keys_in_a_plain_folder(fx: &mut PlainFixture) {
+    fx.app.focus = FocusPane::Files;
+    fx.app.files_index = 1; // notes.md
+    let plain_refusal = "This folder has no git repository, so that action is not available here. \
+                        Run git init in it and dux will track its changes.";
+    for action in [
+        Action::StageUnstage,
+        Action::CommitChanges,
+        Action::EngageCommitInput,
+    ] {
+        fx.app.status =
+            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+        let ev = first_bound_key(action);
+        fx.app.handle_key(ev).unwrap();
+        assert_eq!(fx.app.input_target, InputTarget::None);
+        let msg = fx.app.status.text();
+        assert_eq!(
+            msg, plain_refusal,
+            "reaching {action:?} on a plain folder must refuse with the shared sentence"
+        );
+        assert!(
+            !msg.to_lowercase().contains("no changes to show"),
+            "a plain folder's files are on screen, so {action:?} must not say there are none: {msg:?}"
+        );
+    }
+    let push_refusal = format!(
+        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
+         of its own, so there is nothing to push. {}",
+        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
+    );
+    let pull_refusal = format!(
+        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
+         of its own, so there is nothing to pull into. {}",
+        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
+    );
+    for (action, expected) in [
+        (Action::PushToRemote, push_refusal.as_str()),
+        (Action::PullFromRemote, pull_refusal.as_str()),
+    ] {
+        fx.app.status =
+            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+        fx.app.handle_key(first_bound_key(action)).unwrap();
+        assert_eq!(
+            fx.app.status.text(),
+            expected,
+            "reaching {action:?} must say who made the standalone folder"
+        );
+    }
+
+    // A folder the person chose says who chose it.
+    select_session(&mut fx.app, "chosen");
+    fx.app.status =
+        crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
+    fx.app
+        .handle_key(first_bound_key(Action::PushToRemote))
+        .unwrap();
+    let chosen_msg = fx.app.status.text();
+    assert!(
+        chosen_msg.contains("a folder you chose") && !chosen_msg.contains("a folder dux created"),
+        "a chosen folder's refusal must say so, got: {chosen_msg:?}"
+    );
+}
+
 #[test]
 fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette() {
     let mut fx = plain_fixture();
@@ -853,66 +919,6 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
         );
     }
 
-    // 5. Reaching git-only actions by key refuses each with the shared words, and
-    // never with the "no changes to show" a git-empty pane would use.
-    fx.app.focus = FocusPane::Files;
-    fx.app.files_index = 1; // notes.md
-    let plain_refusal = "This folder has no git repository, so that action is not available here. \
-                        Run git init in it and dux will track its changes.";
-    for action in [
-        Action::StageUnstage,
-        Action::CommitChanges,
-        Action::EngageCommitInput,
-    ] {
-        fx.app.status =
-            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
-        let ev = first_bound_key(action);
-        fx.app.handle_key(ev).unwrap();
-        assert_eq!(fx.app.input_target, InputTarget::None);
-        let msg = fx.app.status.text();
-        assert_eq!(
-            msg, plain_refusal,
-            "reaching {action:?} on a plain folder must refuse with the shared sentence"
-        );
-        assert!(
-            !msg.to_lowercase().contains("no changes to show"),
-            "a plain folder's files are on screen, so {action:?} must not say there are none: {msg:?}"
-        );
-    }
-    let push_refusal = format!(
-        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
-         of its own, so there is nothing to push. {}",
-        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
-    );
-    let pull_refusal = format!(
-        "Agent \"made\" is a standalone agent: it runs in a folder dux created and has no branch \
-         of its own, so there is nothing to pull into. {}",
-        dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY
-    );
-    for (action, expected) in [
-        (Action::PushToRemote, push_refusal.as_str()),
-        (Action::PullFromRemote, pull_refusal.as_str()),
-    ] {
-        fx.app.status =
-            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
-        fx.app.handle_key(first_bound_key(action)).unwrap();
-        assert_eq!(
-            fx.app.status.text(),
-            expected,
-            "reaching {action:?} must say who made the standalone folder"
-        );
-    }
-
-    // A folder the person chose says who chose it.
-    select_session(&mut fx.app, "chosen");
-    fx.app.status =
-        crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5));
-    fx.app
-        .handle_key(first_bound_key(Action::PushToRemote))
-        .unwrap();
-    let chosen_msg = fx.app.status.text();
-    assert!(
-        chosen_msg.contains("a folder you chose") && !chosen_msg.contains("a folder dux created"),
-        "a chosen folder's refusal must say so, got: {chosen_msg:?}"
-    );
+    // 5. Reaching git-only actions by key refuses each with the shared words.
+    refuse_git_only_keys_in_a_plain_folder(&mut fx);
 }

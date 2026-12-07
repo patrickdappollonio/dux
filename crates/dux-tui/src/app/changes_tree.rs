@@ -54,33 +54,52 @@ pub(crate) fn changes_side(section: RightSection) -> Option<ChangesSide> {
     }
 }
 
-/// How an entry is named on screen: a folder's path with a trailing slash,
+/// How an entry is shaped on screen: a folder's path takes a trailing slash,
 /// which is what tells it apart from a file of the same name.
-pub(crate) fn entry_label(file_path: &str, is_folder: bool) -> String {
-    if is_folder {
-        format!("{file_path}/")
-    } else {
-        file_path.to_string()
+#[derive(Clone, Copy)]
+pub(crate) enum EntryShape {
+    /// A file or a symbolic link.
+    File,
+    /// A folder, nested repository, or linked worktree.
+    Folder,
+}
+
+/// How an entry is named on screen.
+pub(crate) fn entry_label(file_path: &str, shape: EntryShape) -> String {
+    match shape {
+        EntryShape::Folder => format!("{file_path}/"),
+        EntryShape::File => file_path.to_string(),
     }
 }
 
 /// Whether a changed-file kind is drawn as a folder, with a trailing slash.
-pub(crate) fn kind_is_folder(kind: &ChangedFileKind) -> bool {
-    matches!(
+pub(crate) fn kind_shape(kind: &ChangedFileKind) -> EntryShape {
+    if matches!(
         kind,
         ChangedFileKind::Directory(_)
             | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree
-    )
+    ) {
+        EntryShape::Folder
+    } else {
+        EntryShape::File
+    }
 }
 
 pub(crate) fn folder_label(file: &ChangedFile) -> String {
-    entry_label(&file.path, file.is_folder())
+    entry_label(
+        &file.path,
+        if file.is_folder() {
+            EntryShape::Folder
+        } else {
+            EntryShape::File
+        },
+    )
 }
 
 fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
-    entry_label(file_path, kind_is_folder(kind))
+    entry_label(file_path, kind_shape(kind))
 }
 
 fn run_plain_folder_discard(

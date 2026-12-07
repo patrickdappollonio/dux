@@ -10169,7 +10169,7 @@ impl App {
     ) -> Vec<Line<'static>> {
         let name = crate::app::changes_tree::entry_label(
             file_path,
-            crate::app::changes_tree::kind_is_folder(kind),
+            crate::app::changes_tree::kind_shape(kind),
         );
         let target = dux_core::plain_folder::PlainDiscardTarget::One(&name);
         let mut lines = vec![Line::from("")];

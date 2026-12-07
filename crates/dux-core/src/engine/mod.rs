@@ -1979,24 +1979,32 @@ impl SessionGitAccess {
     }
 }
 
+/// Who made a standalone agent's folder, for the refusal's own words.
+#[derive(Clone, Copy)]
+pub(crate) enum FolderMadeBy {
+    /// The person chose it; dux never deletes it.
+    User,
+    /// dux created it.
+    Dux,
+}
+
 /// The refusal every branch-identity git feature gives for a standalone agent: a
 /// sentence in the user's terms, with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
-    standalone_agent_refusal_in_folder(agent_name, false, feature, remedy)
+    standalone_agent_refusal_in_folder(agent_name, FolderMadeBy::User, feature, remedy)
 }
 
 /// The same refusal, saying who made the standalone folder: "a folder you chose"
 /// only for one the person chose, "a folder dux created" for one dux made.
 pub(crate) fn standalone_agent_refusal_in_folder(
     agent_name: &str,
-    folder_created_by_dux: bool,
+    made_by: FolderMadeBy,
     feature: &str,
     remedy: &str,
 ) -> String {
-    let folder = if folder_created_by_dux {
-        "a folder dux created"
-    } else {
-        "a folder you chose"
+    let folder = match made_by {
+        FolderMadeBy::User => "a folder you chose",
+        FolderMadeBy::Dux => "a folder dux created",
     };
     format!(
         "Agent \"{agent_name}\" is a standalone agent: it runs in {folder} and has \
@@ -6143,7 +6151,11 @@ impl Engine {
             Some(managed) => Ok(managed),
             None => anyhow::bail!(standalone_agent_refusal_in_folder(
                 &session.display_label(),
-                session.workspace.folder_created_by_dux(),
+                if session.workspace.folder_created_by_dux() {
+                    FolderMadeBy::Dux
+                } else {
+                    FolderMadeBy::User
+                },
                 feature,
                 remedy
             )),
