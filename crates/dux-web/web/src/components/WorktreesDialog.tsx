@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Copy, FileWarning, FolderGit2, FolderX, Trash2 } from "lucide-react"
 
 import { Spinner } from "@/components/Spinner"
+import { ErrorLine } from "@/components/ErrorLine"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import {
@@ -443,6 +444,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const attachWorktreeEntries = useHeldWhileClosed(open, state.attachWorktreeEntries)
   const attachWorktreeLeftovers = useHeldWhileClosed(open, state.attachWorktreeLeftovers)
   const attachWorktreeLoading = useHeldWhileClosed(open, state.attachWorktreeLoading)
+  const attachWorktreeError = useHeldWhileClosed(open, state.attachWorktreeError) ?? null
   const attachWorktreeFromPicker = useHeldWhileClosed(open, state.attachWorktreeFromPicker)
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
@@ -541,15 +543,32 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             beingRemoved.length === 0 &&
             attachWorktreeLeftovers.length === 0 ? (
             // The spinner's box, so the dialog keeps its height when the list
-            // turns out empty.
-            <div className="flex h-64 items-center justify-center max-md:h-40">
-              <EmptyState
-                size="compact"
-                title="This project has no worktrees dux manages yet. Create an agent and one appears here."
-              />
+            // turns out empty or failed to load.
+            <div className="flex h-64 items-center justify-center px-3 max-md:h-40">
+              {attachWorktreeError !== null ? (
+                <ErrorLine shape="block">
+                  {typeof attachWorktreeError === "string"
+                    ? attachWorktreeError
+                    : renderProse(attachWorktreeError)}
+                </ErrorLine>
+              ) : (
+                <EmptyState
+                  size="compact"
+                  title="This project has no worktrees dux manages yet. Create an agent and one appears here."
+                />
+              )}
             </div>
           ) : (
             <ScrollListRows gap="none" semantics="none">
+              {attachWorktreeError !== null ? (
+                <div className="p-2">
+                  <ErrorLine shape="block">
+                    {typeof attachWorktreeError === "string"
+                      ? attachWorktreeError
+                      : renderProse(attachWorktreeError)}
+                  </ErrorLine>
+                </div>
+              ) : null}
               {adoptable.map((entry) => {
                 const isSelected = selected === entry.worktree_path
                 return (

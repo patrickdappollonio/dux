@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react"
 
 import type { Bootstrap } from "@/lib/bootstrapApi"
+import { chip } from "@/lib/prose"
 import { NO_NOTES_EXPLANATION } from "@/lib/releaseNotes"
 import { installBrowserHistory } from "@/test/browserHistory"
 import type { DuxState, FirstLoadDialogState } from "@/lib/store"
@@ -27,6 +28,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     useDux: () => mockState,
     closeFirstLoad: vi.fn(),
     openAddProject: vi.fn(),
+    openReleaseNotes: vi.fn(),
   }
 })
 
@@ -39,6 +41,7 @@ const { FirstLoadDialog } = await import("./FirstLoadDialog")
 const store = await import("@/lib/store")
 const closeFirstLoad = vi.mocked(store.closeFirstLoad)
 const openAddProject = vi.mocked(store.openAddProject)
+const openReleaseNotes = vi.mocked(store.openReleaseNotes)
 
 const NOTES = {
   version: "v0.6.0",
@@ -120,6 +123,7 @@ beforeEach(() => {
   installBootStubs()
   closeFirstLoad.mockClear()
   openAddProject.mockClear()
+  openReleaseNotes.mockClear()
 })
 
 afterEach(() => cleanup())
@@ -396,6 +400,42 @@ describe("FirstLoadDialog", () => {
       expect(
         screen.queryByText("Fetching the release notes from GitHub…"),
       ).toBeNull()
+    })
+
+    it("shows missing release notes as missing with its tag chip and no Try again button", () => {
+      seed({
+        screen: "whats_new",
+        automatic: false,
+        error: [
+          "GitHub has no published release for tag ",
+          chip("v0.6.0"),
+          ", so there are no release notes to show.",
+        ],
+        errorKind: "missing",
+      })
+      render(<FirstLoadDialog />)
+      const missing = screen.getByTestId("whats-new-missing")
+      expect(missing.textContent).toBe(
+        "GitHub has no published release for tag v0.6.0, so there are no release notes to show.",
+      )
+      expect(missing.querySelector("code")?.textContent).toBe("v0.6.0")
+      expect(screen.queryByTestId("whats-new-error")).toBeNull()
+      expect(within(footer()).queryByRole("button", { name: "Try again" })).toBeNull()
+    })
+
+    it("offers Try again on a passing 503 unavailable failure", () => {
+      seed({
+        screen: "whats_new",
+        automatic: false,
+        error: "dux could not fetch the release notes right now. Try again.",
+        errorKind: "retryable",
+      })
+      render(<FirstLoadDialog />)
+      expect(screen.getByTestId("whats-new-error").textContent).toBe(
+        "dux could not fetch the release notes right now. Try again.",
+      )
+      fireEvent.click(within(footer()).getByRole("button", { name: "Try again" }))
+      expect(openReleaseNotes).toHaveBeenCalledTimes(1)
     })
   })
 

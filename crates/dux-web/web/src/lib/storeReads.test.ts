@@ -1,0 +1,509 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import "./store"
+
+import { BootstrapFetchError, type Bootstrap, fetchBootstrap } from "./bootstrapApi"
+import { ReleaseNotesFetchError, firstLoadApi } from "./firstLoadApi"
+import { ReplyError } from "./jsonRequest"
+import { chip, proseText } from "./prose"
+import { ResourcesFetchError, resourcesApi } from "./resourcesApi"
+import { WorkspaceFetchError, fetchWorkspace } from "./workspaceApi"
+import { duxAnswer } from "@/test/duxAnswer"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
+
+const { notices } = vi.hoisted(() => ({
+  notices: [] as { tone: string; message: unknown }[],
+}))
+
+vi.mock("./notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./notify")>()
+  return {
+    ...actual,
+    notify: (tone: string, message: unknown) => {
+      notices.push({ tone, message })
+      return "id"
+    },
+    notifyError: (message: unknown) => {
+      notices.push({ tone: "error", message })
+      return "id"
+    },
+    notifyWarning: (message: unknown) => {
+      notices.push({ tone: "warning", message })
+      return "id"
+    },
+    notifySuccess: (message: unknown) => {
+      notices.push({ tone: "success", message })
+      return "id"
+    },
+  }
+})
+
+function makeBootstrap(): Bootstrap {
+  return {
+    available_providers: ["claude"],
+    macros: [],
+    welcome_tips: [],
+    dux_version: "v1.2.3",
+    randomize_agent_names_by_default: false,
+    gh_available: false,
+    github_integration: false,
+    copy_on_select: true,
+    pr_banner_position: "top",
+    agent_scrollback_lines: 10000,
+    show_changes_pane: true,
+    always_show_tab_strip: false,
+    global_env: {},
+    status_clear_seconds: 6,
+  }
+}
+
+const SPINE = {
+  rev: 1,
+  projects: [{ id: "p1", name: "alpha", path: "/repo/alpha", path_missing: false, leading_branch: "main", current_branch: "main", branch_status: "leading", default_provider: "claude" }],
+  sessions: [
+    {
+      id: "s1",
+      title: "worker",
+      provider: "claude",
+      status: "active",
+      auto_reopen_enabled: false,
+      tabs: [{ id: "s1", provider: "claude", order: 0, working: false, has_output: false, has_live_process: true }],
+      slot_tab_id: "s1",
+      has_output: false,
+      working: false,
+      workspace: {
+        kind: "managed",
+        project_id: "p1",
+        branch_name: "worker",
+        initial_branch: "worker",
+        branch_provenance: "created",
+        source_branch: "main",
+        worktree_path: "/wt/worker",
+      },
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    },
+  ],
+  terminals: [],
+  sidebar: { groups: [], agentless_start: null },
+}
+
+let handler: (url: string, init?: RequestInit) => Response | Promise<Response> | null = () => null
+
+const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+  const url = String(input)
+  const custom = handler(url, init)
+  if (custom !== null) return custom
+  if (url.includes("/api/v1/auth/status")) {
+    return new Response(
+      JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+  }
+  if (url.includes("/api/v1/bootstrap")) {
+    return new Response(JSON.stringify(makeBootstrap()), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  if (url.includes("/api/v1/workspace")) {
+    return new Response(JSON.stringify(SPINE), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  return new Response(JSON.stringify({}), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  })
+})
+
+beforeEach(() => {
+  notices.length = 0
+  handler = () => null
+  vi.stubGlobal("location", { host: "localhost:0", pathname: "/", search: "", hash: "" })
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  })
+  vi.stubGlobal("window", { addEventListener: () => {} })
+  vi.stubGlobal("history", { go: () => {}, pushState: () => {}, replaceState: () => {}, state: null })
+  vi.stubGlobal("WebSocket", FakeWebSocket)
+  vi.stubGlobal("fetch", fetchMock)
+  vi.resetModules()
+})
+
+afterEach(async () => {
+  const store = await import("./store")
+  store.eventsSocket.dispose()
+  vi.unstubAllGlobals()
+  fetchMock.mockClear()
+})
+
+async function loadStore() {
+  const mod = await import("./store")
+  await vi.waitFor(() => {
+    expect(mod.getSnapshot().bootstrap).not.toBeNull()
+    expect(mod.getSnapshot().spine).not.toBeNull()
+  })
+  notices.length = 0
+  return mod
+}
+
+describe("read error classes carry ReplyError reason, subject and chips", () => {
+  it("WorkspaceFetchError, BootstrapFetchError, ResourcesFetchError, and ReleaseNotesFetchError extend ReplyError", async () => {
+    handler = (url) => {
+      if (url.includes("/api/v1/workspace")) {
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."])
+      }
+      if (url.includes("/api/v1/bootstrap")) {
+        return duxAnswer(503, { "x-dux-reason": "no-answer" }, ["dux's engine did not answer."])
+      }
+      if (url.includes("/api/v1/resources")) {
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."])
+      }
+      if (url.includes("/api/v1/release-notes")) {
+        return duxAnswer(
+          404,
+          { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" },
+          ["GitHub has no published release for tag ", chip("v1.2.3"), "."],
+        )
+      }
+      return null
+    }
+
+    const wsErr = await fetchWorkspace().catch((e) => e)
+    expect(wsErr).toBeInstanceOf(WorkspaceFetchError)
+    expect(wsErr).toBeInstanceOf(ReplyError)
+    expect(wsErr).toMatchObject({ kind: "no-answer", reason: "not-sent" })
+
+    const bsErr = await fetchBootstrap().catch((e) => e)
+    expect(bsErr).toBeInstanceOf(BootstrapFetchError)
+    expect(bsErr).toBeInstanceOf(ReplyError)
+    expect(bsErr).toMatchObject({ kind: "no-answer", reason: "no-answer" })
+
+    const resErr = await resourcesApi.get().catch((e) => e)
+    expect(resErr).toBeInstanceOf(ResourcesFetchError)
+    expect(resErr).toBeInstanceOf(ReplyError)
+    expect(resErr).toMatchObject({ kind: "no-answer", reason: "not-sent" })
+
+    const rnErr = await firstLoadApi.fetchReleaseNotes().catch((e) => e)
+    expect(rnErr).toBeInstanceOf(ReleaseNotesFetchError)
+    expect(rnErr).toBeInstanceOf(ReplyError)
+    expect(rnErr).toMatchObject({
+      kind: "wrong",
+      reason: "unknown",
+      subject: "release-notes",
+      said: ["GitHub has no published release for tag ", chip("v1.2.3"), "."],
+    })
+  })
+})
+
+describe("project reads preserve chips and never look empty on 503 or 500", () => {
+  it("openAttachWorktree sets attachWorktreeError with chips on 500 failed without toasting", async () => {
+    const failed = ["dux could not list worktrees for ", chip("alpha"), ": git failed."]
+    handler = (url) =>
+      url.includes("/api/v1/projects/p1/worktrees")
+        ? duxAnswer(500, { "x-dux-reason": "failed" }, failed)
+        : null
+    const mod = await loadStore()
+    mod.openAttachWorktree("p1")
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeLoading).toBe(false))
+    expect(mod.getSnapshot().attachWorktreeError).toEqual(failed)
+    expect(notices).toEqual([])
+  })
+
+  it("openAttachWorktree keeps existing entries on screen when a refresh answers 503 not-sent", async () => {
+    let calls = 0
+    const unavailable = ["dux's engine could not be reached. Try again."]
+    handler = (url) => {
+      if (!url.includes("/api/v1/projects/p1/worktrees")) return null
+      calls += 1
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              {
+                branch_name: "feat",
+                worktree_path: "/wt/feat",
+                branch: "feat",
+                adoptable: true,
+                reason: null,
+                dirty: false,
+                agent_id: null,
+                being_removed: false,
+                in_use: null,
+              },
+            ],
+            leftovers: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      return duxAnswer(503, { "x-dux-reason": "not-sent" }, unavailable)
+    }
+    const mod = await loadStore()
+    mod.openAttachWorktree("p1")
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(1))
+
+    handler = (url, init) => {
+      if (url.includes("/api/v1/projects/p1/worktrees") && init?.method === "DELETE") {
+        return new Response(JSON.stringify({ branch: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url.includes("/api/v1/projects/p1/worktrees")) {
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, unavailable)
+      }
+      return null
+    }
+    await mod.deleteProjectWorktree("p1", "/wt/feat", false)
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeError).toEqual(unavailable))
+    expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(1)
+  })
+
+  it("openChangeBaseBranch preserves project chips on 500 failed and 422 refused", async () => {
+    const failed = ["dux could not list the branches of ", chip("alpha"), ": git broke."]
+    handler = (url) =>
+      url.includes("/api/v1/projects/p1/branches")
+        ? duxAnswer(500, { "x-dux-reason": "failed" }, failed)
+        : null
+    const mod = await loadStore()
+    mod.openChangeBaseBranch("p1")
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().changeBaseBranchListing).toEqual({
+        kind: "failed",
+        message: failed,
+      }),
+    )
+  })
+
+  it("inspectProjectPath preserves path chips on 500 failed", async () => {
+    const failed = ["dux could not inspect ", chip("/repo/broken"), ": bad HEAD."]
+    handler = (url) =>
+      url.includes("/api/v1/projects/inspect")
+        ? duxAnswer(500, { "x-dux-reason": "failed" }, failed)
+        : null
+    const mod = await loadStore()
+    mod.inspectProjectPath("/repo/broken")
+    await vi.waitFor(() => expect(mod.getSnapshot().projectPathInspection?.loading).toBe(false))
+    expect(mod.getSnapshot().projectPathInspection?.error).toEqual(failed)
+  })
+
+  it("loadProjectWorktreeCounts clears old numbers to null on 503 not-sent so old counts are never presented as current", async () => {
+    handler = (url) =>
+      url.includes("/api/v1/projects/worktree-counts")
+        ? new Response(JSON.stringify({ counts: { p1: 3 } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        : null
+    const mod = await loadStore()
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toEqual({ p1: 3 }))
+
+    handler = (url) =>
+      url.includes("/api/v1/projects/worktree-counts")
+        ? duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."])
+        : null
+    mod.loadProjectWorktreeCounts()
+    await vi.waitFor(() => expect(mod.getSnapshot().projectWorktreeCounts).toBeNull())
+  })
+})
+
+describe("missing subjects vs passing failures", () => {
+  it("prunes an added tab only on 404 unknown/session, never on 404 unknown/route or 503 not-sent", async () => {
+    let sessionAnswer: () => Response = () =>
+      duxAnswer(503, { "x-dux-reason": "not-sent" }, ["dux's engine is not running."])
+    handler = (url, init) => {
+      if (url === "/api/v1/sessions/s1/tabs" && init?.method === "POST") {
+        return new Response(JSON.stringify({ tab_id: "t-new" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url === "/api/v1/sessions/s1" && (init?.method ?? "GET") === "GET") {
+        return sessionAnswer()
+      }
+      return null
+    }
+    const mod = await loadStore()
+    mod.addTab("s1")
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "t-new" }),
+    )
+
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 2,
+      workspace: { ...SPINE, rev: 2 },
+    } as never)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "t-new" })
+
+    sessionAnswer = () =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "route" }, ["Unknown route."])
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 3,
+      workspace: { ...SPINE, rev: 3 },
+    } as never)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "t-new" })
+
+    sessionAnswer = () =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "session" }, ["That session is not there."])
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 4,
+      workspace: { ...SPINE, rev: 4 },
+    } as never)
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).not.toEqual({ kind: "agent", sessionId: "s1", tabId: "t-new" }),
+    )
+  })
+
+  it("classifies startup log 404 unknown/startup-log as missing with chips, and 503 not-sent as retryable", async () => {
+    const missingLog = [
+      "There is no startup command log named ",
+      chip("gone.log"),
+      ". Refresh the list to see what exists now.",
+    ]
+    const unreachable = ["dux's engine could not be reached. Try again."]
+    let phase: "list-503" | "list-ok" | "log-404" = "list-503"
+    handler = (url) => {
+      if (url.includes("/startup-logs/content")) {
+        return duxAnswer(
+          404,
+          { "x-dux-reason": "unknown", "x-dux-subject": "startup-log" },
+          missingLog,
+        )
+      }
+      if (url.includes("/startup-logs")) {
+        if (phase === "list-503") {
+          return duxAnswer(503, { "x-dux-reason": "not-sent" }, unreachable)
+        }
+        return new Response(
+          JSON.stringify({
+            entries: [{ name: "gone.log", modified_at: null }],
+            selected: { name: "gone.log", content: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      return null
+    }
+    const mod = await loadStore()
+    mod.openStartupLogs("s1")
+    await vi.waitFor(() => expect(mod.getSnapshot().startupLogsLoading).toBe(false))
+    expect(mod.getSnapshot().startupLogsError).toEqual(unreachable)
+    expect(mod.getSnapshot().startupLogsErrorKind).toBe("retryable")
+
+    phase = "list-ok"
+    mod.retryStartupLogs()
+    await vi.waitFor(() => expect(mod.getSnapshot().startupLogsEntries).toHaveLength(1))
+    expect(mod.getSnapshot().startupLogsError).toBeNull()
+
+    phase = "log-404"
+    mod.selectStartupLog("gone.log")
+    await vi.waitFor(() => expect(mod.getSnapshot().startupLogsLoading).toBe(false))
+    expect(mod.getSnapshot().startupLogsError).toEqual(missingLog)
+    expect(mod.getSnapshot().startupLogsErrorKind).toBe("missing")
+  })
+
+  it("classifies release notes 404 unknown/release-notes as missing with tag chip and no error toast, and 503 unavailable as retryable", async () => {
+    const missingTag = [
+      "GitHub has no published release for tag ",
+      chip("v1.2.3"),
+      ", so there are no release notes to show.",
+    ]
+    const transient = ["dux could not fetch the release notes right now. Try again."]
+    let mode: "missing" | "unavailable" = "missing"
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return mode === "missing"
+        ? duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missingTag)
+        : duxAnswer(503, { "x-dux-reason": "unavailable" }, transient)
+    }
+
+    const mod = await loadStore()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(missingTag)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("missing")
+    expect(notices).toEqual([])
+
+    mode = "unavailable"
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("retryable")
+    expect(notices).toHaveLength(1)
+    expect(proseText(notices[0].message as Parameters<typeof proseText>[0])).toContain(
+      "could not fetch the release notes",
+    )
+  })
+
+  it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {
+    const replies: Response[] = [
+      duxAnswer(503, { "x-dux-reason": "unavailable" }, ["Temporarily unavailable."]),
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "route" }, ["Unknown route."]),
+      duxAnswer(
+        404,
+        { "x-dux-reason": "unknown", "x-dux-subject": "operation" },
+        ["That operation is no longer recorded."],
+      ),
+    ]
+    let opCalls = 0
+    handler = (url, init) => {
+      if (url.endsWith("/api/v1/browse")) {
+        return new Response(JSON.stringify({ path: "/home/u", entries: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (url.endsWith("/api/v1/projects") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ id: "op-clone", kind: "project.add", state: "running", message: "", created: [] }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              location: "/api/v1/operations/op-clone",
+              "x-dux-operation": "op-clone",
+            },
+          },
+        )
+      }
+      if (url.includes("/api/v1/operations/op-clone")) {
+        opCalls += 1
+        return replies.shift() ?? duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "operation" }, ["Gone."])
+      }
+      return null
+    }
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const mod = await loadStore()
+      mod.openCloneProject()
+      mod.setCloneProjectUrl("https://example.com/owner/repo.git")
+      mod.setCloneProjectPath("/home/u/repo")
+      mod.setCloneProjectName("fixer")
+      mod.submitCloneProject()
+
+      await vi.waitFor(() => expect(opCalls).toBe(1))
+      expect(mod.getSnapshot().pendingCreateFocus).not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(2500)
+      await vi.waitFor(() => expect(opCalls).toBe(2))
+      expect(mod.getSnapshot().pendingCreateFocus).not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(2500)
+      await vi.waitFor(() => expect(opCalls).toBe(3))
+      await vi.waitFor(() => expect(mod.getSnapshot().pendingCreateFocus).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

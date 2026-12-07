@@ -677,6 +677,26 @@ describe("WorktreesDialog", () => {
     expect(screen.getByText(/no worktrees/i)).toBeTruthy()
   })
 
+  it("shows dux's failure sentence with chips instead of an empty list when listing fails", () => {
+    seed([], {
+      attachWorktreeError: ["dux could not list worktrees for ", chip("acme"), ": git failed."],
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("dux could not list worktrees for acme: git failed.")
+    expect(alert.querySelector("code")?.textContent).toBe("acme")
+    expect(screen.queryByText(/no worktrees/i)).toBeNull()
+  })
+
+  it("keeps existing worktrees on screen alongside dux's sentence when a refresh fails", () => {
+    seed([entry({ worktree_path: "/wt/acme-one", branch_name: "acme-one" })], {
+      attachWorktreeError: "dux's engine could not be reached. Try again.",
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.getByRole("button", { name: /acme-one/ })).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toBe("dux's engine could not be reached. Try again.")
+  })
+
   describe("left-over folders", () => {
     function leftover(
       overrides: Partial<LeftoverFolderView> = {},

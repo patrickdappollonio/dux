@@ -13,10 +13,12 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import {
   closeFirstLoad,
   openAddProject,
+  openReleaseNotes,
   useDux,
   type FirstLoadDialogState,
 } from "@/lib/store"
 import type { WelcomeScreenView } from "@/lib/bootstrapApi"
+import { renderProse } from "@/lib/prose"
 import { hasRenderableBody, NO_NOTES_EXPLANATION } from "@/lib/releaseNotes"
 
 // Renders the first-run welcome and post-upgrade what's-new screens from server-projected plain prose.
@@ -62,20 +64,25 @@ function FirstLoad({ open, onClosed }: { open: boolean; onClosed: () => void }) 
           },
         },
       ]
-    : [
-        { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
-        {
-          label: "Open full notes",
-          tone: "primary",
-          icon: ExternalLink,
-          ...linkOrReason(
-            notesUrl,
-            state.loading
-              ? "The release notes are still loading."
-              : "These release notes have no page to open.",
-          ),
-        },
-      ]
+    : state.errorKind === "retryable"
+      ? [
+          { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
+          { label: "Try again", tone: "primary", onSelect: () => openReleaseNotes() },
+        ]
+      : [
+          { label: "Close", tone: "plain", onSelect: () => closeFirstLoad() },
+          {
+            label: "Open full notes",
+            tone: "primary",
+            icon: ExternalLink,
+            ...linkOrReason(
+              notesUrl,
+              state.loading
+                ? "The release notes are still loading."
+                : "These release notes have no page to open.",
+            ),
+          },
+        ]
 
   return (
     <Modal
@@ -205,10 +212,16 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
           Fetching the release notes from GitHub…
         </p>
       ) : state.error !== null ? (
-        // Silent because the failed fetch already announced itself via a toast.
-        <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
-          {state.error}
-        </ErrorLine>
+        state.errorKind === "missing" ? (
+          <p data-testid="whats-new-missing" className="text-sm text-muted-foreground">
+            {typeof state.error === "string" ? state.error : renderProse(state.error)}
+          </p>
+        ) : (
+          // Silent because the failed fetch already announced itself via a toast.
+          <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
+            {typeof state.error === "string" ? state.error : renderProse(state.error)}
+          </ErrorLine>
+        )
       ) : notes && !hasRenderableBody(notes) ? (
         <p className="text-sm text-muted-foreground">{NO_NOTES_EXPLANATION}</p>
       ) : notes ? (

@@ -320,6 +320,9 @@ export type FirstLoadScreen = "welcome" | "whats_new"
 /** Mirrors `dux_core::startup::StartupCommandLogScope`. */
 export type StartupLogsScope = "agent" | "project"
 
+/** How a read failed: missing subject, passing failure, or hard error. */
+export type ReadErrorKind = "missing" | "retryable" | "failed"
+
 /** State for the welcome / what's-new dialog. */
 export interface FirstLoadDialogState {
   screen: FirstLoadScreen
@@ -331,7 +334,9 @@ export interface FirstLoadDialogState {
   /** True during an on-demand notes fetch (automatic screens arrive preloaded). */
   loading: boolean
   /** Error from a failed on-demand fetch, shown in place of the body. */
-  error: string | null
+  error: Notice | null
+  /** Classifies `error` so missing release notes differ from passing failures. */
+  errorKind?: ReadErrorKind | null
 }
 
 /** Dispatch target for the agent-creation dialog. */
@@ -412,7 +417,7 @@ export type ChangeBaseBranchListing =
       fetched: boolean
       fetchError: string | null
     }
-  | { kind: "failed"; message: string }
+  | { kind: "failed"; message: Notice }
 
 /** External store backed by `/ws/events` and REST `/api/v1/*`; PTY streams live on per-pane `PtySocket`s. */
 export interface DuxState {
@@ -484,7 +489,10 @@ export interface DuxState {
   startupLogsEntries: StartupLogEntry[]
   startupLogsSelected: StartupLogContent | null
   startupLogsLoading: boolean
-  startupLogsError: string | null
+  startupLogsError: Notice | null
+  startupLogsErrorKind: ReadErrorKind | null
+  // Log filename whose content fetch failed, or null when the listing failed.
+  startupLogsFailedName: string | null
   projectInfoTarget: string | null
   agentInfoTarget: string | null
   forceReconnectTarget: string | null
@@ -519,7 +527,7 @@ export interface DuxState {
     warning: BranchWarningView | null
     // False for an unborn HEAD; defaults to true while loading or on error.
     hasCommits: boolean
-    error: string | null
+    error: Notice | null
     loading: boolean
   } | null
   removeProjectTarget: string | null
@@ -534,6 +542,7 @@ export interface DuxState {
   // Leftover folders from incomplete worktree deletes, filled alongside entries.
   attachWorktreeLeftovers: LeftoverFolderView[]
   attachWorktreeLoading: boolean
+  attachWorktreeError: Notice | null
   // True when opened from the project picker, enabling the Back control.
   attachWorktreeFromPicker: boolean
   deleteWorktreeTarget: { projectId: string; entry: ProjectWorktreeEntryView } | null
@@ -862,6 +871,8 @@ let state: DuxState = {
   startupLogsSelected: null,
   startupLogsLoading: false,
   startupLogsError: null,
+  startupLogsErrorKind: null,
+  startupLogsFailedName: null,
   projectInfoTarget: null,
   agentInfoTarget: null,
   forceReconnectTarget: null,
@@ -885,6 +896,7 @@ let state: DuxState = {
   attachWorktreeEntries: [],
   attachWorktreeLeftovers: [],
   attachWorktreeLoading: false,
+  attachWorktreeError: null,
   attachWorktreeFromPicker: false,
   deleteWorktreeTarget: null,
   deleteLeftoverTarget: null,
@@ -2420,14 +2432,14 @@ function applyCloneRecord(request: number, view: OperationView): void {
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-// Polls the clone operation until it finishes or returns 404 (expired/restarted); retries transient errors.
+// Polls the clone operation until it finishes or reports unknown operation; retries transient errors.
 async function followCloneRecord(request: number, opId: string): Promise<void> {
   while (cloneFocusFor(request) && !cloneFocusFor(request)?.finished) {
     try {
       const view = await projectsApi.operation(opId, CLONE_RECORD_WAIT_SECONDS)
       applyCloneRecord(request, view)
     } catch (e) {
-      if (e instanceof ProjectsApiError && e.status === 404) {
+      if (e instanceof ProjectsApiError && e.reason === "unknown" && e.subject === "operation") {
         if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
         return
       }
@@ -2455,7 +2467,11 @@ function askCloneRecordAboutNewAgents(
   projectsApi
     .operation(opId, 0)
     .then((view) => applyCloneRecord(request, view))
-    .catch(() => {})
+    .catch((e) => {
+      if (e instanceof ProjectsApiError && e.reason === "unknown" && e.subject === "operation") {
+        if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
+      }
+    })
 }
 
 /** Records an explicit expand/collapse choice for a project; absent entries default to open when non-empty. */
@@ -4843,7 +4859,9 @@ function checkAddedAgentTabStillThere(sessionId: string, tabId: string): void {
       pruneAddedAgentTab(tabId)
     },
     (e: unknown) => {
-      if (e instanceof SessionsApiError && e.status === 404) pruneAddedAgentTab(tabId)
+      if (e instanceof SessionsApiError && e.reason === "unknown" && e.subject === "session") {
+        pruneAddedAgentTab(tabId)
+      }
     },
   )
 }
@@ -5862,6 +5880,15 @@ function startupLogsClient(scope: StartupLogsScope) {
   return scope === "project" ? projectsApi : sessionsApi
 }
 
+function readErrorKind(e: unknown, missingSubject: string): ReadErrorKind {
+  if (e instanceof ReplyError) {
+    if (e.reason === "unknown" && e.subject === missingSubject) return "missing"
+    if (e.kind === "no-answer" || e.reason === "unavailable") return "retryable"
+    return "failed"
+  }
+  return "retryable"
+}
+
 function loadStartupLogs(scope: StartupLogsScope, id: string): void {
   setState({
     startupLogsScope: scope,
@@ -5869,6 +5896,8 @@ function loadStartupLogs(scope: StartupLogsScope, id: string): void {
     startupLogsEntries: [],
     startupLogsSelected: null,
     startupLogsError: null,
+    startupLogsErrorKind: null,
+    startupLogsFailedName: null,
     startupLogsLoading: true,
   })
   startupLogsClient(scope)
@@ -5879,6 +5908,8 @@ function loadStartupLogs(scope: StartupLogsScope, id: string): void {
         startupLogsEntries: res.entries,
         startupLogsSelected: res.selected,
         startupLogsError: null,
+        startupLogsErrorKind: null,
+        startupLogsFailedName: null,
         startupLogsLoading: false,
       })
     })
@@ -5886,8 +5917,9 @@ function loadStartupLogs(scope: StartupLogsScope, id: string): void {
       if (!startupLogsStillTargets(scope, id)) return
       setState({
         startupLogsLoading: false,
-        startupLogsError:
-          errorText(e, "Could not load the startup command logs."),
+        startupLogsError: errorNotice(e, "Could not load the startup command logs."),
+        startupLogsErrorKind: readErrorKind(e, "startup-log"),
+        startupLogsFailedName: null,
       })
     })
 }
@@ -5900,23 +5932,51 @@ export function openProjectStartupLogs(projectId: string): void {
   loadStartupLogs("project", projectId)
 }
 
+export function refreshStartupLogs(): void {
+  const id = state.startupLogsTarget
+  if (!id) return
+  loadStartupLogs(state.startupLogsScope, id)
+}
+
+export function retryStartupLogs(): void {
+  const id = state.startupLogsTarget
+  if (!id) return
+  if (state.startupLogsFailedName !== null) {
+    selectStartupLog(state.startupLogsFailedName)
+    return
+  }
+  loadStartupLogs(state.startupLogsScope, id)
+}
+
 export function selectStartupLog(name: string): void {
   const id = state.startupLogsTarget
   if (!id) return
   const scope = state.startupLogsScope
-  setState({ startupLogsLoading: true, startupLogsError: null })
+  setState({
+    startupLogsLoading: true,
+    startupLogsError: null,
+    startupLogsErrorKind: null,
+    startupLogsFailedName: null,
+  })
   startupLogsClient(scope)
     .startupLogContent(id, name)
     .then((res) => {
       if (!startupLogsStillTargets(scope, id)) return
-      setState({ startupLogsSelected: res, startupLogsLoading: false })
+      setState({
+        startupLogsSelected: res,
+        startupLogsLoading: false,
+        startupLogsError: null,
+        startupLogsErrorKind: null,
+        startupLogsFailedName: null,
+      })
     })
     .catch((e) => {
       if (!startupLogsStillTargets(scope, id)) return
       setState({
         startupLogsLoading: false,
-        startupLogsError:
-          errorText(e, "Could not read the startup command log."),
+        startupLogsError: errorNotice(e, "Could not read the startup command log."),
+        startupLogsErrorKind: readErrorKind(e, "startup-log"),
+        startupLogsFailedName: name,
       })
     })
 }
@@ -5929,6 +5989,8 @@ export function closeStartupLogs(): void {
     startupLogsSelected: null,
     startupLogsLoading: false,
     startupLogsError: null,
+    startupLogsErrorKind: null,
+    startupLogsFailedName: null,
   })
 }
 
@@ -6565,7 +6627,7 @@ export function inspectProjectPath(path: string): void {
           currentBranch: null,
           warning: null,
           hasCommits: true,
-          error: errorText(e, "Could not inspect the path."),
+          error: errorNotice(e, "Could not inspect the path."),
           loading: false,
         },
       })
@@ -6787,8 +6849,7 @@ export function openChangeBaseBranch(projectId: string): void {
       setState({
         changeBaseBranchListing: {
           kind: "failed",
-          message:
-            errorText(e, "Could not list the branches."),
+          message: errorNotice(e, "Could not list the branches."),
         },
       })
     })
@@ -6828,6 +6889,7 @@ export function openAttachWorktree(
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
     attachWorktreeLoading: true,
+    attachWorktreeError: null,
     attachWorktreeFromPicker: fromPicker,
   })
   loadProjectWorktrees(projectId)
@@ -6842,27 +6904,31 @@ function loadProjectWorktrees(projectId: string): void {
         attachWorktreeEntries: res.entries,
         attachWorktreeLeftovers: (res.leftovers ?? []).map(normalizeLeftover),
         attachWorktreeLoading: false,
+        attachWorktreeError: null,
       })
     })
     .catch((e) => {
       if (state.attachWorktreeTarget !== projectId) return
       setState({
-        attachWorktreeEntries: [],
-        attachWorktreeLeftovers: [],
         attachWorktreeLoading: false,
+        attachWorktreeError: errorNotice(e, "Could not list the worktrees."),
       })
-      notifyError(
-        errorText(e, "Could not list the worktrees."),
-      )
     })
 }
 
-/** Fetches per-project worktree counts for picker labels; failures degrade silently to null. */
+let worktreeCountsSeq = 0
+
+/** Fetches per-project worktree counts for picker labels; failures clear stale counts to null. */
 export function loadProjectWorktreeCounts(): void {
+  const seq = ++worktreeCountsSeq
   projectsApi
     .worktreeCounts()
-    .then((res) => setState({ projectWorktreeCounts: res.counts }))
-    .catch(() => setState({ projectWorktreeCounts: null }))
+    .then((res) => {
+      if (seq === worktreeCountsSeq) setState({ projectWorktreeCounts: res.counts })
+    })
+    .catch(() => {
+      if (seq === worktreeCountsSeq) setState({ projectWorktreeCounts: null })
+    })
 }
 
 export function openDeleteWorktree(
@@ -6953,6 +7019,7 @@ export function closeAttachWorktree(): void {
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
     attachWorktreeLoading: false,
+    attachWorktreeError: null,
     attachWorktreeFromPicker: false,
     deleteWorktreeTarget: null,
     deleteLeftoverTarget: null,
@@ -7872,7 +7939,7 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       if (state.createAgentPrRequestId !== generation) return
       setState({ createAgentPrResolving: false, createAgentPrRequestId: null })
       notifyError(
-        errorText(e, "Could not work out which project that pull request is in."),
+        errorNotice(e, "Could not work out which project that pull request is in."),
       )
     })
 }
@@ -9420,8 +9487,11 @@ export function openWelcomeScreen(): void {
   })
 }
 
+let releaseNotesSeq = 0
+
 /** Opens the What's new dialog on demand and fetches release notes (ignores `ui.disable_release_notes`). */
 export function openReleaseNotes(): void {
+  const seq = ++releaseNotesSeq
   setState({
     firstLoad: {
       screen: "whats_new",
@@ -9429,25 +9499,39 @@ export function openReleaseNotes(): void {
       notes: null,
       loading: true,
       error: null,
+      errorKind: null,
     },
   })
   firstLoadApi
     .fetchReleaseNotes()
     .then((notes) => {
+      if (seq !== releaseNotesSeq) return
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
       setState({
-        firstLoad: { ...state.firstLoad, notes, loading: false, error: null },
+        firstLoad: {
+          ...state.firstLoad,
+          notes,
+          loading: false,
+          error: null,
+          errorKind: null,
+        },
       })
     })
     .catch((e) => {
-      const message =
-        errorText(e, "Could not load the release notes.")
-      notifyError(message)
+      if (seq !== releaseNotesSeq) return
+      const errorKind = readErrorKind(e, "release-notes")
+      const message = errorNotice(e, "Could not load the release notes.")
+      if (errorKind !== "missing") notifyError(message)
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
       setState({
-        firstLoad: { ...state.firstLoad, loading: false, error: message },
+        firstLoad: {
+          ...state.firstLoad,
+          loading: false,
+          error: message,
+          errorKind,
+        },
       })
     })
 }
