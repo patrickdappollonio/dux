@@ -283,8 +283,8 @@ export const fileApi = {
   // Non-recursive directory listing (`""` = root), pre-sorted dirs-first.
   tree: (root: EditorRoot, dir: string) =>
     postFile<{ dir: string; entries: DirEntry[] }>(fileUrl(root, "tree"), { dir }, "read"),
-  // The read-only facts behind the "File info…" panel. A missing entry answers
-  // 404 (the panel dismisses itself); a refused path answers 400 (it says why).
+  // Read-only facts for "File info…". A missing entry is 404 (panel closes),
+  // an invalid path is 400, and a refused path is 422.
   info: (root: EditorRoot, path: string) =>
     postFile<WorktreeEntryInfo>(fileUrl(root, "info"), { path }, "read"),
   // With `encoding` (WHATWG name), decodes strictly and returns 400 on invalid
@@ -338,8 +338,8 @@ export const fileApi = {
       { path, editor },
       "change",
     ).then((r) => r.editor),
-  // Create a new empty file. An entry already there is refused (422 `refused`),
-  // as is a missing parent folder (422 `unknown` with the folder as its subject).
+  // Create a new empty file. An entry already there is 422 `refused`; a missing
+  // parent folder is 404 `unknown` with the folder as its subject.
   createFile: (root: EditorRoot, path: string) =>
     postFileNoContent(fileUrl(root, "create-file"), { path }),
   // Create a new directory, creating missing intermediate components. An entry

@@ -2862,7 +2862,8 @@ describe("when the file changes on disk underneath the editor", () => {
     expect(screen.queryByText(/changed after you opened it/i)).toBeNull()
   })
 
-
+  // The gap between deciding "this buffer is clean, reload it" and the bytes
+  // arriving is a whole network round trip, and the user is typing through it.
   // Deciding once, at request time, throws those keystrokes away and leaves
   // the tab reading clean, so the loss is invisible. The decision has to be
   // taken again when the answer lands.
