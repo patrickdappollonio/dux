@@ -375,20 +375,23 @@ pub fn resolve_worktree_path_for_read(
     let joined = worktree.join(rel_path);
 
     // Canonicalize the FULL path so intermediate-directory symlinks are followed and
-    // containment is checked against the real location; for a new leaf, its parent.
-    let real = if let Ok(r) = std::fs::canonicalize(&joined) {
-        r
-    } else {
-        // Leaf may not exist. Try canonicalizing the parent.
-        let parent = joined.parent().unwrap_or(worktree);
-        let real_parent = std::fs::canonicalize(parent)
-            .with_context(|| format!("cannot resolve path {rel_path}"))?;
-        let leaf = joined.file_name().ok_or_else(|| {
-            anyhow::Error::new(WorktreePathError::Invalid {
-                path: rel_path.to_string(),
-            })
-        })?;
-        real_parent.join(leaf)
+    // containment is checked against the real location; for a missing leaf, its parent.
+    let real = match std::fs::canonicalize(&joined) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = joined.parent().unwrap_or(worktree);
+            let real_parent = std::fs::canonicalize(parent)
+                .with_context(|| format!("cannot resolve path {rel_path}"))?;
+            let leaf = joined.file_name().ok_or_else(|| {
+                anyhow::Error::new(WorktreePathError::Invalid {
+                    path: rel_path.to_string(),
+                })
+            })?;
+            real_parent.join(leaf)
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot resolve path {rel_path}"));
+        }
     };
 
     // Containment check against the canonical worktree.

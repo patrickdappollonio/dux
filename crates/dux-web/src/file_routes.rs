@@ -4055,5 +4055,98 @@ mod tests {
             );
             assert_eq!(body_json(resp).await["error"], "invalid");
         }
+
+        #[tokio::test]
+        async fn a_symlink_loop_answers_500_failed_never_escapes_worktree() {
+            let (tmp, wt, app) = router_with_session();
+            std::os::unix::fs::symlink("loop-b", wt.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", wt.join("loop-b")).unwrap();
+
+            for (route, payload) in [
+                ("read", serde_json::json!({ "path": "loop-a" })),
+                ("info", serde_json::json!({ "path": "loop-a" })),
+                (
+                    "write",
+                    serde_json::json!({ "path": "loop-a", "content": "x" }),
+                ),
+                ("open-in-editor", serde_json::json!({ "path": "loop-a" })),
+                ("tree", serde_json::json!({ "dir": "loop-a" })),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{route}"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("failed"),
+                    "{route}"
+                );
+                let body = body_json(resp).await;
+                assert_eq!(body["error"], "failed", "{route}: {body}");
+                assert!(
+                    !body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("leaves this folder"),
+                    "{route}: {body}"
+                );
+            }
+
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/s1/files/raw?path=loop-a")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("failed")
+            );
+            assert_eq!(body_json(resp).await["error"], "failed");
+
+            // A symlink that truly points outside still answers 400 invalid ("leaves this folder").
+            let outside = tmp.path().join("outside.txt");
+            std::fs::write(&outside, "secret\n").unwrap();
+            std::os::unix::fs::symlink(&outside, wt.join("escape.txt")).unwrap();
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": "escape.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
+            let body = body_json(resp).await;
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{body}"
+            );
+        }
     }
 }
