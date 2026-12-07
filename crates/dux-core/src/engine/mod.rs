@@ -12335,6 +12335,39 @@ mod tests {
         assert_eq!(engine.session_store.attached_prs_for_tests(), Vec::new());
     }
 
+    /// An attach the session database cannot take still holds in memory, and
+    /// its failure says the pull request is held until dux restarts.
+    #[test]
+    fn an_attach_that_cannot_be_saved_holds_in_memory_and_says_so() {
+        let (mut engine, _tmp) = engine_with_prs(&[]);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+
+        let error = engine
+            .apply_pr_attach("s1", "github.com", "o/r", 12, "Pinned", "OPEN", "")
+            .expect_err("the store refuses the write");
+
+        assert!(
+            error.to_string().contains("It holds until dux restarts."),
+            "{error:#}"
+        );
+        assert!(
+            engine.agent_prs["s1"]
+                .iter()
+                .any(|row| row.number == 12 && row.attached),
+            "the attach holds in memory: {:?}",
+            engine.agent_prs["s1"]
+        );
+        assert!(
+            engine.session_store.attached_prs_for_tests().is_empty(),
+            "nothing reached the store"
+        );
+    }
+
     /// A change whose save fails holds in memory and says so, and the next
     /// change starts from what memory holds, so it does not undo the first,
     /// even when the first took away the agent's last pull request.
