@@ -1,7 +1,7 @@
 import { forceConnectedQuery } from "./attached"
 import { type AnswerRead, ReplyError, answerRead, createJsonRequest, refusedReplyError } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import { type Accepted, type Outcome, acceptedOr, send, statedMessage, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   BranchChoiceView,
@@ -46,6 +46,7 @@ const request = createJsonRequest(
 export type ProjectSaveTaken =
   | { kind: "saved" }
   | { kind: "still-writing" }
+  | { kind: "unrecorded"; said: string }
   | {
       kind: "stopped-writing"
       said: string | Prose | null
@@ -57,8 +58,15 @@ export type ProjectSaveTaken =
 async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
   const outcome = await send("PATCH", projectUrl(id), { change: true, json: body, connection: true })
   if (!outcome.taken) {
-    const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
-    throw new ProjectsApiError(outcome.message, status, answerRead(outcome))
+    throw refusedReplyError(
+      outcome,
+      (failed) =>
+        new ProjectsApiError(
+          failed.message,
+          unansweredOutcome(failed) ? 0 : failed.reply.status,
+          answerRead(failed),
+        ),
+    )
   }
   if (outcome.kind === "done") return { kind: "saved" }
   const stopped = {
@@ -68,6 +76,12 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
     notTried: outcome.stopped?.notTried ?? [],
   }
   if (outcome.kind === "partly-done") return { kind: "stopped-writing", ...stopped }
+  // A record that already failed is a refusal the form keeps open, never a
+  // save still being written.
+  if (outcome.kind === "failed") throw refusedReplyError(outcome, changeError)
+  if (outcome.kind === "running" && outcome.withoutRecord) {
+    return { kind: "unrecorded", said: statedMessage(outcome) ?? "" }
+  }
   return { kind: "still-writing" }
 }
 

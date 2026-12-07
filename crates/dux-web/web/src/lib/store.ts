@@ -6509,6 +6509,9 @@ export type ProjectSaveResult =
       field: string | null
       done: string[]
       notTried: string[]
+      /** True when the sentence needs a look: dux wrote only part of the save,
+       * or could not write it, so a notice stays until dismissed. */
+      sticky: boolean
     }
 
 /** Applies a tri-state project settings PATCH (omitted = untouched, null = clear). */
@@ -6530,6 +6533,10 @@ export async function updateProjectSettings(
       return { kind: "saved" }
     }
     if (taken.kind === "still-writing") return { kind: "still-writing" }
+    if (taken.kind === "unrecorded") {
+      tellUnrecordedSaid(taken.said)
+      return { kind: "still-writing" }
+    }
     // The form stays open on the edits dux did not try, showing its sentence.
     return {
       kind: "stopped",
@@ -6540,6 +6547,7 @@ export async function updateProjectSettings(
       field: taken.field,
       done: taken.done,
       notTried: taken.notTried,
+      sticky: false,
     }
   } catch (e) {
     tellingFailedRecord(e)
@@ -6550,6 +6558,9 @@ export async function updateProjectSettings(
       field: e instanceof ReplyError ? e.field : null,
       done: e instanceof ReplyError ? (e.stopped?.done ?? []) : [],
       notTried: e instanceof ReplyError ? (e.stopped?.notTried ?? []) : [],
+      sticky:
+        e instanceof RecordFailedError ||
+        (e instanceof ReplyError && (e.reason === "half-saved" || e.reason === "failed")),
     }
   }
 }

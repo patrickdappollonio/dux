@@ -419,6 +419,51 @@ describe("store write actions route to REST", () => {
     expect(alerts).toEqual([])
   })
 
+  it("updateProjectSettings keeps the dialog open with dux's sentence for a 202 record that already failed", async () => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { id: "op-5", kind: "config.write", message: "The startup command could not be written." }))
+    const result = await mod.updateProjectSettings("p1", { startup_command: "make" })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("error")
+    expect(String(result.said)).toBe("The startup command could not be written.")
+    expect(result.sticky).toBe(true)
+    // The dialog holds the sentence, and dux's status for the same record is
+    // dismissed rather than shown a second time.
+    expect(raised).toEqual([])
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(alerts).toEqual([{ tone: "dismissed", text: "", id: "op-5" }])
+  })
+
+  it("updateProjectSettings reads a 202 record that ended partly as a stop with its headers", async () => {
+    const mod = await loadStore()
+    actionAnswer = () =>
+      acceptedWith(
+        record("partial", { id: "op-6", kind: "config.write", message: "Only the startup command was saved." }),
+        { "x-dux-field": "env", "x-dux-done": "startup_command" },
+      )
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("warning")
+    expect(String(result.said)).toBe("Only the startup command was saved.")
+    expect(result.field).toBe("env")
+    expect(result.done).toEqual(["startup_command"])
+    expect(result.notTried).toEqual([])
+    expect(raised).toEqual([])
+  })
+
+  it("updateProjectSettings tells dux's sentence once for a 202 without a record", async () => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toEqual({
+      kind: "still-writing",
+    })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED }])
+    expect(alerts).toEqual([])
+  })
+
   it("updateProjectSettings says in its own words what dux did not try when dux's record gives no sentence", async () => {
     const mod = await loadStore()
     actionAnswer = stillWriting("", { "x-dux-not-tried": "env" })
