@@ -425,9 +425,9 @@ async fn the_on_demand_read_works_even_with_the_automatic_screens_disabled() {
     assert_eq!(notes["version"], "v0.6.0");
 }
 
-/// A definitive "no such release" is a 404 with an explanation, not a silent
-/// empty screen. Retrying cannot change the answer, so the client must be able to
-/// say so.
+/// A definitive "no such release" is a 404 with reason `unknown` and subject
+/// `release-notes`, not a silent empty screen. Retrying cannot change the
+/// answer, so the client must be able to say so.
 #[tokio::test]
 async fn an_unpublished_release_answers_404_with_a_readable_reason() {
     let github = FakeGithub::serving_no_release();
@@ -437,17 +437,33 @@ async fn an_unpublished_release_answers_404_with_a_readable_reason() {
         .await
         .expect("request");
     assert_eq!(resp.status(), 404);
-    let body = resp.text().await.expect("body");
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("unknown")
+    );
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::SUBJECT_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("release-notes")
+    );
+    let body: serde_json::Value = resp.json().await.expect("JSON answer body");
+    assert_eq!(body["error"], "unknown", "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
     assert!(
-        body.to_lowercase().contains("no published release"),
+        message.to_lowercase().contains("no published release"),
         "the failure must explain itself: {body}"
     );
+    assert!(message.ends_with('.'), "{body}");
+    assert!(body["segments"].is_array(), "{body}");
 }
 
-/// An unreachable GitHub is a 502 (retryable), distinct from the 404 above, and
-/// it never silently succeeds with empty notes.
+/// An unreachable GitHub is a 503 `unavailable` (retryable), distinct from the
+/// 404 above, and it never silently succeeds with empty notes.
 #[tokio::test]
-async fn an_unreachable_github_answers_502_and_never_empty_notes() {
+async fn an_unreachable_github_answers_503_unavailable_and_never_empty_notes() {
     let server = boot("", None, OFFLINE_BASE).await;
 
     let resp = reqwest::get(server.url("/api/v1/release-notes"))
@@ -455,11 +471,20 @@ async fn an_unreachable_github_answers_502_and_never_empty_notes() {
         .expect("request");
     assert_eq!(
         resp.status(),
-        502,
+        503,
         "a transient failure must be distinguishable from a definitive one"
     );
-    let body = resp.text().await.expect("body");
-    assert!(!body.trim().is_empty(), "an error must carry a reason");
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("unavailable")
+    );
+    let body: serde_json::Value = resp.json().await.expect("JSON answer body");
+    assert_eq!(body["error"], "unavailable", "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(!message.trim().is_empty(), "an error must carry a reason");
+    assert!(message.ends_with('.'), "{body}");
 }
 
 /// The on-demand read is bounded by `[server] release_notes_max_concurrency`, and
