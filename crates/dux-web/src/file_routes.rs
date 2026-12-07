@@ -1954,29 +1954,78 @@ enum OpenInEditorError {
     NoEditorAvailable,
     LaunchFailed {
         label: &'static str,
+        requested_editor: bool,
         error: anyhow::Error,
     },
 }
 
 #[cfg(test)]
+#[derive(Clone, Default)]
+struct EditorTestOverride {
+    editors: Option<Vec<dux_core::editor::DetectedEditor>>,
+    remove_before_launch: bool,
+}
+
+#[cfg(test)]
 tokio::task_local! {
-    static HIDE_INSTALLED_EDITORS: bool;
+    static EDITOR_TEST_OVERRIDE: EditorTestOverride;
 }
 
 #[cfg(test)]
 pub(crate) async fn with_no_installed_editors<F: std::future::Future>(f: F) -> F::Output {
-    HIDE_INSTALLED_EDITORS.scope(true, f).await
+    EDITOR_TEST_OVERRIDE
+        .scope(
+            EditorTestOverride {
+                editors: Some(Vec::new()),
+                remove_before_launch: false,
+            },
+            f,
+        )
+        .await
 }
 
-fn editors_hidden_in_test() -> bool {
-    #[cfg(test)]
-    {
-        HIDE_INSTALLED_EDITORS.try_with(|v| *v).unwrap_or(false)
-    }
-    #[cfg(not(test))]
-    {
-        false
-    }
+#[cfg(test)]
+async fn with_detected_editors<F: std::future::Future>(
+    editors: Vec<dux_core::editor::DetectedEditor>,
+    f: F,
+) -> F::Output {
+    EDITOR_TEST_OVERRIDE
+        .scope(
+            EditorTestOverride {
+                editors: Some(editors),
+                remove_before_launch: false,
+            },
+            f,
+        )
+        .await
+}
+
+#[cfg(test)]
+async fn with_file_vanishing_before_editor_launch<F: std::future::Future>(f: F) -> F::Output {
+    EDITOR_TEST_OVERRIDE
+        .scope(
+            EditorTestOverride {
+                editors: None,
+                remove_before_launch: true,
+            },
+            f,
+        )
+        .await
+}
+
+#[cfg(test)]
+fn editor_test_override() -> Option<EditorTestOverride> {
+    EDITOR_TEST_OVERRIDE.try_with(Clone::clone).ok()
+}
+
+fn editor_spawn_unrunnable(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+    ) || err.raw_os_error() == Some(rustix::io::Errno::NOEXEC.raw_os_error())
 }
 
 fn open_in_editor_error_response(err: &OpenInEditorError, path: &str) -> Response {
@@ -2013,16 +2062,35 @@ fn open_in_editor_error_response(err: &OpenInEditorError, path: &str) -> Respons
              Sublime Text and try again.",
         )
         .into_response(),
-        OpenInEditorError::LaunchFailed { label, error } => {
-            if let Some(io_err) = find_in_chain::<std::io::Error>(error) {
-                return crate::answer::from_io(
-                    io_err,
-                    Subject::File,
-                    "open the file in the editor",
-                )
-                .into_response();
+        OpenInEditorError::LaunchFailed {
+            label,
+            requested_editor,
+            error,
+        } => {
+            if let Some(launch_err) = find_in_chain::<dux_core::editor::EditorLaunchError>(error) {
+                match launch_err {
+                    dux_core::editor::EditorLaunchError::PathMissing { .. } => {
+                        return open_in_editor_error_response(&OpenInEditorError::Missing, path);
+                    }
+                    dux_core::editor::EditorLaunchError::SpawnFailed { source, .. }
+                        if editor_spawn_unrunnable(source) =>
+                    {
+                        let mut answer = Answer::prose(
+                            Reason::Refused,
+                            Prose::new().text("dux could not start ").name(*label).text(
+                                ". Check that it is installed and can be run, or choose another \
+                                 editor.",
+                            ),
+                        );
+                        if *requested_editor {
+                            answer = answer.field("editor");
+                        }
+                        return answer.into_response();
+                    }
+                    dux_core::editor::EditorLaunchError::SpawnFailed { .. } => {}
+                }
             }
-            dux_core::logger::error(&format!("could not launch {label}: {error:#}"));
+            dux_core::logger::error(&format!("could not launch {label} for {path}: {error:#}"));
             Answer::prose(
                 Reason::Failed,
                 Prose::new().text("dux could not launch ").name(*label).text(
@@ -2050,7 +2118,8 @@ async fn open_in_editor<R: EditorRoot>(
     let path = op.path;
     let path_for_err = path.clone();
     let requested = op.editor;
-    let hide_editors = editors_hidden_in_test();
+    #[cfg(test)]
+    let test_override = editor_test_override();
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
     let result =
@@ -2065,11 +2134,14 @@ async fn open_in_editor<R: EditorRoot>(
                     }
                     Err(e) => return Err(OpenInEditorError::Path(anyhow::Error::new(e))),
                 }
-                let editors = if hide_editors {
-                    Vec::new()
-                } else {
-                    dux_core::editor::detect_installed_editors()
+                #[cfg(test)]
+                let editors = match test_override.as_ref().and_then(|o| o.editors.clone()) {
+                    Some(editors) => editors,
+                    None => dux_core::editor::detect_installed_editors(),
                 };
+                #[cfg(not(test))]
+                let editors = dux_core::editor::detect_installed_editors();
+                let requested_editor = requested.is_some();
                 let choice = match requested {
                     Some(name) => {
                         // The key comes from the fixed editor menu: bounded by chars,
@@ -2089,9 +2161,14 @@ async fn open_in_editor<R: EditorRoot>(
                     None => dux_core::editor::preferred_editor(&editors, &configured)
                         .ok_or(OpenInEditorError::NoEditorAvailable)?,
                 };
+                #[cfg(test)]
+                if test_override.as_ref().is_some_and(|o| o.remove_before_launch) {
+                    let _ = std::fs::remove_file(&abs);
+                }
                 dux_core::editor::launch_editor(&choice, &abs).map_err(|error| {
                     OpenInEditorError::LaunchFailed {
                         label: choice.label,
+                        requested_editor,
                         error,
                     }
                 })?;
@@ -3703,6 +3780,117 @@ mod tests {
                 Some("refused")
             );
             assert_eq!(body_json(resp).await["error"], "refused");
+        }
+
+        #[tokio::test]
+        async fn open_in_editor_answers_422_when_editor_program_is_missing_or_unrunnable() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let (tmp, _wt, app) = router_with_session();
+            let missing_cmd = tmp.path().join("no-such-dir").join("true");
+            let missing_editor = dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::Zed,
+                label: "Zed",
+                config_key: "zed",
+                command: missing_cmd.to_string_lossy().into_owned(),
+            };
+            let resp = crate::file_routes::with_detected_editors(vec![missing_editor], async {
+                app.clone()
+                    .oneshot(json_req(
+                        "/api/v1/sessions/s1/files/open-in-editor",
+                        &serde_json::json!({ "path": "hello.txt", "editor": "zed" }),
+                    ))
+                    .await
+                    .unwrap()
+            })
+            .await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused");
+            let msg = body["message"].as_str().unwrap();
+            assert!(msg.contains("Zed") && msg.contains("installed"), "{body}");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "Zed")),
+                "{body}"
+            );
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let non_exec = tmp.path().join("true");
+            std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let unrunnable_editor = dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::VsCode,
+                label: "VS Code",
+                config_key: "vscode",
+                command: non_exec.to_string_lossy().into_owned(),
+            };
+            let resp =
+                crate::file_routes::with_detected_editors(vec![unrunnable_editor], async {
+                    app.oneshot(json_req(
+                        "/api/v1/sessions/s1/files/open-in-editor",
+                        &serde_json::json!({ "path": "hello.txt", "editor": "vscode" }),
+                    ))
+                    .await
+                    .unwrap()
+                })
+                .await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused");
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.contains("VS Code") && msg.contains("installed"),
+                "{body}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "VS Code")),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn open_in_editor_answers_404_when_file_vanishes_before_launch() {
+            let (_tmp, _wt, app) = router_with_session();
+            let resp = crate::file_routes::with_file_vanishing_before_editor_launch(async {
+                app.oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap()
+            })
+            .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("file")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "unknown");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "hello.txt")),
+                "{body}"
+            );
         }
 
         #[tokio::test]

@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::Result;
 
 /// An editor dux knows how to detect and launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,14 +199,58 @@ fn spec_matches(spec: &EditorSpec, configured: &str) -> bool {
         || spec.commands.contains(&configured)
 }
 
+/// Why [`launch_editor`] could not open a path in an editor program.
+#[derive(Debug)]
+pub enum EditorLaunchError {
+    /// The file or folder to open does not exist.
+    PathMissing {
+        /// The path passed to [`launch_editor`].
+        path: PathBuf,
+    },
+    /// The editor program could not be started by the operating system.
+    SpawnFailed {
+        /// The editor's display name.
+        label: &'static str,
+        /// The command dux tried to spawn.
+        command: String,
+        /// What the operating system answered.
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for EditorLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PathMissing { path } => write!(f, "Path does not exist: {}", path.display()),
+            Self::SpawnFailed {
+                label,
+                command,
+                source,
+            } => write!(f, "failed to launch {label} via {command}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for EditorLaunchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PathMissing { .. } => None,
+            Self::SpawnFailed { source, .. } => Some(source),
+        }
+    }
+}
+
 /// Opens `path` in `editor`, detached from dux.
 ///
 /// # Errors
 ///
-/// Fails when `path` does not exist or the editor's command cannot be started.
+/// Fails with [`EditorLaunchError::PathMissing`] when `path` does not exist, or
+/// [`EditorLaunchError::SpawnFailed`] when the editor's command cannot be started.
 pub fn launch_editor(editor: &DetectedEditor, path: &Path) -> Result<()> {
     if !path.exists() {
-        return Err(anyhow!("Path does not exist: {}", path.display()));
+        return Err(anyhow::Error::new(EditorLaunchError::PathMissing {
+            path: path.to_path_buf(),
+        }));
     }
 
     // Test builds only: launch nothing but the harmless stand-ins, so no test
@@ -214,8 +258,15 @@ pub fn launch_editor(editor: &DetectedEditor, path: &Path) -> Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     crate::test_provider::refuse_unlisted_launch("editor", &editor.command)?;
 
-    crate::browser::spawn_reaped(Command::new(&editor.command).arg(path), editor.label)
-        .with_context(|| format!("failed to launch {} via {}", editor.label, editor.command))?;
+    crate::browser::spawn_reaped(Command::new(&editor.command).arg(path), editor.label).map_err(
+        |source| {
+            anyhow::Error::new(EditorLaunchError::SpawnFailed {
+                label: editor.label,
+                command: editor.command.clone(),
+                source,
+            })
+        },
+    )?;
 
     Ok(())
 }
