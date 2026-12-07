@@ -10,6 +10,8 @@ import {
   changedStatusLookup,
   discardActsOn,
   folderCountLabel,
+  isFolderRow,
+  plainFolderChildrenLabel,
   reconcileSelection,
   reuseUnchangedFiles,
   summarizeChangedFiles,
@@ -527,5 +529,34 @@ describe("changedStatusLookup", () => {
     ])
     expect(lookup.get("vendor/lib")).toBe("?")
     expect(lookup.get("vendor/lib/own.c")).toBeUndefined()
+  })
+})
+
+describe("lazy plain-folder rows", () => {
+  const lazyDir: ChangedFileView = {
+    ...file("data", "?"),
+    kind: "directory",
+    fingerprint: "p1",
+  }
+
+  it("omits the unread count label while still allowing selection and discard", () => {
+    expect(isFolderRow(lazyDir)).toBe(true)
+    expect(isFolderRow(file("notes.md", "?"))).toBe(false)
+    expect(folderCountLabel(lazyDir)).toBeNull()
+    expect(changedFileCount(lazyDir)).toBe(1)
+    expect(discardActsOn(lazyDir)).toBe(true)
+  })
+
+  it("summarizes loaded plain-folder children by files and folders", () => {
+    expect(plainFolderChildrenLabel([])).toBe("0 files")
+    expect(plainFolderChildrenLabel([file("a.txt", "?"), file("b.txt", "?")])).toBe("2 files")
+    expect(plainFolderChildrenLabel([lazyDir])).toBe("1 folder")
+    expect(
+      plainFolderChildrenLabel([
+        file("a.txt", "?"),
+        lazyDir,
+        { ...lazyDir, path: "scripts" },
+      ]),
+    ).toBe("1 file, 2 folders")
   })
 })

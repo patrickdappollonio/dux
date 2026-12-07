@@ -4,12 +4,14 @@
 import { useSyncExternalStore } from "react"
 
 import { ChangesFetchAborted, fetchFolderChildren } from "./changesApi"
+import { plainFolderChildrenLabel } from "./changedFiles"
 import {
   NO_EXPANSIONS,
   collapseFolder,
   expandFolder,
   failFolder,
   folderKey,
+  folderSignature,
   reconcileExpansions,
   retryFolder,
   settleFolderAndReconcile,
@@ -18,11 +20,46 @@ import {
 import type { ChangesSection } from "./changesWindow"
 import type { ChangedFileView } from "./types"
 
+export interface OpenedFolderSummary {
+  signature: string
+  countLabel: string
+  additions: number
+}
+
 const bySession = new Map<string, Expansions>()
+const openedSummaries = new Map<string, OpenedFolderSummary>()
 const inflight = new Map<string, AbortController>()
 const listeners = new Set<() => void>()
 
 const requestKey = (sessionId: string, key: string) => `${sessionId}|${key}`
+
+export function openedFolderSummary(
+  sessionId: string,
+  section: ChangesSection,
+  row: ChangedFileView,
+): OpenedFolderSummary | null {
+  const entry = openedSummaries.get(requestKey(sessionId, folderKey(section, row.path)))
+  if (!entry || entry.signature !== folderSignature(row)) return null
+  return entry
+}
+
+function recordOpenedSummary(
+  sessionId: string,
+  section: ChangesSection,
+  path: string,
+  signature: string,
+  children: readonly ChangedFileView[],
+): void {
+  const additions = children.reduce(
+    (sum, child) => (child.binary || child.diff_excluded ? sum : sum + child.additions),
+    0,
+  )
+  openedSummaries.set(requestKey(sessionId, folderKey(section, path)), {
+    signature,
+    countLabel: plainFolderChildrenLabel(children),
+    additions,
+  })
+}
 
 export function expansionsFor(sessionId: string): Expansions {
   return bySession.get(sessionId) ?? NO_EXPANSIONS
@@ -80,6 +117,8 @@ function request(sessionId: string, section: ChangesSection, path: string): void
       if (inflight.get(id) !== controller) return
       inflight.delete(id)
       const current = expansionsFor(sessionId)
+      const node = current.get(key)
+      if (node) recordOpenedSummary(sessionId, section, path, node.signature, answer.children)
       const { next, refetch } = settleFolderAndReconcile(
         current,
         section,
@@ -141,9 +180,42 @@ export function reconcileFolders(
   for (const { section, path } of refetch) request(sessionId, section, path)
 }
 
+/** Refetches every expanded parent folder of `paths` so deletes inside nested folders appear immediately. */
+export function refreshExpandedParents(
+  sessionId: string,
+  section: ChangesSection,
+  paths: readonly string[],
+): void {
+  const current = expansionsFor(sessionId)
+  if (current.size === 0) return
+  const parents = new Set<string>()
+  for (const path of paths) {
+    const cut = path.lastIndexOf("/")
+    if (cut > 0) {
+      const parent = path.slice(0, cut)
+      if (current.has(folderKey(section, parent))) parents.add(parent)
+    }
+  }
+  for (const dir of parents) request(sessionId, section, dir)
+}
+
+/** Quietly refetches every currently expanded folder for `sessionId` (used by explicit Refresh). */
+export function refreshAllExpandedFolders(sessionId: string): void {
+  const current = expansionsFor(sessionId)
+  if (current.size === 0) return
+  for (const key of current.keys()) {
+    const cut = key.indexOf(":")
+    if (cut < 0) continue
+    const section = key.slice(0, cut) as ChangesSection
+    const path = key.slice(cut + 1)
+    request(sessionId, section, path)
+  }
+}
+
 export function resetExpansionsForTests(): void {
   for (const controller of inflight.values()) controller.abort()
   inflight.clear()
   bySession.clear()
+  openedSummaries.clear()
   for (const listener of listeners) listener()
 }

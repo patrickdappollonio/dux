@@ -64,7 +64,9 @@ import { macroPayloadBytes, savedMacrosEdit, type MacrosEdit } from "./macros"
 import { unsavedChangesLabel } from "./unsavedChanges"
 import { normalizeLeftover } from "./leftoverFolder"
 import { reuseUnchangedFiles } from "./changedFiles"
-import { discardConfirmation, discardOutcome } from "./discardOutcome"
+import { discardConfirmation, discardOutcome, plainDiscardOutcome } from "./discardOutcome"
+import { refreshAllExpandedFolders, refreshExpandedParents } from "./changesExpansion"
+import { isFolderRow } from "./changedFiles"
 import { terminalsApi } from "./terminalsApi"
 import { tabsApi } from "./tabsApi"
 import { browseApi } from "./browseApi"
@@ -282,6 +284,7 @@ import type {
 } from "./types"
 import {
   changesQuietReason,
+  isPlainFolderChanges,
   sessionLabel,
   supportsBranchGit,
   workspaceProjectId,
@@ -1546,6 +1549,7 @@ export async function forceRefreshChanges(): Promise<void> {
     await git.refreshChanges(id)
   } finally {
     await restartChanges(id)
+    refreshAllExpandedFolders(id)
   }
 }
 
@@ -1786,8 +1790,28 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Respells the URL if a pin move or remembered tab changed whether the bare address opens the slot.
   if (pinMove !== null || selectedBareAddressOpensSlot() !== bareOpenedSlot) syncUrl("replace")
   refreshAttentionChrome()
+  // When the selected agent's changes mode flips (e.g. startup probe settling or `git init`),
+  // fetch the listing for the new mode without waiting for the next poll tick.
+  const selectedId = state.selectedSessionId
+  if (selectedId !== null) {
+    const before = previousSessions.find((s) => s.id === selectedId)
+    const after = spine.sessions.find((s) => s.id === selectedId)
+    if (
+      before !== undefined &&
+      after !== undefined &&
+      changesSurfaceMode(before) !== changesSurfaceMode(after) &&
+      changesQuietReason(after.workspace) === null
+    ) {
+      void restartChanges(selectedId)
+    }
+  }
   // Recorded at the end so a throw during reconciliation does not mark this revision applied.
   if (rev !== undefined) appliedWorkspaceRev = rev
+}
+
+function changesSurfaceMode(session: SessionView): "quiet" | "plain" | "git" {
+  if (changesQuietReason(session.workspace) !== null) return "quiet"
+  return isPlainFolderChanges(session.workspace) ? "plain" : "git"
 }
 
 // Preserves the visible tab/card when the selected agent's slot pin moves to another surviving tab.
@@ -4941,14 +4965,31 @@ export function closeDiscard(): void {
   setState({ discardTarget: null })
 }
 
-/** Discards working-tree changes for `row` (re-validated server-side) and confirms with a toast. */
+/** Discards working-tree changes for `row` (or deletes in a dux-created plain folder) and confirms with a toast. */
 export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  const plain = session !== undefined && isPlainFolderChanges(session.workspace)
+  if (plain) {
+    return confirmedChange(
+      git.discardPlain(sessionId, row.path).then(() => {
+        refreshExpandedParents(sessionId, "unstaged", [row.path])
+        notifySuccess(plainDiscardOutcome([row]))
+      }),
+      isFolderRow(row) ? "delete the folder" : "delete the file",
+      {
+        session: agentNamed(sessionId),
+        file: prose`The file ${chip(row.path)}`,
+        folder: prose`The folder ${chip(row.path)}`,
+      },
+    )
+  }
   return confirmedChange(
     git
       .discard(sessionId, row.path, discardConfirmation(row))
-      .then((went) =>
-        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
-      ),
+      .then((went) => {
+        refreshExpandedParents(sessionId, "unstaged", [row.path])
+        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went }))
+      }),
     row.kind === undefined ? "discard the changes" : "delete the folder",
     {
       session: agentNamed(sessionId),

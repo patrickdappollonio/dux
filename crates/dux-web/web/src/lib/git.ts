@@ -77,6 +77,9 @@ async function postGitJson<T>(
 const gitUrl = (sessionId: string, action: string) =>
   `/api/v1/sessions/${encodeURIComponent(sessionId)}/git/${action}`
 
+const plainDiscardUrl = (sessionId: string) =>
+  `/api/v1/sessions/${encodeURIComponent(sessionId)}/changes/discard`
+
 export const git = {
   stage: (sessionId: string, path: string) =>
     postGitJson<LeftOut>(gitUrl(sessionId, "stage"), { path }),
@@ -137,6 +140,37 @@ export const git = {
       { path, ...confirmation },
     )
     return answer?.files_deleted
+  },
+  // Permanently deletes a file or folder in a dux-created standalone folder without git.
+  discardPlain: (sessionId: string, path: string) =>
+    postGit(plainDiscardUrl(sessionId), { path }),
+  // Sequential deletes for ticked plain-folder entries; stops early only on a row-driven refusal.
+  discardPlainMany: async (
+    sessionId: string,
+    paths: string[],
+  ): Promise<{
+    done: string[]
+    failed: { path: string; message: string }[]
+    stopped?: { message: string; unsent: number }
+  }> => {
+    const done: string[] = []
+    const failed: { path: string; message: string }[] = []
+    for (const [index, path] of paths.entries()) {
+      try {
+        await postGit(plainDiscardUrl(sessionId), { path })
+        done.push(path)
+      } catch (err) {
+        if (isRowDriven(err)) {
+          const stopped = { message: err.message, unsent: paths.length - index }
+          return { done, failed, stopped }
+        }
+        failed.push({
+          path,
+          message: err instanceof Error ? err.message : "discard failed",
+        })
+      }
+    }
+    return { done, failed }
   },
   commit: (sessionId: string, message: string) =>
     postGit(gitUrl(sessionId, "commit"), { message }),

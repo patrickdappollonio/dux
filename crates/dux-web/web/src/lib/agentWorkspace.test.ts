@@ -8,6 +8,7 @@ import {
   changesQuietReason,
   changesGitBlockedReason,
   directoryGoneReason,
+  isPlainFolderChanges,
   missingDirectoryInfoLine,
   folderWorkspace,
   managedWorkspace,
@@ -383,5 +384,38 @@ describe("standaloneAgentDefaultName", () => {
     ["", "standalone-agent"],
   ])("names %j %j", (folder, expected) => {
     expect(standaloneAgentDefaultName(folder)).toBe(expected)
+  })
+})
+
+describe("plain-folder changes mode", () => {
+  it("enables plain-folder listing only for a dux-created folder with no repository", () => {
+    const madeNoRepo: AgentWorkspaceWire = {
+      ...folder("no_repo", "This folder is not a git repository."),
+      created_by_dux: true,
+    }
+    expect(isPlainFolderChanges(madeNoRepo)).toBe(true)
+    expect(changesQuietReason(madeNoRepo)).toBeNull()
+
+    const chosenNoRepo: AgentWorkspaceWire = {
+      ...folder("no_repo", "This folder is not a git repository."),
+      created_by_dux: false,
+    }
+    expect(isPlainFolderChanges(chosenNoRepo)).toBe(false)
+    expect(changesQuietReason(chosenNoRepo)).toBe("This folder is not a git repository.")
+
+    for (const status of [
+      "working_repo",
+      "inside_repo_rooted_elsewhere",
+      "indeterminate",
+      "unprobed",
+      "missing",
+    ] as const) {
+      const madeOther: AgentWorkspaceWire = {
+        ...folder(status, `reason ${status}`),
+        created_by_dux: true,
+      }
+      expect(isPlainFolderChanges(madeOther), status).toBe(false)
+    }
+    expect(isPlainFolderChanges(managed)).toBe(false)
   })
 })

@@ -4,7 +4,10 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
 
-import { countWords, deletableFileCount } from "@/lib/changedFiles"
+import { isPlainFolderChanges } from "@/lib/agentWorkspace"
+import { countWords, deletableFileCount, isFolderRow } from "@/lib/changedFiles"
+import { useExpansions } from "@/lib/changesExpansion"
+import { loadedChildren } from "@/lib/changesTree"
 import {
   bareRepositoriesKept,
   changedSinceOpened,
@@ -15,16 +18,28 @@ import { notifyWarning } from "@/lib/notify"
 import { closeDiscard, discardFile, useDux } from "@/lib/store"
 
 export function ConfirmDiscardFileDialog() {
-  const { discardTarget, changes } = useDux()
+  const { discardTarget, changes, spine } = useDux()
+  const expansions = useExpansions(discardTarget?.sessionId ?? "")
+  const session =
+    discardTarget !== null
+      ? spine?.sessions.find((s) => s.id === discardTarget.sessionId)
+      : undefined
+  const plainFolder = session !== undefined && isPlainFolderChanges(session.workspace)
 
   const live =
     discardTarget !== null && changes.sessionId === discardTarget.sessionId
-      ? changes.unstaged.find((f) => f.path === discardTarget.path)
+      ? (changes.unstaged.find((f) => f.path === discardTarget.path) ??
+        loadedChildren(expansions, "unstaged", changes.unstaged).find(
+          (f) => f.path === discardTarget.path,
+        ))
       : undefined
   // Close with a warning if the target's kind or count changed since opening,
   // rather than silently re-wording a confirmation under the user's click.
   const changedKind =
-    discardTarget !== null && live !== undefined && changedSinceOpened(discardTarget.row, live)
+    !plainFolder &&
+    discardTarget !== null &&
+    live !== undefined &&
+    changedSinceOpened(discardTarget.row, live)
   useEffect(() => {
     if (!changedKind || discardTarget === null || live === undefined) return
     notifyWarning(changedWhileOpen(discardTarget.row, live))
@@ -34,6 +49,7 @@ export function ConfirmDiscardFileDialog() {
   const untracked = discardTarget?.untracked ?? false
   const row = discardTarget?.row
   const kind = row?.kind
+  const plainName = row && isFolderRow(row) ? `${path}/` : path
   const bareKept = bareRepositoriesKept(
     row?.bare_repositories ?? [],
     row?.files_in_bare_repositories ?? 0,
@@ -59,7 +75,11 @@ export function ConfirmDiscardFileDialog() {
       onClose={closeDiscard}
       row={discardTarget && { sessionId: discardTarget.sessionId }}
       title={
-        kind === "directory" ? (
+        plainFolder ? (
+          <>
+            Discard <InlineCode>{plainName}</InlineCode>?
+          </>
+        ) : kind === "directory" ? (
           <>
             Delete the untracked folder <InlineCode>{`${path}/`}</InlineCode>?
           </>
@@ -75,14 +95,19 @@ export function ConfirmDiscardFileDialog() {
       }
       cancelLabel="Cancel"
       confirm={{
-        label: kind ? "Delete" : "Discard",
+        label: plainFolder ? "Discard" : kind ? "Delete" : "Discard",
         tone: "destructive",
         busy: pending,
         onSelect: () => void handleConfirm(),
       }}
     >
       <p className="text-sm text-destructive">
-        {kind === "directory" ? (
+        {plainFolder ? (
+          <>
+            <InlineCode>{plainName}</InlineCode> will be permanently DELETED from disk.
+            This action cannot be undone.
+          </>
+        ) : kind === "directory" ? (
           <>
             The {countWords(row ? deletableFileCount(row) : 0, "file", "files")} inside{" "}
             <InlineCode>{`${path}/`}</InlineCode> will be permanently DELETED from disk.

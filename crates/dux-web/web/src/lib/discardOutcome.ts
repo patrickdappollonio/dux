@@ -6,6 +6,7 @@ import {
   countWords,
   fileStatusMeta,
   deletableFileCount,
+  isFolderRow,
   joinWords,
   onlyRepositoriesWords,
 } from "@/lib/changedFiles"
@@ -113,13 +114,37 @@ function oneRow(row: ChangedFileView, went: number): Prose {
   return prose`Discarded the unstaged changes to ${chip(row.path)}. Staged changes, if any, are kept.`
 }
 
+/** Human phrase for selected plain-folder entries (files and/or folders), with no git words. */
+export function plainTargetsWords(files: number, folders: number): string {
+  const parts: string[] = []
+  if (files > 0) parts.push(countWords(files, "file", "files"))
+  if (folders > 0) parts.push(countWords(folders, "folder", "folders"))
+  return parts.length > 0 ? joinWords(parts) : countWords(0, "file", "files")
+}
+
+/** Toast prose for a completed plain-folder discard (delete from disk, no git words). */
+export function plainDiscardOutcome(rows: readonly ChangedFileView[]): Prose {
+  if (rows.length === 1) {
+    const row = rows[0]!
+    const name = isFolderRow(row) ? `${row.path}/` : row.path
+    return prose`Deleted ${chip(name)}.`
+  }
+  let files = 0
+  let folders = 0
+  for (const row of rows) {
+    if (isFolderRow(row)) folders += 1
+    else files += 1
+  }
+  return prose`Deleted ${plainTargetsWords(files, folders)}.`
+}
+
 // Why a discard leaves this row out, or null when it acts on it. The same
 // rule as `discardActsOn`, worded for the dialog that lists what it skipped.
 export function discardLeftOutReason(file: ChangedFileView): Prose | null {
   if (file.kind === "linked_worktree") {
     return prose`${chip(`${file.path}/`)} is a worktree of this repository, which the worktree manager removes`
   }
-  if (file.kind === "directory" && deletableFileCount(file) === 0) {
+  if (file.kind === "directory" && file.file_count !== undefined && deletableFileCount(file) === 0) {
     return prose`${chip(`${file.path}/`)} holds ${onlyRepositoriesWords(file)}, which a delete keeps`
   }
   return null

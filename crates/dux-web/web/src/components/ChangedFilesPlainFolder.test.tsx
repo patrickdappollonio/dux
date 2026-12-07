@@ -1,0 +1,417 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import type * as React from "react"
+
+import type { ChangesSlice, DuxState } from "@/lib/store"
+import type { ChangedFileView } from "@/lib/types"
+import { proseText } from "@/lib/prose"
+import { menuLayout, separatorProblems } from "@/test/menuLayout"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
+
+const forceRefreshChanges = vi.fn(() => Promise.resolve())
+const openEditor = vi.fn()
+const toggleChangesPane = vi.fn()
+const openDiscard = vi.fn()
+const closeDiscard = vi.fn()
+
+let mockState: DuxState
+const mockListeners = new Set<() => void>()
+function publishMockState() {
+  act(() => {
+    for (const listener of mockListeners) listener()
+  })
+}
+
+vi.mock("@/lib/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store")>()
+  const { useSyncExternalStore } = await import("react")
+  const subscribe = (listener: () => void) => {
+    mockListeners.add(listener)
+    return () => void mockListeners.delete(listener)
+  }
+  return {
+    ...actual,
+    useDux: () => useSyncExternalStore(subscribe, () => mockState),
+    useDuxSelector: <T,>(select: (state: DuxState) => T): T =>
+      useSyncExternalStore(subscribe, () => select(mockState)),
+    forceRefreshChanges: () => forceRefreshChanges(),
+    openEditor: (...args: unknown[]) => openEditor(...args),
+    toggleChangesPane: (...args: unknown[]) => toggleChangesPane(...args),
+    openDiscard: (...args: unknown[]) => openDiscard(...args),
+    closeDiscard: () => closeDiscard(),
+  }
+})
+
+const discardPlain = vi.fn(async (_id: string, _path: string) => undefined)
+const discardPlainMany = vi.fn(async (_id: string, paths: string[]) => ({
+  done: paths,
+  failed: [] as { path: string; message: string }[],
+}))
+vi.mock("@/lib/git", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/git")>()
+  return {
+    ...actual,
+    git: {
+      ...actual.git,
+      discardPlain: (id: string, path: string) => discardPlain(id, path),
+      discardPlainMany: (id: string, paths: string[]) => discardPlainMany(id, paths),
+    },
+  }
+})
+
+const fetchFolderChildren = vi.fn()
+vi.mock("@/lib/changesApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/changesApi")>()
+  return {
+    ...actual,
+    fetchFolderChildren: (...args: unknown[]) => fetchFolderChildren(...args),
+  }
+})
+
+const notifySuccess = vi.fn()
+const notifyError = vi.fn()
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return {
+    ...actual,
+    notifySuccess: (...args: unknown[]) => notifySuccess(...args),
+    notifyError: (...args: unknown[]) => notifyError(...args),
+  }
+})
+
+vi.mock("@/components/SimpleTooltip", () => ({
+  SimpleTooltip: ({
+    children,
+    content,
+  }: {
+    children: React.ReactElement
+    content: React.ReactNode
+  }) => (
+    <span data-testid="tooltip-host" data-tooltip={typeof content === "string" ? content : ""}>
+      {children}
+    </span>
+  ),
+}))
+
+installBootStubsAndMatchMedia()
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+)
+if (!Element.prototype.getAnimations) {
+  Element.prototype.getAnimations = () => []
+}
+
+const { ChangedFiles } = await import("./ChangedFiles")
+const { ConfirmDiscardFileDialog } = await import("./ConfirmDiscardFileDialog")
+const { ConfirmDiscardFilesDialog } = await import("./ConfirmDiscardFilesDialog")
+const { resetExpansionsForTests } = await import("@/lib/changesExpansion")
+
+function makeFile(path: string, additions = 5, overrides: Partial<ChangedFileView> = {}): ChangedFileView {
+  return {
+    path,
+    status: "?",
+    additions,
+    deletions: 0,
+    binary: false,
+    diff_excluded: false,
+    ...overrides,
+  }
+}
+
+function makeFolder(path: string, fingerprint = "0000000000000001"): ChangedFileView {
+  return {
+    path,
+    status: "?",
+    additions: 0,
+    deletions: 0,
+    binary: false,
+    diff_excluded: false,
+    kind: "directory",
+    fingerprint,
+  }
+}
+
+function plainFolderState(
+  unstaged: ChangedFileView[],
+  opts: {
+    createdByDux?: boolean
+    repoStatus?: "no_repo" | "working_repo" | "inside_repo_rooted_elsewhere"
+    discardTarget?: DuxState["discardTarget"]
+  } = {},
+): DuxState {
+  const created_by_dux = opts.createdByDux ?? true
+  const repo_status = opts.repoStatus ?? "no_repo"
+  const changes: ChangesSlice = {
+    sessionId: "made",
+    phase: "loaded",
+    rev: 1,
+    staged: [],
+    unstaged,
+    error: null,
+  }
+  return {
+    selectedSessionId: "made",
+    changes,
+    discardTarget: opts.discardTarget ?? null,
+    spine: {
+      projects: [],
+      terminals: [],
+      sessions: [
+        {
+          id: "made",
+          slot_tab_id: "made-slot",
+          title: "scratch-notes",
+          provider: "claude",
+          status: "active",
+          tabs: [],
+          has_output: false,
+          working: false,
+          typing: false,
+          needs_attention: false,
+          created_at: "",
+          updated_at: "",
+          auto_reopen_enabled: false,
+          workspace: {
+            kind: "folder",
+            folder_path: "/data/dux/agents/scratch-notes",
+            folder_label: "/data/dux/agents/scratch-notes",
+            created_by_dux,
+            repo_status,
+            quiet_reason:
+              repo_status === "no_repo"
+                ? "This folder has no git repository, so there are no changes to show."
+                : "",
+          },
+        },
+      ],
+    },
+  } as unknown as DuxState
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetExpansionsForTests()
+})
+
+afterEach(() => {
+  cleanup()
+  resetExpansionsForTests()
+})
+
+describe("ChangedFiles for a dux-created standalone folder without git", () => {
+  it("shows the empty-state card with 'No files yet' and the folder path when empty", () => {
+    mockState = plainFolderState([])
+    render(<ChangedFiles />)
+    expect(screen.getByText("No files yet")).toBeTruthy()
+    expect(
+      screen.getByText("Files the agent creates in this folder show up here."),
+    ).toBeTruthy()
+    expect(screen.getByText("/data/dux/agents/scratch-notes")).toBeTruthy()
+    expect(screen.queryByPlaceholderText("Filter files…")).toBeNull()
+  })
+
+  it("renders Files heading, Filter files… placeholder, New mark tooltip/aria-label, +N counts, and expands folders lazily", async () => {
+    const dataChildren = [makeFile("data/input.json", 5), makeFile("data/output.json", 5)]
+    fetchFolderChildren.mockResolvedValue({
+      dir: "data",
+      side: "unstaged",
+      children: dataChildren,
+    })
+
+    mockState = plainFolderState([
+      makeFolder("data"),
+      makeFile("notes.md", 5),
+      makeFile("plan.md", 6),
+      makeFolder("scripts"),
+    ])
+    render(<ChangedFiles />)
+
+    expect(screen.getByText("Files")).toBeTruthy()
+    expect(screen.queryByText("Unstaged")).toBeNull()
+    expect(screen.queryByText("Staged")).toBeNull()
+
+    const filter = screen.getByPlaceholderText("Filter files…")
+    expect(filter).toBeTruthy()
+
+    // Status marks carry accessible name and tooltip "New", never "Untracked".
+    expect(screen.getAllByRole("img", { name: "New" }).length).toBeGreaterThanOrEqual(4)
+    expect(screen.queryByRole("img", { name: "Untracked" })).toBeNull()
+    const tooltips = screen
+      .getAllByTestId("tooltip-host")
+      .map((el) => el.getAttribute("data-tooltip"))
+    expect(tooltips).toContain("New")
+    expect(tooltips).not.toContain("Untracked")
+
+    // Folded folders show no count before they are opened.
+    expect(screen.queryByText("0 files")).toBeNull()
+    expect(screen.getByText("+5")).toBeTruthy()
+    expect(screen.getByText("+6")).toBeTruthy()
+
+    // Clicking a file row opens it the way the git pane opens a new file today.
+    fireEvent.click(screen.getByText("notes.md"))
+    expect(openEditor).toHaveBeenCalledWith({ kind: "agent", sessionId: "made" }, "notes.md", "diff")
+
+    // Expanding `data/` fetches its children lazily and then shows its count and line sum.
+    const dataRow = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    fireEvent.click(within(dataRow).getByRole("button", { name: /^data\// }))
+    await waitFor(() => expect(screen.getByText("input.json")).toBeTruthy())
+    expect(screen.getByText("output.json")).toBeTruthy()
+    expect(screen.getByText("2 files")).toBeTruthy()
+    expect(screen.getByText("+10")).toBeTruthy()
+
+    // A nested file inside an expanded folder stays live for the discard dialog.
+    const nestedFile = makeFile("data/input.json", 4)
+    mockState = plainFolderState(mockState.changes.unstaged, {
+      discardTarget: { sessionId: "made", path: "data/input.json", untracked: true, row: nestedFile },
+    })
+    render(<ConfirmDiscardFileDialog />)
+    const nestedDialog = screen.getByRole("dialog")
+    expect(nestedDialog.textContent).toContain("Discard data/input.json?")
+    expect(closeDiscard).not.toHaveBeenCalled()
+  })
+
+  it("offers Edit and Discard… separated by a divider on a file row, omits Stage, and omits Commit in the header menu", async () => {
+    mockState = plainFolderState([makeFile("notes.md", 5), makeFolder("scripts")])
+    render(<ChangedFiles />)
+
+    // Header menu keeps Refresh and Hide; Commit, Push, Pull are absent.
+    fireEvent.click(screen.getByLabelText("Changes actions"))
+    const headerMenu = within(await screen.findByRole("menu"))
+    expect(headerMenu.queryByText("Commit…")).toBeNull()
+    expect(headerMenu.queryByText("Push")).toBeNull()
+    expect(headerMenu.queryByText("Pull")).toBeNull()
+    expect(headerMenu.getByText(/Refresh/i)).toBeTruthy()
+    expect(headerMenu.getByText("Hide Changes pane")).toBeTruthy()
+    fireEvent.keyDown(document, { key: "Escape" })
+
+    // File row menu has Edit, separator, Discard…; Stage is absent.
+    fireEvent.click(screen.getByLabelText("Actions for notes.md"))
+    const rowMenuEl = await screen.findByRole("menu")
+    const rowMenu = within(rowMenuEl)
+    expect(rowMenu.getByText("Edit")).toBeTruthy()
+    expect(rowMenu.getByText("Discard…")).toBeTruthy()
+    expect(rowMenu.queryByText("Stage")).toBeNull()
+    const rowLayout = menuLayout(rowMenuEl)
+    expect(separatorProblems(rowLayout)).toEqual([])
+    expect(rowLayout).toEqual(["Edit", "---", "Discard…"])
+    fireEvent.click(rowMenu.getByText("Discard…"))
+    expect(openDiscard).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "made", path: "notes.md" }),
+    )
+
+    // Folder row menu omits Edit and any leading separator.
+    fireEvent.click(screen.getByLabelText("Actions for scripts"))
+    const folderMenuEl = await screen.findByRole("menu")
+    const folderLayout = menuLayout(folderMenuEl)
+    expect(separatorProblems(folderLayout)).toEqual([])
+    expect(folderLayout).toEqual(["Discard…"])
+  })
+
+  it("selection mode offers Discard N… and Select all, without Stage or Unstage", async () => {
+    mockState = plainFolderState([makeFile("plan.md", 6), makeFile("report.csv", 5)])
+    render(<ChangedFiles />)
+
+    fireEvent.click(screen.getByLabelText("Select plan.md"))
+    fireEvent.click(screen.getByLabelText("Select report.csv"))
+
+    fireEvent.click(screen.getByRole("button", { name: "2 selected" }))
+    const menuEl = await screen.findByRole("menu")
+    const menu = within(menuEl)
+    expect(menu.getByText("Discard 2…")).toBeTruthy()
+    expect(menu.getByText("Select none")).toBeTruthy()
+    expect(menu.queryByText(/Stage/i)).toBeNull()
+    expect(menu.queryByText(/Unstage/i)).toBeNull()
+    const bulkLayout = menuLayout(menuEl)
+    expect(separatorProblems(bulkLayout)).toEqual([])
+    expect(bulkLayout).toEqual(["Discard 2…", "---", "Select none"])
+
+    fireEvent.click(menu.getByText("Discard 2…"))
+    const dialog = await screen.findByRole("dialog")
+    const text = (dialog.textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard 2 files?")
+    expect(text).toContain("2 files will be permanently DELETED from disk. This action cannot be undone.")
+    expect(text).not.toMatch(/untracked|changes/i)
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(discardPlainMany).toHaveBeenCalledWith("made", ["plan.md", "report.csv"]))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    const toast = proseText(notifySuccess.mock.calls[0]![0])
+    expect(toast).toBe("Deleted 2 files.")
+  })
+
+  it("single-file and single-folder discard dialogs use plain-folder wording with name chips", () => {
+    const note = makeFile("notes.md", 5)
+    mockState = plainFolderState([note], {
+      discardTarget: { sessionId: "made", path: "notes.md", untracked: true, row: note },
+    })
+    const { rerender } = render(<ConfirmDiscardFileDialog />)
+    const dialog = screen.getByRole("dialog")
+    const text = (dialog.textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard notes.md?")
+    expect(text).toContain("notes.md will be permanently DELETED from disk. This action cannot be undone.")
+    expect(text).not.toMatch(/untracked|changes/i)
+    expect(screen.getAllByText("notes.md").every((el) => el.closest("code") !== null)).toBe(true)
+
+    const folder = makeFolder("data")
+    mockState = plainFolderState([folder], {
+      discardTarget: { sessionId: "made", path: "data", untracked: true, row: folder },
+    })
+    rerender(<ConfirmDiscardFileDialog />)
+    const folderText = (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ")
+    expect(folderText).toContain("Discard data/?")
+    expect(folderText).toContain("data/ will be permanently DELETED from disk. This action cannot be undone.")
+    expect(folderText).not.toMatch(/untracked|changes/i)
+  })
+
+  it("switches to the git view when repo_status becomes working_repo and keeps chosen no_repo folders quiet", () => {
+    mockState = plainFolderState([makeFile("notes.md", 5)])
+    render(<ChangedFiles />)
+    expect(screen.getByText("Files")).toBeTruthy()
+
+    mockState = plainFolderState([makeFile("notes.md", 5)], { repoStatus: "working_repo" })
+    publishMockState()
+    expect(screen.getByText("Unstaged")).toBeTruthy()
+    expect(screen.queryByText("Files")).toBeNull()
+
+    mockState = plainFolderState([makeFile("notes.md", 5)], {
+      createdByDux: false,
+      repoStatus: "no_repo",
+    })
+    publishMockState()
+    expect(screen.getByText("No changes to show")).toBeTruthy()
+  })
+
+  it("bulk discard dialog for files and folders avoids git wording", () => {
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        plainFolder
+        sessionId="made"
+        paths={["notes.md", "data"]}
+        unstaged={[makeFile("notes.md", 5), makeFolder("data")]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    const text = (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ")
+    expect(text).toContain("Discard 1 file and 1 folder?")
+    expect(text).toContain(
+      "1 file and 1 folder will be permanently DELETED from disk. This action cannot be undone.",
+    )
+    expect(text).not.toMatch(/untracked|changes/i)
+  })
+})

@@ -131,11 +131,21 @@ export function branchShownWithoutCheckout(
   })
 }
 
+/** Whether this workspace lists plain folder files in the Changes pane
+ *  (a standalone folder dux created that has no git repository). */
+export function isPlainFolderChanges(workspace: AgentWorkspaceWire): boolean {
+  return matchWorkspace(workspace, {
+    managed: () => false,
+    folder: (w) => w.created_by_dux === true && w.repo_status === "no_repo",
+  })
+}
+
 /** Reason the changes panel is quiet, or `null` when it is active (single predicate shared
  *  by pane body and menu; empty/absent reasons normalize to `null`). */
 export function changesQuietReason(
   workspace: AgentWorkspaceWire,
 ): string | null {
+  if (isPlainFolderChanges(workspace)) return null
   const reason = matchWorkspace(workspace, {
     managed: (w) => (w.worktree_missing ? w.quiet_reason : null),
     folder: (w) => (w.repo_status === "working_repo" ? null : w.quiet_reason),

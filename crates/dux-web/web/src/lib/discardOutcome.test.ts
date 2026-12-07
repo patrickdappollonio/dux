@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest"
 import {
   discardLeftOutReason,
   discardOutcome,
+  plainDiscardOutcome,
+  plainTargetsWords,
   selectedFileCount,
 } from "./discardOutcome"
 import { stageActsOn } from "./changedFiles"
@@ -120,5 +122,30 @@ describe("folders holding only repositories", () => {
     })
     expect(stageActsOn(withFiles)).toBe(true)
     expect(stageActsOn(nested)).toBe(true)
+  })
+})
+
+describe("plainDiscardOutcome", () => {
+  const lazyDir = row("data", "?", { kind: "directory", fingerprint: "p1" })
+  const note = row("notes.md", "?")
+
+  it("chips a single file or folder and uses no git wording", () => {
+    const fileMsg = plainDiscardOutcome([note])
+    expect(proseText(fileMsg)).toBe("Deleted notes.md.")
+    expect(fileMsg.filter((s) => typeof s !== "string")).toEqual([{ name: "notes.md", quoted: false }])
+
+    const dirMsg = plainDiscardOutcome([lazyDir])
+    expect(proseText(dirMsg)).toBe("Deleted data/.")
+    expect(dirMsg.filter((s) => typeof s !== "string")).toEqual([{ name: "data/", quoted: false }])
+  })
+
+  it("summarizes multi-entry discards by files and folders without git wording", () => {
+    expect(plainTargetsWords(2, 0)).toBe("2 files")
+    expect(plainTargetsWords(0, 1)).toBe("1 folder")
+    expect(plainTargetsWords(1, 1)).toBe("1 file and 1 folder")
+    expect(proseText(plainDiscardOutcome([note, lazyDir]))).toBe(
+      "Deleted 1 file and 1 folder.",
+    )
+    expect(discardLeftOutReason(lazyDir)).toBeNull()
   })
 })

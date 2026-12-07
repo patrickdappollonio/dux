@@ -38,12 +38,15 @@ const COLORS: Record<FileStatusKind, string> = {
 // Set `tooltip={false}` when a parent slot owns the hover target (e.g. stacked under a checkbox).
 export function FileStatusIcon({
   status,
+  label: labelOverride,
   tooltip = true,
 }: {
   status: string
+  label?: string
   tooltip?: boolean
 }) {
-  const { kind, label } = fileStatusMeta(status)
+  const { kind, label: defaultLabel } = fileStatusMeta(status)
+  const label = labelOverride ?? defaultLabel
   const Icon = ICONS[kind]
   const glyph = (
     <span
