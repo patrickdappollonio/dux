@@ -367,6 +367,95 @@ fn unknown_terminal() -> Response {
     crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response()
 }
 
+/// Whether `session_id` names a standalone folder that dux created (and so holds
+/// a protected `.dux-agent-folder` mark).
+async fn root_created_by_dux(
+    state: &AppState,
+    session_id: Option<String>,
+) -> Result<bool, RouteRejection> {
+    let Some(session_id) = session_id else {
+        return Ok(false);
+    };
+    match state.engine.standalone_folder(session_id).await {
+        Ok(crate::engine_actor::StandaloneFolderAnswer::Folder { created_by_dux, .. }) => {
+            Ok(created_by_dux)
+        }
+        Ok(_) => Ok(false),
+        Err(unanswered) => Err(unanswered.into_response().into()),
+    }
+}
+
+/// Typed refusal for an editor write that would touch `.dux-agent-folder` in a
+/// folder dux created, downcast into the server's answer scheme.
+#[derive(Debug)]
+struct EditorMarkerRefusal {
+    path: String,
+    field: &'static str,
+    verb: &'static str,
+    error: dux_core::plain_folder::MarkerProtectionError,
+}
+
+impl std::fmt::Display for EditorMarkerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for EditorMarkerRefusal {}
+
+fn check_editor_marker(
+    root: &StdPath,
+    path: &str,
+    field: &'static str,
+    verb: &'static str,
+    access: dux_core::plain_folder::MarkerAccess,
+) -> Result<(), EditorMarkerRefusal> {
+    dux_core::plain_folder::check_marker_write(root, path, access).map_err(|error| {
+        EditorMarkerRefusal {
+            path: path.to_string(),
+            field,
+            verb,
+            error,
+        }
+    })
+}
+
+fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
+    use crate::answer::Answer;
+    use dux_core::answer::{Reason, Subject};
+    use dux_core::plain_folder::MarkerProtectionError;
+    use dux_core::prose::Prose;
+    match &refusal.error {
+        MarkerProtectionError::ProtectedMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    " marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
+        MarkerProtectionError::SameFileAsMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(&refusal.path)
+                .text(" is the same file as ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    ", which marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
+        MarkerProtectionError::Io(err) => {
+            crate::answer::from_io(err, Subject::File, "check dux's folder mark").into_response()
+        }
+    }
+}
+
 /// Tell an agent's changes pane that a file moved underneath it; a terminal root has
 /// no changes pane, so a write there emits nothing.
 fn refresh_root_changes<R: EditorRoot>(state: &AppState, root: &R, worktree: &StdPath) {
@@ -851,6 +940,9 @@ fn mime_for_path(path: &str) -> &'static str {
 /// The answer to a save the write itself refused: a freshness conflict, a file too
 /// large, text the chosen encoding cannot hold, or a path or containment problem.
 fn write_refusal(e: &anyhow::Error) -> Response {
+    if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+        return editor_marker_refusal_response(refusal);
+    }
     if let Some(conflict) = e.downcast_ref::<dux_core::worktree_file::WriteConflict>() {
         return (
             StatusCode::CONFLICT,
@@ -921,6 +1013,10 @@ async fn write_file<R: EditorRoot>(
     };
     // Path/containment errors are client conditions, so 400; a freshness conflict is
     // a 409 carrying the file's current stamp, so the browser can offer a choice.
+    let protect_marker = match root_created_by_dux(&state, root.changes_session()).await {
+        Ok(protect) => protect,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -938,6 +1034,16 @@ async fn write_file<R: EditorRoot>(
         let _hold = hold;
         if dux_core::plain_folder::path_has_non_utf8_match(&wt, &path) {
             return Err(None);
+        }
+        if protect_marker {
+            check_editor_marker(
+                &wt,
+                &path,
+                "path",
+                "overwrite",
+                dux_core::plain_folder::MarkerAccess::OverwriteContent,
+            )
+            .map_err(|err| Some(anyhow::Error::new(err)))?;
         }
         dux_core::worktree_file::write_file_encoded(
             &wt,
@@ -1053,6 +1159,10 @@ async fn create_file<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let protect_marker = match root_created_by_dux(&state, root.changes_session()).await {
+        Ok(protect) => protect,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -1068,12 +1178,27 @@ async fn create_file<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
+        if protect_marker {
+            check_editor_marker(
+                &wt,
+                &path,
+                "path",
+                "replace",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
+        }
         dux_core::worktree_file::create_file(&wt, &path)
     })
     .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err(e)) => {
+            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+                return editor_marker_refusal_response(refusal);
+            }
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
         Err(e) => {
             return blocking_failed("create-file", &e);
         }
@@ -1092,6 +1217,10 @@ async fn create_dir<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let protect_marker = match root_created_by_dux(&state, root.changes_session()).await {
+        Ok(protect) => protect,
+        Err(r) => return r.into_response(),
+    };
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -1107,12 +1236,27 @@ async fn create_dir<R: EditorRoot>(
     };
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
+        if protect_marker {
+            check_editor_marker(
+                &wt,
+                &path,
+                "path",
+                "replace",
+                dux_core::plain_folder::MarkerAccess::EntryOnly,
+            )
+            .map_err(anyhow::Error::new)?;
+        }
         dux_core::worktree_file::create_dir(&wt, &path)
     })
     .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err(e)) => {
+            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+                return editor_marker_refusal_response(refusal);
+            }
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
         Err(e) => {
             return blocking_failed("create-dir", &e);
         }
@@ -1150,6 +1294,10 @@ async fn rename_entry<R: EditorRoot>(
         Ok(None) => {}
         Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
+    let protect_marker = match root_created_by_dux(&state, root.changes_session()).await {
+        Ok(protect) => protect,
+        Err(r) => return r.into_response(),
+    };
     let targets = [from.clone(), to.clone()];
     let outcome = destructive_editor_op(
         &state,
@@ -1157,7 +1305,27 @@ async fn rename_entry<R: EditorRoot>(
         root.path(),
         &[&targets[0], &targets[1]],
         "move",
-        move |clear| dux_core::worktree_file::rename_entry(&wt, &from, &to, clear),
+        move |clear| {
+            if protect_marker {
+                check_editor_marker(
+                    &wt,
+                    &from,
+                    "from",
+                    "rename or move",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+                check_editor_marker(
+                    &wt,
+                    &to,
+                    "to",
+                    "replace",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+            }
+            dux_core::worktree_file::rename_entry(&wt, &from, &to, clear)
+        },
     )
     .await;
     if let Err(rejection) = outcome {
@@ -1188,6 +1356,10 @@ async fn delete_entry<R: EditorRoot>(
         Ok(false) => {}
         Err(e) => return crate::answer::task_failed("check the file name", &e).into_response(),
     }
+    let protect_marker = match root_created_by_dux(&state, root.changes_session()).await {
+        Ok(protect) => protect,
+        Err(r) => return r.into_response(),
+    };
     let target = path.clone();
     let outcome = destructive_editor_op(
         &state,
@@ -1195,7 +1367,19 @@ async fn delete_entry<R: EditorRoot>(
         root.path(),
         &[&target],
         "delete",
-        move |clear| dux_core::worktree_file::delete_entry(&wt, &path, clear),
+        move |clear| {
+            if protect_marker {
+                check_editor_marker(
+                    &wt,
+                    &path,
+                    "path",
+                    "delete",
+                    dux_core::plain_folder::MarkerAccess::EntryOnly,
+                )
+                .map_err(anyhow::Error::new)?;
+            }
+            dux_core::worktree_file::delete_entry(&wt, &path, clear)
+        },
     )
     .await;
     if let Err(rejection) = outcome {
@@ -1272,6 +1456,10 @@ async fn destructive_editor_op(
     .await;
     match outcome {
         Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) if e.downcast_ref::<EditorMarkerRefusal>().is_some() => {
+            let refusal = e.downcast_ref::<EditorMarkerRefusal>().expect("checked");
+            Err(editor_marker_refusal_response(refusal).into())
+        }
         Ok(Err(e)) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
             Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
         }

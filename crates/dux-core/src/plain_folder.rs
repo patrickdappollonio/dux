@@ -701,6 +701,128 @@ fn has_non_utf8_lossy_match_in_fd(dir_fd: &OwnedFd, segment: &str) -> bool {
         .any(|raw| non_utf8_raw_matches_segment(raw.as_bytes(), segment))
 }
 
+/// How a file write affects the entry at its target path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerAccess {
+    /// Unlinks, renames, creates, or moves a directory entry without modifying another link's bytes.
+    EntryOnly,
+    /// Writes bytes to the file's inode in place, so any hard link to the mark would overwrite it.
+    OverwriteContent,
+}
+
+/// Why a write in a dux-created folder was refused to protect `.dux-agent-folder`.
+#[derive(Debug)]
+pub enum MarkerProtectionError {
+    /// The path targets `.dux-agent-folder` at the folder's root.
+    ProtectedMarker,
+    /// The path names another spelling that is (or cannot be told apart from) the same file as `.dux-agent-folder`.
+    SameFileAsMarker,
+    /// Reading `.dux-agent-folder` failed with an error other than its absence.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for MarkerProtectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProtectedMarker => f.write_str("cannot modify the dux folder marker"),
+            Self::SameFileAsMarker => {
+                f.write_str("entry is the same file as the dux folder marker")
+            }
+            Self::Io(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MarkerProtectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::ProtectedMarker | Self::SameFileAsMarker => None,
+        }
+    }
+}
+
+/// Refuse any write in a dux-created folder that would delete, move, replace, or
+/// overwrite `.dux-agent-folder`, while allowing distinct hard links for entry-only
+/// operations and failing closed if reading the mark fails.
+///
+/// # Errors
+///
+/// Fails with [`MarkerProtectionError`] when `rel_path` targets the mark or its file,
+/// or when reading the mark fails with an error other than its absence.
+pub fn check_marker_write(
+    folder: &Path,
+    rel_path: &str,
+    access: MarkerAccess,
+) -> Result<(), MarkerProtectionError> {
+    use std::path::Component;
+    let mut segments: Vec<&str> = Vec::new();
+    for component in Path::new(rel_path).components() {
+        match component {
+            Component::Normal(os) => {
+                let Some(seg) = os.to_str() else {
+                    return Ok(());
+                };
+                segments.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Ok(()),
+        }
+    }
+    if segments.is_empty() {
+        return Ok(());
+    }
+
+    let root_fd = open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| MarkerProtectionError::Io(err.into()))?;
+    let root_stat = fstat(&root_fd).map_err(|err| MarkerProtectionError::Io(err.into()))?;
+    let marker_stat = stat_marker(&root_fd).map_err(MarkerProtectionError::Io)?;
+
+    let mut parent_path = folder.to_path_buf();
+    let mut parent_is_root = true;
+    for (index, segment) in segments.iter().enumerate() {
+        let is_last = index + 1 == segments.len();
+        if parent_is_root {
+            if *segment == MARKER_FILE_NAME {
+                return Err(MarkerProtectionError::ProtectedMarker);
+            }
+            if let Some(ref marker) = marker_stat
+                && let Ok(st) = statat(&root_fd, *segment, AtFlags::SYMLINK_NOFOLLOW)
+                && same_inode(&st, marker)
+            {
+                let distinct_hard_link = access == MarkerAccess::EntryOnly
+                    && is_last
+                    && dir_entry_names(&root_fd)
+                        .is_ok_and(|names| has_distinct_marker_and_leaf(&names, segment));
+                if !distinct_hard_link {
+                    return Err(MarkerProtectionError::SameFileAsMarker);
+                }
+            }
+        } else if is_last
+            && access == MarkerAccess::OverwriteContent
+            && let Some(ref marker) = marker_stat
+            && let Ok(meta) = fs::symlink_metadata(parent_path.join(segment))
+            && !meta.file_type().is_symlink()
+            && meta.dev() == marker.st_dev
+            && meta.ino() == marker.st_ino
+        {
+            return Err(MarkerProtectionError::SameFileAsMarker);
+        }
+
+        if !is_last {
+            parent_path.push(segment);
+            parent_is_root = fs::metadata(&parent_path).is_ok_and(|meta| {
+                meta.dev() == root_stat.st_dev && meta.ino() == root_stat.st_ino
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn stat_marker(root_fd: &OwnedFd) -> Result<Option<Stat>, std::io::Error> {
     match statat(root_fd, MARKER_FILE_NAME, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) => Ok(Some(st)),
@@ -1418,5 +1540,33 @@ mod tests {
             .expect("distinct hard link should be deletable");
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(root.join(MARKER_FILE_NAME)).unwrap(), marker_bytes);
+    }
+
+    #[test]
+    fn check_marker_write_distinguishes_entry_only_from_content_overwrite_and_subfolders() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::hard_link(root.join(MARKER_FILE_NAME), root.join("sub/hard.txt")).unwrap();
+        fs::write(root.join("sub").join(MARKER_FILE_NAME), "user file\n").unwrap();
+
+        assert!(matches!(
+            check_marker_write(root, MARKER_FILE_NAME, MarkerAccess::EntryOnly),
+            Err(MarkerProtectionError::ProtectedMarker)
+        ));
+        assert!(matches!(
+            check_marker_write(root, "sub/hard.txt", MarkerAccess::OverwriteContent),
+            Err(MarkerProtectionError::SameFileAsMarker)
+        ));
+        assert!(check_marker_write(root, "sub/hard.txt", MarkerAccess::EntryOnly).is_ok());
+        assert!(
+            check_marker_write(
+                root,
+                &format!("sub/{MARKER_FILE_NAME}"),
+                MarkerAccess::OverwriteContent
+            )
+            .is_ok()
+        );
     }
 }

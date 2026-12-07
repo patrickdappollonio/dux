@@ -1784,3 +1784,174 @@ async fn configured_line_count_max_bytes_skips_oversized_files_at_root_and_in_su
     assert_eq!(sub_big["additions"], 0);
     assert_eq!(sub_big["binary"], false);
 }
+
+#[tokio::test]
+async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
+    let fx = boot_with_timings(None).await;
+    let marker_path = fx.made.join(MARKER_FILE_NAME);
+    let marker_before = std::fs::read(&marker_path).unwrap();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(".", fx.made.join("self")).unwrap();
+    let hardlink = fx.made.join("my-hardlink.txt");
+    std::fs::hard_link(&marker_path, &hardlink).unwrap();
+
+    // 1. Overwrite via `/files/write` (direct, via symlink to root, and via hard link to the mark).
+    for path in [
+        MARKER_FILE_NAME.to_string(),
+        format!("self/{MARKER_FILE_NAME}"),
+        "my-hardlink.txt".to_string(),
+    ] {
+        let expected_chip = if path == "my-hardlink.txt" {
+            "my-hardlink.txt"
+        } else {
+            MARKER_FILE_NAME
+        };
+        let body = assert_post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/write",
+            json!({ "path": path, "content": "overwritten\n" }),
+            422,
+            "refused",
+            None,
+            Some(expected_chip),
+        )
+        .await;
+        if path == "my-hardlink.txt" {
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("is the same file as")),
+                "hardlink overwrite refusal should say it is the same file as the mark: {body}"
+            );
+        }
+        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+    }
+
+    // 2. Replace via `/files/create-file` (direct and via symlink to root).
+    for path in [
+        MARKER_FILE_NAME.to_string(),
+        format!("self/{MARKER_FILE_NAME}"),
+    ] {
+        assert_post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/create-file",
+            json!({ "path": path }),
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        )
+        .await;
+        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+    }
+
+    // 3. Replace via `/files/create-dir` (direct, nested under mark, and via symlink to root).
+    for path in [
+        MARKER_FILE_NAME.to_string(),
+        format!("{MARKER_FILE_NAME}/child"),
+        format!("self/{MARKER_FILE_NAME}"),
+    ] {
+        assert_post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/create-dir",
+            json!({ "path": path }),
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        )
+        .await;
+        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+    }
+
+    // 4. Rename/move from or onto the mark via `/files/rename`.
+    for payload in [
+        json!({ "from": MARKER_FILE_NAME, "to": "moved.txt" }),
+        json!({ "from": format!("self/{MARKER_FILE_NAME}"), "to": "moved.txt" }),
+        json!({ "from": "notes.md", "to": MARKER_FILE_NAME }),
+        json!({ "from": "notes.md", "to": format!("self/{MARKER_FILE_NAME}") }),
+    ] {
+        assert_post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/rename",
+            payload,
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        )
+        .await;
+        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+        assert!(fx.made.join("notes.md").exists());
+        assert!(!fx.made.join("moved.txt").exists());
+    }
+
+    // 5. Delete via `/files/delete` (direct and via symlink to root).
+    for path in [
+        MARKER_FILE_NAME.to_string(),
+        format!("self/{MARKER_FILE_NAME}"),
+    ] {
+        assert_post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/delete",
+            json!({ "path": path }),
+            422,
+            "refused",
+            None,
+            Some(MARKER_FILE_NAME),
+        )
+        .await;
+        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+    }
+
+    // Renaming and deleting the user's distinct hard link succeed while keeping dux's mark intact.
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/rename",
+        json!({ "from": "my-hardlink.txt", "to": "my-hardlink-2.txt" }),
+    )
+    .await;
+    assert_eq!(status, 200, "rename distinct hard link: {body}");
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/delete",
+        json!({ "path": "my-hardlink-2.txt" }),
+    )
+    .await;
+    assert_eq!(status, 200, "delete distinct hard link: {body}");
+    assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+
+    // A person's own `.dux-agent-folder` inside a subfolder or inside a user-chosen folder stays editable.
+    std::fs::create_dir(fx.made.join("sub")).unwrap();
+    let sub_mark = format!("sub/{MARKER_FILE_NAME}");
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/create-file",
+        json!({ "path": sub_mark }),
+    )
+    .await;
+    assert_eq!(status, 200, "create subfolder file: {body}");
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/delete",
+        json!({ "path": sub_mark }),
+    )
+    .await;
+    assert_eq!(status, 200, "delete subfolder file: {body}");
+
+    std::fs::write(fx.chosen.join(MARKER_FILE_NAME), "user file\n").unwrap();
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/chosen/files/write",
+        json!({ "path": MARKER_FILE_NAME, "content": "edited\n" }),
+    )
+    .await;
+    assert_eq!(status, 200, "chosen folder file stays writable: {body}");
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/chosen/files/delete",
+        json!({ "path": MARKER_FILE_NAME }),
+    )
+    .await;
+    assert_eq!(status, 200, "chosen folder file stays deletable: {body}");
+}
