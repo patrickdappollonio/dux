@@ -56,6 +56,17 @@ impl Answer {
         }
     }
 
+    /// `reason`, carrying a [`dux_core::status_text::StatusText`] as built,
+    /// keeping its segments when it has them.
+    pub fn status_text(reason: Reason, text: dux_core::status_text::StatusText) -> Self {
+        let (message, segments) = text.into_parts();
+        let mut answer = Self::new(reason, message);
+        if let Some(segments) = segments {
+            answer = answer.segments(segments);
+        }
+        answer
+    }
+
     /// The parts the sentence was built from, so the browser draws each name
     /// as a chip; they spell the sentence the answer already says.
     pub fn segments(mut self, segments: Vec<ProseSegment>) -> Self {

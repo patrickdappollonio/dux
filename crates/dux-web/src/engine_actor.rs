@@ -164,7 +164,8 @@ pub(crate) struct PullRequestResolutionInputs {
     pub(crate) protocols: std::collections::BTreeMap<String, dux_core::gh::GitProtocol>,
     /// The program the pull request lookup runs: `gh`, or a test's stand-in.
     pub(crate) gh_program: std::ffi::OsString,
-    pub(crate) gh_available: bool,
+    pub(crate) github_integration: dux_core::engine::GithubIntegration,
+    pub(crate) gh_status: dux_core::model::GhStatus,
     /// Where managed worktrees live, which decides what name a review copy
     /// can take.
     pub(crate) worktrees_root: std::path::PathBuf,
@@ -1989,6 +1990,12 @@ impl EngineHandle {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::TerminalRoot(terminal_id, tx), rx)
             .await
+    }
+
+    /// Whether the engine request channel is already closed, so no question can
+    /// reach it.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.req_tx.is_closed()
     }
 
     /// SIGTERM the agent and terminal children so CLIs can save state, then stop the
@@ -5415,7 +5422,12 @@ fn pull_request_resolution_inputs(engine: &Engine) -> PullRequestResolutionInput
         policy: engine.github_host_policy(),
         protocols: engine.github_git_protocols(),
         gh_program: engine.gh_probe.program.clone(),
-        gh_available: engine.pr_agent_command_available(),
+        github_integration: if engine.github_integration_enabled {
+            dux_core::engine::GithubIntegration::Enabled
+        } else {
+            dux_core::engine::GithubIntegration::Disabled
+        },
+        gh_status: engine.gh_status,
         worktrees_root: engine.paths.worktrees_root.clone(),
     }
 }

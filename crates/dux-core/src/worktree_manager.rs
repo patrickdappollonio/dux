@@ -297,16 +297,197 @@ fn classify_requested_removal(
         })
 }
 
+/// Why an admitted managed-worktree removal did not finish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemovalError {
+    /// Something is holding or running in the folder, so nothing was removed.
+    InTheWay(crate::prose::Prose),
+    /// Git unregistered the worktree, but its folder could not be removed and
+    /// was left behind on disk.
+    LeftoverFolder(Box<git::LeftoverWorktreeFolder>),
+    /// Listing worktrees, ending processes, checking the database, or git
+    /// removal itself failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for RemovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InTheWay(prose) => f.write_str(&prose.plain()),
+            Self::LeftoverFolder(leftover) => std::fmt::Display::fmt(leftover, f),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RemovalError {}
+
+/// `a`, `a and b`, `a, b and c`, each as a name chip.
+fn push_prose_names(prose: &mut crate::prose::Prose, names: &[&str]) {
+    for (index, name) in names.iter().enumerate() {
+        if index > 0 {
+            prose.push_text(if index + 1 == names.len() {
+                " and "
+            } else {
+                ", "
+            });
+        }
+        prose.push_name(*name);
+    }
+}
+
+/// The sentence for a worktree kept because something held or occupied it,
+/// starting with a capital and carrying the folder as a chip.
+fn in_the_way_prose(worktree: &Path, reason: &str) -> crate::prose::Prose {
+    let reason = reason.trim_end_matches('.');
+    crate::prose::Prose::new()
+        .text("The worktree at ")
+        .name(crate::home_path::shorten_home(worktree))
+        .text(format!(
+            " was kept: {reason}. Remove it from the worktree manager once that has finished."
+        ))
+}
+
+/// The sentence when operations in `worktree` outlasted `waited`, carrying the
+/// folder and config names as chips.
+fn wait_expired_prose(
+    worktree: &Path,
+    waited: std::time::Duration,
+    still: &str,
+) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("The worktree at ")
+        .name(crate::home_path::shorten_home(worktree))
+        .text(format!(
+            " was kept: dux waited {} seconds for {still} to finish and it had not. Remove it \
+             from the worktree manager once that is done, or raise ",
+            waited.as_secs()
+        ))
+        .name("removal_wait_seconds")
+        .text(" in ")
+        .name("config.toml")
+        .text(".")
+}
+
+/// The sentence when standalone-agent processes still run in or under
+/// `worktree`, carrying both the worktree and the folders they started in as chips.
+fn standalone_processes_in_the_way_prose(
+    registry: &crate::process_sessions::AgentProcessRegistry,
+    worktree: &Path,
+) -> Option<crate::prose::Prose> {
+    let sessions = registry.standalone_sessions_in(worktree);
+    if sessions.is_empty() {
+        return None;
+    }
+    let running = match registry.running_members(&sessions, &[]) {
+        Ok(running) => running,
+        Err(reason) => return Some(in_the_way_prose(worktree, &reason)),
+    };
+    if running.is_empty() {
+        return None;
+    }
+    let started_in: Vec<String> = registry
+        .folders_of(&sessions)
+        .into_iter()
+        .map(|folder| crate::home_path::shorten_home(&folder))
+        .collect();
+    let started_in_refs: Vec<&str> = started_in.iter().map(String::as_str).collect();
+    let (some, are, them) = if running.len() == 1 {
+        ("a process", "is", "it")
+    } else {
+        ("processes", "are", "them")
+    };
+    let described = crate::process_sessions::describe(&running);
+    let mut prose = crate::prose::Prose::new()
+        .text("The worktree at ")
+        .name(crate::home_path::shorten_home(worktree))
+        .text(format!(
+            " was kept: {some} that a standalone agent started in "
+        ));
+    push_prose_names(&mut prose, &started_in_refs);
+    prose.push_text(format!(
+        " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
+         {them}, then remove the worktree from the worktree manager."
+    ));
+    Some(prose)
+}
+
+/// The sentence for a worktree git unregistered whose folder stayed on disk,
+/// with the folder, leftovers, branches and commands as chips.
+pub fn leftover_folder_prose(leftover: &git::LeftoverWorktreeFolder) -> crate::prose::Prose {
+    let mut prose = crate::prose::Prose::new()
+        .text("Something kept writing into ")
+        .name(crate::home_path::shorten_home(&leftover.path));
+    if !leftover.leftovers.is_empty() {
+        prose.push_text(" (");
+        let names: Vec<&str> = leftover.leftovers.iter().map(String::as_str).collect();
+        push_prose_names(&mut prose, &names);
+        if leftover.more > 0 {
+            prose.push_text(format!(" and {} more", leftover.more));
+        }
+        prose.push_text(")");
+    }
+    if leftover.in_manager {
+        prose.push_text(
+            ", so the folder is still there. Stop it, then delete the folder from the project's \
+             worktree manager.",
+        );
+    } else {
+        prose
+            .push_text(", so the folder is still there. Stop it, then delete the folder yourself.");
+    }
+    let kept: Vec<&str> = leftover
+        .kept_branches
+        .iter()
+        .filter(|b| b.oid.is_some())
+        .map(|b| b.name.as_str())
+        .collect();
+    if !kept.is_empty() {
+        let (noun, verb, pronoun) = if kept.len() == 1 {
+            ("Branch", "was", "it")
+        } else {
+            ("Branches", "were", "them")
+        };
+        prose.push_text(format!(" {noun} "));
+        push_prose_names(&mut prose, &kept);
+        prose.push_text(format!(
+            " {verb} kept because the folder is still on disk; "
+        ));
+        if leftover.in_manager {
+            prose.push_text(format!(
+                "the worktree manager can delete {pronoun} with the folder."
+            ));
+        } else {
+            prose.push_text(format!("delete {pronoun} with "));
+            prose.push_name("git branch -D");
+            prose.push_text(" once the folder is gone.");
+        }
+    }
+    for name in &leftover.gone_branches {
+        prose.push_text(" Branch ");
+        prose.push_name(name);
+        prose.push_text(" was already gone.");
+    }
+    for (name, _) in &leftover.unchecked_branches {
+        prose.push_text(" Git could not check branch ");
+        prose.push_name(name);
+        prose.push_text(", so it was kept; delete it with ");
+        prose.push_name(git::branch_delete_command(name));
+        prose.push_text(" once the folder is gone.");
+    }
+    prose
+}
+
 /// The answer a removal gives at once for a classification it cannot act on, or
 /// `None` when the worktree is removable.
 fn removal_refusal(
     classified: Result<RemovalResolution, String>,
-) -> Option<Result<RemovalOutcome, String>> {
+) -> Option<Result<RemovalOutcome, RemovalError>> {
     match classified {
         Ok(RemovalResolution::Removable { .. }) => None,
         Ok(RemovalResolution::NotManaged) => Some(Ok(RemovalOutcome::NotManaged)),
         Ok(RemovalResolution::Attached) => Some(Ok(RemovalOutcome::Attached)),
-        Err(message) => Some(Err(message)),
+        Err(message) => Some(Err(RemovalError::Failed(message))),
     }
 }
 
@@ -315,16 +496,24 @@ fn removal_refusal(
 fn end_processes_left_in(
     registry: &crate::process_sessions::AgentProcessRegistry,
     processes: &crate::engine::RemovalProcesses,
+    worktree: &Path,
     requested: &str,
-) -> Result<(), String> {
+) -> Result<(), RemovalError> {
     // A standalone agent's processes are never ended; while any run here
     // the folder is kept, before anything else is ended.
-    if let Some(message) = crate::engine::standalone_processes_keep(registry, requested)
-        .or_else(|| crate::engine::cwd_keeps(registry, requested, processes))
-    {
-        return Err(message);
+    if let Some(prose) = standalone_processes_in_the_way_prose(registry, worktree).or_else(|| {
+        crate::engine::cwd_keeps_in(
+            registry,
+            requested,
+            processes,
+            crate::engine::RemovalPlace::CreatedFolder,
+        )
+        .map(|reason| in_the_way_prose(worktree, &reason))
+    }) {
+        return Err(RemovalError::InTheWay(prose));
     }
     crate::engine::end_agent_processes_before_removal(processes, registry, requested)
+        .map_err(RemovalError::Failed)
 }
 
 /// A removal the engine admitted: decided against live sessions and the registry,
@@ -358,9 +547,10 @@ impl AdmittedRemoval {
     ///
     /// # Errors
     ///
-    /// Fails with the reason when operations in the worktree do not finish in time, its processes
-    /// cannot be ended, or the removal fails.
-    pub fn run(self) -> Result<RemovalOutcome, String> {
+    /// Fails with a typed [`RemovalError`] when operations in the worktree do
+    /// not finish in time, processes cannot be ended, git leaves the folder
+    /// behind, or the removal itself fails.
+    pub fn run(self) -> Result<RemovalOutcome, RemovalError> {
         let Self {
             ops,
             project,
@@ -396,7 +586,7 @@ impl AdmittedRemoval {
                 {
                     Ok(None) => None,
                     Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome())),
-                    Err(message) => Some(Err(message)),
+                    Err(message) => Some(Err(RemovalError::Failed(message))),
                 }
             });
         if let Some(refused) = refused {
@@ -405,28 +595,26 @@ impl AdmittedRemoval {
             return refused;
         }
         if let Err(still) = lease.wait_for_holders(wait) {
-            let message = crate::engine::removal::removal_wait_expired_message(
-                &worktree,
-                wait,
-                &describe_holders(&still),
-            );
-            lease.finish(Err(message.clone()));
-            return Err(message);
+            let prose = wait_expired_prose(&worktree, wait, &describe_holders(&still));
+            lease.finish(Err(prose.plain()));
+            return Err(RemovalError::InTheWay(prose));
         }
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
-        if let Err(message) = end_processes_left_in(&registry, &processes, &requested_text) {
-            lease.finish(Err(message.clone()));
-            return Err(message);
+        if let Err(error) = end_processes_left_in(&registry, &processes, &worktree, &requested_text)
+        {
+            lease.finish(Err(error.to_string()));
+            return Err(error);
         }
         let look = || {
-            crate::engine::wait_then_last_look(
+            crate::engine::wait_then_last_look_in(
                 &lease,
                 &requested_text,
                 wait,
                 |_| {},
                 &[&registry],
+                crate::engine::RemovalPlace::CreatedFolder,
                 || {
                     crate::engine::occupant_after_wait(
                         &lease,
@@ -437,36 +625,46 @@ impl AdmittedRemoval {
                     )
                 },
             )
+            .map_err(|reason| RemovalError::InTheWay(in_the_way_prose(&worktree, &reason)))
         };
-        let outcome = crate::engine::remove_after_last_look(look, || {
-            remove_managed_worktree_once(
-                &project,
-                &paths,
-                &[],
-                &worktree,
-                if delete_branch {
-                    BranchRemoval::Delete
-                } else {
-                    BranchRemoval::Keep
-                },
-            )
-            .map_err(|err| {
-                crate::leftover_folders::record_if_leftover(
-                    &paths.sessions_db_path,
-                    Path::new(&project.path),
-                    &project.id,
-                    None,
-                    err,
+        let outcome = crate::engine::remove_after_last_look_with(
+            look,
+            || {
+                remove_managed_worktree_once(
+                    &project,
+                    &paths,
+                    &[],
+                    &worktree,
+                    if delete_branch {
+                        BranchRemoval::Delete
+                    } else {
+                        BranchRemoval::Keep
+                    },
                 )
-            })
-        });
+                .map_err(|err| {
+                    crate::leftover_folders::record_if_leftover(
+                        &paths.sessions_db_path,
+                        Path::new(&project.path),
+                        &project.id,
+                        None,
+                        err,
+                    )
+                })
+            },
+            |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
+                Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
+                Err(err) => RemovalError::Failed(format!("{err:#}")),
+            },
+        );
         lease.finish(lease_outcome(&outcome));
         outcome
     }
 }
 
 /// What a manager removal tells the removals that joined it.
-fn lease_outcome(outcome: &Result<RemovalOutcome, String>) -> crate::worktree_ops::RemovalResult {
+fn lease_outcome(
+    outcome: &Result<RemovalOutcome, RemovalError>,
+) -> crate::worktree_ops::RemovalResult {
     match outcome {
         Ok(RemovalOutcome::Removed {
             branch: Some(branch),
@@ -478,7 +676,7 @@ fn lease_outcome(outcome: &Result<RemovalOutcome, String>) -> crate::worktree_op
         Ok(_) => Ok(crate::engine::RemovedBranches::Kept(
             crate::model::BranchKeptReason::UserDeclined,
         )),
-        Err(message) => Err(message.clone()),
+        Err(error) => Err(error.to_string()),
     }
 }
 

@@ -806,12 +806,19 @@ async fn both_base_branch_routes_refuse_a_project_whose_folder_is_gone() {
     std::fs::rename(&f.repo, f.tmp.path().join("moved-away")).unwrap();
 
     let (status, body) = list_branches(&f, &project_id).await;
-    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
-    assert_eq!(
-        body,
-        serde_json::Value::String(
-            "Cannot change base branch: path not found for \"repo\"".to_string()
-        )
+    assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "refused", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("repo") && m.contains("missing")),
+        "{body}"
+    );
+    assert!(
+        body["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"] == "repo")),
+        "{body}"
     );
 
     // The engine may not have noticed the folder is gone yet, so the change is

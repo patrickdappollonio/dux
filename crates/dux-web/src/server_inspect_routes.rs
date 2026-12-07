@@ -11,16 +11,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::State;
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use dux_core::answer::{Reason, Subject};
 use dux_core::file_follow::{FOLLOW_INTERVAL, FileFollower, LogError, MAX_LINES, open_log};
+use dux_core::prose::Prose;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
+use crate::answer::{self, Answer};
 use crate::auth::SocketAuth;
+use crate::rest_common::DuxQuery;
 use crate::server::AppState;
 
 /// How many of the last lines a log read starts from when it does not say.
@@ -74,16 +78,23 @@ struct LogQuery {
 async fn get_log(
     State(state): State<AppState>,
     auth: SocketAuth,
-    Query(query): Query<LogQuery>,
+    DuxQuery(query): DuxQuery<LogQuery>,
 ) -> Response {
     // The path this serve's own logger opened, so a changed setting or a link
     // swapped in later cannot move the read.
     let Some(path) = state.console.server_log_path() else {
-        return (
-            StatusCode::NOT_FOUND,
-            dux_core::client::server_inspect::NO_SERVER_LOG,
+        return Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .text(
+                    "This dux is not writing a server log right now: it is not serving the web \
+                     UI, or it could not open the file (",
+                )
+                .name("dux.log")
+                .text(" says why)."),
         )
-            .into_response();
+        .subject(Subject::ServerLog)
+        .into_response();
     };
     let tail = query.lines.unwrap_or(DEFAULT_LINES);
     let since = query.since;
@@ -92,18 +103,44 @@ async fn get_log(
             .await;
     let (read, follower) = match read {
         Ok(Ok(read)) => read,
-        Ok(Err(error @ LogError::BadCursor)) => {
-            return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
-        }
-        Ok(Err(error)) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
-        }
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the log could not be read",
+        Ok(Err(LogError::BadCursor)) => {
+            return Answer::prose(
+                Reason::Invalid,
+                Prose::new()
+                    .text("That cursor is not one dux gave: it reads ")
+                    .name("<generation>:<line>")
+                    .text(
+                        ", as an earlier answer's cursor did. Pass a cursor from a previous log \
+                         read or omit it.",
+                    ),
             )
-                .into_response();
+            .field("cursor")
+            .into_response();
+        }
+        Ok(Err(LogError::Symlink(path))) => {
+            return Answer::prose(
+                Reason::Failed,
+                Prose::new()
+                    .text("Cannot read the server log: ")
+                    .name(path.display().to_string())
+                    .text(
+                        " is a symbolic link now, and dux does not read a log through one. \
+                         Replace the link or restart dux to open a fresh log.",
+                    ),
+            )
+            .into_response();
+        }
+        Ok(Err(LogError::Io(why))) => {
+            dux_core::logger::warn(&format!("could not read the server log: {why}"));
+            return Answer::new(
+                Reason::Failed,
+                "Could not read the server log. Check the log file and try again; dux's log has \
+                 the details.",
+            )
+            .into_response();
+        }
+        Err(error) => {
+            return answer::task_failed("read the server log", &error).into_response();
         }
     };
     if !query.follow {
@@ -199,7 +236,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::time::Duration;
 
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
     use futures_util::StreamExt;
     use tower::ServiceExt;
@@ -305,16 +342,30 @@ mod tests {
         )
     }
 
-    async fn get_text(app: axum::Router, uri: &str) -> (StatusCode, String) {
+    async fn get_answer(
+        app: axum::Router,
+        uri: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
         let resp = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
             .await
             .unwrap();
-        (status, String::from_utf8_lossy(&bytes).into_owned())
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            panic!(
+                "expected JSON answer from {uri} (status {status}), got {:?}: {err}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, headers, body)
+    }
+
+    fn header_str<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|v| v.to_str().ok())
     }
 
     #[tokio::test]
@@ -341,9 +392,26 @@ mod tests {
         assert_eq!(body["lines"], serde_json::json!(["two", "three"]));
         let (_, body) = get_json(app.clone(), &format!("/api/v1/server/log?since={cursor}")).await;
         assert_eq!(body["lines"], serde_json::json!([]));
-        let (status, sentence) = get_text(app.clone(), "/api/v1/server/log?since=3").await;
+        let (status, headers, body) = get_answer(app.clone(), "/api/v1/server/log?since=3").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::client::stated::FIELD_HEADER),
+            Some("cursor")
+        );
+        assert_eq!(body["error"], "invalid");
+        let sentence = body["message"].as_str().unwrap();
         assert!(sentence.contains("<generation>:<line>"), "{sentence}");
+        assert!(sentence.ends_with('.'), "{sentence}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "<generation>:<line>")),
+            "{body}"
+        );
 
         // One answer is one bounded document, and says when it was cut.
         let many = (0..10_001).fold(String::new(), |mut many, n| {
@@ -364,9 +432,26 @@ mod tests {
         // A dux with no server log of its own says so.
         let quiet = dux_core::test_scratch::ScratchDir::new();
         let silent = crate::server::router(crate::test_support::test_engine_handle(quiet.path()));
-        let (status, sentence) = get_text(silent, "/api/v1/server/log").await;
+        let (status, headers, body) = get_answer(silent, "/api/v1/server/log").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("server-log")
+        );
+        assert_eq!(body["error"], "unknown");
+        let sentence = body["message"].as_str().unwrap();
         assert!(sentence.contains("not writing a server log"), "{sentence}");
+        assert!(sentence.ends_with('.'), "{sentence}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "dux.log")),
+            "{body}"
+        );
 
         let app = app_logging(tmp.path());
         let log = tmp.path().join("server.log");
@@ -379,11 +464,63 @@ mod tests {
             "/api/v1/server/log?follow=true",
             "/api/v1/server/log?since=1.0:0",
         ] {
-            let (status, sentence) = get_text(app.clone(), uri).await;
+            let (status, headers, body) = get_answer(app.clone(), uri).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("failed"),
+                "{uri}"
+            );
+            assert_eq!(body["error"], "failed", "{uri}");
+            let sentence = body["message"].as_str().unwrap();
+            assert!(
+                sentence.chars().next().is_some_and(char::is_uppercase) && sentence.ends_with('.'),
+                "{uri}: {sentence}"
+            );
             assert!(sentence.contains("symbolic link"), "{uri}: {sentence}");
             assert!(!sentence.contains("secret line"), "{uri}");
+            assert!(
+                body["segments"].as_array().is_some_and(|segs| segs
+                    .iter()
+                    .any(|s| s["name"] == log.display().to_string())),
+                "{uri}: {body}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_log_query_and_unreadable_log_answer_by_scheme() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let app = app_logging(tmp.path());
+
+        let (status, headers, body) =
+            get_answer(app.clone(), "/api/v1/server/log?lines=nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        assert_eq!(body["error"], "invalid");
+
+        let log = tmp.path().join("server.log");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let (status, headers, body) = get_answer(app, "/api/v1/server/log").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
+        assert_eq!(body["error"], "failed");
+        let sentence = body["message"].as_str().unwrap();
+        assert!(
+            sentence.chars().next().is_some_and(char::is_uppercase) && sentence.ends_with('.'),
+            "{sentence}"
+        );
+        assert!(
+            !sentence.contains("os error"),
+            "raw OS error must stay in dux's log: {sentence}"
+        );
     }
 
     #[tokio::test]

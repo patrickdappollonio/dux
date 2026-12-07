@@ -1054,4 +1054,263 @@ mod tests {
             ]
         );
     }
+
+    struct AnswerCase {
+        label: &'static str,
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+        want_exit: Exit,
+        want_snippet: &'static str,
+    }
+
+    fn reason_case(
+        label: &'static str,
+        status: u16,
+        reason: &'static str,
+        extra: &[(&'static str, &'static str)],
+        message: &'static str,
+        want_exit: Exit,
+        want_snippet: &'static str,
+    ) -> AnswerCase {
+        let mut headers = vec![(crate::answer::REASON_HEADER, reason.to_string())];
+        headers.extend(extra.iter().map(|(k, v)| (*k, (*v).to_string())));
+        AnswerCase {
+            label,
+            status,
+            headers,
+            body: json!({ "error": reason, "message": message }).to_string(),
+            want_exit,
+            want_snippet,
+        }
+    }
+
+    fn check_answer_cases(cases: Vec<AnswerCase>, run: impl Fn(&Client) -> CliError) {
+        for case in cases {
+            let (status, headers, body) = (case.status, case.headers, case.body);
+            let dux = dux(move |_| Reply::with_headers(status, &headers, &body));
+            let err = run(&dux.client);
+            assert_eq!(err.exit, case.want_exit, "{}: {err}", case.label);
+            assert!(
+                err.message.contains(case.want_snippet),
+                "{}: expected {:?} in {:?}",
+                case.label,
+                case.want_snippet,
+                err.message
+            );
+        }
+    }
+
+    /// Decision table over every answer `DELETE /projects/{id}/worktrees` can
+    /// send: the CLI prints the server's sentence and exits with the matching
+    /// code.
+    #[test]
+    fn worktree_removal_answers_by_reason_and_exit_code() {
+        use crate::answer::SUBJECT_HEADER;
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
+
+        let cases = vec![
+            reason_case(
+                "422 branch refused",
+                422,
+                "refused",
+                &[(DONE_HEADER, "worktree"), (FIELD_HEADER, "delete_branch")],
+                "Removed the worktree at /wt/app/feat, but its branch is still there.",
+                Exit::Failed,
+                "its branch is still there",
+            ),
+            reason_case(
+                "409 in-the-way",
+                409,
+                "in-the-way",
+                &[],
+                "An agent is working in /wt/app/feat.",
+                Exit::Refused,
+                "An agent is working",
+            ),
+            reason_case(
+                "404 unknown worktree",
+                404,
+                "unknown",
+                &[(SUBJECT_HEADER, "worktree")],
+                "/wt/app/feat is not a managed worktree of this project.",
+                Exit::Failed,
+                "not a managed worktree",
+            ),
+            reason_case(
+                "400 invalid path",
+                400,
+                "invalid",
+                &[(FIELD_HEADER, "path")],
+                "Specify the worktree path to remove.",
+                Exit::Failed,
+                "Specify the worktree path",
+            ),
+            reason_case(
+                "500 failed leftover folder",
+                500,
+                "failed",
+                &[(DONE_HEADER, "registration")],
+                "Git unregistered the worktree, but the folder is in the worktree manager.",
+                Exit::Failed,
+                "worktree manager",
+            ),
+            reason_case(
+                "500 failed git error",
+                500,
+                "failed",
+                &[],
+                "dux could not remove the worktree at /wt/app/feat: git failed.",
+                Exit::Failed,
+                "git failed",
+            ),
+            AnswerCase {
+                label: "500 reasonless server error",
+                status: 500,
+                headers: vec![],
+                body: "upstream error".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "server error 500",
+            },
+            reason_case(
+                "503 not-sent",
+                503,
+                "not-sent",
+                &[],
+                "dux could not hand the request to its engine.",
+                Exit::NotRunning,
+                "could not hand the request to its engine",
+            ),
+            reason_case(
+                "503 no-answer",
+                503,
+                "no-answer",
+                &[],
+                "dux stopped answering.",
+                Exit::Unknown,
+                "stopped answering",
+            ),
+        ];
+        check_answer_cases(cases, |client| {
+            let planned = worktrees_rm(client, "app", "feat", BranchOnRemoval::Delete).unwrap();
+            perform_worktree_removal(client, &planned).unwrap_err()
+        });
+    }
+
+    #[test]
+    fn leftover_removal_already_gone_200_exits_zero() {
+        let gone_ok = dux(|_| {
+            Reply::json(
+                200,
+                r#"{"removed":false,"warning":false,"message":"The left-over folder at /wt/app/gone was already gone. Deleted its branch was."}"#,
+            )
+        });
+        let planned_gone = leftovers_rm(
+            &gone_ok.client,
+            "app",
+            "gone",
+            &LeftoverBranches::Named(vec!["was".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            perform_leftover_removal(&gone_ok.client, &planned_gone).unwrap(),
+            "The left-over folder at /wt/app/gone was already gone. Deleted its branch was.\n"
+        );
+    }
+
+    /// Decision table over every error answer `POST /projects/{id}/leftover-folders/delete`
+    /// can send: busy / being removed exits 3, declined / refused branch / still there /
+    /// disk failure exits 1, engine stopped exits 4, unanswered exits 6.
+    #[test]
+    fn leftover_removal_answers_by_reason_and_exit_code() {
+        use crate::answer::SUBJECT_HEADER;
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
+
+        let cases = vec![
+            reason_case(
+                "404 unknown folder",
+                404,
+                "unknown",
+                &[(SUBJECT_HEADER, "folder")],
+                "Nothing was deleted: dux has no record of a left-over folder at /wt/app/old.",
+                Exit::Failed,
+                "no record of a left-over folder",
+            ),
+            reason_case(
+                "422 refused symlink",
+                422,
+                "refused",
+                &[],
+                "Nothing was deleted: /wt/app/old is reached through a symbolic link.",
+                Exit::Failed,
+                "symbolic link",
+            ),
+            reason_case(
+                "422 refused branch",
+                422,
+                "refused",
+                &[(DONE_HEADER, "folder"), (FIELD_HEADER, "delete_branches")],
+                "Deleted the left-over folder at /wt/app/old. Branch old was kept.",
+                Exit::Failed,
+                "Branch old was kept",
+            ),
+            reason_case(
+                "409 in-the-way",
+                409,
+                "in-the-way",
+                &[],
+                "Nothing was deleted from /wt/app/old: a terminal is running in it.",
+                Exit::Refused,
+                "a terminal is running in it",
+            ),
+            reason_case(
+                "500 failed still there",
+                500,
+                "failed",
+                &[(DONE_HEADER, "folder")],
+                "dux could not delete everything in /wt/app/old (lock): permission denied.",
+                Exit::Failed,
+                "could not delete everything",
+            ),
+            reason_case(
+                "500 failed unreadable",
+                500,
+                "failed",
+                &[],
+                "Nothing was deleted: dux could not read /wt/app/old (permission denied).",
+                Exit::Failed,
+                "could not read",
+            ),
+            AnswerCase {
+                label: "500 reasonless server error",
+                status: 500,
+                headers: vec![],
+                body: "upstream error".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "server error 500",
+            },
+            reason_case(
+                "503 not-sent",
+                503,
+                "not-sent",
+                &[],
+                "dux could not hand the request to its engine.",
+                Exit::NotRunning,
+                "could not hand the request to its engine",
+            ),
+            reason_case(
+                "503 no-answer",
+                503,
+                "no-answer",
+                &[],
+                "dux stopped answering.",
+                Exit::Unknown,
+                "stopped answering",
+            ),
+        ];
+        check_answer_cases(cases, |client| {
+            let planned = leftovers_rm(client, "app", "old", &LeftoverBranches::None).unwrap();
+            perform_leftover_removal(client, &planned).unwrap_err()
+        });
+    }
 }

@@ -1003,7 +1003,10 @@ pub fn leftover_removal_report(
         LeftoverRemovalOutcome::GitUnknown { reason } => warning(crate::status_text![
             "Nothing was deleted: git could not say whether ",
             n(path),
-            format!(" is or holds a worktree: {reason}")
+            format!(
+                " is or holds a worktree ({}). Check the repository and try again.",
+                reason.trim_end_matches('.')
+            )
         ]),
         LeftoverRemovalOutcome::Registered => warning(crate::status_text![
             "Nothing was deleted: git lists ",
@@ -1041,22 +1044,7 @@ pub fn leftover_removal_report(
             leftovers,
             more,
             error,
-        } => {
-            let mut message = crate::status_text!["dux could not delete everything in ", n(path)];
-            if !leftovers.is_empty() {
-                message.push(" (");
-                let names: Vec<&str> = leftovers.iter().map(String::as_str).collect();
-                push_names(&mut message, &names);
-                if *more > 0 {
-                    message.push(format!(" and {more} more"));
-                }
-                message.push(")");
-            }
-            message.push(format!(
-                ": {error}. Stop whatever is still writing there, then delete the folder again."
-            ));
-            warning(message)
-        }
+        } => warning(still_there_message(path, leftovers, *more, error)),
         LeftoverRemovalOutcome::Removed { branches } => branches_report(
             crate::status_text!["Deleted the left-over folder at ", n(path)],
             FolderOnDisk::Present,
@@ -1068,6 +1056,28 @@ pub fn leftover_removal_report(
             branches,
         ),
     }
+}
+
+fn still_there_message(
+    path: &str,
+    leftovers: &[String],
+    more: usize,
+    error: &str,
+) -> crate::status_text::StatusText {
+    let mut message = crate::status_text!["dux could not delete everything in ", n(path)];
+    if !leftovers.is_empty() {
+        message.push(" (");
+        let names: Vec<&str> = leftovers.iter().map(String::as_str).collect();
+        push_names(&mut message, &names);
+        if more > 0 {
+            message.push(format!(" and {more} more"));
+        }
+        message.push(")");
+    }
+    message.push(format!(
+        ": {error}. Stop whatever is still writing there, then delete the folder again."
+    ));
+    message
 }
 
 /// `opening`, then what became of each branch: deleted branches finish the
@@ -1135,7 +1145,7 @@ fn branches_report(
             BranchFate::CheckFailed { reason } => {
                 warning = true;
                 message.push(crate::status_text![
-                    " git could not check branch ",
+                    " Git could not check branch ",
                     n(branch.name),
                     format!(" ({reason}), so it was kept; try again later.")
                 ]);

@@ -13,17 +13,19 @@
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    extract::{Path as AxumPath, State},
     response::{IntoResponse, Response},
     routing::get,
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::answer::{Reason, Subject};
 use dux_core::config::DuxPaths;
+use dux_core::prose::Prose;
 use dux_core::startup::StartupCommandLogScope;
 
-use crate::rest_common::{id_within_bound, unknown_project, unknown_session};
+use crate::answer::{self, Answer};
+use crate::rest_common::{DuxQuery, id_within_bound, unknown_project, unknown_session};
 use crate::server::AppState;
 
 /// The startup-command-log read routes.
@@ -83,12 +85,10 @@ async fn list_startup_logs(
             };
             match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
                 Ok(Ok(reply)) => Json(reply).into_response(),
-                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("startup log listing failed: {e}"),
-                )
-                    .into_response(),
+                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+                Err(error) => {
+                    answer::task_failed("list startup command logs", &error).into_response()
+                }
             }
         }
     }
@@ -101,10 +101,26 @@ struct ContentQuery {
     name: String,
 }
 
+fn unknown_startup_log(name: &str) -> Response {
+    if name.is_empty() {
+        answer::unknown(Subject::StartupLog).into_response()
+    } else {
+        Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .text("There is no startup command log named ")
+                .name(name)
+                .text(". Refresh the list to see what exists now."),
+        )
+        .subject(Subject::StartupLog)
+        .into_response()
+    }
+}
+
 async fn read_startup_log(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<ContentQuery>,
+    DuxQuery(query): DuxQuery<ContentQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -117,18 +133,15 @@ async fn read_startup_log(
                 project_id,
                 session_id: id,
             };
+            let requested = query.name.clone();
             let name = query.name;
             match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {
                 Ok(Ok(Some(reply))) => Json(reply).into_response(),
-                Ok(Ok(None)) => {
-                    (StatusCode::NOT_FOUND, "unknown startup command log").into_response()
+                Ok(Ok(None)) => unknown_startup_log(&requested),
+                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+                Err(error) => {
+                    answer::task_failed("read the startup command log", &error).into_response()
                 }
-                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("startup log read failed: {e}"),
-                )
-                    .into_response(),
             }
         }
     }
@@ -148,12 +161,10 @@ async fn list_project_startup_logs(
             let scope = StartupCommandLogScope::Project { project_id: id };
             match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
                 Ok(Ok(reply)) => Json(reply).into_response(),
-                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("startup log listing failed: {e}"),
-                )
-                    .into_response(),
+                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+                Err(error) => {
+                    answer::task_failed("list startup command logs", &error).into_response()
+                }
             }
         }
     }
@@ -162,7 +173,7 @@ async fn list_project_startup_logs(
 async fn read_project_startup_log(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<ContentQuery>,
+    DuxQuery(query): DuxQuery<ContentQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
@@ -172,18 +183,15 @@ async fn read_project_startup_log(
         Ok(None) => unknown_project(),
         Ok(Some(paths)) => {
             let scope = StartupCommandLogScope::Project { project_id: id };
+            let requested = query.name.clone();
             let name = query.name;
             match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {
                 Ok(Ok(Some(reply))) => Json(reply).into_response(),
-                Ok(Ok(None)) => {
-                    (StatusCode::NOT_FOUND, "unknown startup command log").into_response()
+                Ok(Ok(None)) => unknown_startup_log(&requested),
+                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+                Err(error) => {
+                    answer::task_failed("read the startup command log", &error).into_response()
                 }
-                Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("startup log read failed: {e}"),
-                )
-                    .into_response(),
             }
         }
     }
@@ -193,15 +201,21 @@ async fn read_project_startup_log(
 /// under the dux root reaches the browser. The full chain still reaches `dux.log`
 /// from the code that logs these failures.
 fn listing_failed(e: &anyhow::Error) -> String {
+    dux_core::logger::warn(&format!("could not list startup command logs: {e:#}"));
     format!(
-        "Could not list this project's startup command logs: {}",
+        "Could not list this project's startup command logs: {}. Check the log directory and try \
+         again; dux's log has the details.",
         e.root_cause()
     )
 }
 
 /// The read half of [`listing_failed`], for one log file. See its docs.
 fn read_failed(e: &anyhow::Error) -> String {
-    format!("Could not read the startup command log: {}", e.root_cause())
+    dux_core::logger::warn(&format!("could not read startup command log: {e:#}"));
+    format!(
+        "Could not read the startup command log: {}. Try again; dux's log has the details.",
+        e.root_cause()
+    )
 }
 
 /// List `scope`'s logs newest first and pre-load the newest file's contents;
@@ -257,7 +271,7 @@ fn read_named_log(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
     use crate::test_support::{router_no_auth, test_paths};
@@ -498,6 +512,123 @@ mod tests {
             .expect("read")
             .expect("found");
         assert_eq!(reply.content, "newer dup");
+    }
+
+    async fn get_answer(
+        app: axum::Router,
+        uri: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            panic!(
+                "expected JSON answer from {uri} (status {status}), got {:?}: {err}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, headers, body)
+    }
+
+    fn header_str<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    #[tokio::test]
+    async fn unknown_log_and_read_failure_answer_by_scheme() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.projects.push(dux_core::model::Project {
+            id: "p1".to_string(),
+            name: "alpha".to_string(),
+            path: tmp.path().join("repo").to_string_lossy().into_owned(),
+            explicit_default_provider: None,
+            default_provider: dux_core::model::ProviderKind::new("claude"),
+            leading_branch: Some("main".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+            current_branch: "main".to_string(),
+            branch_status: dux_core::model::ProjectBranchStatus::Leading,
+            path_missing: false,
+            created_at: None,
+        });
+        engine
+            .sessions
+            .push(crate::test_support::sample_agent("s1"));
+        let paths = engine.paths.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        for uri in [
+            "/api/v1/sessions/s1/startup-logs/content?name=nope.log",
+            "/api/v1/projects/p1/startup-logs/content?name=nope.log",
+        ] {
+            let (status, headers, body) = get_answer(app.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("unknown"),
+                "{uri}"
+            );
+            assert_eq!(
+                header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+                Some("startup-log"),
+                "{uri}"
+            );
+            assert_eq!(body["error"], "unknown", "{uri}");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "nope.log")),
+                "{uri}: {body}"
+            );
+        }
+
+        let (status, headers, body) =
+            get_answer(app.clone(), "/api/v1/projects/p1/startup-logs/content").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("startup-log")
+        );
+
+        let dir = dux_core::startup::agent_log_dir(&paths, "p1", "s1");
+        std::fs::create_dir_all(dir.join("20260101T000000Z-feat.log")).unwrap();
+        for uri in [
+            "/api/v1/sessions/s1/startup-logs",
+            "/api/v1/projects/p1/startup-logs",
+            "/api/v1/sessions/s1/startup-logs/content",
+            "/api/v1/projects/p1/startup-logs/content",
+        ] {
+            let (status, headers, body) = get_answer(app.clone(), uri).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("failed"),
+                "{uri}"
+            );
+            assert_eq!(body["error"], "failed", "{uri}");
+            let message = body["message"].as_str().unwrap();
+            assert!(message.ends_with('.'), "{uri}: {message}");
+            assert!(
+                !message.contains(&tmp.path().to_string_lossy().into_owned()),
+                "{uri}: {message}"
+            );
+        }
     }
 
     #[tokio::test]

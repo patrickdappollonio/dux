@@ -4357,8 +4357,35 @@ mod tests {
         const QUESTION: &str = crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE;
         const CHANGE: &str = crate::answer::NO_ANSWER_SENTENCE;
         &[
+            ("GET", "/api/v1/workspace", "", QUESTION),
+            ("GET", "/api/v1/bootstrap", "", QUESTION),
+            ("GET", "/api/v1/projects", "", QUESTION),
+            ("GET", "/api/v1/sessions", "", QUESTION),
+            ("GET", "/api/v1/terminals", "", QUESTION),
+            ("GET", "/api/v1/resources", "", QUESTION),
             ("GET", "/api/v1/projects/p1/branches", "", QUESTION),
+            ("GET", "/api/v1/projects/p1/worktrees", "", QUESTION),
             ("GET", "/api/v1/projects/worktree-counts", "", QUESTION),
+            (
+                "DELETE",
+                "/api/v1/projects/p1/worktrees?path=/tmp/wt",
+                "",
+                QUESTION,
+            ),
+            (
+                "POST",
+                "/api/v1/projects/p1/leftover-folders/delete",
+                r#"{"path":"/tmp/wt"}"#,
+                QUESTION,
+            ),
+            ("GET", "/api/v1/projects/p1/startup-logs", "", QUESTION),
+            (
+                "GET",
+                "/api/v1/projects/p1/startup-logs/content",
+                "",
+                QUESTION,
+            ),
+            ("GET", "/api/v1/release-notes", "", QUESTION),
             (
                 "POST",
                 "/api/v1/pull-requests/resolve",
@@ -4394,12 +4421,29 @@ mod tests {
             // Sessions.
             ("GET", "/api/v1/sessions/s1", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/branch-unpushed", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/uncommitted-files", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/branch-pushed", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/folder-files", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/working-copy", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/changes", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/startup-logs", "", QUESTION),
             (
                 "GET",
+                "/api/v1/sessions/s1/startup-logs/content",
+                "",
+                QUESTION,
+            ),
+            (
+                "GET",
                 "/api/v1/sessions/s1/pull-requests/branches",
                 "",
+                QUESTION,
+            ),
+            // File drop (pane lookup).
+            (
+                "POST",
+                "/api/v1/file-drop?pty=s1&filename=a.txt",
+                "hi",
                 QUESTION,
             ),
             // Tabs.

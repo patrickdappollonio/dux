@@ -1184,6 +1184,15 @@ pub(crate) fn remove_after_last_look<T>(
     look: impl Fn() -> Result<(), String>,
     remove: impl Fn() -> anyhow::Result<T>,
 ) -> Result<T, String> {
+    remove_after_last_look_with(look, remove, |e| format!("{e:#}"))
+}
+
+/// [`remove_after_last_look`] with a caller-chosen error type.
+pub(crate) fn remove_after_last_look_with<T, E>(
+    look: impl Fn() -> Result<(), E>,
+    remove: impl Fn() -> anyhow::Result<T>,
+    classify: impl Fn(anyhow::Error) -> E,
+) -> Result<T, E> {
     look()?;
     match remove() {
         Err(err)
@@ -1193,9 +1202,9 @@ pub(crate) fn remove_after_last_look<T>(
         {
             std::thread::sleep(crate::git::WORKTREE_REMOVAL_RETRY_PAUSE);
             look()?;
-            remove().map_err(|e| format!("{e:#}"))
+            remove().map_err(classify)
         }
-        other => other.map_err(|e| format!("{e:#}")),
+        other => other.map_err(classify),
     }
 }
 

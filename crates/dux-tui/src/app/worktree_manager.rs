@@ -349,7 +349,7 @@ impl App {
         };
         let op = dux_core::engine::status_op(busy)
             .on_success(outcome_final)
-            .on_failure(move |error: &String| {
+            .on_failure(move |error: &dux_core::worktree_manager::RemovalError| {
                 dux_core::engine::Final::error(format!(
                     "Could not remove the worktree at {failure_path}: {error}"
                 ))

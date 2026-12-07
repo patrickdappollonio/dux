@@ -22,11 +22,14 @@ use axum::{
     routing::{get, post},
 };
 
+use dux_core::answer::{Reason, Subject};
 use dux_core::first_load::{self, FirstLoad};
+use dux_core::prose::Prose;
 use dux_core::release_notes::{self};
 use dux_core::viewmodel::PendingFirstLoadView;
 use dux_core::wire::WireStatus;
 
+use crate::answer::{self, Answer};
 use crate::engine_actor::EngineHandle;
 use crate::event_bus::EventBus;
 use crate::rest_common::scope_from_headers;
@@ -208,7 +211,8 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
 
 /// `GET /api/v1/release-notes`. Independent of the gate: it works under
 /// `ui.disable_release_notes` and stamps no version, since viewing is not dismissal.
-/// Answers `404` when GitHub has no release for this tag, `502` for anything retryable.
+/// Answers `404 unknown` (`release-notes`) when GitHub has no release for this tag,
+/// `503 unavailable` for anything retryable, and `500 failed` for dux's own failure.
 async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let scope = scope_from_headers(&headers, &state.connections);
     let inputs = match state.engine.first_load_inputs().await {
@@ -241,10 +245,11 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
             if let Ok(permit) = Arc::clone(sem).acquire_owned().await {
                 Some(permit)
             } else {
-                let message =
-                    "the release-notes concurrency semaphore closed unexpectedly".to_string();
-                final_status("error", message.clone());
-                return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
+                let message = "dux could not fetch the release notes because its concurrency \
+                               limiter closed unexpectedly. Try again; if it keeps happening, \
+                               restart dux.";
+                final_status("error", message.to_string());
+                return Answer::new(Reason::Failed, message).into_response();
             }
         }
         None => None,
@@ -265,20 +270,32 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
             state.engine.clear_status(RELEASE_NOTES_STATUS_KEY);
             Json(notes).into_response()
         }
-        Ok(Err(err)) => {
-            let message = err.to_string();
+        Ok(Err(release_notes::FetchError::NoSuchRelease { tag })) => {
+            let prose = Prose::new()
+                .text("GitHub has no published release for tag ")
+                .name(&tag)
+                .text(", so there are no release notes to show.");
+            final_status("error", prose.plain());
+            Answer::prose(Reason::Unknown, prose)
+                .subject(Subject::ReleaseNotes)
+                .into_response()
+        }
+        Ok(Err(release_notes::FetchError::Transient(err))) => {
+            let message = format!(
+                "dux could not fetch the release notes right now: {err:#}. Check your network \
+                 connection and try again."
+            );
             final_status("error", message.clone());
-            let status = if err.is_definitive() {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            (status, message).into_response()
+            Answer::new(Reason::Unavailable, message).into_response()
         }
         Err(err) => {
-            let message = format!("The release-notes fetch did not finish: {err}");
-            final_status("error", message.clone());
-            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+            final_status(
+                "error",
+                "dux could not fetch the release notes because its background work stopped \
+                 unexpectedly. Try again; if it keeps happening, dux's log has the details."
+                    .to_string(),
+            );
+            answer::task_failed("fetch the release notes", &err).into_response()
         }
     }
 }
