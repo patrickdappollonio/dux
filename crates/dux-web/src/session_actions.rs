@@ -2209,8 +2209,8 @@ mod tests {
         );
     }
 
-    /// A request that never reached the engine after a field was changed says
-    /// what happened to the rest, never that nothing was changed.
+    /// A sidebar order sent against a list that already changed is refused as
+    /// `409 changed`.
     #[tokio::test]
     async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
         let (_tmp, app) = router_no_auth();
