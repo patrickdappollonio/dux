@@ -456,8 +456,8 @@ fn unreadable(id: &str, error: &serde_json::Error) -> CliError {
     CliError::new(
         Exit::Unknown,
         format!(
-            "Operation {id} was read, but its answer could not be read ({error}), so how it \
-             ended is unknown. Look it up with dux operations show {id}."
+            "Operation {id} could not be read ({error}), so how it ended is unknown. Look it \
+             up with dux operations show {id}."
         ),
     )
 }
@@ -715,9 +715,8 @@ mod tests {
             (
                 "the record could not be read",
                 unreadable("op-7", &unreadable_answer),
-                "Operation op-7 was read, but its answer could not be read (expected value at \
-                 line 1 column 1), so how it ended is unknown. Look it up with dux operations \
-                 show op-7.",
+                "Operation op-7 could not be read (expected value at line 1 column 1), so how it \
+                 ended is unknown. Look it up with dux operations show op-7.",
             ),
             (
                 "the read was refused",
@@ -747,7 +746,7 @@ mod tests {
             );
 
             assert!(!error.message.contains("then try again"), "{what}");
-            assert!(!error.message.contains(". ,"), "{what}");
+            assert!(!error.message.contains(".,"), "{what}");
         }
     }
 
