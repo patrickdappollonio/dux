@@ -5264,7 +5264,6 @@ function discardTargets(sessionId: string, path: string): GoneTargets {
 }
 
 function classifyDiscardError(
-  sessionId: string,
   e: unknown,
   what: string,
   targets: GoneTargets,
@@ -5350,12 +5349,7 @@ export function discardManyFailureAnswer(
   for (const entry of failed) {
     if (entry.error !== undefined) {
       outcomes.push(
-        classifyDiscardError(
-          sessionId,
-          entry.error,
-          batchWhat,
-          discardTargets(sessionId, entry.path),
-        ),
+        classifyDiscardError(entry.error, batchWhat, discardTargets(sessionId, entry.path)),
       )
     } else {
       outcomes.push({
@@ -5367,12 +5361,7 @@ export function discardManyFailureAnswer(
   if (stopped !== undefined) {
     if (stopped.error !== undefined) {
       outcomes.push(
-        classifyDiscardError(
-          sessionId,
-          stopped.error,
-          batchWhat,
-          { session: agentNamed(sessionId) },
-        ),
+        classifyDiscardError(stopped.error, batchWhat, { session: agentNamed(sessionId) }),
       )
     } else {
       outcomes.push({
@@ -5453,7 +5442,7 @@ export function discardFile(sessionId: string, row: ChangedFileView): Promise<Co
   return request.then(
     (): ConfirmAnswer => ({ kind: "went" }),
     (e: unknown): ConfirmAnswer => {
-      const { answer, reconcile } = classifyDiscardError(sessionId, e, what, targets)
+      const { answer, reconcile } = classifyDiscardError(e, what, targets)
       if (reconcile) void reconcileChanges(sessionId)
       return answer
     },
