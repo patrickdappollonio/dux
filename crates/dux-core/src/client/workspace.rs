@@ -1546,7 +1546,7 @@ pub fn perform_answered(
         return still_writing(client, change, &reply, wait);
     }
     Err(client
-        .server_error(&reply)
+        .unexpected_change_reply(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))
 }
 
@@ -1580,14 +1580,10 @@ pub(crate) fn wait_for_the_write(
         .then(|| reply.header(super::stated::OPERATION_HEADER))
         .flatten();
     let Some(operation) = operation else {
-        return Err(CliError::new(
+        return Err(client.error(
             Exit::Unknown,
-            format!(
-                "{} took the change but did not say how to learn whether it was saved, so \
-                 whether it was is unknown.\nCheck what is set now before running the command \
-                 again.",
-                client.target()
-            ),
+            "took the change but did not say how to learn whether it was saved, so whether it was \
+             is unknown.\nCheck what is set now before running the command again.",
         ));
     };
     let not_tried = super::stated::not_tried(reply);
@@ -9052,6 +9048,34 @@ mod settings_tests {
             ),
             exit: Exit::Failed,
             sentence: "dux finished writing the auto-reopen setting for project app to config.toml. Already saved before that: the default provider. Not attempted: the startup command.",
+        },
+        AnsweredCase {
+            route: AnsweredRoute::Agent,
+            sent: &["provider"],
+            status: 201,
+            reason: None,
+            subject: None,
+            field: None,
+            done: &[],
+            not_tried: &[],
+            body: "{}",
+            record_message: None,
+            exit: Exit::Unknown,
+            sentence: "This machine's dux answered the change with HTTP status 201, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
+        },
+        AnsweredCase {
+            route: AnsweredRoute::Project,
+            sent: &["provider"],
+            status: 204,
+            reason: None,
+            subject: None,
+            field: None,
+            done: &[],
+            not_tried: &[],
+            body: "",
+            record_message: None,
+            exit: Exit::Unknown,
+            sentence: "This machine's dux answered the change with HTTP status 204, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
         },
     ];
 

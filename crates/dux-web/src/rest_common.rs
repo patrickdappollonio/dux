@@ -323,7 +323,7 @@ pub(crate) fn recorded_answer_applying(
     state: &crate::server::AppState,
     result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
     operation: &OperationQuery,
-    applied: Option<&str>,
+    applied: Option<dux_core::answer::DonePart>,
     done: impl FnOnce(WireCommandOutcome) -> Response,
 ) -> Response {
     match result {

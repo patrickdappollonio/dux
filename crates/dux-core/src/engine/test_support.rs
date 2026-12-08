@@ -420,11 +420,13 @@ pub(crate) fn delete_through_pipeline(
                     Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                         session_id: done,
                         result,
+                        kept_reason,
                     }) if done == session_id => {
                         engine.process_worker_event(
                             crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                                 session_id: done,
                                 result: result.clone(),
+                                kept_reason,
                             },
                         );
                         return match result {
@@ -468,7 +470,7 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
         };
         let outcome = match &event {
             crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
-                Some(result.clone().map(|_| ()))
+                Some(result.clone().map(|_| ()).map_err(|err| err.to_string()))
             }
             _ => None,
         };

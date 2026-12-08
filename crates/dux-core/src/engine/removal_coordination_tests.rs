@@ -419,7 +419,10 @@ fn the_manager_lists_a_folder_a_stopping_agent_still_runs_in_as_busy() {
     ) {
         Some(RemovalAdmission::Refused(crate::worktree_manager::RemovalOutcome::Busy {
             reason,
-        })) => assert_eq!(reason, "a process dux started there that is still stopping"),
+        })) => assert_eq!(
+            reason.plain(),
+            "a process dux started there that is still stopping"
+        ),
         _ => panic!("refused as busy, with why"),
     }
     for entry in std::mem::take(&mut engine.terminating_ptys) {

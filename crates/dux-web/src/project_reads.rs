@@ -491,59 +491,25 @@ fn worktree_outcome_response(
     outcome: dux_core::worktree_manager::RemovalOutcome,
 ) -> Response {
     use dux_core::worktree_manager::RemovalOutcome;
+    if let Some(prose) = dux_core::worktree_manager::outcome_refusal_prose(requested_path, &outcome)
+    {
+        return match outcome {
+            // 404: dux will not remove a directory it was not asked about, and an
+            // external worktree or the source checkout is not the manager's to touch.
+            RemovalOutcome::NotManaged => Answer::prose(Reason::Unknown, prose)
+                .subject(Subject::Worktree)
+                .into_response(),
+            RemovalOutcome::Attached
+            | RemovalOutcome::Busy { .. }
+            | RemovalOutcome::BeingRemoved => {
+                Answer::prose(Reason::InTheWay, prose).into_response()
+            }
+            RemovalOutcome::Removed { .. } => {
+                unreachable!("outcome_refusal_prose returns None for Removed")
+            }
+        };
+    }
     match outcome {
-        // 404: dux will not remove a directory it was not asked about, and an
-        // external worktree or the source checkout is not the manager's to touch.
-        RemovalOutcome::NotManaged => Answer::prose(
-            Reason::Unknown,
-            Prose::new()
-                .text("Nothing was removed: ")
-                .name(requested_path)
-                .text(
-                    " is not a managed worktree of this project. Refresh the worktree list to see \
-                     what exists now.",
-                ),
-        )
-        .subject(Subject::Worktree)
-        .into_response(),
-        // 409, defence in depth: removing a worktree from under a live agent
-        // leaves a broken session; deleting the agent is the supported route.
-        RemovalOutcome::Attached => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .text("An agent is working in ")
-                .name(requested_path)
-                .text(
-                    ", or one is being created on it. Delete that agent first (deleting a \
-                     standalone agent leaves its folder in place).",
-                ),
-        )
-        .into_response(),
-        // 409: the agent that owned it was just deleted and its removal is under way,
-        // or something dux started still runs in the folder.
-        RemovalOutcome::Busy { reason } => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .text("Nothing was removed from ")
-                .name(requested_path)
-                .text(format!(
-                    ": {}. Try again once it has stopped (close that terminal, or wait for the \
-                     deleted agent to finish stopping).",
-                    reason.trim_end_matches('.')
-                )),
-        )
-        .into_response(),
-        RemovalOutcome::BeingRemoved => Answer::prose(
-            Reason::InTheWay,
-            Prose::new()
-                .text("Nothing was removed: ")
-                .name(requested_path)
-                .text(
-                    " is already being removed because the agent that owned it was just deleted. \
-                     Wait for that removal to finish.",
-                ),
-        )
-        .into_response(),
         RemovalOutcome::Removed { path, branch } => {
             if let Some(branch_outcome) = &branch
                 && matches!(
@@ -573,6 +539,7 @@ fn worktree_outcome_response(
             })
             .into_response()
         }
+        _ => unreachable!("outcome_refusal_prose handles every non-Removed outcome"),
     }
 }
 
@@ -1538,7 +1505,9 @@ mod tests {
             err(O::BeingRemoved, StatusCode::CONFLICT, "in-the-way"),
             err(
                 O::Busy {
-                    reason: "a terminal is open".into(),
+                    reason: dux_core::engine::KeptReason::NeedsInstruction(
+                        "a terminal is open".into(),
+                    ),
                 },
                 StatusCode::CONFLICT,
                 "in-the-way",

@@ -3,7 +3,7 @@
 //! the UI thread, since a folder can hold tens of thousands of files.
 
 use super::{
-    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, FolderOpError, ListingStatus,
+    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
     PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
 };
 use crate::git;
@@ -118,7 +118,7 @@ fn run_plain_folder_discard(
         folders.refusal_touching(target)
     };
     if let Some(refused) = driven {
-        return Err(refused.to_string().into());
+        return Err(refused.prose().into());
     }
     let claims = [claim];
     prepared
@@ -934,9 +934,13 @@ impl App {
             .iter()
             .any(|pending| pending.status_key == status_key)
         {
-            self.set_info(format!(
-                "\"{label}\" is already being changed. Wait for that to finish before asking again."
-            ));
+            self.set_status_text(
+                StatusTone::Info,
+                dux_core::status_text![
+                    q(label),
+                    " is already being changed. Wait for that to finish before asking again."
+                ],
+            );
             return;
         }
         // Held for as long as the worker runs, like every other worktree
@@ -949,7 +953,7 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &worktree, what) {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                self.set_error(refused.to_string());
+                self.set_engine_error(&refused);
                 return;
             }
             None => return,
@@ -967,10 +971,7 @@ impl App {
             ) {
                 Ok(claim) => Some(claim),
                 Err(reason) => {
-                    self.set_error(format!(
-                        "dux did not delete {}: {reason}.",
-                        dux_core::home_path::shorten_home(&target)
-                    ));
+                    self.set_error(reason.prose("delete", &target));
                     return;
                 }
             }
@@ -1017,7 +1018,7 @@ impl App {
                     &destructive,
                     claim.as_ref(),
                 );
-                let _ = tx.send(outcome.map_err(|err| folder_op_error(&err)));
+                let _ = tx.send(outcome);
             });
         self.changes_tree.pending_ops.push(PendingFolderOp {
             session_id,
@@ -1057,7 +1058,7 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &folder, "delete the file") {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                self.set_error(refused.to_string());
+                self.set_engine_error(&refused);
                 return;
             }
             None => return,
@@ -1068,7 +1069,7 @@ impl App {
         {
             Ok(folders) => folders,
             Err(driven) => {
-                self.set_error(driven.to_string());
+                self.set_error(driven.prose());
                 return;
             }
         };
@@ -1081,14 +1082,7 @@ impl App {
         ) {
             Ok(claim) => claim,
             Err(reason) => {
-                self.set_status_text(
-                    StatusTone::Error,
-                    dux_core::status_text![
-                        "dux did not delete ",
-                        q(dux_core::home_path::shorten_home(&target)),
-                        format!(": {reason}.")
-                    ],
-                );
+                self.set_error(reason.prose("delete", &target));
                 return;
             }
         };
@@ -1219,8 +1213,8 @@ impl App {
                     index += 1;
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Err(FolderOpError::Plain(
-                    "the worker running it stopped before answering".to_string(),
+                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(
+                    "the worker running it stopped before answering"
                 )),
             };
             landed.push((self.changes_tree.pending_ops.remove(index), outcome));
@@ -1228,7 +1222,7 @@ impl App {
         let any = !landed.is_empty();
         let mut reload = false;
         for (pending, outcome) in landed {
-            let (tone, message) = folder_op_outcome_status(&pending, outcome);
+            let (tone, message) = self.folder_op_outcome_status(&pending, outcome);
             self.status.set_scoped(
                 Instant::now(),
                 Some(pending.status_key),
@@ -1299,101 +1293,93 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
     }
 }
 
-fn folder_op_outcome_status(
-    pending: &PendingFolderOp,
-    outcome: Result<FolderOpDone, FolderOpError>,
-) -> (StatusTone, dux_core::status_text::StatusText) {
-    let label = &pending.label;
-    let count = &pending.count_words;
-    match (pending.op, outcome) {
-        (FolderOp::Stage, Ok(_)) if pending.repository => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                " as a link to the repository inside it (a submodule-style entry \
-                 recording its current commit), not as its files."
-            ],
-        ),
-        (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                format!(
-                    " without the repositories inside it: left out {}, which staging \
-                     would record as links to repositories, not as files.",
-                    done.report.left_out_words()
-                )
-            ],
-        ),
-        (FolderOp::Stage, Ok(_)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                format!(" ({count}): the whole folder is in the staged changes now.")
-            ],
-        ),
-        (FolderOp::Unstage, Ok(_)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Unstaged ",
-                q(label),
-                format!(" ({count}): the whole folder is back in the unstaged changes.")
-            ],
-        ),
-        (FolderOp::Delete, Ok(_)) if pending.repository => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Deleted ",
-                q(label),
-                ", a repository of its own, with its history. This cannot be undone."
-            ],
-        ),
-        // What actually went, which may be fewer than the dialog said.
-        (FolderOp::Delete, Ok(done)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Deleted the untracked files in ",
-                q(label),
-                format!(
-                    " ({}). Files the repository ignores and repositories of their \
-                     own inside it are kept. This cannot be undone.",
-                    dux_core::model::count_words(done.deleted_files, "file", "files")
-                )
-            ],
-        ),
-        (_, Err(FolderOpError::Prose(prose))) => (StatusTone::Error, prose.into()),
-        (op, Err(FolderOpError::Plain(err))) => {
-            let verb = match op {
-                FolderOp::Stage => "stage",
-                FolderOp::Unstage => "unstage",
-                FolderOp::Delete => "delete",
-            };
-            (
-                StatusTone::Error,
+impl App {
+    fn folder_op_outcome_status(
+        &self,
+        pending: &PendingFolderOp,
+        outcome: anyhow::Result<FolderOpDone>,
+    ) -> (StatusTone, dux_core::status_text::StatusText) {
+        let label = &pending.label;
+        let count = &pending.count_words;
+        match (pending.op, outcome) {
+            (FolderOp::Stage, Ok(_)) if pending.repository => (
+                StatusTone::Info,
                 dux_core::status_text![
-                    format!("Could not {verb} "),
+                    "Staged ",
                     q(label),
-                    format!(": {}.", err.trim().trim_end_matches('.'))
+                    " as a link to the repository inside it (a submodule-style entry \
+                     recording its current commit), not as its files."
                 ],
-            )
+            ),
+            (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Staged ",
+                    q(label),
+                    format!(
+                        " without the repositories inside it: left out {}, which staging \
+                         would record as links to repositories, not as files.",
+                        done.report.left_out_words()
+                    )
+                ],
+            ),
+            (FolderOp::Stage, Ok(_)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Staged ",
+                    q(label),
+                    format!(" ({count}): the whole folder is in the staged changes now.")
+                ],
+            ),
+            (FolderOp::Unstage, Ok(_)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Unstaged ",
+                    q(label),
+                    format!(" ({count}): the whole folder is back in the unstaged changes.")
+                ],
+            ),
+            (FolderOp::Delete, Ok(_)) if pending.repository => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Deleted ",
+                    q(label),
+                    ", a repository of its own, with its history. This cannot be undone."
+                ],
+            ),
+            // What actually went, which may be fewer than the dialog said.
+            (FolderOp::Delete, Ok(done)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Deleted the untracked files in ",
+                    q(label),
+                    format!(
+                        " ({}). Files the repository ignores and repositories of their \
+                         own inside it are kept. This cannot be undone.",
+                        dux_core::model::count_words(done.deleted_files, "file", "files")
+                    )
+                ],
+            ),
+            (op, Err(err)) => {
+                if let Some(refusal) = self.engine_refusal_status(&err) {
+                    return (StatusTone::Error, refusal);
+                }
+                let verb = match op {
+                    FolderOp::Stage => "stage",
+                    FolderOp::Unstage => "unstage",
+                    FolderOp::Delete => "delete",
+                };
+                let plain = format!("{err:#}");
+                (
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        format!("Could not {verb} "),
+                        q(label),
+                        format!(": {}.", plain.trim().trim_end_matches('.'))
+                    ],
+                )
+            }
         }
-    }
-}
-
-fn folder_op_error(err: &anyhow::Error) -> FolderOpError {
-    if let Some(refusal) = err.downcast_ref::<git::Refusal>() {
-        FolderOpError::Prose(refusal.as_prose().clone())
-    } else if let Some(classify) = err.downcast_ref::<git::DiscardClassifyError>() {
-        FolderOpError::Prose(classify.as_prose().clone())
-    } else if let Some(driven) = err.downcast_ref::<dux_core::engine::RowDriven>() {
-        FolderOpError::Prose(dux_core::prose::Prose::from(driven.to_string().as_str()))
-    } else if let Some(segments) = dux_core::answer::reason_of(err).segments {
-        FolderOpError::Prose(dux_core::prose::Prose::from_segments(segments))
-    } else {
-        FolderOpError::Plain(format!("{err:#}"))
     }
 }
 
@@ -1445,13 +1431,24 @@ fn delete_untracked_folder(
         );
     }
     let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = claim.into_iter().collect();
+    let mut refused_prose = None;
     git::discard_confirmed(
         worktree,
         path,
         dux_core::git::FileTracking::Untracked,
         Some(confirmed),
-        || check.clear(&claims, "delete"),
+        || {
+            check.clear_prose(&claims, "delete").map_err(|prose| {
+                let plain = prose.plain();
+                refused_prose = Some(prose);
+                dux_core::destructive::Refused(plain)
+            })
+        },
     )
+    .map_err(|err| match refused_prose {
+        Some(prose) => anyhow::Error::new(dux_core::answer::Refused::in_the_way_prose(prose)),
+        None => err,
+    })
 }
 
 #[cfg(test)]
@@ -3016,6 +3013,11 @@ mod tests {
             "expected driven refusal, got: {}",
             app.status.text()
         );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "untracked file in driven folder",
+        );
         assert_eq!(
             std::fs::read_to_string(nested.join("untracked.txt")).unwrap(),
             "draft-by-nested\n",
@@ -3036,6 +3038,11 @@ mod tests {
             app.status.text().contains("being driven from"),
             "expected driven refusal, got: {}",
             app.status.text()
+        );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "tracked file in driven folder",
         );
         assert_eq!(
             std::fs::read_to_string(nested.join("tracked.txt")).unwrap(),
@@ -3065,10 +3072,285 @@ mod tests {
             "expected driven refusal for folder delete, got: {}",
             app.status.text()
         );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "folder delete in driven folder",
+        );
         assert_eq!(
             std::fs::read_to_string(sub.join("a.txt")).unwrap(),
             "keep-sub\n",
             "folder inside driven nested folder must not be deleted"
+        );
+    }
+
+    fn assert_status_has_prose_chips(app: &App, expected_names: &[&str], context: &str) {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: missing status text"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|seg| match seg {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        for expected in expected_names {
+            assert!(
+                names.contains(expected),
+                "{context}: expected chip {expected:?}, got chips {names:?} in {prose:?}"
+            );
+        }
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "{context}: rendered prose must not quote names: {rendered}"
+        );
+    }
+
+    #[test]
+    fn tui_claimed_and_occupied_folder_refusals_use_shared_prose_chips() {
+        let (mut app, worktree) = repo_app();
+        let target = worktree.join("node_modules");
+        let short_target = dux_core::home_path::shorten_home(&target);
+
+        // 1. Folder claimed for removal: FolderOp::Delete uses ClaimRefused::prose.
+        let claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive_as(&target, Duration::ZERO, "an editor delete")
+            .expect("claim target");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Delete, &folder("node_modules", "?", 13));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let (_, _, status_text) = app.status.most_recent_tui_status().expect("status");
+        let expected_claim = dux_core::worktree_ops::ClaimRefused::CoveredByRemoval {
+            by: Some("an editor delete"),
+            covering: None,
+        }
+        .prose("delete", &target);
+        assert_eq!(
+            status_text.prose(),
+            Some(&expected_claim),
+            "claimed folder refusal must match ClaimRefused::prose"
+        );
+        assert_status_has_prose_chips(&app, &[short_target.as_str()], "claimed folder delete");
+
+        // 2. Command::DiscardFile on a claimed folder returns the same ClaimRefused::prose.
+        let err = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFile {
+                worktree_path: worktree.clone(),
+                path: "node_modules".to_string(),
+                is_untracked: true,
+                confirmed: git::ConfirmedEntry::Folder { files: 13 },
+            })
+            .expect_err("claimed folder discard must be refused");
+        let segments = dux_core::answer::reason_of(&err)
+            .segments
+            .expect("DiscardFile claim refusal must carry prose segments");
+        assert_eq!(
+            dux_core::prose::Prose::from_segments(segments),
+            expected_claim
+        );
+        drop(claim);
+
+        // 3. Occupied folder: a standalone agent inside `node_modules` refuses FolderOp::Delete
+        //    and Command::DiscardFile with the path and agent name as chips.
+        let nested_dir = target.join("pkg0");
+        let short_nested = dux_core::home_path::shorten_home(&nested_dir);
+        let mut occupant = app.engine.sessions[0].clone();
+        occupant.id = "s_occ".to_string();
+        occupant.slot_tab_id = "s_occ-slot".to_string();
+        occupant.title = Some("occ-agent".to_string());
+        occupant.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(nested_dir.to_string_lossy().into_owned()),
+        );
+        app.engine.sessions.push(occupant);
+
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Delete, &folder("node_modules", "?", 13));
+        settle(&mut app, idle);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(
+            &app,
+            &[short_target.as_str(), "occ-agent", short_nested.as_str()],
+            "occupied folder delete",
+        );
+
+        let err = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFile {
+                worktree_path: worktree.clone(),
+                path: "node_modules".to_string(),
+                is_untracked: true,
+                confirmed: git::ConfirmedEntry::Folder { files: 13 },
+            })
+            .expect_err("occupied folder discard must be refused");
+        let segments = dux_core::answer::reason_of(&err)
+            .segments
+            .expect("DiscardFile occupant refusal must carry prose segments");
+        let prose = dux_core::prose::Prose::from_segments(segments);
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|seg| match seg {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&short_target.as_str())
+                && names.contains(&"occ-agent")
+                && names.contains(&short_nested.as_str()),
+            "DiscardFile occupant prose must chip target, agent, and nested path: {prose:?}"
+        );
+    }
+
+    #[test]
+    fn folder_op_pending_and_hold_refusals_use_prose_chips_and_set_engine_error() {
+        let (mut app, worktree) = repo_app();
+        let short_wt = dux_core::home_path::shorten_home(&worktree);
+        let session_id = app.selected_session().expect("selected").id.clone();
+
+        // 1. Already-pending folder op shows the folder name as a chip, never quoted.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.changes_tree.pending_ops.push(PendingFolderOp {
+            session_id: session_id.clone(),
+            op: FolderOp::Stage,
+            label: "src/ui".to_string(),
+            count_words: "2 files".to_string(),
+            repository: false,
+            status_key: op_status_key(&session_id, "src/ui"),
+            rx,
+        });
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Stage, &folder("src/ui", "M", 2));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
+        assert_status_has_prose_chips(&app, &["src/ui/"], "already-pending folder op");
+        app.changes_tree.pending_ops.clear();
+
+        // 2. Folder op hold refusal routes through set_engine_error with folder chip.
+        let wt_claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive(&worktree)
+            .expect("claim worktree");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Stage, &folder("src/ui", "M", 2));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(&app, &[short_wt.as_str()], "start_folder_op hold refusal");
+        drop(wt_claim);
+
+        // 3. Plain-folder discard hold refusal routes through set_engine_error with folder chip.
+        let created = dux_core::agent_folders::create_agent_folder(
+            &worktree.parent().expect("parent").join("plain-agents"),
+            "plain-agent-dir",
+        )
+        .expect("create plain folder");
+        let plain_root = created.path.clone();
+        std::fs::write(plain_root.join("notes.txt"), "hello\n").expect("write notes");
+        let short_plain = dux_core::home_path::shorten_home(&plain_root);
+        let mut plain_session = app.engine.sessions[0].clone();
+        plain_session.id = "s-plain".to_string();
+        plain_session.slot_tab_id = "s-plain-slot".to_string();
+        plain_session.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: plain_root.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            });
+        app.engine.sessions.push(plain_session);
+        let _ = app
+            .engine
+            .record_folder_repo_status("s-plain", dux_core::git::FolderRepoStatus::NoRepo);
+        app.rebuild_left_items();
+        app.reselect_left_session("s-plain");
+
+        let plain_claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive(&plain_root)
+            .expect("claim plain folder");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_plain_folder_discard("notes.txt", &ChangedFileKind::File);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(
+            &app,
+            &[short_plain.as_str()],
+            "start_plain_folder_discard hold refusal",
+        );
+        drop(plain_claim);
+    }
+
+    #[test]
+    fn folder_op_drain_shows_engine_refusals_through_shared_helper_and_keeps_plain_prefix() {
+        use dux_core::operations::{InTheWay, OperationKind};
+
+        let (mut app, _worktree) = repo_app();
+        let session_id = app.selected_session().expect("selected").id.clone();
+        let push_op = |app: &mut App, err: anyhow::Error| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Err(err)).unwrap();
+            app.changes_tree.pending_ops.push(PendingFolderOp {
+                session_id: session_id.clone(),
+                op: FolderOp::Stage,
+                label: "src/ui".to_string(),
+                count_words: "2 files".to_string(),
+                repository: false,
+                status_key: op_status_key(&session_id, "src/ui"),
+                rx,
+            });
+            assert!(app.drain_folder_ops());
+        };
+
+        // 1. InTheWay routes through App::engine_refusal_status.
+        push_op(
+            &mut app,
+            anyhow::Error::new(InTheWay {
+                id: "op-cfg-1".to_string(),
+                kind: OperationKind::ConfigWrite,
+            }),
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            !app.status.text().contains("op-cfg-1")
+                && !app.status.text().contains("Could not stage")
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
+            "folder op InTheWay must route through the shared engine refusal helper: {}",
+            app.status.text()
+        );
+
+        // 2. RowDriven routes through App::engine_refusal_status (no RowDriven special case)
+        // and preserves the driving device chip.
+        let driven = dux_core::engine::RowDriven {
+            row: dux_core::pty_owners::RowKey::Agent(session_id.clone()),
+            driver: Some("laptop".to_string()),
+            reach: dux_core::engine::Reach::Named,
+        };
+        push_op(&mut app, anyhow::Error::new(driven));
+        assert_status_has_prose_chips(&app, &["laptop"], "folder op RowDriven");
+
+        // 3. Plain error keeps the "Could not stage ..." wrapper.
+        push_op(&mut app, anyhow::anyhow!("permission denied"));
+        assert_eq!(
+            app.status.text(),
+            "Could not stage \"src/ui\": permission denied."
         );
     }
 }

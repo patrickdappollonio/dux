@@ -249,7 +249,7 @@ impl Engine {
                 ", which dux had not finished when it last quit."
             ])
         })
-        .on_failure(move |err: &String| {
+        .on_failure(move |err: &StatusText| {
             // STICKY: something is left on disk that the user has to deal
             // with, and the message says what.
             crate::engine::Final::error(crate::status_text![
@@ -257,7 +257,8 @@ impl Engine {
                 q(failure_label.clone()),
                 " at ",
                 q(failure_path.clone()),
-                format!(", left over from the last time dux quit: {err}")
+                ", left over from the last time dux quit: ",
+                err.clone()
             ])
             .sticky()
         });
@@ -677,7 +678,10 @@ pub(crate) enum Occupant {
 impl Occupant {
     /// What the worktree manager answers: an agent whose own worktree this is
     /// holds it; anything else makes it busy, with what.
-    pub(crate) fn manager_outcome(&self) -> crate::worktree_manager::RemovalOutcome {
+    pub(crate) fn manager_outcome(
+        &self,
+        target_folder: &std::path::Path,
+    ) -> crate::worktree_manager::RemovalOutcome {
         match self {
             Occupant::Agent {
                 exact: true,
@@ -685,13 +689,13 @@ impl Occupant {
                 ..
             } => crate::worktree_manager::RemovalOutcome::Attached,
             other => crate::worktree_manager::RemovalOutcome::Busy {
-                reason: other.reason(),
+                reason: other.reason_for(target_folder),
             },
         }
     }
 
-    /// What is in the way, as a phrase for the manager's row and refusal.
-    pub(crate) fn reason(&self) -> String {
+    /// What is in the way, as structured prose for a refusal.
+    pub(crate) fn prose(&self) -> crate::prose::Prose {
         let folder =
             |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
         match self {
@@ -700,32 +704,43 @@ impl Occupant {
                 directory,
                 standalone: true,
                 ..
-            } => format!(
-                "standalone agent \"{label}\" runs in {}; delete that agent, or move its folder out, first",
-                folder(directory)
-            ),
+            } => crate::prose::Prose::new()
+                .text("standalone agent ")
+                .quoted(label)
+                .text(" runs in ")
+                .name(folder(directory))
+                .text("; delete that agent, or move its folder out, first"),
             Occupant::Agent {
                 label,
                 directory,
                 standalone: false,
                 ..
-            } => format!(
-                "agent \"{label}\" has its worktree at {}; delete that agent first",
-                folder(directory)
-            ),
-            Occupant::Project { name, path } => format!(
-                "project \"{name}\" has its repository at {}; remove the project from dux first",
-                folder(path)
-            ),
-            Occupant::BeingCreated => "an agent is being created in it".to_string(),
-            Occupant::Process(what) => (*what).to_string(),
+            } => crate::prose::Prose::new()
+                .text("agent ")
+                .quoted(label)
+                .text(" has its worktree at ")
+                .name(folder(directory))
+                .text("; delete that agent first"),
+            Occupant::Project { name, path } => crate::prose::Prose::new()
+                .text("project ")
+                .quoted(name)
+                .text(" has its repository at ")
+                .name(folder(path))
+                .text("; remove the project from dux first"),
+            Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
+            Occupant::Process(what) => crate::prose::Prose::from(*what),
         }
     }
 
-    /// What is in the way of removing `target_folder`, carrying whether the
-    /// reason already tells the user what to do and omitting `target_folder`
-    /// when the occupant sits directly at it so sentences never name it twice.
-    pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
+    /// What is in the way, as a phrase for the manager's row and refusal.
+    pub(crate) fn reason(&self) -> String {
+        self.prose().plain()
+    }
+
+    /// What is in the way of removing `target_folder`, as structured prose that
+    /// omits `target_folder` when the occupant sits directly at it so sentences
+    /// never name it twice.
+    pub(crate) fn prose_for(&self, target_folder: &std::path::Path) -> crate::prose::Prose {
         let target_short = crate::home_path::shorten_home(target_folder);
         let folder =
             |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
@@ -737,15 +752,16 @@ impl Occupant {
                 ..
             } => {
                 let dir = folder(directory);
-                let where_it_runs = if dir == target_short {
-                    "in it".to_string()
+                let mut prose = crate::prose::Prose::new()
+                    .text("standalone agent ")
+                    .quoted(label)
+                    .text(" runs in ");
+                if dir == target_short {
+                    prose.push_text("it");
                 } else {
-                    format!("in {dir}")
-                };
-                super::events::KeptReason::AlreadyInstructs(format!(
-                    "standalone agent \"{label}\" runs {where_it_runs}; delete that agent, or move \
-                     its folder out, first"
-                ))
+                    prose.push_name(dir);
+                }
+                prose.text("; delete that agent, or move its folder out, first")
             }
             Occupant::Agent {
                 label,
@@ -754,31 +770,45 @@ impl Occupant {
                 ..
             } => {
                 let dir = folder(directory);
-                let phrase = if dir == target_short {
-                    format!("agent \"{label}\" owns it; delete that agent first")
+                let mut prose = crate::prose::Prose::new().text("agent ").quoted(label);
+                if dir == target_short {
+                    prose.push_text(" owns it");
                 } else {
-                    format!("agent \"{label}\" has its worktree at {dir}; delete that agent first")
-                };
-                super::events::KeptReason::AlreadyInstructs(phrase)
+                    prose.push_text(" has its worktree at ");
+                    prose.push_name(dir);
+                }
+                prose.text("; delete that agent first")
             }
             Occupant::Project { name, path } => {
                 let dir = folder(path);
-                let phrase = if dir == target_short {
-                    format!(
-                        "project \"{name}\" has its repository here; remove the project from dux first"
-                    )
+                let mut prose = crate::prose::Prose::new()
+                    .text("project ")
+                    .quoted(name)
+                    .text(" has its repository ");
+                if dir == target_short {
+                    prose.push_text("here");
                 } else {
-                    format!(
-                        "project \"{name}\" has its repository at {dir}; remove the project from dux first"
-                    )
-                };
+                    prose.push_text("at ");
+                    prose.push_name(dir);
+                }
+                prose.text("; remove the project from dux first")
+            }
+            Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
+            Occupant::Process(what) => crate::prose::Prose::from(*what),
+        }
+    }
+
+    /// What is in the way of removing `target_folder`, carrying whether the
+    /// reason already tells the user what to do and omitting `target_folder`
+    /// when the occupant sits directly at it so sentences never name it twice.
+    pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
+        let phrase = self.prose_for(target_folder);
+        match self {
+            Occupant::Agent { .. } | Occupant::Project { .. } => {
                 super::events::KeptReason::AlreadyInstructs(phrase)
             }
-            Occupant::BeingCreated => super::events::KeptReason::NeedsInstruction(
-                "an agent is being created in it".to_string(),
-            ),
-            Occupant::Process(what) => {
-                super::events::KeptReason::NeedsInstruction((*what).to_string())
+            Occupant::BeingCreated | Occupant::Process(_) => {
+                super::events::KeptReason::NeedsInstruction(phrase)
             }
         }
     }
@@ -791,19 +821,28 @@ impl Occupant {
                 directory,
                 standalone: true,
                 ..
-            } => crate::status_text![
-                "Kept the worktree at ",
-                q(worktree.to_string()),
-                ": standalone agent ",
-                q(label.clone()),
-                " runs in ",
-                n(crate::home_path::shorten_home(std::path::Path::new(
-                    directory
-                ))),
-                ", inside it, and dux never removes a standalone agent's folder or stops it to \
-                 make way. Delete that agent, or move its folder out of the worktree, then \
-                 remove the worktree from the worktree manager."
-            ],
+            } => {
+                let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+                let mut text = crate::status_text![
+                    "Kept the worktree at ",
+                    n(worktree.to_string()),
+                    ": standalone agent ",
+                    q(label.clone()),
+                    " runs in "
+                ];
+                if dir == worktree {
+                    text.push("it");
+                } else {
+                    text.push_name(dir);
+                    text.push(", inside it");
+                }
+                text.push(
+                    ", and dux never removes a standalone agent's folder or stops it to make way. \
+                     Delete that agent, or move its folder out of the worktree, then remove the \
+                     worktree from the worktree manager.",
+                );
+                text
+            }
             Occupant::Agent {
                 label,
                 directory,
@@ -811,7 +850,7 @@ impl Occupant {
                 ..
             } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": agent ",
                 q(label.clone()),
                 " has its own worktree at ",
@@ -823,31 +862,43 @@ impl Occupant {
             ],
             Occupant::Agent { label, .. } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": agent ",
                 q(label.clone()),
                 " started working in it while this agent was shutting down. Remove it from \
                  the worktree manager if you still want it gone."
             ],
-            Occupant::Project { name, path } => crate::status_text![
-                "Kept the worktree at ",
-                q(worktree.to_string()),
-                ": project ",
-                q(name.clone()),
-                " has its repository at ",
-                n(crate::home_path::shorten_home(std::path::Path::new(path))),
-                ", inside it, and removing the worktree would delete that repository too. \
-                 Remove the project from dux first."
-            ],
+            Occupant::Project { name, path } => {
+                let dir = crate::home_path::shorten_home(std::path::Path::new(path));
+                let mut text = crate::status_text![
+                    "Kept the worktree at ",
+                    n(worktree.to_string()),
+                    ": project ",
+                    q(name.clone()),
+                    " has its repository "
+                ];
+                if dir == worktree {
+                    text.push("here");
+                } else {
+                    text.push("at ");
+                    text.push_name(dir);
+                    text.push(", inside it");
+                }
+                text.push(
+                    ", and removing the worktree would delete that repository too. Remove the \
+                     project from dux first.",
+                );
+                text
+            }
             Occupant::BeingCreated => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": an agent is being created in it while this agent was shutting down. Remove \
                  it from the worktree manager if you still want it gone."
             ],
             Occupant::Process(what) => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 format!(
                     ": {what}. Remove it from the worktree manager once that has stopped, if \
                      you still want it gone."
@@ -904,20 +955,22 @@ impl Engine {
         } else {
             self.folder_occupant(target, None, StoppingProcesses::Occupy)
         };
-        let occupant = occupant.map(|occupant| occupant.reason()).or_else(|| {
-            // Operations running in a link's target are not in a link
-            // removal's way: the target stays.
-            if link {
-                return None;
-            }
-            let holders = self.removal_coordination.ops.holders(target);
-            (!holders.is_empty()).then(|| {
-                format!(
-                    "{} is running in it",
-                    crate::worktree_ops::describe_holders(&holders)
-                )
-            })
-        });
+        let occupant = occupant
+            .map(|occupant| occupant.prose_for(target))
+            .or_else(|| {
+                // Operations running in a link's target are not in a link
+                // removal's way: the target stays.
+                if link {
+                    return None;
+                }
+                let holders = self.removal_coordination.ops.holders(target);
+                (!holders.is_empty()).then(|| {
+                    crate::prose::Prose::new().text(format!(
+                        "{} is running in it",
+                        crate::worktree_ops::describe_holders(&holders)
+                    ))
+                })
+            });
         let sessions = if link {
             self.process_registry
                 .sessions_matching(|folder| recorded_at_or_through_link(target, folder))

@@ -190,7 +190,8 @@ fn remote_and_local_cannot_be_combined() {
 
 #[test]
 fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() {
-    const NOT_RUNNING: &str = "dux isn't running; start it with \"dux\" or \"dux server\"\n";
+    const NOT_RUNNING: &str =
+        "This machine's dux isn't running. Start it with dux or dux server, then try again.\n";
     for (args, code, stdout, stderr) in [
         (&["projects", "ls"][..], 4, "", NOT_RUNNING),
         (&["projects", "list"][..], 4, "", NOT_RUNNING),
@@ -303,7 +304,7 @@ fn ordering_commands_answer_with_no_dux_running_and_never_create_the_database() 
         assert_eq!(run.code(), 4, "{args:?}: {}", run.stderr());
         assert_eq!(
             run.stderr(),
-            "dux isn't running; start it with \"dux\" or \"dux server\"\n",
+            "This machine's dux isn't running. Start it with dux or dux server, then try again.\n",
             "{args:?}"
         );
         assert_eq!(run.stdout(), "", "{args:?}");
@@ -908,11 +909,18 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert_eq!(
         run.stderr(),
-        "warning: box is reached over plain HTTP, so this password crosses the network \
-         unencrypted\nSigned in again, but could not tell box to end the previous sign-in: the \
-         session store is busy. It ends on its own once it goes unused for [server.auth] \
-         cli_token_idle_days.\n"
+        format!(
+            "warning: box is reached over plain HTTP, so this password crosses the network \
+             unencrypted\nSigned in again, but could not tell box (http://127.0.0.1:{port}) to \
+             end the previous sign-in: it answered with HTTP status 500. It said: \"the session \
+             store is busy\". The previous sign-in ends on its own once unused for [server.auth] \
+             cli_token_idle_days.\n"
+        )
     );
+    let stderr = run.stderr();
+    let second_line = stderr.lines().nth(1).expect("second line");
+    assert_eq!(second_line.matches("box").count(), 1, "{second_line}");
+    assert!(!second_line.contains("It ends on its own"), "{second_line}");
     assert_eq!(run.stdout(), "Signed in to box.\n");
 }
 
@@ -1010,41 +1018,51 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
     )
     .expect("write the saved remotes");
 
+    let plain_stderr = format!(
+        "Forgot the sign-in here, but could not tell plain (http://127.0.0.1:{plain}) to end that \
+         sign-in: it answered with HTTP status 500. It said: \"the session store is busy\". That \
+         sign-in ends on its own once unused for [server.auth] cli_token_idle_days.\n"
+    );
     for (name, want_code, want_stderr) in [
         (
             "broken",
             1,
-            "Forgot the sign-in to broken here, but could not tell broken to end it: Sign-in is \
+            "Forgot the sign-in here, but could not tell broken to end that sign-in: Sign-in is \
              misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload. \
-             It ends on its own once it goes unused for [server.auth] cli_token_idle_days.\n",
+             That sign-in ends on its own once unused for [server.auth] cli_token_idle_days.\n",
         ),
         (
             "banned",
             1,
-            "Forgot the sign-in to banned here, but could not tell banned to end it: dux refuses \
+            "Forgot the sign-in here, but could not tell banned to end that sign-in: dux refuses \
              requests from this address. Remove it from [server.auth] blocked_addresses in \
-             config.toml and reload. It ends on its own once it goes unused for [server.auth] \
+             config.toml and reload. That sign-in ends on its own once unused for [server.auth] \
              cli_token_idle_days.\n",
         ),
         (
             "limited",
             3,
-            "Forgot the sign-in to limited here, but could not tell limited to end it: Too many \
-             sign-in attempts from this address right now. Try again in 7 seconds. It ends on its \
-             own once it goes unused for [server.auth] cli_token_idle_days.\n",
+            "Forgot the sign-in here, but could not tell limited to end that sign-in: Too many \
+             sign-in attempts from this address right now. Try again in 7 seconds. That sign-in \
+             ends on its own once unused for [server.auth] cli_token_idle_days.\n",
         ),
-        (
-            "plain",
-            1,
-            "Forgot the sign-in to plain here, but could not tell plain to end it: the session \
-             store is busy. It ends on its own once it goes unused for [server.auth] \
-             cli_token_idle_days.\n",
-        ),
+        ("plain", 1, plain_stderr.as_str()),
     ] {
         let run = dux_in(&dir, &["remote", "logout", name], &[]);
         assert_eq!(run.code(), want_code, "{name}: {}", run.stderr());
         assert_eq!(run.stdout(), "", "{name}");
         assert!(!run.stderr().contains(".."), "{name}: {}", run.stderr());
+        assert_eq!(
+            run.stderr().matches(name).count(),
+            1,
+            "{name}: {}",
+            run.stderr()
+        );
+        assert!(
+            !run.stderr().contains("It ends on its own"),
+            "{name}: {}",
+            run.stderr()
+        );
         assert_eq!(run.stderr(), want_stderr, "{name}");
     }
 
@@ -1056,4 +1074,38 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
             "{name} sign-in should be forgotten locally"
         );
     }
+}
+
+#[test]
+fn remote_logout_with_unknown_outcome_does_not_first_say_it_failed() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind dropper");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Drop without replying after receiving the POST so the client sees Unknown.
+            drop(stream);
+        }
+    });
+    let dir = home("remote-logout-unknown");
+    std::fs::write(
+        dir.join("remotes.toml"),
+        format!("[remotes.work]\nurl = \"http://127.0.0.1:{port}\"\ntoken = \"T1\"\n"),
+    )
+    .expect("write remotes");
+
+    let run = dux_in(&dir, &["remote", "logout", "work"], &[]);
+    assert_eq!(run.code(), 6, "{}", run.stderr());
+    assert!(
+        !run.stderr().contains("could not tell"),
+        "unknown sign-out must not first say it failed: {}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr().contains("could not confirm whether"),
+        "unknown sign-out must say it could not confirm: {}",
+        run.stderr()
+    );
 }

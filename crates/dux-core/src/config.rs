@@ -4117,10 +4117,33 @@ fn is_key_action(name: &str) -> bool {
         .is_some_and(|is_action| is_action(name))
 }
 
+/// Why resolving `[keys]` through the terminal UI failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalUiKeysError {
+    /// The terminal UI's keybinding resolver was not installed in this process.
+    NotInstalled,
+    /// The `[keys]` section in the config file could not be read.
+    Unreadable,
+}
+
+/// The `[keys]` the terminal UI uses with the whole config file `raw`, by
+/// its own resolution, distinguishing an uninstalled resolver from unreadable `[keys]`.
+///
+/// # Errors
+///
+/// Returns [`TerminalUiKeysError::NotInstalled`] when no resolver is installed, or
+/// [`TerminalUiKeysError::Unreadable`] when the resolver rejected `raw`.
+pub fn resolve_terminal_ui_keys(raw: &str) -> Result<toml::Table, TerminalUiKeysError> {
+    let resolve = TERMINAL_UI_KEYS
+        .get()
+        .ok_or(TerminalUiKeysError::NotInstalled)?;
+    resolve(raw).ok_or(TerminalUiKeysError::Unreadable)
+}
+
 /// The `[keys]` the terminal UI uses with the whole config file `raw`, by
 /// its own resolution, when installed.
 pub fn terminal_ui_keys(raw: &str) -> Option<toml::Table> {
-    TERMINAL_UI_KEYS.get().and_then(|resolve| resolve(raw))
+    resolve_terminal_ui_keys(raw).ok()
 }
 
 /// Every problem that stops dux starting with the whole config file `raw`,

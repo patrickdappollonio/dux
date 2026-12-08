@@ -12,6 +12,7 @@ use super::transport::{
 };
 use super::{API_VERSION, CliError, Exit};
 use crate::lockfile::LockFileContents;
+use crate::prose::Prose;
 use crate::reload_signal::LockHolder;
 
 /// The variable that names a remote for every command, unless `--local` or
@@ -79,11 +80,62 @@ pub fn choose_target(
     }
 }
 
+#[derive(Debug)]
+enum TargetLabel {
+    /// This machine's own dux: lowercase mid-sentence, capitalized when opening a sentence.
+    Local,
+    /// A named remote: kept in the user's own casing everywhere.
+    Remote(String),
+}
+
+impl TargetLabel {
+    fn in_prompt(&self) -> &str {
+        match self {
+            Self::Local => "this machine's dux",
+            Self::Remote(label) => label,
+        }
+    }
+
+    fn as_subject(&self) -> &str {
+        match self {
+            Self::Local => "This machine's dux",
+            Self::Remote(label) => label,
+        }
+    }
+
+    /// A [`CliError`] whose sentence opens with [`Self::as_subject`] and ends
+    /// with a full stop.
+    fn error(&self, exit: Exit, predicate: impl std::fmt::Display) -> CliError {
+        let mut message = format!("{} {predicate}", self.as_subject());
+        let trimmed_len = message.trim_end().len();
+        message.truncate(trimmed_len);
+        if !message.ends_with(['.', '!', '?']) {
+            message.push('.');
+        }
+        CliError::new(exit, message)
+    }
+
+    /// [`Self::error`] with the next step this machine's dux gives for a
+    /// reasonless answer; a remote's sentence is left as it is.
+    fn reasonless(&self, exit: Exit, sentence: String, next_step: &str) -> CliError {
+        match self {
+            Self::Local => CliError::new(exit, format!("{sentence} {next_step}")),
+            Self::Remote(_) => CliError::new(exit, sentence),
+        }
+    }
+}
+
+/// A [`CliError`] about this machine's dux: the sentence opens with it and
+/// ends with a full stop.
+pub fn local_error(exit: Exit, predicate: impl std::fmt::Display) -> CliError {
+    TargetLabel::Local.error(exit, predicate)
+}
+
 /// A dux that answered, ready for requests.
 pub struct Client {
     transport: Box<dyn Transport>,
     token: Option<String>,
-    target: String,
+    target: TargetLabel,
     remote: Option<String>,
 }
 
@@ -109,7 +161,7 @@ pub fn connect(target: &Target, lock_path: &Path) -> Result<Client, CliError> {
             let client = Client {
                 transport: Box::new(HttpTransport::new(&remote.url, remote.plain_http())),
                 token: remote.token.clone(),
-                target: format!("{name} ({})", remote.url),
+                target: TargetLabel::Remote(format!("{name} ({})", remote.url)),
                 remote: Some(name.clone()),
             };
             let status = client.check_sign_in(remote)?;
@@ -151,7 +203,18 @@ pub(crate) struct AuthStatus {
 /// Parses `/api/v1/auth/status`, distinguishing non-dux responses (without
 /// echoing HTML/text bodies) from dux refusals and restart gateway pages.
 pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthStatus, CliError> {
-    let not_dux = || CliError::new(Exit::Failed, format!("{target} answers, but not as dux"));
+    let not_dux = || {
+        CliError::new(
+            Exit::Failed,
+            append_said(
+                format!(
+                    "{target} answers, but not as dux (HTTP status {}).",
+                    reply.status
+                ),
+                reply,
+            ),
+        )
+    };
     if reply.status != 200 {
         if let Some(answered) = super::stated::Answered::read(reply) {
             return Err(refusal_for_reason(target, None, reply, &answered));
@@ -159,7 +222,7 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
         if matches!(reply.status, 502..=504) {
             return Err(CliError::new(
                 Exit::NotRunning,
-                format!("{target} does not answer: HTTP status {}", reply.status),
+                reasonless_unavailable(target, reply),
             ));
         }
         // No dux route answers these without x-dux-reason.
@@ -173,7 +236,7 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
         {
             return Err(CliError::new(
                 Exit::NotRunning,
-                format!("{target} does not answer: HTTP status {}", reply.status),
+                reasonless_unavailable(target, reply),
             ));
         }
         return Err(CliError::new(
@@ -203,16 +266,22 @@ fn local_client(transport: UnixTransport) -> Client {
     Client {
         transport: Box::new(transport),
         token: None,
-        target: "this machine's dux".to_string(),
+        target: TargetLabel::Local,
         remote: None,
     }
 }
 
 fn find_local(lock_path: &Path) -> Result<UnixTransport, CliError> {
     find_running_local(lock_path)?.ok_or_else(|| {
-        CliError::new(
+        local_error(
             Exit::NotRunning,
-            "dux isn't running; start it with \"dux\" or \"dux server\"",
+            Prose::new()
+                .text("isn't running. Start it with ")
+                .name("dux")
+                .text(" or ")
+                .name("dux server")
+                .text(", then try again")
+                .plain(),
         )
     })
 }
@@ -249,44 +318,64 @@ fn find_running_local(lock_path: &Path) -> Result<Option<UnixTransport>, CliErro
             return Ok(Some(transport));
         }
     }
-    let not_running = |message: String| CliError::new(Exit::NotRunning, message);
+    let not_running = |predicate: String| local_error(Exit::NotRunning, predicate);
     match crate::reload_signal::lock_holder(lock_path) {
         LockHolder::Free => Ok(None),
         LockHolder::Held(pid) => {
             let lock = read();
             if lock.config_edit {
-                return Err(CliError::new(
+                return Err(local_error(
                     Exit::Refused,
-                    format!(
-                        "another dux command (PID {pid}) is editing config.toml while dux is \
-                         stopped; try again when it finishes"
-                    ),
+                    Prose::new()
+                        .text(format!(
+                            "is stopped, and another dux command (PID {pid}) is editing "
+                        ))
+                        .name("config.toml")
+                        .text(". Try again when it finishes")
+                        .plain(),
                 ));
             }
             match (lock.control_socket_unavailable, lock.control_socket) {
                 (Some(reason), _) => Err(not_running(format!(
-                    "dux (PID {pid}) is running without a control socket: {reason}"
+                    "(PID {pid}) is running without a control socket: {}. Fix that and restart \
+                     it, then try again",
+                    reason.trim_end_matches('.')
                 ))),
                 (None, None) => Err(not_running(format!(
-                    "dux (PID {pid}) is still starting and has not opened its control socket \
-                     yet; try again in a moment"
+                    "(PID {pid}) is still starting and has not opened its control socket yet. \
+                     Try again in a moment"
                 ))),
                 (None, Some(_)) => Err(not_running(format!(
-                    "dux (PID {pid}) is running but does not answer on its control socket; \
-                     restart it"
+                    "(PID {pid}) is running but does not answer on its control socket. Restart \
+                     it, then try again"
                 ))),
             }
         }
         LockHolder::Unknown(reason) => Err(not_running(format!(
-            "could not tell whether dux is running: {reason}"
+            "may be running, but that could not be checked: {}. Check that this user can read \
+             that file, then try again",
+            reason.trim_end_matches('.')
         ))),
     }
 }
 
 impl Client {
-    /// The dux this client talks to, as a prompt or a message names it.
-    pub fn target(&self) -> &str {
-        &self.target
+    /// Where a confirmation prompt says the change happens: "on" and the dux
+    /// this client talks to.
+    pub fn on_target(&self) -> String {
+        format!("on {}", self.target.in_prompt())
+    }
+
+    /// The dux this client talks to, as a sentence opens with it: capitalized
+    /// for this machine's own dux, and the remote's own label for a remote.
+    pub(crate) fn subject(&self) -> &str {
+        self.target.as_subject()
+    }
+
+    /// Build a [`CliError`] whose sentence opens with [`Self::subject`] and
+    /// ends with a full stop.
+    pub(crate) fn error(&self, exit: Exit, predicate: impl std::fmt::Display) -> CliError {
+        self.target.error(exit, predicate)
     }
 
     /// The saved remote's name, when the target is one.
@@ -341,20 +430,25 @@ impl Client {
     pub(crate) fn no_reply(&self, method: Method, error: &TransportError) -> CliError {
         match error {
             TransportError::Refused(why) => CliError::new(Exit::Failed, why.clone()),
-            TransportError::NotOwner(why) => CliError::new(Exit::NotRunning, why.clone()),
-            TransportError::DroppedAfterSend(why) if method != Method::Get => CliError::new(
+            TransportError::NotOwner(why) => self.error(
+                Exit::NotRunning,
+                format!(
+                    "could not be asked: {why}. Check which user runs the dux serving it, then \
+                     try again."
+                ),
+            ),
+            TransportError::DroppedAfterSend(why) if method != Method::Get => self.error(
                 Exit::Unknown,
                 format!(
-                    "{} stopped answering after the change was sent, so whether it was made is \
-                     unknown: {why}\nCheck before running it again.",
-                    self.target
+                    "stopped answering after the change was sent, so whether it was made is \
+                     unknown: {why}\nCheck before running it again."
                 ),
             ),
             TransportError::Unreachable(_)
             | TransportError::Dropped(_)
-            | TransportError::DroppedAfterSend(_) => CliError::new(
+            | TransportError::DroppedAfterSend(_) => self.error(
                 Exit::NotRunning,
-                format!("{} does not answer: {error}", self.target),
+                format!("does not answer: {error}. Check that it is running, then try again."),
             ),
         }
     }
@@ -380,11 +474,11 @@ impl Client {
     /// Fails when the body is not the expected JSON.
     pub fn parse<T: DeserializeOwned>(&self, reply: &Response) -> Result<T, CliError> {
         serde_json::from_slice(&reply.body).map_err(|error| {
-            CliError::new(
+            self.error(
                 Exit::Failed,
                 format!(
-                    "{} answered something this client cannot read: {error}",
-                    self.target
+                    "answered something this client cannot read: {error}. Check that both run the \
+                     same dux version, then try again."
                 ),
             )
         })
@@ -394,27 +488,30 @@ impl Client {
     /// present, else from the HTTP status alone as an answer that did not come
     /// from dux's routes.
     pub fn refusal(&self, reply: &Response) -> CliError {
+        let subject = self.subject();
         if let Some(answered) = super::stated::Answered::read(reply) {
-            return refusal_for_reason(&self.target, self.remote.as_deref(), reply, &answered);
+            return refusal_for_reason(subject, self.remote.as_deref(), reply, &answered);
         }
         if reply.status == 401
             && let Some(name) = &self.remote
         {
             return login_needed(name);
         }
-        if let Some(sentence) = reasonless_not_found(&self.target, reply) {
+        if let Some(sentence) = reasonless_not_found(subject, self.remote.as_deref(), reply) {
             return CliError::new(Exit::Failed, sentence);
         }
         if matches!(reply.status, 502..=504) {
-            return CliError::new(
+            return self.target.reasonless(
                 Exit::NotRunning,
-                format!(
-                    "{} does not answer: HTTP status {}",
-                    self.target, reply.status
-                ),
+                reasonless_unavailable(subject, reply),
+                "Check that it is running, then try again.",
             );
         }
-        CliError::new(Exit::Failed, reasonless_sentence(&self.target, reply))
+        self.target.reasonless(
+            Exit::Failed,
+            reasonless_sentence(subject, reply),
+            "Check its log for why, then try again.",
+        )
     }
 
     /// Whether `reply` carries `Reason::Changed`.
@@ -430,7 +527,7 @@ impl Client {
             .transport
             .send(&Request::get("/api/v1/auth/status"))
             .map_err(|error| self.no_reply(Method::Get, &error))?;
-        let status = read_auth_status(&self.target, &reply)?;
+        let status = read_auth_status(self.subject(), &reply)?;
         if let (Some(name), Some(known)) = (&self.remote, &remote.instance) {
             let why = match &status.instance {
                 Some(now) if now == known => None,
@@ -440,12 +537,9 @@ impl Client {
                 ),
             };
             if let Some(why) = why {
-                return Err(CliError::new(
+                return Err(self.error(
                     Exit::Failed,
-                    format!(
-                        "{} {why}\nRun \"dux remote login {name}\" to use it.",
-                        self.target
-                    ),
+                    format!("{why}\nRun \"dux remote login {name}\" to use it."),
                 ));
             }
         }
@@ -470,12 +564,11 @@ impl Client {
             Some(api) => format!("API version {api}"),
             None => "a different API version".to_string(),
         };
-        Err(CliError::new(
+        Err(self.error(
             Exit::Failed,
             format!(
-                "{} runs dux {}, which speaks {theirs}, and this command line is dux {}, which \
-                 speaks API version {API_VERSION}; run the same dux version on both",
-                self.target,
+                "runs dux {}, which speaks {theirs}, and this command line is dux {}, which \
+                 speaks API version {API_VERSION}; run the same dux version on both.",
                 build.version,
                 crate::display_version()
             ),
@@ -652,43 +745,85 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
     }
 }
 
-pub(crate) fn reasonless_not_found(target: &str, reply: &Response) -> Option<String> {
+/// Upper bound in characters for quoting another server's plain-text body.
+const MAX_QUOTED_BODY_CHARS: usize = 200;
+
+/// A short single-line plain sentence from a non-dux reply, when the other side
+/// sent one rather than HTML, raw JSON, or a multi-line dump.
+fn short_plain_quote(reply: &Response) -> Option<String> {
+    let raw = if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
+        json.get("message")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)?
+    } else {
+        let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+        if text.starts_with('<') || text.starts_with('{') || text.starts_with('[') {
+            return None;
+        }
+        text
+    };
+    let trimmed = crate::bidi::strip_bidi_controls(raw.trim());
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().count() > MAX_QUOTED_BODY_CHARS
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
+    match short_plain_quote(reply) {
+        Some(said) => format!("{sentence} It said: \"{}\".", said.trim_end_matches('.')),
+        None => sentence,
+    }
+}
+
+pub(crate) fn reasonless_unavailable(subject: &str, reply: &Response) -> String {
+    append_said(
+        format!("{subject} does not answer: HTTP status {}.", reply.status),
+        reply,
+    )
+}
+
+pub(crate) fn reasonless_not_found(
+    subject: &str,
+    remote: Option<&str>,
+    reply: &Response,
+) -> Option<String> {
     if reply.status != 404 {
         return None;
     }
-    let sentence = format!(
-        "{target} answered with HTTP status 404 and no dux reason; the address may not be a dux, \
-         or it may be an older one."
-    );
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
-        let has_message = json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.is_empty());
-        return (!has_message).then_some(sentence);
+    if remote.is_some() {
+        let opening = append_said(
+            format!(
+                "{subject} answered with HTTP status 404 and no dux reason; the address may not \
+                 be a dux, or it may be an older one."
+            ),
+            reply,
+        );
+        Some(format!(
+            "{opening} Check the remote's URL or update that dux, then try again."
+        ))
+    } else {
+        let opening = append_said(
+            format!(
+                "{subject} answered with HTTP status 404 and no dux reason; it may be an older \
+                 dux."
+            ),
+            reply,
+        );
+        Some(format!("{opening} Update and restart dux, then try again."))
     }
-    let text = String::from_utf8_lossy(&reply.body);
-    let trimmed = text.trim();
-    (trimmed.is_empty() || trimmed.starts_with('<')).then_some(sentence)
 }
 
-/// The sentence a reasonless non-2xx reply carries: a JSON `message`, plain
-/// non-HTML text, or the status alone without decoding dux auth error codes.
-pub(crate) fn reasonless_sentence(target: &str, reply: &Response) -> String {
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body)
-        && let Some(text) = json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-    {
-        return text.to_string();
-    }
-    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
-    if text.is_empty() || text.starts_with('<') || text.starts_with('{') {
-        format!("{target} answered with HTTP status {}", reply.status)
-    } else {
-        text
-    }
+/// The sentence a reasonless non-2xx reply carries: always names `subject` and
+/// the HTTP status, quoting a short plain message from the other side after dux's.
+pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
+    append_said(
+        format!("{subject} answered with HTTP status {}.", reply.status),
+        reply,
+    )
 }
 
 /// The sentence a refusal carries: a JSON `message`, a known auth `error`
@@ -778,7 +913,7 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert_eq!(
             error.message,
-            "dux isn't running; start it with \"dux\" or \"dux server\""
+            "This machine's dux isn't running. Start it with dux or dux server, then try again."
         );
         // A lock file left by a dux that exited, naming a socket nobody serves.
         std::fs::write(
@@ -792,11 +927,44 @@ mod tests {
         let error = connect(&Target::Local, &dir.path().join("dux.lock")).unwrap_err();
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
-            error.message.starts_with("dux isn't running"),
+            error
+                .message
+                .starts_with("This machine's dux isn't running"),
             "{}",
             error.message
         );
         assert!(!dir.path().join("sessions.sqlite3").exists());
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_checked_says_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_dir();
+        let lock_path = dir.path().join("dux.lock");
+        std::fs::write(&lock_path, "1\n").unwrap();
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&lock_path).is_ok() {
+            // Running as a user every file opens for.
+            return;
+        }
+        let error = connect(&Target::Local, &lock_path).unwrap_err();
+        assert_eq!(error.exit, Exit::NotRunning);
+        assert!(
+            error.message.starts_with(&format!(
+                "This machine's dux may be running, but that could not be checked: could not \
+                 open {}: ",
+                lock_path.display()
+            )),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .ends_with(". Check that this user can read that file, then try again."),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -817,8 +985,8 @@ mod tests {
         assert_eq!(
             error.message,
             format!(
-                "another dux command (PID {pid}) is editing config.toml while dux is stopped; \
-                 try again when it finishes"
+                "This machine's dux is stopped, and another dux command (PID {pid}) is editing \
+                 config.toml. Try again when it finishes."
             )
         );
     }
@@ -838,8 +1006,8 @@ mod tests {
         assert_eq!(
             error.message,
             format!(
-                "dux (PID {pid}) is still starting and has not opened its control socket yet; \
-                 try again in a moment"
+                "This machine's dux (PID {pid}) is still starting and has not opened its control \
+                 socket yet. Try again in a moment."
             )
         );
         let waited = asked.elapsed();
@@ -877,13 +1045,24 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
             error.message.starts_with(&format!(
-                "dux (PID {pid}) is running without a control socket: "
+                "This machine's dux (PID {pid}) is running without a control socket: "
             )),
             "{}",
             error.message
         );
         assert!(
-            error.message.len() > "dux (PID 1) is running without a control socket: ".len() + 3
+            error
+                .message
+                .ends_with(". Fix that and restart it, then try again."),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.len()
+                > "This machine's dux (PID 1) is running without a control socket: . Fix that \
+                   and restart it, then try again."
+                    .len()
+                    + 3
         );
     }
 
@@ -926,7 +1105,7 @@ mod tests {
             &lock_path,
         )
         .expect("--local reaches the local dux whatever the default says");
-        assert_eq!(client.target(), "this machine's dux");
+        assert_eq!(client.on_target(), "on this machine's dux");
         assert_eq!(local.seen().len(), 1);
     }
 
@@ -1055,20 +1234,31 @@ mod tests {
             )
         );
 
-        // Something that is not dux: its page is never printed.
-        for (status, content_type, body) in [
-            (200, "text/html", "<html><body>hello</body></html>"),
-            (200, "application/json", "{}"),
-            (404, "text/html", "<html><body>Not Found</body></html>"),
-            (401, "text/plain", "Unauthorized"),
+        // Something that is not dux: its page is never printed, and a short
+        // plain sentence is quoted after dux's own sentence.
+        for (status, content_type, body, want_quote) in [
+            (200, "text/html", "<html><body>hello</body></html>", None),
+            (200, "application/json", "{}", None),
+            (
+                404,
+                "text/html",
+                "<html><body>Not Found</body></html>",
+                None,
+            ),
+            (
+                401,
+                "text/plain",
+                "Unauthorized",
+                Some(" It said: \"Unauthorized\"."),
+            ),
         ] {
             let (_foreign, addr) = serve(status, content_type, body.to_string());
             let error = connect(&remote(addr, Some("a")), &lock).unwrap_err();
-            assert_eq!(
-                error.message,
-                format!("work (http://{addr}) answers, but not as dux"),
-                "{status} {body}"
+            let want = format!(
+                "work (http://{addr}) answers, but not as dux (HTTP status {status}).{}",
+                want_quote.unwrap_or("")
             );
+            assert_eq!(error.message, want, "{status} {body}");
         }
 
         // A gateway's page while dux restarts behind it is a dux that does not
@@ -1082,7 +1272,7 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert_eq!(
             error.message,
-            format!("work (http://{gateway_addr}) does not answer: HTTP status 502")
+            format!("work (http://{gateway_addr}) does not answer: HTTP status 502.")
         );
 
         // The saved sign-in is not shown to a different dux: only once the
@@ -1156,7 +1346,14 @@ mod tests {
         super::super::transport::OWNER_OVERRIDE.with(|owner| owner.set(None));
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
-            error.message.contains("belongs to another user"),
+            error
+                .message
+                .starts_with("This machine's dux could not be asked: the control socket at ")
+                && error.message.contains("belongs to another user")
+                && error.message.ends_with(
+                    ", so nothing was sent to it. Check which user runs the dux serving it, then \
+                     try again."
+                ),
             "{}",
             error.message
         );
@@ -1167,7 +1364,7 @@ mod tests {
         Client {
             transport: Box::new(UnixTransport::new("/nonexistent/dux.sock")),
             token: None,
-            target: "work (http://box:3890)".to_string(),
+            target: TargetLabel::Remote("work (http://box:3890)".to_string()),
             remote: remote.map(str::to_string),
         }
     }
@@ -1266,6 +1463,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unknown_done_word_does_not_conclude_nothing_was_changed() {
+        use crate::answer::REASON_HEADER;
+        use crate::client::stated::{Answered, DONE_HEADER};
+
+        let reply = answered(
+            503,
+            &[
+                (REASON_HEADER, "not-sent"),
+                (DONE_HEADER, "undeclared-part"),
+            ],
+            &envelope("not-sent", "Stopped."),
+        );
+        let parsed = Answered::read(&reply).expect("parse answered reply");
+        assert_eq!(
+            parsed.done,
+            vec!["undeclared-part".to_string()],
+            "unknown x-dux-done word must be preserved so the CLI knows something changed"
+        );
+        assert!(
+            parsed.done_parts().next().is_none(),
+            "unknown word is not a known DonePart"
+        );
+        let error = client_of(Some("work")).refusal(&reply);
+        assert_eq!(
+            error.exit,
+            Exit::Failed,
+            "not-sent with an unknown x-dux-done word must not exit NotRunning: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("nothing was changed"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .contains("Already changed before that: another part."),
+            "{}",
+            error.message
+        );
+    }
+
     /// The remote a client names, the reply's status, headers and body, and the
     /// exit code and sentence its refusal has.
     type RefusalCase<'a> = (
@@ -1352,15 +1593,15 @@ mod tests {
             (remote, 503, vec![(REASON, "auth-config-invalid")], envelope("auth_config_invalid", "Broken."), Exit::Failed, "Broken.".into()),
             // Reasonless answers are read from status alone, not dux body shapes.
             (remote, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::PasswordNeeded, login.into()),
-            (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 401".into()),
-            (remote, 409, vec![], attached_body("attached"), Exit::Failed, "In use.".into()),
-            (remote, 423, vec![], "Driven from a phone.".into(), Exit::Failed, "Driven from a phone.".into()),
-            (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Failed, "Held.".into()),
-            (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Failed, "Moved.".into()),
-            (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
-            (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "cannot close the only tab".into()),
-            (remote, 404, vec![], "unknown session".into(), Exit::Failed, "unknown session".into()),
-            (remote, 500, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 500".into()),
+            (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 401.".into()),
+            (remote, 409, vec![], attached_body("attached"), Exit::Failed, "work (http://box:3890) answered with HTTP status 409. It said: \"In use\".".into()),
+            (remote, 423, vec![], "Driven from a phone.".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 423. It said: \"Driven from a phone\".".into()),
+            (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 409. It said: \"Held\".".into()),
+            (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 409. It said: \"Moved\".".into()),
+            (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503. It said: \"the engine is unavailable; retry shortly\".".into()),
+            (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 400. It said: \"cannot close the only tab\".".into()),
+            (remote, 404, vec![], "unknown session".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. It said: \"unknown session\". Check the remote's URL or update that dux, then try again.".into()),
+            (remote, 500, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 500.".into()),
         ];
         for (remote, status, headers, body, exit, message) in cases {
             let error = client_of(remote).refusal(&answered(status, &headers, &body));
@@ -1379,25 +1620,25 @@ mod tests {
         #[rustfmt::skip]
         let cases: Vec<RefusalCase<'_>> = vec![
             (remote, 403, vec![(REASON, "blocked")], r#"{"error":"blocked"}"#.into(), Exit::Failed, "dux refuses requests from this address. Remove it from [server.auth] blocked_addresses in config.toml and reload.".into()),
-            (remote, 403, vec![], r#"{"error":"blocked"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 403".into()),
+            (remote, 403, vec![], r#"{"error":"blocked"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 403.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash."}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"."}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server. Fix [server.auth] in config.toml and reload.".into()),
-            (remote, 503, vec![], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
+            (remote, 503, vec![], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503.".into()),
             (remote, 401, vec![(REASON, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#.into(), Exit::Failed, "That password is not right.".into()),
             (remote, 422, vec![(REASON, "refused")], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#.into(), Exit::Failed, "No password is set on this dux, so there is nothing to sign in to.".into()),
             (remote, 429, vec![(REASON, "rate-limited")], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Refused, "Too many sign-in attempts.".into()),
-            (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Failed, "Too many sign-in attempts.".into()),
-            (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 502".into()),
-            (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
-            (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 504".into()),
+            (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 429. It said: \"Too many sign-in attempts\".".into()),
+            (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 502. It said: \"Bad Gateway\".".into()),
+            (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503. It said: \"Service Unavailable\".".into()),
+            (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 504. It said: \"Gateway Timeout\".".into()),
             (remote, 404, vec![(REASON, "unknown"), (crate::answer::SUBJECT_HEADER, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#.into(), Exit::Failed, "That address is not one dux answers.".into()),
-            (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
-            (remote, 404, vec![], "not_found".into(), Exit::Failed, "not_found".into()),
-            (remote, 404, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
-            (remote, 404, vec![], "<html><body>Not Found</body></html>".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
-            (remote, 404, vec![], r#"{"error":"not_found","message":"No such endpoint."}"#.into(), Exit::Failed, "No such endpoint.".into()),
+            (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. Check the remote's URL or update that dux, then try again.".into()),
+            (remote, 404, vec![], "not_found".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. It said: \"not_found\". Check the remote's URL or update that dux, then try again.".into()),
+            (remote, 404, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. Check the remote's URL or update that dux, then try again.".into()),
+            (remote, 404, vec![], "<html><body>Not Found</body></html>".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. Check the remote's URL or update that dux, then try again.".into()),
+            (remote, 404, vec![], r#"{"error":"not_found","message":"No such endpoint."}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one. It said: \"No such endpoint\". Check the remote's URL or update that dux, then try again.".into()),
         ];
         for (remote, status, headers, body, exit, message) in cases {
             let error = client_of(remote).refusal(&answered(status, &headers, &body));
@@ -1482,6 +1723,259 @@ mod tests {
         assert_eq!(
             reply_sentence(&reply(500, "")),
             "dux answered with HTTP status 500"
+        );
+    }
+
+    fn assert_non_dux_sentence(
+        err: &CliError,
+        exit: Exit,
+        target: &str,
+        status: u16,
+        quoted: Option<&str>,
+    ) {
+        assert_eq!(err.exit, exit, "{}", err.message);
+        assert!(err.message.contains(target), "{}", err.message);
+        assert!(
+            err.message.contains(&format!("HTTP status {status}")),
+            "{}",
+            err.message
+        );
+        assert!(err.message.ends_with('.'), "{}", err.message);
+        if let Some(q) = quoted {
+            assert!(err.message.contains(q), "expected {q} in: {}", err.message);
+        } else {
+            assert!(!err.message.contains("It said:"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn non_dux_answers_are_full_sentences_naming_target_and_status() {
+        let remote_client = client_of(Some("work"));
+
+        for (body, quoted) in [
+            ("Not Found", Some("\"Not Found\".")),
+            ("not_found", Some("\"not_found\".")),
+            (
+                r#"{"error":"not_found","message":"No such endpoint."}"#,
+                Some("\"No such endpoint\"."),
+            ),
+            ("<html><body>Not Found</body></html>", None),
+            ("", None),
+        ] {
+            let err = remote_client.refusal(&answered(404, &[], body));
+            assert_non_dux_sentence(&err, Exit::Failed, "work (http://box:3890)", 404, quoted);
+            assert!(
+                err.message.contains("the address may not be a dux"),
+                "{}",
+                err.message
+            );
+        }
+
+        for (status, body, want_exit, want_quote) in [
+            (200, "<html>hello</html>", Exit::Failed, None),
+            (200, "{}", Exit::Failed, None),
+            (404, "<html>Not Found</html>", Exit::Failed, None),
+            (
+                401,
+                "Unauthorized",
+                Exit::Failed,
+                Some("It said: \"Unauthorized\"."),
+            ),
+            (502, "<html>Bad Gateway</html>", Exit::NotRunning, None),
+            (
+                503,
+                "proxy restarting",
+                Exit::NotRunning,
+                Some("It said: \"proxy restarting\"."),
+            ),
+        ] {
+            let err = read_auth_status("work (http://box:3890)", &answered(status, &[], body))
+                .err()
+                .expect("non-dux auth status must fail");
+            assert_non_dux_sentence(
+                &err,
+                want_exit,
+                "work (http://box:3890)",
+                status,
+                want_quote,
+            );
+        }
+
+        for status in [502, 503, 504] {
+            let plain = remote_client.refusal(&answered(status, &[], "Bad Gateway"));
+            assert_non_dux_sentence(
+                &plain,
+                Exit::NotRunning,
+                "work (http://box:3890)",
+                status,
+                Some("It said: \"Bad Gateway\"."),
+            );
+            let multi = remote_client.refusal(&answered(status, &[], "line 1\nline 2"));
+            assert_non_dux_sentence(
+                &multi,
+                Exit::NotRunning,
+                "work (http://box:3890)",
+                status,
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn local_reasonless_answers_say_what_to_do_next() {
+        let local_client = Client {
+            transport: Box::new(UnixTransport::new("/nonexistent/dux.sock")),
+            token: None,
+            target: TargetLabel::Local,
+            remote: None,
+        };
+        let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
+        assert_eq!(local_404.exit, Exit::Failed, "{}", local_404.message);
+        assert_eq!(
+            local_404.message,
+            "This machine's dux answered with HTTP status 404 and no dux reason; it may be an \
+             older dux. It said: \"Not Found\". Update and restart dux, then try again."
+        );
+        for (status, exit, message) in [
+            (
+                500,
+                Exit::Failed,
+                "This machine's dux answered with HTTP status 500. Check its log for why, then \
+                 try again.",
+            ),
+            (
+                502,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 502. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                503,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 503. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                504,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 504. Check that it is running, \
+                 then try again.",
+            ),
+        ] {
+            let error = local_client.refusal(&answered(status, &[], ""));
+            assert_eq!((error.exit, error.message.as_str()), (exit, message));
+        }
+        let said = local_client.refusal(&answered(500, &[], "busy"));
+        assert_eq!(
+            said.message,
+            "This machine's dux answered with HTTP status 500. It said: \"busy\". Check its log \
+             for why, then try again."
+        );
+    }
+
+    #[test]
+    fn local_dux_sentences_capitalize_end_with_period_and_say_what_to_do_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idx = 0usize;
+        let mut local_reply = |status: u16, headers: Vec<(&'static str, String)>, body: String| {
+            idx += 1;
+            let path = dir.path().join(format!("s{idx}.sock"));
+            let fake = FakeDux::unix(&path, move |_| Reply::with_headers(status, &headers, &body));
+            (
+                fake,
+                Client {
+                    transport: Box::new(UnixTransport::new(path)),
+                    token: None,
+                    target: TargetLabel::Local,
+                    remote: None,
+                },
+            )
+        };
+        let assert_local_sentence = |label: &str, err: &CliError, next_step: &str| {
+            assert!(
+                err.message.starts_with("This machine's dux ")
+                    && err.message.ends_with('.')
+                    && err.message.contains(next_step),
+                "{label}: expected capitalized local dux sentence ending in '.' with {next_step:?}: {}",
+                err.message
+            );
+        };
+
+        let (_f1, c1) = local_reply(200, vec![], r#"{"version":"0.1.0","api":99}"#.into());
+        assert_local_sentence(
+            "check_api",
+            &c1.check_api().unwrap_err(),
+            "run the same dux version",
+        );
+
+        let unknown_op_headers = || {
+            vec![
+                (crate::answer::REASON_HEADER, "unknown".into()),
+                (crate::answer::SUBJECT_HEADER, "operation".into()),
+            ]
+        };
+        let (_f2, c2) = local_reply(
+            404,
+            unknown_op_headers(),
+            r#"{"message":"Unknown operation."}"#.into(),
+        );
+        assert_local_sentence(
+            "operation unknown",
+            &c2.operation("op-1").unwrap_err(),
+            "Check ",
+        );
+
+        let (_f3, c3) = local_reply(
+            404,
+            unknown_op_headers(),
+            r#"{"message":"Unknown operation."}"#.into(),
+        );
+        let record = crate::client::wait::OperationRecord {
+            id: "op-2".into(),
+            kind: "test".into(),
+            state: crate::client::wait::RecordState::Running,
+            message: String::new(),
+            created: Vec::new(),
+            removed: Vec::new(),
+            parts: Vec::new(),
+            reason: None,
+        };
+        assert_local_sentence(
+            "wait unknown",
+            &c3.wait(record, std::time::Duration::from_secs(5))
+                .unwrap_err(),
+            "Check ",
+        );
+
+        let (_f4, c4) = local_reply(200, vec![], String::new());
+        let ended_err = crate::client::server_inspect::follow_or_file(&c4, None, 10, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap_err();
+        assert_local_sentence("log_follow ended", &ended_err, "run the command again");
+
+        let (_f5, c5) = local_reply(200, vec![], "a".repeat(1024 * 1024 + 8));
+        let oversized_err =
+            crate::client::server_inspect::follow_or_file(&c5, None, 10, &mut |_| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap_err();
+        assert_local_sentence("log_follow oversized", &oversized_err, "log file");
+
+        let (_f6, c6) = local_reply(202, vec![], "{}".into());
+        let missing_op = crate::client::workspace::wait_for_the_write(
+            &c6,
+            &answered(202, &[], "{}"),
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert_local_sentence("wait_for_the_write", &missing_op, "Check ");
+
+        let remote_404 = client_of(Some("work")).refusal(&answered(404, &[], "Not Found"));
+        assert!(
+            remote_404.message.contains("Check ") && remote_404.message.ends_with('.'),
+            "remote 404 with no reason must say what to do next: {}",
+            remote_404.message
         );
     }
 }

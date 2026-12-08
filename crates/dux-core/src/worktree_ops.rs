@@ -338,7 +338,7 @@ impl std::fmt::Display for ClaimRefused {
 impl std::error::Error for ClaimRefused {}
 
 /// What a finished removal reports to the removals that joined it.
-pub(crate) type RemovalResult = Result<RemovedBranches, String>;
+pub(crate) type RemovalResult = Result<RemovedBranches, crate::status_text::StatusText>;
 
 /// The shared slot a leading removal writes its outcome into and every joiner
 /// waits on.
@@ -1172,10 +1172,11 @@ impl Drop for RemovalLease {
     fn drop(&mut self) {
         if !self.finished {
             self.finished = true;
-            self.close(Err(format!(
-                "the removal of {} stopped before it ran",
-                crate::home_path::shorten_home(&self.key)
-            )));
+            self.close(Err(crate::status_text![
+                "the removal of ",
+                n(crate::home_path::shorten_home(&self.key)),
+                " stopped before it ran"
+            ]));
         }
     }
 }

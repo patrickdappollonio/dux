@@ -341,13 +341,16 @@ async fn change_one_entry(
 /// that cannot be read is a `500` with the reason.
 async fn config_listing<T: Serialize + Send + 'static>(
     state: &AppState,
-    build: impl FnOnce(&dux_core::config::DuxPaths) -> Result<T, String> + Send + 'static,
+    build: impl FnOnce(&dux_core::config::DuxPaths) -> Result<T, dux_core::status_text::StatusText>
+    + Send
+    + 'static,
 ) -> Response {
     let paths = state.engine.paths();
     match tokio::task::spawn_blocking(move || build(&paths)).await {
         Ok(Ok(listing)) => Json(listing).into_response(),
         Ok(Err(error)) => {
-            crate::answer::Answer::new(dux_core::answer::Reason::Failed, error).into_response()
+            crate::answer::Answer::status_text(dux_core::answer::Reason::Failed, error)
+                .into_response()
         }
         Err(error) => crate::answer::task_failed("read config.toml", &error).into_response(),
     }
@@ -431,6 +434,7 @@ async fn list_providers(State(state): State<AppState>) -> Response {
     config_listing(&state, |paths| {
         dux_core::config_resources::read(&paths.config_path)
             .map(|file| dux_core::config_resources::providers(&file))
+            .map_err(dux_core::status_text::StatusText::plain)
     })
     .await
 }
@@ -439,8 +443,9 @@ async fn list_providers(State(state): State<AppState>) -> Response {
 /// keys, as `dux keys ls` lists them.
 async fn list_keys(State(state): State<AppState>) -> Response {
     config_listing(&state, |paths| {
-        let file = dux_core::config_resources::read(&paths.config_path)?;
-        dux_core::config_resources::keys(&file.raw)
+        let file = dux_core::config_resources::read(&paths.config_path)
+            .map_err(dux_core::status_text::StatusText::plain)?;
+        dux_core::config_resources::keys(&file.raw).map_err(dux_core::status_text::StatusText::from)
     })
     .await
 }
@@ -449,7 +454,8 @@ async fn list_keys(State(state): State<AppState>) -> Response {
 /// in its order, as `dux themes ls` lists them.
 async fn list_themes(State(state): State<AppState>) -> Response {
     config_listing(&state, |paths| {
-        let file = dux_core::config_resources::read(&paths.config_path)?;
+        let file = dux_core::config_resources::read(&paths.config_path)
+            .map_err(dux_core::status_text::StatusText::plain)?;
         Ok(dux_core::config_resources::themes(
             paths,
             &file.config.ui.theme,

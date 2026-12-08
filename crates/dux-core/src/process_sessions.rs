@@ -1288,7 +1288,7 @@ struct RegistryInner {
     pending_folders: HashMap<String, std::path::PathBuf>,
     /// What to call each session's processes in a sentence, for the ones dux can
     /// name; a session read back from an earlier run has none.
-    labels: HashMap<ProcessSession, String>,
+    labels: HashMap<ProcessSession, crate::prose::Prose>,
     /// A prune of ended sessions is running because a list went past its cap.
     cap_prune_running: bool,
     /// The registry went past a cap with every session still live, and that
@@ -1331,9 +1331,27 @@ pub struct StoredSession {
     /// Its processes still running after an attempt to end them.
     pub survivors: Vec<ProcessIdentity>,
     /// What its processes are called in a sentence, so a refusal after a
-    /// restart still names what is standing in a folder.
-    #[serde(default)]
-    pub label: Option<String>,
+    /// restart still names what is standing in a folder. A saved label this
+    /// build cannot read is dropped and the entry kept.
+    #[serde(default, deserialize_with = "readable_label")]
+    pub label: Option<crate::prose::Prose>,
+}
+
+fn readable_label<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::prose::Prose>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Readable(Option<crate::prose::Prose>),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    Ok(
+        match <Saved as serde::Deserialize>::deserialize(deserializer)? {
+            Saved::Readable(label) => label,
+            Saved::Unreadable(_) => None,
+        },
+    )
 }
 
 /// The part of the registry a removal of one folder depends on, rebuilt at the
@@ -1431,7 +1449,7 @@ impl AgentProcessRegistry {
     }
 
     /// Remember what to call `session`'s processes in a sentence.
-    pub fn label(&self, session: ProcessSession, label: impl Into<String>) {
+    pub fn label(&self, session: ProcessSession, label: impl Into<crate::prose::Prose>) {
         self.lock().labels.insert(session, label.into());
         self.persist_all();
     }
@@ -1512,12 +1530,12 @@ impl AgentProcessRegistry {
     }
 
     /// The first process dux started that stands in `folder` or under it, except
-    /// those in `except`; answers a phrase naming it, for a refusal. Blocking.
+    /// those in `except`; answers structured prose naming it, for a refusal. Blocking.
     pub(crate) fn cwd_occupant(
         &self,
         folder: &std::path::Path,
         except: &[ProcessSession],
-    ) -> Option<String> {
+    ) -> Option<crate::prose::Prose> {
         self.cwd_occupant_where(
             &|dir| crate::worktree_ops::folder_contains(folder, dir),
             except,
@@ -1530,17 +1548,17 @@ impl AgentProcessRegistry {
         &self,
         touches: &dyn Fn(&std::path::Path) -> bool,
         except: &[ProcessSession],
-    ) -> Option<String> {
+    ) -> Option<crate::prose::Prose> {
         type Tracked = (
             ProcessSession,
             std::path::PathBuf,
             Vec<ProcessIdentity>,
-            Option<String>,
+            Option<crate::prose::Prose>,
         );
 
         // A leader reaped a moment ago may still have its record in flight.
         if let Err(reason) = self.recordings_settled() {
-            return Some(reason);
+            return Some(crate::prose::Prose::from(reason.as_str()));
         }
         let tracked: Vec<Tracked> = {
             let inner = self.lock();
@@ -1571,10 +1589,10 @@ impl AgentProcessRegistry {
         let table = match read_process_table_strict() {
             Ok(table) => table,
             Err(why) => {
-                return Some(format!(
+                return Some(crate::prose::Prose::new().text(format!(
                     "dux could not check whether anything it started is still working there: \
                      the process list could not be read ({why}); try again in a moment"
-                ));
+                )));
             }
         };
         let self_pid = std::process::id();
@@ -1588,33 +1606,36 @@ impl AgentProcessRegistry {
             let who = || {
                 label
                     .clone()
-                    .unwrap_or_else(|| "a process dux started".to_string())
+                    .unwrap_or_else(|| crate::prose::Prose::from("a process dux started"))
             };
             match judge_cwds(touches, &running, &table, &report, &started_in) {
                 CwdVerdict::Clear => {}
                 CwdVerdict::Inside(row) => {
-                    return Some(format!(
-                        "{} is working in it ({} (pid {}) has it as its current folder); make it \
+                    return Some(who().text(format!(
+                        " is working in it ({} (pid {}) has it as its current folder); make it \
                          leave that folder or close it first",
-                        who(),
-                        row.name,
-                        row.pid
-                    ));
+                        row.name, row.pid
+                    )));
                 }
                 CwdVerdict::Unknown(row) => {
-                    return Some(format!(
-                        "dux could not check where its terminals and processes are working: it \
-                         could not read the current folder of {} (pid {}), started by {} in \
-                         this folder{}, so it cannot rule out that it is still standing here; \
-                         close it or try again",
-                        row.name,
-                        row.pid,
-                        who(),
-                        report
-                            .failure
-                            .as_deref()
-                            .map_or_default(|why| format!(" ({why})"))
-                    ));
+                    return Some(
+                        crate::prose::Prose::new()
+                            .text(format!(
+                                "dux could not check where its terminals and processes are \
+                                 working: it could not read the current folder of {} (pid {}), \
+                                 started by ",
+                                row.name, row.pid,
+                            ))
+                            .then(who())
+                            .text(format!(
+                                " in this folder{}, so it cannot rule out that it is still \
+                                 standing here; close it or try again",
+                                report
+                                    .failure
+                                    .as_deref()
+                                    .map_or_default(|why| format!(" ({why})"))
+                            )),
+                    );
                 }
             }
         }
@@ -2370,7 +2391,7 @@ impl StartupRunGuard {
     }
 
     /// What to call the run's processes in a sentence.
-    pub fn label(&self, session: ProcessSession, label: &str) {
+    pub fn label(&self, session: ProcessSession, label: impl Into<crate::prose::Prose>) {
         self.registry.label(session, label);
     }
 
@@ -3350,8 +3371,8 @@ mod tests {
         TABLE_UNREADABLE.set(false);
         assert!(
             occupant
-                .as_deref()
-                .is_some_and(|why| why.contains("Too many open files")),
+                .as_ref()
+                .is_some_and(|why| why.plain().contains("Too many open files")),
             "{occupant:?}"
         );
         assert!(running.is_err(), "{running:?}");
@@ -3420,6 +3441,36 @@ mod tests {
         );
     }
 
+    /// A record saved with a label this build cannot read (here plain text)
+    /// keeps its entry and loses only the label.
+    #[test]
+    fn a_saved_entry_with_an_unreadable_label_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        let store = crate::storage::SessionStore::open(&db).unwrap();
+        let kept = StoredSession {
+            owner: Some("a1".to_string()),
+            session: session(4242),
+            folder: tmp.path().to_path_buf(),
+            standalone: false,
+            survivors: Vec::new(),
+            label: None,
+        };
+        let mut body = serde_json::to_value(vec![&kept]).unwrap();
+        body[0]["label"] = serde_json::json!("project terminal \"Terminal 2\" of project \"p\"");
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute(
+            "insert into process_registry (id, body) values (1, ?1)",
+            [body.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            store.load_process_registry_strict().unwrap(),
+            vec![kept.clone()]
+        );
+        assert_eq!(store.load_process_registry().unwrap(), vec![kept]);
+    }
+
     /// The persisted registry entry carries the session's label, so a
     /// refusal after a restart still names WHAT is standing in the folder
     /// (here a project terminal), not "a process dux started".
@@ -3447,7 +3498,14 @@ mod tests {
         let first = AgentProcessRegistry::default();
         first.attach_store(&db);
         first.register(UNOWNED_PTYS, session, tmp.path());
-        first.label(session, "project terminal \"Terminal 2\" of project \"p\"");
+        first.label(
+            session,
+            crate::prose::Prose::new()
+                .text("project terminal ")
+                .quoted("Terminal 2")
+                .text(" of project ")
+                .quoted("p"),
+        );
         assert!(first.flush(Duration::from_secs(10)));
         let live_run = first.cwd_occupant(&folder, &[]).unwrap_or_default();
         // The next start of dux.
@@ -3456,10 +3514,19 @@ mod tests {
         let after_restart = second.cwd_occupant(&folder, &[]).unwrap_or_default();
         let _ = child.kill();
         let _ = child.wait();
-        assert!(live_run.contains("Terminal 2"), "{live_run}");
+        let want_chip = crate::prose::ProseSegment::Name {
+            name: "Terminal 2".into(),
+            quoted: true,
+        };
         assert!(
-            after_restart.contains("Terminal 2"),
-            "after a restart the refusal no longer says what is in the folder: {after_restart}"
+            live_run.segments().contains(&want_chip),
+            "{:?}",
+            live_run.segments()
+        );
+        assert!(
+            after_restart.segments().contains(&want_chip),
+            "after a restart the refusal no longer keeps the terminal chip: {:?}",
+            after_restart.segments()
         );
     }
 }

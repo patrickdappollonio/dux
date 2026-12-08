@@ -348,6 +348,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the sentence a person is told after a request that never reached the engine",
     ),
     (
+        "dux_core::bidi",
+        Vetted::Module("crates/dux-core/src/bidi.rs"),
+        "strips bidirectional control characters from text dux did not write",
+    ),
+    (
         "dux_core::prose",
         Vetted::Module("crates/dux-core/src/prose.rs"),
         "a sentence as parts, and its plain-text spelling",

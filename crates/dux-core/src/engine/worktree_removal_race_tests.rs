@@ -156,7 +156,7 @@ fn wait_for_writers(pidfile: &Path, count: usize) {
     clippy::panic_in_result_fn,
     reason = "test helper: the Result is the worker's answer under test, and a worker that never answers fails the test by panicking"
 )]
-fn delete_and_wait(engine: &mut Engine) -> Result<RemovedBranches, String> {
+fn delete_and_wait(engine: &mut Engine) -> Result<RemovedBranches, crate::status_text::StatusText> {
     let outcome =
         engine.begin_delete_session("s1", crate::engine::WorktreeOnDelete::Remove, Some(true));
     assert!(
@@ -181,7 +181,10 @@ fn delete_and_wait(engine: &mut Engine) -> Result<RemovedBranches, String> {
     }
 }
 
-fn assert_removed_cleanly(fx: &Fixture, result: &Result<RemovedBranches, String>) {
+fn assert_removed_cleanly(
+    fx: &Fixture,
+    result: &Result<RemovedBranches, crate::status_text::StatusText>,
+) {
     assert!(
         result.is_ok(),
         "the removal must wait for every process in the worktree: {result:?}"
@@ -1078,8 +1081,9 @@ fn the_last_look_keeps_a_folder_something_new_runs_in() {
     let _ = sleeper.kill();
     let _ = sleeper.wait();
     let occupant = occupant.expect("the folder is occupied");
+    let plain = occupant.plain();
     assert!(
-        occupant.as_str().contains("sleep") || occupant.as_str().contains("sh"),
+        plain.contains("sleep") || plain.contains("sh"),
         "{occupant}"
     );
 

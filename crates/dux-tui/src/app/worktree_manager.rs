@@ -198,7 +198,7 @@ impl App {
     fn dispatch_leftover_folder_removal(&mut self, prompt: &ConfirmDeleteLeftoverFolderPrompt) {
         let folder = prompt.folder();
         let path = folder.path.clone();
-        let display_path = path.to_string_lossy().to_string();
+        let display_path = dux_core::home_path::shorten_home(&path);
         let delete_branches = if prompt.delete_branches {
             folder.branches.clone()
         } else {
@@ -215,9 +215,11 @@ impl App {
         };
         let ticket = match admission {
             None => {
-                self.set_error(format!(
-                    "Nothing was deleted: the project that owned {display_path} is no longer in dux."
-                ));
+                self.set_error(dux_core::status_text![
+                    "Nothing was deleted: the project that owned ",
+                    n(display_path),
+                    " is no longer in dux. Add the project again to manage its left-over folders."
+                ]);
                 return;
             }
             Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome)) => {
@@ -262,11 +264,8 @@ impl App {
             return;
         };
         if !entry.is_removable() {
-            self.set_error(
-                "An agent is working in that directory; delete that agent first. If it is a \
-                 standalone agent, deleting it leaves the directory in place, so remove that one \
-                 yourself.",
-            );
+            let short = dux_core::home_path::shorten_home(&entry.path);
+            self.set_error(attached_prose(&short));
             return;
         }
         let confirm = ConfirmDeleteWorktreePrompt {
@@ -308,7 +307,7 @@ impl App {
     fn dispatch_worktree_removal(&mut self, prompt: &ConfirmDeleteWorktreePrompt) {
         let path = prompt.path.clone();
         let delete_branch = prompt.delete_branch;
-        let display_path = path.to_string_lossy().to_string();
+        let display_path = dux_core::home_path::shorten_home(&path);
         let failure_path = display_path.clone();
         // Decided by the engine against LIVE state at this moment (the agents now,
         // an agent being created, a removal under way), never the listing on screen.
@@ -326,9 +325,11 @@ impl App {
         };
         let ticket = match admission {
             None => {
-                self.set_error(format!(
-                    "Nothing was removed: the project that owned {failure_path} is no longer in dux."
-                ));
+                self.set_error(dux_core::status_text![
+                    "Nothing was removed: the project that owned ",
+                    n(failure_path),
+                    " is no longer in dux. Add the project again to manage its worktrees."
+                ]);
                 return;
             }
             Some(dux_core::worktree_manager::RemovalAdmission::Refused(outcome)) => {
@@ -341,11 +342,14 @@ impl App {
             }
             Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket)) => ticket,
         };
-        let busy = match ticket.waiting_for() {
-            Some(waiting) => format!(
-                "Removing the worktree at {failure_path}: waiting for {waiting} in it to finish first..."
-            ),
-            None => format!("Removing the worktree at {failure_path}..."),
+        let busy = if let Some(waiting) = ticket.waiting_for() {
+            dux_core::status_text![
+                "Removing the worktree at ",
+                n(failure_path),
+                format!(": waiting for {waiting} in it to finish first...")
+            ]
+        } else {
+            dux_core::status_text!["Removing the worktree at ", n(failure_path), "..."]
         };
         let op = dux_core::engine::status_op(busy)
             .on_success(outcome_final)
@@ -377,14 +381,27 @@ fn worktree_removal_error_final(
             dux_core::logger::warn(&format!(
                 "could not remove worktree {failure_path}: {message}"
             ));
+            let short = dux_core::home_path::shorten_home(std::path::Path::new(failure_path));
             dux_core::engine::Final::error(
                 dux_core::prose::Prose::new()
                     .text("Could not remove the worktree at ")
-                    .name(failure_path)
+                    .name(short)
                     .text(". Check the repository and try again; dux's log has the details."),
             )
         }
     }
+}
+
+/// The sentence for a worktree an agent works in: the shared refusal, and what
+/// deleting a managed agent does to it.
+fn attached_prose(short_path: &str) -> dux_core::prose::Prose {
+    dux_core::worktree_manager::outcome_refusal_prose_listing(
+        short_path,
+        &dux_core::worktree_manager::RemovalOutcome::Attached,
+        dux_core::worktree_manager::ListAgain::Reopen,
+    )
+    .expect("Attached is a refusal")
+    .text(" Deleting a managed agent removes its worktree with it.")
 }
 
 /// The final for a manager removal, said from what actually happened, not what
@@ -393,37 +410,22 @@ fn worktree_removal_final(
     display_path: &str,
     outcome: &dux_core::worktree_manager::RemovalOutcome,
 ) -> dux_core::engine::Final {
+    use dux_core::worktree_manager::RemovalOutcome;
+    let short = dux_core::home_path::shorten_home(std::path::Path::new(display_path));
     match outcome {
-        dux_core::worktree_manager::RemovalOutcome::NotManaged => {
-            dux_core::engine::Final::warning(format!(
-                "Nothing was removed: {display_path} is no longer a worktree dux manages \
-                 for this project. Reopen the worktree manager to see the current list."
-            ))
+        RemovalOutcome::Attached => dux_core::engine::Final::warning(attached_prose(&short)),
+        RemovalOutcome::NotManaged | RemovalOutcome::Busy { .. } | RemovalOutcome::BeingRemoved => {
+            let prose = dux_core::worktree_manager::outcome_refusal_prose_listing(
+                &short,
+                outcome,
+                dux_core::worktree_manager::ListAgain::Reopen,
+            )
+            .expect("every outcome but Removed is a refusal");
+            dux_core::engine::Final::warning(prose)
         }
-        dux_core::worktree_manager::RemovalOutcome::Attached => {
-            dux_core::engine::Final::warning(format!(
-                "Nothing was removed: an agent is attached to {display_path}, or one is being \
-                 created on it. Delete that agent first. Deleting a managed agent removes its \
-                 worktree with it; deleting a standalone agent leaves its directory in place, \
-                 so remove that one yourself."
-            ))
-        }
-        dux_core::worktree_manager::RemovalOutcome::Busy { reason } => {
-            dux_core::engine::Final::warning(format!(
-                "Nothing was removed: {reason} in {display_path}. Try again once it has stopped \
-                 (close that terminal, or wait for the deleted agent to finish stopping)."
-            ))
-        }
-        dux_core::worktree_manager::RemovalOutcome::BeingRemoved => {
-            dux_core::engine::Final::warning(format!(
-                "Nothing more was done: {display_path} is already being removed, because the \
-                 agent that owned it was just deleted. It disappears from the manager once \
-                 that removal finishes."
-            ))
-        }
-        dux_core::worktree_manager::RemovalOutcome::Removed { path, branch } => {
+        RemovalOutcome::Removed { path, branch } => {
             let report = dux_core::worktree_manager::removal_report(
-                path.to_string_lossy().as_ref(),
+                &dux_core::home_path::shorten_home(path),
                 branch.as_ref(),
             );
             if report.warning {
@@ -435,12 +437,25 @@ fn worktree_removal_final(
     }
 }
 
-/// The final for a left-over folder delete: the sentence both surfaces share.
+/// The final for a left-over folder delete, keeping terminal UI actions and
+/// shortened paths.
 fn leftover_removal_final(
     display_path: &str,
     outcome: &dux_core::leftover_folders::LeftoverRemovalOutcome,
 ) -> dux_core::engine::Final {
-    let report = dux_core::leftover_folders::leftover_removal_report(display_path, outcome);
+    let short = dux_core::home_path::shorten_home(std::path::Path::new(display_path));
+    if matches!(
+        outcome,
+        dux_core::leftover_folders::LeftoverRemovalOutcome::NotLeftover
+    ) {
+        return dux_core::engine::Final::warning(
+            dux_core::prose::Prose::new()
+                .text("Nothing was deleted: dux has no record of a left-over folder at ")
+                .name(short)
+                .text(". Reopen the worktree manager to see the current list."),
+        );
+    }
+    let report = dux_core::leftover_folders::leftover_removal_report(&short, outcome);
     if report.warning {
         dux_core::engine::Final::warning(report.message)
     } else {
@@ -701,11 +716,63 @@ mod tests {
             matches!(app.prompt, PromptState::ManageWorktrees(_)),
             "the manager stays open"
         );
-        assert!(
-            app.status.message().contains("delete that agent first"),
-            "got {:?}",
-            app.status.message()
+        assert_eq!(
+            app.status.message(),
+            "An agent is working in /tmp/worktrees/demo/held, or one is being created on it. \
+             Delete that agent first (deleting a standalone agent leaves its folder in place). \
+             Deleting a managed agent removes its worktree with it."
         );
+    }
+
+    #[test]
+    fn a_removal_for_a_project_no_longer_in_dux_says_what_to_do() {
+        let mut app = test_app(default_bindings());
+        open_manager(
+            &mut app,
+            vec![row(
+                "free",
+                Some("free"),
+                None,
+                crate::app::test_support::WorktreeState::Clean,
+            )],
+        );
+        if let PromptState::ManageWorktrees(prompt) = &mut app.prompt {
+            prompt.project.id = "gone".to_string();
+        }
+        app.confirm_delete_selected_worktree();
+        app.resolve_confirm_delete_worktree(ConfirmAnswer::Confirm);
+        assert_eq!(
+            app.status.message(),
+            "Nothing was removed: the project that owned /tmp/worktrees/demo/free is no longer \
+             in dux. Add the project again to manage its worktrees."
+        );
+    }
+
+    #[test]
+    fn the_line_shown_while_a_removal_runs_names_the_folder_as_a_chip() {
+        let (mut app, _repo, worktree) =
+            app_with_a_real_worktree(dux_core::worktree_manager::BranchRemoval::Keep);
+        app.resolve_confirm_delete_worktree(ConfirmAnswer::Confirm);
+        let (_, _, busy) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the removal's busy line");
+        assert!(
+            busy.message().starts_with("Removing the worktree at "),
+            "{}",
+            busy.message()
+        );
+        assert!(
+            busy.segments().is_some_and(|segments| segments.contains(
+                &dux_core::prose::ProseSegment::Name {
+                    name: dux_core::home_path::shorten_home(&worktree),
+                    quoted: false,
+                }
+            )),
+            "{:?}",
+            busy.segments()
+        );
+        wait_for_status(&mut app, "Removed the worktree");
     }
 
     #[test]
@@ -1115,6 +1182,21 @@ mod tests {
             panic!("expected the confirmation, got {:?}", app.prompt);
         };
         prompt
+    }
+
+    #[test]
+    fn a_left_over_delete_for_a_project_no_longer_in_dux_says_what_to_do() {
+        let mut app = test_app(default_bindings());
+        open_leftover_delete(&mut app, &[], None);
+        if let PromptState::ConfirmDeleteLeftoverFolder(prompt) = &mut app.prompt {
+            prompt.previous.previous.project.id = "gone".to_string();
+        }
+        app.resolve_confirm_delete_leftover_folder(ConfirmAnswer::Confirm);
+        assert_eq!(
+            app.status.message(),
+            "Nothing was deleted: the project that owned /tmp/worktrees/demo/stuck is no longer \
+             in dux. Add the project again to manage its left-over folders."
+        );
     }
 
     #[test]
@@ -1614,5 +1696,186 @@ mod tests {
         let failed_msg = text_of(failed);
         assert_eq!(failed_msg.matches(path).count(), 1, "{failed_msg}");
         assert!(!failed_msg.contains("fatal: bad"), "{failed_msg}");
+    }
+
+    #[test]
+    fn worktree_manager_busy_refusal_shows_occupant_and_folder_as_chips() {
+        use dux_core::engine::Final;
+        use dux_core::prose::ProseSegment;
+        use dux_core::worktree_manager::{BranchRemoval, RemovalAdmission};
+
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree = app
+            .engine
+            .paths
+            .worktrees_root
+            .join(&project.name)
+            .join("wt-1");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut inner = project.clone();
+        inner.id = "p-inner".into();
+        inner.name = "inner".into();
+        inner.path = worktree.to_string_lossy().into_owned();
+        app.engine.projects.push(inner);
+
+        let Some(RemovalAdmission::Refused(outcome)) =
+            app.engine
+                .admit_manager_removal(&project.id, &worktree, BranchRemoval::Keep)
+        else {
+            panic!("occupied worktree must be refused");
+        };
+        let path_str = worktree.to_string_lossy().into_owned();
+        let short = dux_core::home_path::shorten_home(&worktree);
+        let Final::Message { segments, .. } = worktree_removal_final(&path_str, &outcome) else {
+            panic!("expected Final::Message");
+        };
+        let segments = segments.expect("TUI worktree manager refusal must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: short,
+                quoted: false,
+            }),
+            "folder must be a chip segment: {segments:?}"
+        );
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "inner".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip segment: {segments:?}"
+        );
+
+        let Some(dux_core::leftover_folders::LeftoverAdmission::Refused(leftover_outcome)) = app
+            .engine
+            .admit_leftover_removal(&project.id, &worktree, Vec::new())
+        else {
+            panic!("occupied leftover folder must be refused");
+        };
+        let Final::Message {
+            segments: leftover_segments,
+            ..
+        } = leftover_removal_final(&path_str, &leftover_outcome)
+        else {
+            panic!("expected Final::Message");
+        };
+        let leftover_segments =
+            leftover_segments.expect("TUI leftover refusal must carry prose segments");
+        assert!(
+            leftover_segments.contains(&ProseSegment::Name {
+                name: dux_core::home_path::shorten_home(&worktree),
+                quoted: false,
+            }) && leftover_segments.contains(&ProseSegment::Name {
+                name: "inner".into(),
+                quoted: true,
+            }),
+            "TUI leftover refusal must keep folder and occupant as chips: {leftover_segments:?}"
+        );
+    }
+
+    #[test]
+    fn tui_worktree_manager_refusals_use_tui_actions_keep_managed_note_and_shorten_every_path() {
+        use dux_core::engine::{Final, KeptReason};
+        use dux_core::leftover_folders::LeftoverRemovalOutcome;
+        use dux_core::prose::{Prose, ProseSegment};
+        use dux_core::worktree_manager::{RemovalError, RemovalOutcome};
+
+        let home = std::env::var("HOME").expect("HOME set on unix");
+        let raw_path = format!("{home}/wt-demo/feat");
+        let short = dux_core::home_path::shorten_home(std::path::Path::new(&raw_path));
+        assert_ne!(short, raw_path, "test needs a path shorten_home shortens");
+
+        let inspect = |final_msg: Final| -> (String, Vec<ProseSegment>) {
+            let Final::Message { text, segments, .. } = final_msg else {
+                panic!("expected Final::Message");
+            };
+            (
+                text,
+                segments.expect("TUI worktree manager refusal must carry prose segments"),
+            )
+        };
+
+        let assert_short_chip = |label: &str, segs: &[ProseSegment]| {
+            assert!(
+                segs.contains(&ProseSegment::Name {
+                    name: short.clone(),
+                    quoted: false,
+                }),
+                "{label} must chip the shortened path: {segs:?}"
+            );
+        };
+
+        let (not_managed_msg, not_managed_segs) = inspect(worktree_removal_final(
+            &raw_path,
+            &RemovalOutcome::NotManaged,
+        ));
+        assert_eq!(
+            not_managed_msg,
+            format!(
+                "Nothing was removed: {short} is not a managed worktree of this project. Reopen \
+                 the worktree manager to see the current list."
+            )
+        );
+        assert_short_chip("NotManaged", &not_managed_segs);
+
+        let (attached_msg, attached_segs) =
+            inspect(worktree_removal_final(&raw_path, &RemovalOutcome::Attached));
+        assert_eq!(
+            attached_msg,
+            format!(
+                "An agent is working in {short}, or one is being created on it. Delete that \
+                 agent first (deleting a standalone agent leaves its folder in place). Deleting \
+                 a managed agent removes its worktree with it."
+            )
+        );
+        assert_short_chip("Attached", &attached_segs);
+
+        let (_, being_removed_segs) = inspect(worktree_removal_final(
+            &raw_path,
+            &RemovalOutcome::BeingRemoved,
+        ));
+        assert_short_chip("BeingRemoved", &being_removed_segs);
+        assert_eq!(
+            being_removed_segs,
+            dux_core::worktree_manager::outcome_refusal_prose(
+                &short,
+                &RemovalOutcome::BeingRemoved
+            )
+            .expect("BeingRemoved is a refusal")
+            .into_segments()
+        );
+
+        for (label, final_msg) in [
+            (
+                "Busy",
+                worktree_removal_final(
+                    &raw_path,
+                    &RemovalOutcome::Busy {
+                        reason: KeptReason::NeedsInstruction(Prose::from("a terminal open in it")),
+                    },
+                ),
+            ),
+            (
+                "Failed",
+                worktree_removal_error_final(
+                    &raw_path,
+                    &RemovalError::Failed("fatal: locked".into()),
+                ),
+            ),
+        ] {
+            let (_, segs) = inspect(final_msg);
+            assert_short_chip(label, &segs);
+        }
+
+        let (not_leftover_msg, not_leftover_segs) = inspect(leftover_removal_final(
+            &raw_path,
+            &LeftoverRemovalOutcome::NotLeftover,
+        ));
+        assert!(
+            !not_leftover_msg.to_ascii_lowercase().contains("refresh")
+                && not_leftover_msg.contains("Reopen the worktree manager"),
+            "NotLeftover must tell the person to reopen, not refresh: {not_leftover_msg}"
+        );
+        assert_short_chip("NotLeftover", &not_leftover_segs);
     }
 }

@@ -9,7 +9,7 @@ use crate::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 
 /// The request field the failure is about, as the request body names it.
 pub const FIELD_HEADER: &str = "x-dux-field";
-/// The request fields changed before the failure, comma separated.
+/// The declared parts ([`DonePart`]) changed before the failure, comma separated.
 pub const DONE_HEADER: &str = "x-dux-done";
 /// The request fields after the failure that were never tried, comma separated.
 pub const NOT_TRIED_HEADER: &str = "x-dux-not-tried";
@@ -41,7 +41,8 @@ pub struct Answered {
     pub subject: Option<Subject>,
     /// The request field to blame, when one is.
     pub field: Option<String>,
-    /// The request fields or parts applied before the stop.
+    /// The parts applied before the stop, as sent in [`DONE_HEADER`], keeping
+    /// unknown words so a newer server's partial change is never read as none.
     pub done: Vec<String>,
     /// The request fields after the stop that were never tried.
     pub not_tried: Vec<String>,
@@ -68,7 +69,7 @@ impl Answered {
         })
     }
 
-    /// The non-field [`DonePart`] entries recognised in [`Self::done`].
+    /// The declared [`DonePart`] entries in [`Self::done`].
     pub fn done_parts(&self) -> impl Iterator<Item = DonePart> + '_ {
         self.done.iter().filter_map(|token| DonePart::parse(token))
     }
@@ -122,11 +123,14 @@ fn lost_sentence(
             "{target} could not hand the request to its engine, so {} was not changed.",
             field_words(field)
         ),
+        (Lost::NotSent, None) if !done.is_empty() => {
+            format!("{target} could not hand the rest of the request to its engine.")
+        }
         (Lost::NotSent, None) => {
             format!("{target} could not hand the request to its engine, so nothing was changed.")
         }
     };
-    if let Some(done) = the_fields(done) {
+    if let Some(done) = the_done_parts(done) {
         let _ = write!(sentence, " Already changed before that: {done}.");
     }
     if let Some(not_tried) = the_fields(not_tried) {
@@ -173,10 +177,34 @@ fn field_words(field: &str) -> &str {
     }
 }
 
+/// `the a`, `the a and b`, or `the a, b and c` in words; `None` for no parts.
+/// Unknown tokens from a newer server stand in as `another part` / `other parts`.
+fn the_done_parts(parts: &[String]) -> Option<String> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut unknown = 0usize;
+    for token in parts {
+        if let Some(part) = DonePart::parse(token) {
+            words.push(part.words());
+        } else {
+            unknown += 1;
+        }
+    }
+    match unknown {
+        0 => {}
+        1 => words.push("another part"),
+        _ => words.push("other parts"),
+    }
+    join_words(&words)
+}
+
 /// `the a`, `the a and b`, `the a, b and c` in words; `None` for no fields.
 fn the_fields(fields: &[String]) -> Option<String> {
     let words: Vec<&str> = fields.iter().map(|field| field_words(field)).collect();
-    match words.as_slice() {
+    join_words(&words)
+}
+
+fn join_words(words: &[&str]) -> Option<String> {
+    match words {
         [] => None,
         [one] => Some((*one).to_string()),
         [init @ .., last] => Some(format!("{} and {last}", init.join(", "))),

@@ -257,7 +257,7 @@ pub enum EventReaction {
         /// The agent being deleted.
         session_id: String,
         /// Why the removal failed.
-        message: String,
+        message: StatusText,
     },
     /// A deleted agent's worktree removal is waiting for operations still
     /// running in it; each surface re-emits its delete busy with `message`.
@@ -759,7 +759,70 @@ pub(crate) fn perform_deferred_removal(
     branches: &crate::branch_history::BranchPlan,
     processes: &crate::engine::RemovalProcesses,
     coordination: RemovalCoordinationInputs<'_>,
-) -> Result<RemovedBranches, String> {
+) -> Result<RemovedBranches, StatusText> {
+    perform_deferred_removal_in(
+        session_id,
+        project_path,
+        managed,
+        branches,
+        processes,
+        coordination,
+        RemovalPlace::Worktree,
+    )
+    .map_err(|reason| StatusText::from(reason.into_prose()))
+}
+
+/// Wait on another removal already running for the same worktree.
+fn join_existing_removal(
+    join: crate::worktree_ops::RemovalJoin,
+    wait: std::time::Duration,
+    place: RemovalPlace,
+) -> Result<RemovedBranches, KeptReason> {
+    let path = join.path().to_path_buf();
+    match join.wait(wait.saturating_mul(2) + std::time::Duration::from_secs(60)) {
+        Some(Ok(branches)) => Ok(branches),
+        Some(Err(status)) => Err(KeptReason::NeedsInstruction(
+            status
+                .prose()
+                .cloned()
+                .unwrap_or_else(|| crate::prose::Prose::from(status.message())),
+        )),
+        None => Err(match place {
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
+                crate::prose::Prose::new()
+                    .text("another removal of the worktree at ")
+                    .name(crate::home_path::shorten_home(&path))
+                    .text(" is still running; check the worktree manager once it finishes"),
+            ),
+            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                "another removal of it is still running",
+            )),
+        }),
+    }
+}
+
+fn classify_removal_error(place: RemovalPlace, err: &anyhow::Error) -> KeptReason {
+    match (
+        place,
+        err.downcast_ref::<crate::git::LeftoverWorktreeFolder>(),
+    ) {
+        (RemovalPlace::CreatedFolder, Some(leftover)) => {
+            KeptReason::AlreadyInstructs(leftover_reason_without_path(leftover))
+        }
+        _ => KeptReason::NeedsInstruction(crate::prose::Prose::from(format!("{err:#}").as_str())),
+    }
+}
+
+/// [`perform_deferred_removal`], worded for `place`.
+pub(crate) fn perform_deferred_removal_in(
+    session_id: &str,
+    project_path: &str,
+    managed: &crate::model::ManagedWorkspace,
+    branches: &crate::branch_history::BranchPlan,
+    processes: &crate::engine::RemovalProcesses,
+    coordination: RemovalCoordinationInputs<'_>,
+    place: RemovalPlace,
+) -> Result<RemovedBranches, KeptReason> {
     use std::panic::AssertUnwindSafe;
     let RemovalCoordinationInputs {
         claim,
@@ -774,46 +837,38 @@ pub(crate) fn perform_deferred_removal(
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // A standalone agent's processes are never ended; while any run in
         // the worktree, it is kept, before anything else is ended.
-        if let Some(message) = standalone_processes_keep(&registry, &managed.worktree_path) {
+        if let Some(message) =
+            standalone_processes_keep_in(&registry, &managed.worktree_path, place)
+        {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
-            return Err(message);
+            return Err(KeptReason::AlreadyInstructs(message));
         }
         // Nor is a shell dux started (a project or standalone terminal) ended to
         // make way: while one stands in the worktree, it is kept.
-        if let Some(message) = cwd_keeps(&live, &managed.worktree_path, processes) {
+        if let Some(message) = cwd_keeps_in(&live, &managed.worktree_path, processes, place) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
-            return Err(message);
+            return Err(KeptReason::AlreadyInstructs(message));
         }
-        // Nothing dux started for the agent may still run in the worktree when
-        // git starts deleting it, or the removal is half-done.
         let processes_ended =
-            end_agent_processes_before_removal(processes, &registry, &managed.worktree_path);
+            end_agent_processes_before_removal(processes, &registry, &managed.worktree_path)
+                .map_err(|msg| {
+                    KeptReason::NeedsInstruction(crate::prose::Prose::from(msg.as_str()))
+                });
         let leading = match claim {
             crate::worktree_ops::RemovalClaim::Lead(leading) => lease.insert(leading),
-            // Another removal of this worktree is already running: take its
-            // outcome rather than run git a second time.
             crate::worktree_ops::RemovalClaim::Join(join) => {
                 processes_ended?;
-                let path = join.path().to_path_buf();
-                return join
-                    .wait(wait.saturating_mul(2) + std::time::Duration::from_secs(60))
-                    .unwrap_or_else(|| {
-                        Err(format!(
-                            "another removal of the worktree at {} is still running; \
-                             check the worktree manager once it finishes",
-                            crate::home_path::shorten_home(&path)
-                        ))
-                    });
+                return join_existing_removal(join, wait, place);
             }
         };
         processes_ended?;
         let leading: &crate::worktree_ops::RemovalLease = leading;
         let look = || {
-            wait_then_last_look(
+            wait_then_last_look_in(
                 leading,
                 &managed.worktree_path,
                 wait,
@@ -826,6 +881,7 @@ pub(crate) fn perform_deferred_removal(
                     }
                 },
                 &[&registry, &live],
+                place,
                 || {
                     occupant_after_wait(
                         leading,
@@ -837,31 +893,65 @@ pub(crate) fn perform_deferred_removal(
                 },
             )
         };
-        remove_after_last_look(look, || {
-            remove_by_current_names(project_path, managed, leading, branches).map_err(|err| {
-                // A folder git let go of but could not delete is listed by the
-                // project's worktree manager from here on.
-                crate::leftover_folders::record_if_leftover(
-                    &db_path,
-                    std::path::Path::new(project_path),
-                    &managed.project_id,
-                    Some(managed.branch_provenance),
-                    err,
-                )
-            })
-        })
+        remove_after_last_look_with(
+            look,
+            || {
+                remove_by_current_names(project_path, managed, leading, branches).map_err(|err| {
+                    crate::leftover_folders::record_if_leftover(
+                        &db_path,
+                        std::path::Path::new(project_path),
+                        &managed.project_id,
+                        Some(managed.branch_provenance),
+                        err,
+                    )
+                })
+            },
+            |err| classify_removal_error(place, &err),
+        )
     }))
     .unwrap_or_else(|payload| {
         let reason = crate::engine::spawn_worker::format_panic_payload(&*payload);
         crate::logger::error(&format!(
             "deferred worktree-remove worker panicked for session {session_id}: {reason}"
         ));
-        Err(format!("Worker panicked: {reason}"))
+        Err(KeptReason::NeedsInstruction(crate::prose::Prose::from(
+            format!("Worker panicked: {reason}").as_str(),
+        )))
     });
     if let Some(lease) = lease {
-        lease.finish(result.clone());
+        lease.finish(
+            result
+                .clone()
+                .map_err(|reason| StatusText::from(reason.into_prose())),
+        );
     }
     result
+}
+
+/// Reason-only prose for a worktree folder git unregistered but could not empty,
+/// without repeating the folder's path or pointing at a deleted project's manager.
+fn leftover_reason_without_path(
+    leftover: &crate::git::LeftoverWorktreeFolder,
+) -> crate::prose::Prose {
+    let mut prose = crate::prose::Prose::new().text("something kept writing into it");
+    if !leftover.leftovers.is_empty() {
+        prose.push_text(" (");
+        if leftover.more > 0 {
+            for (index, name) in leftover.leftovers.iter().enumerate() {
+                if index > 0 {
+                    prose.push_text(", ");
+                }
+                prose.push_name(name);
+            }
+            prose.push_text(format!(" and {} more", leftover.more));
+        } else {
+            let names: Vec<&str> = leftover.leftovers.iter().map(String::as_str).collect();
+            prose.push_names(&names);
+        }
+        prose.push_text(")");
+    }
+    prose.push_text("; stop it, then delete the folder yourself");
+    prose
 }
 
 /// Let git remove the worktree and do what the plan says with the branches,
@@ -896,10 +986,11 @@ pub(crate) enum RemovalPlace {
 /// The final when a standalone agent's processes still run in (or under) the
 /// folder being removed: dux never ends them, so the folder is kept. `None` when
 /// none run. Blocking.
+#[cfg(test)]
 pub(crate) fn standalone_processes_keep(
     registry: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,
-) -> Option<String> {
+) -> Option<crate::prose::Prose> {
     standalone_processes_keep_in(registry, folder, RemovalPlace::Worktree)
 }
 
@@ -908,33 +999,33 @@ pub(crate) fn standalone_processes_keep_in(
     registry: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,
     place: RemovalPlace,
-) -> Option<String> {
+) -> Option<crate::prose::Prose> {
     let sessions = registry.standalone_sessions_in(std::path::Path::new(folder));
     if sessions.is_empty() {
         return None;
     }
+    let short_folder = crate::home_path::shorten_home(std::path::Path::new(folder));
     let running = match registry.running_members(&sessions, &[]) {
         Ok(running) => running,
         // A record still being written: fail closed, the folder is kept.
         Err(reason) => {
             return Some(match place {
-                RemovalPlace::Worktree => format!(
-                    "the worktree at {} was kept: {reason}.",
-                    crate::home_path::shorten_home(std::path::Path::new(folder))
-                ),
-                RemovalPlace::CreatedFolder => reason,
+                RemovalPlace::Worktree => crate::prose::Prose::new()
+                    .text("the worktree at ")
+                    .name(short_folder)
+                    .text(format!(" was kept: {reason}.")),
+                RemovalPlace::CreatedFolder => crate::prose::Prose::from(reason.as_str()),
             });
         }
     };
     if running.is_empty() {
         return None;
     }
-    let started_in = registry
+    let started_in: Vec<String> = registry
         .folders_of(&sessions)
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -942,46 +1033,109 @@ pub(crate) fn standalone_processes_keep_in(
     };
     let described = crate::process_sessions::describe(&running);
     Some(match place {
-        RemovalPlace::Worktree => format!(
-            "the worktree at {} was kept: {some} that a standalone agent started in {started_in} \
-             {are} still running ({described}). dux never ends a standalone agent's processes; \
-             stop {them}, then remove the worktree from the worktree manager.",
-            crate::home_path::shorten_home(std::path::Path::new(folder)),
-        ),
-        RemovalPlace::CreatedFolder => format!(
-            "{some} that a standalone agent started in {started_in} {are} still running \
-             ({described}), and dux never ends a standalone agent's processes; stop {them} first"
-        ),
+        RemovalPlace::Worktree => {
+            let mut prose = crate::prose::Prose::new()
+                .text("the worktree at ")
+                .name(&short_folder)
+                .text(format!(
+                    " was kept: {some} that a standalone agent started in "
+                ));
+            push_started_in_folders(&mut prose, &short_folder, &started_in);
+            prose.push_text(format!(
+                " {are} still running ({described}). dux never ends a standalone agent's \
+                 processes; stop {them}, then remove the worktree from the worktree manager."
+            ));
+            prose
+        }
+        RemovalPlace::CreatedFolder => {
+            let mut prose = crate::prose::Prose::new()
+                .text(format!("{some} that a standalone agent started in "));
+            push_started_in_folders(&mut prose, &short_folder, &started_in);
+            prose.push_text(format!(
+                " {are} still running ({described}), and dux never ends a standalone agent's \
+                 processes; stop {them} first"
+            ));
+            prose
+        }
     })
+}
+
+/// Append the places processes started in, replacing `short_folder` with "it"
+/// and keeping it alongside any subfolders when processes started in both.
+pub(crate) fn push_started_in_folders(
+    prose: &mut crate::prose::Prose,
+    short_folder: &str,
+    started_in: &[String],
+) {
+    let has_self = started_in.iter().any(|folder| folder == short_folder);
+    let other_folders: Vec<&str> = started_in
+        .iter()
+        .map(String::as_str)
+        .filter(|folder| *folder != short_folder)
+        .collect();
+    if other_folders.is_empty() {
+        prose.push_text("it");
+    } else if has_self {
+        prose.push_text(if other_folders.len() == 1 {
+            "it and "
+        } else {
+            "it, "
+        });
+        prose.push_names(&other_folders);
+    } else {
+        prose.push_names(&other_folders);
+    }
+}
+
+/// Remove trailing full stops from `prose` while keeping every name chip intact.
+pub(crate) fn strip_trailing_period(prose: &crate::prose::Prose) -> crate::prose::Prose {
+    let mut segments = prose.segments().to_vec();
+    if let Some(crate::prose::ProseSegment::Text(last)) = segments.last_mut() {
+        let trimmed = last.trim_end_matches('.');
+        if trimmed.len() != last.len() {
+            last.truncate(trimmed.len());
+            if last.is_empty() {
+                segments.pop();
+            }
+        }
+    }
+    crate::prose::Prose::from_segments(segments)
 }
 
 /// Why a removal kept a folder, carrying whether the reason already tells the
 /// user what to do so callers never search its words for instructions.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum KeptReason {
+pub enum KeptReason {
     /// Reason alone; callers append their own next-step instruction.
-    NeedsInstruction(String),
+    NeedsInstruction(crate::prose::Prose),
     /// Reason already tells the user what to do next.
-    AlreadyInstructs(String),
+    AlreadyInstructs(crate::prose::Prose),
 }
 
 impl KeptReason {
-    pub(crate) fn as_str(&self) -> &str {
+    /// The structured prose carrying any occupant and path chips.
+    pub fn prose(&self) -> &crate::prose::Prose {
         match self {
-            Self::NeedsInstruction(text) | Self::AlreadyInstructs(text) => text,
+            Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
         }
     }
 
-    pub(crate) fn into_text(self) -> String {
+    /// The structured prose, by value.
+    pub fn into_prose(self) -> crate::prose::Prose {
         match self {
-            Self::NeedsInstruction(text) | Self::AlreadyInstructs(text) => text,
+            Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
         }
+    }
+
+    /// The plain-text spelling for logs and tests.
+    pub fn plain(&self) -> String {
+        self.prose().plain()
     }
 }
 
 impl std::fmt::Display for KeptReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+        f.write_str(&self.plain())
     }
 }
 
@@ -998,9 +1152,9 @@ pub(crate) fn occupant_after_wait(
         .holders()
         .contains(&crate::worktree_ops::WorktreeOpKind::CreateAgent)
     {
-        return Some(KeptReason::NeedsInstruction(
-            "an agent is being created in it".to_string(),
-        ));
+        return Some(KeptReason::NeedsInstruction(crate::prose::Prose::from(
+            "an agent is being created in it",
+        )));
     }
     // The one occupancy rule over the agents and projects as the session
     // database has them now; `stored` names the database and the agent being
@@ -1010,7 +1164,11 @@ pub(crate) fn occupant_after_wait(
         {
             Ok(Some(occupant)) => return Some(occupant.reason_for(lease.path())),
             Ok(None) => {}
-            Err(message) => return Some(KeptReason::NeedsInstruction(message)),
+            Err(message) => {
+                return Some(KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                    message.as_str(),
+                )));
+            }
         }
     }
     let unknown: Vec<_> = registry
@@ -1021,13 +1179,19 @@ pub(crate) fn occupant_after_wait(
     if !unknown.is_empty() {
         let alive = match registry.running_members(&unknown, &[]) {
             Ok(alive) => alive,
-            Err(reason) => return Some(KeptReason::AlreadyInstructs(reason)),
+            Err(reason) => {
+                return Some(KeptReason::AlreadyInstructs(crate::prose::Prose::from(
+                    reason.as_str(),
+                )));
+            }
         };
         if !alive.is_empty() {
-            return Some(KeptReason::NeedsInstruction(format!(
-                "something dux started there after the delete is running in it ({})",
-                crate::process_sessions::describe(&alive)
-            )));
+            return Some(KeptReason::NeedsInstruction(
+                crate::prose::Prose::new().text(format!(
+                    "something dux started there after the delete is running in it ({})",
+                    crate::process_sessions::describe(&alive)
+                )),
+            ));
         }
     }
     // Where every process dux follows is standing NOW: a shell that was
@@ -1047,7 +1211,7 @@ pub(crate) fn record_not_saved(
     registries: &[&crate::process_sessions::AgentProcessRegistry],
     folder: &str,
     place: RemovalPlace,
-) -> Option<String> {
+) -> Option<crate::prose::Prose> {
     if registries
         .iter()
         .all(|registry| registry.flush(RECORD_SAVE_WAIT))
@@ -1055,46 +1219,40 @@ pub(crate) fn record_not_saved(
         return None;
     }
     Some(match place {
-        RemovalPlace::Worktree => format!(
-            "the worktree at {} was kept: dux could not save its record of what it started there \
-             within {} seconds (the session database may be busy). Remove it from the worktree \
-             manager in a moment.",
-            crate::home_path::shorten_home(std::path::Path::new(folder)),
-            RECORD_SAVE_WAIT.as_secs()
-        ),
-        RemovalPlace::CreatedFolder => format!(
+        RemovalPlace::Worktree => crate::prose::Prose::new()
+            .text("the worktree at ")
+            .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
+            .text(format!(
+                " was kept: dux could not save its record of what it started there within {} \
+                 seconds (the session database may be busy). Remove it from the worktree \
+                 manager in a moment.",
+                RECORD_SAVE_WAIT.as_secs()
+            )),
+        RemovalPlace::CreatedFolder => crate::prose::Prose::new().text(format!(
             "dux could not save its record of what it started there within {} seconds (the \
              session database may be busy)",
             RECORD_SAVE_WAIT.as_secs()
-        ),
+        )),
     })
 }
 
 /// The final when a process dux started still has the folder, or a folder inside
 /// it, as its current directory: dux never ends it to make way, so the folder is
 /// kept. `None` when nothing stands there. Blocking.
-pub(crate) fn cwd_keeps(
-    live: &crate::process_sessions::AgentProcessRegistry,
-    folder: &str,
-    processes: &crate::engine::RemovalProcesses,
-) -> Option<String> {
-    cwd_keeps_in(live, folder, processes, RemovalPlace::Worktree)
-}
-
-/// [`cwd_keeps`], worded for `place`.
 pub(crate) fn cwd_keeps_in(
     live: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
-) -> Option<String> {
+) -> Option<crate::prose::Prose> {
     let reason = live.cwd_occupant(std::path::Path::new(folder), &processes.sessions)?;
     Some(match place {
-        RemovalPlace::Worktree => format!(
-            "the worktree at {} was kept: {reason}, then remove the worktree from the worktree \
-             manager.",
-            crate::home_path::shorten_home(std::path::Path::new(folder))
-        ),
+        RemovalPlace::Worktree => crate::prose::Prose::new()
+            .text("the worktree at ")
+            .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
+            .text(" was kept: ")
+            .then(reason)
+            .text(", then remove the worktree from the worktree manager."),
         RemovalPlace::CreatedFolder => reason,
     })
 }
@@ -1102,6 +1260,7 @@ pub(crate) fn cwd_keeps_in(
 /// The order every removal keeps before running git: holders finish, overlapping
 /// removals finish, spawns register, the record flushes, then one last occupancy
 /// look. git runs only after that look, since a look taken before a wait is stale.
+#[cfg(test)]
 pub(crate) fn wait_then_last_look(
     lease: &crate::worktree_ops::RemovalLease,
     folder: &str,
@@ -1109,7 +1268,7 @@ pub(crate) fn wait_then_last_look(
     on_waiting: impl FnOnce(&[crate::worktree_ops::WorktreeOpKind]),
     registries: &[&crate::process_sessions::AgentProcessRegistry],
     last_look: impl FnOnce() -> Option<KeptReason>,
-) -> Result<(), String> {
+) -> Result<(), crate::prose::Prose> {
     wait_then_last_look_in(
         lease,
         folder,
@@ -1119,7 +1278,7 @@ pub(crate) fn wait_then_last_look(
         RemovalPlace::Worktree,
         last_look,
     )
-    .map_err(KeptReason::into_text)
+    .map_err(KeptReason::into_prose)
 }
 
 /// [`wait_then_last_look`], worded for `place`.
@@ -1144,10 +1303,12 @@ pub(crate) fn wait_then_last_look_in(
             RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
                 crate::engine::removal::removal_wait_expired_message(lease.path(), wait, &still),
             ),
-            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(format!(
-                "dux waited {} seconds for {still} in it to finish and it had not",
-                wait.as_secs()
-            )),
+            RemovalPlace::CreatedFolder => {
+                KeptReason::NeedsInstruction(crate::prose::Prose::new().text(format!(
+                    "dux waited {} seconds for {still} in it to finish and it had not",
+                    wait.as_secs()
+                )))
+            }
         });
     }
     // A removal of a folder around this one, or inside it, never runs at the
@@ -1156,16 +1317,23 @@ pub(crate) fn wait_then_last_look_in(
     removal_steps::note("claims");
     if !lease.wait_for_overlapping_removals(wait) {
         return Err(match place {
-            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(format!(
-                "the worktree at {} was kept: a removal of a folder around or inside it was still \
-                 running after {}s. Remove it from the worktree manager once that has finished.",
-                crate::home_path::shorten_home(std::path::Path::new(folder)),
-                wait.as_secs()
-            )),
-            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(format!(
-                "a removal of a folder around or inside it was still running after {}s",
-                wait.as_secs()
-            )),
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
+                crate::prose::Prose::new()
+                    .text("the worktree at ")
+                    .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
+                    .text(format!(
+                        " was kept: a removal of a folder around or inside it was still \
+                         running after {}s. Remove it from the worktree manager once that has \
+                         finished.",
+                        wait.as_secs()
+                    )),
+            ),
+            RemovalPlace::CreatedFolder => {
+                KeptReason::NeedsInstruction(crate::prose::Prose::new().text(format!(
+                    "a removal of a folder around or inside it was still running after {}s",
+                    wait.as_secs()
+                )))
+            }
         });
     }
     // A spawn that began before the claim registers its session in a
@@ -1180,9 +1348,9 @@ pub(crate) fn wait_then_last_look_in(
             return Err(kept_after_wait(
                 place,
                 folder,
-                KeptReason::NeedsInstruction(
-                    "something dux is starting in it has not finished starting".to_string(),
-                ),
+                KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                    "something dux is starting in it has not finished starting",
+                )),
             ));
         }
     }
@@ -1212,20 +1380,20 @@ pub(crate) fn wait_then_last_look_in(
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match place {
         RemovalPlace::Worktree => {
-            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, occupant.as_str()))
+            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, &occupant))
         }
         RemovalPlace::CreatedFolder => occupant,
     }
 }
 
-/// Run `remove` right after `look` (a full [`wait_then_last_look`]), and when git
-/// refuses in a way worth retrying, pause and look again before the one retry.
-/// Blocking.
+/// Run `remove` after `look` ([`wait_then_last_look_in`]), pausing and checking
+/// again before one retry on a retryable git refusal. Blocking.
+#[cfg(test)]
 pub(crate) fn remove_after_last_look<T>(
-    look: impl Fn() -> Result<(), String>,
+    look: impl Fn() -> Result<(), StatusText>,
     remove: impl Fn() -> anyhow::Result<T>,
-) -> Result<T, String> {
-    remove_after_last_look_with(look, remove, |e| format!("{e:#}"))
+) -> Result<T, StatusText> {
+    remove_after_last_look_with(look, remove, |e| StatusText::plain(format!("{e:#}")))
 }
 
 /// [`remove_after_last_look`] with a caller-chosen error type.
@@ -1299,13 +1467,24 @@ pub(crate) mod removal_steps {
 }
 
 /// The final when the folder turned out to be in use after the removal's
-/// wait: it is kept, whole.
-pub(crate) fn occupied_after_wait_message(worktree_path: &str, occupant: &str) -> String {
-    format!(
-        "the worktree at {} was kept: {occupant}. Remove it from the worktree manager once \
-         that has finished, if you still want it gone.",
-        crate::home_path::shorten_home(std::path::Path::new(worktree_path))
-    )
+/// wait: it is kept, whole. Appends an instruction only when `occupant` lacks one.
+pub(crate) fn occupied_after_wait_message(
+    worktree_path: &str,
+    occupant: &KeptReason,
+) -> crate::prose::Prose {
+    let short = crate::home_path::shorten_home(std::path::Path::new(worktree_path));
+    let prose = crate::prose::Prose::new()
+        .text("the worktree at ")
+        .name(short)
+        .text(" was kept: ")
+        .then(strip_trailing_period(occupant.prose()));
+    match occupant {
+        KeptReason::AlreadyInstructs(_) => prose.text("."),
+        KeptReason::NeedsInstruction(_) => prose.text(
+            ". Remove it from the worktree manager once that has finished, if you still want it \
+             gone.",
+        ),
+    }
 }
 
 /// Clear a pending removal's row from a worker thread, on a connection of its
@@ -1912,8 +2091,12 @@ impl Engine {
             let registry = self.process_registry.clone();
             client.set_recorded_members(Box::new(move || registry.survivors_of(&[process])));
             if let Some(session) = self.session_by_id(&session_id) {
-                self.process_registry
-                    .label(process, format!("agent \"{}\"", session.display_label()));
+                self.process_registry.label(
+                    process,
+                    crate::prose::Prose::new()
+                        .text("agent ")
+                        .quoted(session.display_label()),
+                );
             }
         }
         self.providers.insert(tab_id.clone(), client);
@@ -3254,6 +3437,50 @@ impl Engine {
         }
     }
 
+    fn deferred_removal_occupant(
+        &self,
+        session_id: &str,
+        worktree_path: &str,
+        place: RemovalPlace,
+    ) -> Option<(StatusText, Option<KeptReason>)> {
+        match place {
+            RemovalPlace::CreatedFolder => {
+                let folder = std::path::Path::new(worktree_path);
+                self.folder_occupant(
+                    folder,
+                    Some(session_id),
+                    super::pending_removals::StoppingProcesses::Ended,
+                )
+                .map(|occupant| {
+                    let reason = occupant.reason_for(folder);
+                    (StatusText::from(reason.prose().clone()), Some(reason))
+                })
+            }
+            RemovalPlace::Worktree => self
+                .worktree_occupied_message(session_id, worktree_path)
+                .map(|message| (message, None)),
+        }
+    }
+
+    fn report_unstarted_removal_worker(
+        &self,
+        session_id: String,
+        db_path: &std::path::Path,
+        err: &std::io::Error,
+    ) {
+        let message = format!("Could not start background worker: {err}");
+        crate::logger::error(&message);
+        forget_pending_removal_in(db_path, &session_id);
+        self.process_registry.unwatch_pending(&session_id);
+        let _ = self
+            .worker_tx
+            .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                session_id,
+                result: Err(StatusText::plain(message)),
+                kept_reason: None,
+            });
+    }
+
     /// Spawn the worker that removes a deleted agent's worktree, now that its PTY
     /// has been reaped, so files are never removed from under a running process.
     /// Returns the busy message so the caller can mint its keyed status op.
@@ -3270,10 +3497,21 @@ impl Engine {
             processes,
         } = req;
         let worktree_path = managed.worktree_path.clone();
+        let place = if self
+            .removal_coordination
+            .cascade_members
+            .contains_key(&session_id)
+        {
+            RemovalPlace::CreatedFolder
+        } else {
+            RemovalPlace::Worktree
+        };
         // Re-check occupancy: the removal was planned when the delete began and
         // runs seconds later, and another agent can occupy the directory in that
         // window. Keeping it is the safe direction to be wrong in.
-        if let Some(message) = self.worktree_occupied_message(&session_id, &worktree_path) {
+        if let Some((message, kept_reason)) =
+            self.deferred_removal_occupant(&session_id, &worktree_path, place)
+        {
             logger::warn(&message);
             // Withdraw the announcement, forget the recorded request, and answer
             // the delete's spinner rather than leave it to time out.
@@ -3283,7 +3521,8 @@ impl Engine {
                 .worker_tx
                 .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                     session_id,
-                    result: Err(message.to_string()),
+                    result: Err(message.clone()),
+                    kept_reason,
                 });
             return message;
         }
@@ -3320,7 +3559,7 @@ impl Engine {
         let db_path = self.paths.sessions_db_path.clone();
         let unstarted = (session_id.clone(), db_path.clone());
         let spawned = super::spawn_worker::spawn_engine_thread("dux-worktree-remove", move || {
-            let result = perform_deferred_removal(
+            let outcome = perform_deferred_removal_in(
                 &session_id,
                 &project_path,
                 &managed,
@@ -3334,29 +3573,27 @@ impl Engine {
                     live,
                     db_path: db_path.clone(),
                 },
+                place,
             );
+            let (result, kept_reason) = match outcome {
+                Ok(branches) => (Ok(branches), None),
+                Err(reason) => (
+                    Err(StatusText::from(reason.prose().clone())),
+                    (place == RemovalPlace::CreatedFolder).then_some(reason),
+                ),
+            };
             // Finished either way: a failure has told the user what is left, and
             // running it again at the next start would say it twice.
             forget_pending_removal_in(&db_path, &session_id);
             unwatch.unwatch_pending(&session_id);
-            let _ =
-                tx.send(crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result });
+            let _ = tx.send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                session_id,
+                result,
+                kept_reason,
+            });
         });
         if let Err(err) = self.track_removal_worker(spawned) {
-            // The claim went with the closure and nothing ran, so end the
-            // removal as a failed worker would: forget the row and report behind
-            // the busy, keeping the agent so the user can retry.
-            let (session_id, db_path) = unstarted;
-            let message = format!("Could not start background worker: {err}");
-            crate::logger::error(&message);
-            forget_pending_removal_in(&db_path, &session_id);
-            self.process_registry.unwatch_pending(&session_id);
-            let _ = self
-                .worker_tx
-                .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
-                    session_id,
-                    result: Err(message),
-                });
+            self.report_unstarted_removal_worker(unstarted.0, &unstarted.1, &err);
         }
         busy_message
     }
@@ -3996,7 +4233,8 @@ impl Engine {
     fn process_worktree_remove_completed(
         &mut self,
         session_id: String,
-        result: Result<RemovedBranches, String>,
+        result: Result<RemovedBranches, StatusText>,
+        kept_reason: Option<&KeptReason>,
     ) -> EventReaction {
         self.pending_deletions.remove(&session_id);
         self.closing_sessions.remove(&session_id);
@@ -4006,8 +4244,18 @@ impl Engine {
         self.removal_coordination.labels.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
         // deletion's single final rather than as a delete of its own.
+        let cascade_failure = match (&result, kept_reason) {
+            (Ok(_), _) => None,
+            (Err(_), Some(reason)) => Some(reason.clone()),
+            (Err(message), None) => Some(KeptReason::NeedsInstruction(
+                message
+                    .prose()
+                    .cloned()
+                    .unwrap_or_else(|| crate::prose::Prose::from(message.message())),
+            )),
+        };
         if let Some(reaction) =
-            self.cascade_removal_completed(&session_id, result.as_ref().err().map(String::as_str))
+            self.cascade_removal_completed(&session_id, cascade_failure.as_ref())
         {
             return reaction;
         }
@@ -5422,9 +5670,11 @@ impl Engine {
                 leftovers,
                 status_op_id,
             },
-            WorkerEvent::WorktreeRemoveCompleted { session_id, result } => {
-                self.process_worktree_remove_completed(session_id, result)
-            }
+            WorkerEvent::WorktreeRemoveCompleted {
+                session_id,
+                result,
+                kept_reason,
+            } => self.process_worktree_remove_completed(session_id, result, kept_reason.as_ref()),
             WorkerEvent::WorktreeRemoveWaiting {
                 session_id,
                 waiting_for,
@@ -9712,6 +9962,7 @@ mod tests {
                     initial_branch: None,
                 },
             )),
+            kept_reason: None,
         });
 
         assert!(!engine.pending_deletions.contains("s1"));
@@ -9747,7 +9998,8 @@ mod tests {
 
         let reaction = engine.process_worker_event(WorkerEvent::WorktreeRemoveCompleted {
             session_id: "s1".to_string(),
-            result: Err("git failed".to_string()),
+            result: Err(StatusText::plain("git failed")),
+            kept_reason: None,
         });
 
         // Even on Err, both maps must be cleaned up.
@@ -13038,17 +13290,18 @@ mod tests {
         let handle = std::thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
             let result = std::panic::catch_unwind(AssertUnwindSafe(
-                || -> Result<crate::engine::RemovedBranches, String> {
+                || -> Result<crate::engine::RemovedBranches, StatusText> {
                     panic!("simulated git failure");
                 },
             ))
             .unwrap_or_else(|payload| {
                 let reason = crate::engine::format_panic_payload(&*payload);
-                Err(format!("Worker panicked: {reason}"))
+                Err(StatusText::plain(format!("Worker panicked: {reason}")))
             });
             let _ = tx.send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                 session_id: sid,
                 result,
+                kept_reason: None,
             });
         });
         handle
@@ -13087,5 +13340,120 @@ mod tests {
                 reaction_kind(&other)
             ),
         }
+    }
+
+    #[test]
+    fn kept_after_wait_for_worktree_gives_one_instruction_and_names_folder_once() {
+        let folder = "/tmp/wt/stuck";
+        let occupant = super::super::pending_removals::Occupant::Agent {
+            id: "a1".into(),
+            label: "a".into(),
+            directory: folder.into(),
+            standalone: false,
+            exact: true,
+        }
+        .reason_for(std::path::Path::new(folder));
+        let kept = kept_after_wait(RemovalPlace::Worktree, folder, occupant).into_prose();
+        let kept_plain = kept.plain();
+        assert_eq!(
+            kept_plain.matches(folder).count(),
+            1,
+            "worktree kept message must name folder once: {kept_plain}"
+        );
+        assert!(
+            kept_plain.contains("delete that agent first"),
+            "must keep occupant instruction: {kept_plain}"
+        );
+        assert!(
+            !kept_plain.contains("Remove it from the worktree manager"),
+            "must not append a second instruction when occupant already instructs: {kept_plain}"
+        );
+        assert!(
+            kept.segments().contains(&crate::prose::ProseSegment::Name {
+                name: folder.into(),
+                quoted: false,
+            }) && kept.segments().contains(&crate::prose::ProseSegment::Name {
+                name: "a".into(),
+                quoted: true,
+            }),
+            "kept_after_wait must keep folder and occupant as chips: {:?}",
+            kept.segments()
+        );
+
+        let needs = KeptReason::NeedsInstruction("an agent is being created in it".into());
+        let kept_needs = kept_after_wait(RemovalPlace::Worktree, folder, needs).plain();
+        assert_eq!(
+            kept_needs.matches(folder).count(),
+            1,
+            "worktree kept message must name folder once: {kept_needs}"
+        );
+        assert_eq!(
+            kept_needs
+                .matches("Remove it from the worktree manager once that has finished")
+                .count(),
+            1,
+            "must append one instruction when occupant lacks one: {kept_needs}"
+        );
+    }
+
+    #[test]
+    fn agent_delete_kept_worktree_keeps_occupant_and_folder_as_chips() {
+        use crate::prose::ProseSegment;
+        let (mut engine, tmp) = test_engine();
+        let folder = tmp.path().join("wt-occupied");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder_str = folder.to_string_lossy().into_owned();
+        let short = crate::home_path::shorten_home(&folder);
+
+        let mut deleted = sample_session("s-del", "p1", "gone");
+        deleted.workspace.as_managed_mut().unwrap().worktree_path = folder_str.clone();
+        let mut occupant =
+            crate::engine::test_support::sample_standalone_session("s-occ", &folder_str);
+        occupant.title = Some("solo".to_string());
+        engine.sessions.push(occupant);
+
+        let managed = deleted.workspace.as_managed().unwrap().clone();
+        engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
+            session_id: "s-del".into(),
+            project_path: tmp.path().to_string_lossy().into_owned(),
+            managed,
+            branches: crate::branch_history::BranchPlan::default(),
+            busy_message: "Deleting agent...".into(),
+            processes: crate::engine::RemovalProcesses::none(),
+        });
+        let event = engine
+            .worker_rx
+            .try_recv()
+            .expect("WorktreeRemoveCompleted queued");
+        let reaction = engine.process_worker_event(event);
+        let EventReaction::WorktreeRemoveFailed { message, .. } = reaction else {
+            panic!(
+                "expected WorktreeRemoveFailed, got {}",
+                reaction_kind(&reaction)
+            );
+        };
+        let final_text = crate::wire::delete_session_failure_message(None, &message);
+        let segments = final_text
+            .segments()
+            .expect("agent-delete kept worktree must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: short.clone(),
+                quoted: false,
+            }),
+            "folder must be a chip segment: {segments:?}"
+        );
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "solo".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip segment: {segments:?}"
+        );
+        assert_eq!(
+            final_text.message().matches(&short).count(),
+            1,
+            "same-folder occupant must name the folder once: {final_text}"
+        );
     }
 }

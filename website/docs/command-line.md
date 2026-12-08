@@ -41,7 +41,7 @@ in the background, or `dux server`. Nothing needs turning on.
 With no dux running, those commands stop and say so:
 
 ```text
-dux isn't running; start it with "dux" or "dux server"
+This machine's dux isn't running. Start it with dux or dux server, then try again.
 ```
 
 A dux that is running but cannot be reached says that instead, with its PID, and why
@@ -501,8 +501,11 @@ Run "dux remote login box" to use it.
 ```
 
 `dux remote login box` makes the dux there the one `box` means from now on. If a program
-that isn't dux answers instead, the command says `box (https://…) answers, but not as dux`
-rather than printing whatever page it sent back.
+that isn't dux answers instead, the command says `box (https://…) answers, but not as dux (HTTP status 200).`
+rather than printing an HTML page; when the other server sent a short plain message of its own,
+the command quotes it in a following `It said: "…".` sentence. When a non-dux server answers a
+change with 500, 502 or 504, the command says whether the change was made is unknown and tells
+you to check before running it again.
 
 > [!WARNING]
 > Saved remotes and their sign-ins are kept in `remotes.toml` in the config folder,

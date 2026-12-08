@@ -426,13 +426,10 @@ pub fn send(
         return serde_json::from_slice::<Saved>(&reply.body)
             .map(|saved| format!("{}\n", saved.message))
             .map_err(|_| {
-                CliError::new(
+                client.error(
                     Exit::Unknown,
-                    format!(
-                        "{} took the change and answered something this client cannot read, so \
-                         whether it was saved is unknown.\nCheck before running it again.",
-                        client.target()
-                    ),
+                    "took the change and answered something this client cannot read, so whether \
+                     it was saved is unknown.\nCheck before running it again.",
                 )
             });
     }
@@ -451,7 +448,7 @@ pub fn send(
         ));
     }
     Err(client
-        .server_error(&reply)
+        .unexpected_change_reply(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))
 }
 
@@ -1089,7 +1086,11 @@ mod tests {
                 "Another device is driving agent feat.\nThe command line cannot take over.",
             ),
             (
-                Reply::with_headers(400, &[], "Provider \"mine\" has no command."),
+                Reply::with_headers(
+                    400,
+                    &[(crate::answer::REASON_HEADER, "invalid".to_string())],
+                    "Provider \"mine\" has no command.",
+                ),
                 Exit::Failed,
                 "Provider \"mine\" has no command.",
             ),
@@ -1111,6 +1112,16 @@ mod tests {
                 Reply::json(200, "not json"),
                 Exit::Unknown,
                 "whether it was saved is unknown",
+            ),
+            (
+                Reply::with_headers(201, &[], "{}"),
+                Exit::Unknown,
+                "whether it was made is unknown",
+            ),
+            (
+                Reply::with_headers(204, &[], ""),
+                Exit::Unknown,
+                "whether it was made is unknown",
             ),
         ] {
             let dir = private_dir();

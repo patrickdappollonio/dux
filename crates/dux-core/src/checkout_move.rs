@@ -239,7 +239,10 @@ impl CheckoutMoveGuard {
                 )));
             }
         }
-        Ok(self.registry.cwd_occupant_where(&around, &[]))
+        Ok(self
+            .registry
+            .cwd_occupant_where(&around, &[])
+            .map(|reason| reason.plain()))
     }
 
     fn check(&self, folder: &Path, shape: LocationShape) -> crate::destructive::DestructiveCheck {
@@ -261,7 +264,7 @@ impl CheckoutMoveGuard {
                 &facts,
             )
         }
-        .map(|occupant| occupant.reason());
+        .map(|occupant| occupant.prose_for(folder));
         let sessions = if link {
             self.registry.sessions_matching(|recorded| {
                 crate::engine::recorded_at_or_through_link(folder, recorded)

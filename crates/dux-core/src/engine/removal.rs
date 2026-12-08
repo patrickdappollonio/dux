@@ -77,7 +77,7 @@ pub struct ProjectDeletionOutcome {
     pub(crate) project_name: String,
     pub(crate) agents: usize,
     /// Each worktree that could not be removed, and why.
-    pub failures: Vec<(String, String)>,
+    pub failures: Vec<(String, crate::engine::KeptReason)>,
     /// What could not be saved, and why, when something could not: the
     /// session database or config.toml.
     pub(crate) persist_failure: Option<(String, String)>,
@@ -100,7 +100,7 @@ pub(crate) struct ProjectDeletion {
     /// Worktree path by session id, so a failure can name the folder.
     paths: HashMap<String, String>,
     agents: usize,
-    failures: Vec<(String, String)>,
+    failures: Vec<(String, crate::engine::KeptReason)>,
     persist_failure: Option<(String, String)>,
 }
 
@@ -145,21 +145,38 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
             }
         )
     ];
+    let needs_count = outcome
+        .failures
+        .iter()
+        .filter(|(_, reason)| matches!(reason, crate::engine::KeptReason::NeedsInstruction(_)))
+        .count();
+    let all_need_instruction = needs_count == outcome.failures.len();
+    let mixed = needs_count > 0 && !all_need_instruction;
     for (index, (path, reason)) in outcome.failures.iter().enumerate() {
         let separator = if index == 0 { "" } else { "; " };
+        let inline_instruction =
+            if mixed && matches!(reason, crate::engine::KeptReason::NeedsInstruction(_)) {
+                "; delete it yourself once nothing is using it"
+            } else {
+                ""
+            };
         text = crate::status_text![
             text,
             separator,
             n(path.clone()),
-            format!(" ({})", reason.trim_end_matches('.'))
+            " (",
+            crate::engine::strip_trailing_period(reason.prose()),
+            inline_instruction,
+            ")"
         ];
     }
-    // Sticky: folders were left behind that the user has to remove by hand.
-    Final::warning(crate::status_text![
-        text,
+    let ending = if all_need_instruction {
         ". Delete each folder yourself once nothing is using it."
-    ])
-    .sticky()
+    } else {
+        "."
+    };
+    // Sticky: folders were left behind that the user has to remove by hand.
+    Final::warning(crate::status_text![text, ending]).sticky()
 }
 
 /// The status a removal shows while it waits for operations in its worktree.
@@ -173,14 +190,25 @@ pub fn removal_waiting_message(label: &str, waiting_for: &str) -> StatusText {
 
 /// The failure a removal reports when the operations in its worktree did not
 /// finish within the wait.
-pub(crate) fn removal_wait_expired_message(path: &Path, waited: Duration, still: &str) -> String {
-    format!(
-        "dux waited {} seconds for {still} in {} to finish and it had not, so the worktree \
-         was kept. Remove it from the worktree manager once that is done, or raise \
-         removal_wait_seconds in config.toml.",
-        waited.as_secs(),
-        crate::home_path::shorten_home(path)
-    )
+pub(crate) fn removal_wait_expired_message(
+    path: &Path,
+    waited: Duration,
+    still: &str,
+) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(format!(
+            "dux waited {} seconds for {still} in ",
+            waited.as_secs()
+        ))
+        .name(crate::home_path::shorten_home(path))
+        .text(
+            " to finish and it had not, so the worktree was kept. Remove it from the worktree \
+               manager once that is done, or raise ",
+        )
+        .name("removal_wait_seconds")
+        .text(" in ")
+        .name("config.toml")
+        .text(".")
 }
 
 impl Engine {
@@ -203,7 +231,15 @@ impl Engine {
     ) -> anyhow::Result<crate::worktree_ops::WorktreeOpGuard> {
         self.worktree_ops()
             .hold(worktree, WorktreeOpKind::GitChange)
-            .map_err(|refused| anyhow::anyhow!(refused.sentence(what).to_string()))
+            .map_err(|refused| {
+                let text = refused.sentence(what);
+                match text.prose() {
+                    Some(prose) => {
+                        anyhow::Error::new(crate::answer::Refused::in_the_way_prose(prose.clone()))
+                    }
+                    None => anyhow::anyhow!(text.message().to_string()),
+                }
+            })
     }
 
     /// Claims everything a startup-command rerun needs before it starts: the
@@ -450,41 +486,7 @@ impl Engine {
                 },
             );
         }
-        let mut pending = HashSet::new();
-        let mut paths = HashMap::new();
-        for session_id in &session_ids {
-            let path = self
-                .sessions
-                .iter()
-                .find(|session| &session.id == session_id)
-                .map_or_default(|session| session.directory().to_string());
-            // `None` for the branch: the dialog asks about the project, not each
-            // agent's branch, so the provenance default keeps a user's `develop`.
-            match self.begin_delete_session(
-                session_id,
-                crate::engine::WorktreeOnDelete::Remove,
-                None,
-            ) {
-                BeginDeleteSessionOutcome::AsyncStarted { .. } => {
-                    pending.insert(session_id.clone());
-                    paths.insert(session_id.clone(), path);
-                    self.removal_coordination
-                        .cascade_members
-                        .insert(session_id.clone(), project_id.to_string());
-                }
-                BeginDeleteSessionOutcome::Inline { .. } | BeginDeleteSessionOutcome::NotFound => {}
-                other => crate::logger::warn(&format!(
-                    "project delete {project_id}: agent {session_id} was not routed through \
-                     a worktree removal ({other:?}); its record goes with the project"
-                )),
-            }
-            // Out of memory now, before the next agent is asked about: two
-            // agents sharing one worktree each see the other as a sibling until
-            // it is gone, and then neither would remove it. The rows go with
-            // the project's records below, in one transaction.
-            self.finish_delete_session_memory(session_id);
-            self.closing_sessions.remove(session_id);
-        }
+        let (pending, paths) = self.start_cascade_agent_deletions(project_id, &session_ids);
         let records_failure = self
             .session_store
             .remove_project_records(project_id)
@@ -523,6 +525,50 @@ impl Engine {
         }
         reactions.extend(self.finish_project_deletion_if_done(project_id));
         reactions
+    }
+
+    fn start_cascade_agent_deletions(
+        &mut self,
+        project_id: &str,
+        session_ids: &[String],
+    ) -> (HashSet<String>, HashMap<String, String>) {
+        let mut pending = HashSet::new();
+        let mut paths = HashMap::new();
+        for session_id in session_ids {
+            let path = self
+                .sessions
+                .iter()
+                .find(|session| &session.id == session_id)
+                .map_or_default(|session| session.directory().to_string());
+            // Mark as a cascade member first so immediate occupancy refusals use cascade wording.
+            self.removal_coordination
+                .cascade_members
+                .insert(session_id.clone(), project_id.to_string());
+            match self.begin_delete_session(
+                session_id,
+                crate::engine::WorktreeOnDelete::Remove,
+                None,
+            ) {
+                BeginDeleteSessionOutcome::AsyncStarted { .. } => {
+                    pending.insert(session_id.clone());
+                    paths.insert(session_id.clone(), path);
+                }
+                BeginDeleteSessionOutcome::Inline { .. } | BeginDeleteSessionOutcome::NotFound => {
+                    self.removal_coordination.cascade_members.remove(session_id);
+                }
+                other => {
+                    self.removal_coordination.cascade_members.remove(session_id);
+                    crate::logger::warn(&format!(
+                        "project delete {project_id}: agent {session_id} was not routed through \
+                         a worktree removal ({other:?}); its record goes with the project"
+                    ));
+                }
+            }
+            // Remove each agent from memory before the next so shared worktrees are not blocked.
+            self.finish_delete_session_memory(session_id);
+            self.closing_sessions.remove(session_id);
+        }
+        (pending, paths)
     }
 
     /// Save the project list without the project being deleted.
@@ -572,7 +618,7 @@ impl Engine {
     pub(crate) fn cascade_removal_completed(
         &mut self,
         session_id: &str,
-        failure: Option<&str>,
+        failure: Option<&crate::engine::KeptReason>,
     ) -> Option<EventReaction> {
         let project_id = self
             .removal_coordination
@@ -597,7 +643,7 @@ impl Engine {
                                 Some(_) => crate::operations::PartOutcome::Failed,
                                 None => crate::operations::PartOutcome::Removed,
                             },
-                            reason: failure.map(str::to_string),
+                            reason: failure.map(crate::engine::KeptReason::plain),
                         }],
                         ..Default::default()
                     },
@@ -608,7 +654,7 @@ impl Engine {
                     || session_id.to_string(),
                     |path| crate::home_path::shorten_home(Path::new(path)),
                 );
-                deletion.failures.push((path, reason.to_string()));
+                deletion.failures.push((path, reason.clone()));
             }
         }
         Some(
@@ -784,7 +830,7 @@ impl Engine {
                 super::pending_removals::Occupant::Agent { exact: true, .. }
                 | super::pending_removals::Occupant::BeingCreated => RemovalOutcome::Attached,
                 other => RemovalOutcome::Busy {
-                    reason: other.reason(),
+                    reason: other.reason_for(requested),
                 },
             };
             return Some(RemovalAdmission::Refused(outcome));
@@ -846,7 +892,7 @@ impl Engine {
             super::pending_removals::StoppingProcesses::Occupy,
         ) {
             return Some(LeftoverAdmission::Refused(LeftoverRemovalOutcome::Busy {
-                reason: occupant.reason(),
+                reason: occupant.reason_for(requested),
             }));
         }
         Some(LeftoverAdmission::Admitted(Box::new(
@@ -1696,5 +1742,173 @@ mod tests {
             crate::worktree_manager::RemovalOutcome::Removed { .. }
         ));
         assert!(!worktrees[0].exists());
+    }
+
+    #[test]
+    fn project_delete_keeping_occupied_folder_names_it_once_with_chips_and_one_instruction() {
+        use crate::model::{
+            AgentSession, AgentWorkspace, FolderOrigin, FolderWorkspace, ProviderKind,
+            SessionStatus,
+        };
+        use crate::prose::ProseSegment;
+
+        let (mut engine, tmp) = test_engine();
+        let (_repo, worktrees) = world(&mut engine, tmp.path(), &["one"]);
+        let worktree = worktrees[0].clone();
+        let short = crate::home_path::shorten_home(&worktree);
+        // A standalone agent lives in a subfolder inside the project's worktree.
+        let sub = worktree.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let short_sub = crate::home_path::shorten_home(&sub);
+        let now = chrono::Utc::now();
+        let solo = AgentSession {
+            id: "s-solo".into(),
+            slot_tab_id: "s-solo-slot".into(),
+            provider: ProviderKind::new("codex"),
+            title: Some("solo".into()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+            workspace: AgentWorkspace::Folder(FolderWorkspace {
+                folder_path: sub.to_string_lossy().into_owned(),
+                origin: FolderOrigin::Chosen,
+            }),
+        };
+        engine.session_store.upsert_session(&solo).unwrap();
+        engine.sessions.push(solo);
+
+        engine
+            .apply(Command::DeleteProject {
+                project_id: "p1".into(),
+                project_name: "demo".into(),
+            })
+            .unwrap();
+        let done = pump_until(&mut engine, is_completion);
+        let finals = statuses(&done);
+        assert_eq!(finals.len(), 1);
+        let final_status = &finals[0];
+        assert_eq!(final_status.tone, StatusTone::Warning);
+        assert!(final_status.sticky);
+        let segments = final_status
+            .segments
+            .as_deref()
+            .expect("project deletion final must carry prose segments");
+        assert_eq!(
+            segments
+                .iter()
+                .filter(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == &short))
+                .count(),
+            1,
+            "folder must be named once: {}",
+            final_status.message
+        );
+        assert!(
+            !final_status.message.contains("worktree manager"),
+            "deleted project has no worktree manager: {}",
+            final_status.message
+        );
+        assert!(
+            !final_status.message.contains("Delete each folder yourself"),
+            "must not append a second instruction when the occupant reason already instructs: {}",
+            final_status.message
+        );
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: short_sub,
+                quoted: false,
+            }),
+            "occupant subfolder must be a chip: {segments:?}"
+        );
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "solo".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip: {segments:?}"
+        );
+        assert!(worktree.exists());
+    }
+
+    #[test]
+    fn project_deletion_final_with_mixed_reasons_instructs_only_folders_that_need_it() {
+        use crate::engine::{Final, KeptReason, Occupant};
+        use crate::prose::{Prose, ProseSegment};
+
+        let occupied_reason = Occupant::Agent {
+            id: "a1".into(),
+            label: "solo".into(),
+            directory: "/tmp/wt/occupied/sub".into(),
+            standalone: true,
+            exact: false,
+        }
+        .reason_for(Path::new("/tmp/wt/occupied"));
+        let needs_reason = KeptReason::NeedsInstruction(Prose::from("a terminal open in it"));
+
+        let mixed = ProjectDeletionOutcome {
+            project_name: "demo".into(),
+            agents: 2,
+            failures: vec![
+                ("/tmp/wt/occupied".into(), occupied_reason),
+                ("/tmp/wt/busy".into(), needs_reason.clone()),
+            ],
+            persist_failure: None,
+        };
+        let Final::Message {
+            tone,
+            text,
+            segments,
+            sticky,
+            ..
+        } = project_deletion_final(&mixed)
+        else {
+            panic!("expected Final::Message");
+        };
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(sticky);
+        assert_eq!(
+            text,
+            "Deleted project \"demo\" and its 2 agents, but 2 worktrees could not be removed and \
+             are still on disk: /tmp/wt/occupied (standalone agent \"solo\" runs in \
+             /tmp/wt/occupied/sub; delete that agent, or move its folder out, first); /tmp/wt/busy \
+             (a terminal open in it; delete it yourself once nothing is using it)."
+        );
+        let segments = segments.expect("mixed project deletion final must carry prose segments");
+        for folder in ["/tmp/wt/occupied", "/tmp/wt/busy"] {
+            assert_eq!(
+                segments
+                    .iter()
+                    .filter(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == folder))
+                    .count(),
+                1,
+                "{folder} must be named once as a chip: {segments:?}"
+            );
+        }
+
+        // When every kept folder needs an instruction, the shared closing sentence stays.
+        let all_need = ProjectDeletionOutcome {
+            project_name: "demo".into(),
+            agents: 2,
+            failures: vec![
+                ("/tmp/wt/one".into(), needs_reason),
+                (
+                    "/tmp/wt/two".into(),
+                    KeptReason::NeedsInstruction(Prose::from("permission denied")),
+                ),
+            ],
+            persist_failure: None,
+        };
+        let Final::Message { text: all_text, .. } = project_deletion_final(&all_need) else {
+            panic!("expected Final::Message");
+        };
+        assert_eq!(
+            all_text,
+            "Deleted project \"demo\" and its 2 agents, but 2 worktrees could not be removed and \
+             are still on disk: /tmp/wt/one (a terminal open in it); /tmp/wt/two (permission \
+             denied). Delete each folder yourself once nothing is using it."
+        );
     }
 }

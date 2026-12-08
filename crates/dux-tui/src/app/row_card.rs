@@ -411,13 +411,12 @@ impl App {
     fn say_who_drives(&mut self, name: &str, card: PtyTakeoverCard) {
         let key = self.bindings.label_for(Action::FocusAgent);
         let who = match card {
-            PtyTakeoverCard::Elsewhere { device } => dux_core::status_text![
-                q(name),
-                format!(
-                    " is active on {}",
-                    device.as_deref().unwrap_or(UNNAMED_DEVICE)
-                )
-            ],
+            PtyTakeoverCard::Elsewhere {
+                device: Some(device),
+            } => dux_core::status_text![q(name), " is active on ", n(device)],
+            PtyTakeoverCard::Elsewhere { device: None } => {
+                dux_core::status_text![q(name), format!(" is active on {UNNAMED_DEVICE}")]
+            }
             PtyTakeoverCard::Free => {
                 dux_core::status_text!["Nobody is driving ", q(name), ", this window included"]
             }
@@ -2495,5 +2494,46 @@ mod tests {
             assert!(said(&app).contains("this agent"), "{}", said(&app));
             assert!(!said(&app).contains("erminal"), "{}", said(&app));
         }
+    }
+
+    #[test]
+    fn driven_row_refusal_draws_agent_and_device_as_chips() {
+        let (mut app, _seat) = covered(Driver::Browser);
+        let agent_name = app.engine.sessions[0].display_label();
+        quiet(&mut app);
+        assert!(app.refuse_row_change());
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("refusal status is set");
+        let prose = status_text
+            .prose()
+            .expect("driven row refusal must carry structured prose, not a flattened string");
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|seg| match seg {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&agent_name.as_str()),
+            "agent name {agent_name:?} must be a chip: {prose:?}"
+        );
+        assert!(
+            names.contains(&"Chrome on macOS"),
+            "device name must be a chip: {prose:?}"
+        );
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "rendered chips must not carry quotes: {rendered}"
+        );
     }
 }

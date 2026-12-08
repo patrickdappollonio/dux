@@ -312,7 +312,7 @@ pub fn perform_worktree_removal(
     })?;
     if reply.status != 200 {
         return Err(client
-            .server_error(&reply)
+            .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
     let removed: Removed = client.parse(&reply)?;
@@ -572,7 +572,7 @@ pub fn perform_leftover_removal(
     })?;
     if reply.status != 200 {
         return Err(client
-            .server_error(&reply)
+            .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
     let deleted: Deleted = client.parse(&reply)?;
@@ -1102,6 +1102,35 @@ mod tests {
         }
     }
 
+    fn unexpected_change_answer_cases() -> Vec<AnswerCase> {
+        vec![
+            AnswerCase {
+                label: "500 reasonless server error",
+                status: 500,
+                headers: vec![],
+                body: "upstream error".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "server error 500",
+            },
+            AnswerCase {
+                label: "201 unexpected success status",
+                status: 201,
+                headers: vec![],
+                body: "{}".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
+            },
+            AnswerCase {
+                label: "204 unexpected success status",
+                status: 204,
+                headers: vec![],
+                body: String::new(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
+            },
+        ]
+    }
+
     /// Decision table over every answer `DELETE /projects/{id}/worktrees` can
     /// send: the CLI prints the server's sentence and exits with the matching
     /// code.
@@ -1110,7 +1139,7 @@ mod tests {
         use crate::answer::{DonePart, SUBJECT_HEADER};
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
 
-        let cases = vec![
+        let mut cases = vec![
             reason_case(
                 "422 branch refused",
                 422,
@@ -1168,14 +1197,6 @@ mod tests {
                 Exit::Failed,
                 "git failed",
             ),
-            AnswerCase {
-                label: "500 reasonless server error",
-                status: 500,
-                headers: vec![],
-                body: "upstream error".into(),
-                want_exit: Exit::Unknown,
-                want_snippet: "server error 500",
-            },
             reason_case(
                 "503 not-sent",
                 503,
@@ -1195,6 +1216,7 @@ mod tests {
                 "stopped answering",
             ),
         ];
+        cases.extend(unexpected_change_answer_cases());
         check_answer_cases(cases, |client| {
             let planned = worktrees_rm(client, "app", "feat", BranchOnRemoval::Delete).unwrap();
             perform_worktree_removal(client, &planned).unwrap_err()
@@ -1230,7 +1252,7 @@ mod tests {
         use crate::answer::{DonePart, SUBJECT_HEADER};
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
 
-        let cases = vec![
+        let mut cases = vec![
             reason_case(
                 "404 unknown folder",
                 404,
@@ -1288,14 +1310,6 @@ mod tests {
                 Exit::Failed,
                 "could not read",
             ),
-            AnswerCase {
-                label: "500 reasonless server error",
-                status: 500,
-                headers: vec![],
-                body: "upstream error".into(),
-                want_exit: Exit::Unknown,
-                want_snippet: "server error 500",
-            },
             reason_case(
                 "503 not-sent",
                 503,
@@ -1315,6 +1329,7 @@ mod tests {
                 "stopped answering",
             ),
         ];
+        cases.extend(unexpected_change_answer_cases());
         check_answer_cases(cases, |client| {
             let planned = leftovers_rm(client, "app", "old", &LeftoverBranches::None).unwrap();
             perform_leftover_removal(client, &planned).unwrap_err()

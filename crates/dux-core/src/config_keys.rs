@@ -2327,17 +2327,26 @@ fn config_in_use_or_why_not(
             });
         }
     };
-    if path.first().map(String::as_str) == Some("keys")
-        && refused_by
+    if path.first().map(String::as_str) == Some("keys") {
+        if refused_by
             .iter()
             .any(|(surface, _)| *surface == Surface::TerminalUi)
-    {
-        let named: Vec<String> = problems
-            .iter()
-            .filter(|problem| problem.stops(Surface::TerminalUi))
-            .map(|problem| problem.message.clone())
-            .collect();
-        return Err(named.join("; "));
+        {
+            let named: Vec<String> = problems
+                .iter()
+                .filter(|problem| problem.stops(Surface::TerminalUi))
+                .map(|problem| problem.message.clone())
+                .collect();
+            return Err(named.join("; "));
+        }
+        if matches!(
+            crate::config::resolve_terminal_ui_keys(""),
+            Err(crate::config::TerminalUiKeysError::NotInstalled)
+        ) {
+            return Err(
+                "the terminal UI's key bindings are not available in this process".to_string(),
+            );
+        }
     }
     Ok(effective)
 }
@@ -4265,5 +4274,23 @@ mod get_reports_what_dux_uses_tests {
             refusal.is_none(),
             "set returned {result:?} and wrote a file the terminal UI refuses: {refusal:?}"
         );
+    }
+
+    #[test]
+    fn get_keys_without_terminal_ui_resolver_says_bindings_are_unavailable() {
+        let report = get_report("[keys]\nquit = [\"q\"]\n", &lookup("keys").unwrap()).unwrap();
+        match report.value {
+            GetValue::Unknown { reason, .. } => {
+                assert!(
+                    reason.contains("not available in this process"),
+                    "must say bindings are unavailable: {reason}"
+                );
+                assert!(
+                    !reason.contains("config.toml"),
+                    "must not blame config.toml: {reason}"
+                );
+            }
+            other => panic!("expected Unknown when resolver is not installed, got {other:?}"),
+        }
     }
 }

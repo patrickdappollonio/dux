@@ -1178,18 +1178,21 @@ async fn apply_session_fields(
 
     // Asked once, before any field: each field is a command of its own, and
     // a request refused at its second would have applied its first.
-    let mut fields: Vec<(&str, &str)> = Vec::new();
+    let mut fields: Vec<(&str, dux_core::answer::DonePart)> = Vec::new();
     if !recorded_title && body.title.is_some() {
-        fields.push(("the name", "title"));
+        fields.push(("the name", dux_core::answer::DonePart::Title));
     }
     if body.auto_reopen.is_some() {
-        fields.push(("whether it reopens when dux starts", "auto_reopen"));
+        fields.push((
+            "whether it reopens when dux starts",
+            dux_core::answer::DonePart::AutoReopen,
+        ));
     }
     if body.provider.is_some() {
-        fields.push(("the provider", "provider"));
+        fields.push(("the provider", dux_core::answer::DonePart::Provider));
     }
     if recorded_title {
-        fields.push(("the name", "title"));
+        fields.push(("the name", dux_core::answer::DonePart::Title));
     }
     if let Some(provider) = body.provider.as_deref()
         && let Some(rejection) = unconfigured_provider_refusal(state, provider, &fields).await
@@ -1339,11 +1342,11 @@ async fn apply_early_session_fields(
 async fn unconfigured_provider_refusal(
     state: &AppState,
     provider: &str,
-    fields: &[(&str, &str)],
+    fields: &[(&str, dux_core::answer::DonePart)],
 ) -> Option<Response> {
     let index = fields
         .iter()
-        .position(|(_, field)| *field == "provider")
+        .position(|(_, field)| *field == dux_core::answer::DonePart::Provider)
         .expect("a sent provider is a field");
     let others: Vec<&str> = fields
         .iter()
@@ -1355,7 +1358,7 @@ async fn unconfigured_provider_refusal(
         .iter()
         .enumerate()
         .filter(|(other, _)| *other != index)
-        .map(|(_, (_, field))| (*field).to_string())
+        .map(|(_, (_, field))| field.token().to_string())
         .collect();
     require_configured_provider(
         &state.engine,
@@ -1372,15 +1375,15 @@ async fn unconfigured_provider_refusal(
 /// [`apply_session_fields`]' answer when the field at `applied` of `fields` (each
 /// its words and its body field) failed, the ones before it changed.
 fn stopped_at(
-    fields: &[(&str, &str)],
+    fields: &[(&str, dux_core::answer::DonePart)],
     applied: usize,
     failure: &crate::engine_actor::WireFailure,
 ) -> Response {
     let words: Vec<&str> = fields.iter().map(|(words, _)| *words).collect();
-    let named = |fields: &[(&str, &str)]| -> Vec<String> {
+    let named = |fields: &[(&str, dux_core::answer::DonePart)]| -> Vec<String> {
         fields
             .iter()
-            .map(|(_, field)| (*field).to_string())
+            .map(|(_, field)| field.token().to_string())
             .collect()
     };
     let (changed, unchanged) = words.split_at(applied);
@@ -1418,8 +1421,8 @@ fn stopped_at(
         }
     }
     answer
-        .field(fields[applied].1)
-        .done(named(&fields[..applied]))
+        .field(fields[applied].1.token())
+        .done(fields[..applied].iter().map(|(_, field)| *field))
         .not_tried(named(&fields[applied + 1..]))
         .into_response()
 }
@@ -1757,7 +1760,7 @@ async fn change_pull_requests(
     id: &str,
     command: WireCommand,
     kind: OperationKind,
-    change: &'static str,
+    change: dux_core::answer::DonePart,
 ) -> Response {
     if !id_within_bound(id) {
         return unknown_session();
@@ -1800,7 +1803,7 @@ async fn detach_pull_request(
         &id,
         command,
         OperationKind::PrDetach,
-        "detach",
+        dux_core::answer::DonePart::Detach,
     )
     .await
 }
@@ -1825,7 +1828,7 @@ async fn hide_pull_request(
         &id,
         command,
         OperationKind::PrHide,
-        "hide",
+        dux_core::answer::DonePart::Hide,
     )
     .await
 }
@@ -1850,7 +1853,7 @@ async fn show_pull_request(
         &id,
         command,
         OperationKind::PrShow,
-        "show",
+        dux_core::answer::DonePart::Show,
     )
     .await
 }
@@ -1881,7 +1884,7 @@ async fn set_pull_request_sort(
         &id,
         command,
         OperationKind::PrSort,
-        "sort",
+        dux_core::answer::DonePart::Sort,
     )
     .await
 }
@@ -1914,7 +1917,7 @@ async fn move_pull_request(
         &id,
         command,
         OperationKind::PrMove,
-        "move",
+        dux_core::answer::DonePart::Move,
     )
     .await
 }
@@ -1944,7 +1947,7 @@ async fn reorder_pull_requests(
         &id,
         command,
         OperationKind::PrMove,
-        "order",
+        dux_core::answer::DonePart::Order,
     )
     .await
 }
@@ -2088,7 +2091,10 @@ mod tests {
         });
 
         let response = super::stopped_at(
-            &[("the name", "title"), ("the provider", "provider")],
+            &[
+                ("the name", dux_core::answer::DonePart::Title),
+                ("the provider", dux_core::answer::DonePart::Provider),
+            ],
             1,
             &failure,
         );
@@ -2140,9 +2146,12 @@ mod tests {
         use dux_core::prose::{Prose, ProseSegment};
 
         let fields = [
-            ("the name", "title"),
-            ("whether it reopens when dux starts", "auto_reopen"),
-            ("the provider", "provider"),
+            ("the name", dux_core::answer::DonePart::Title),
+            (
+                "whether it reopens when dux starts",
+                dux_core::answer::DonePart::AutoReopen,
+            ),
+            ("the provider", dux_core::answer::DonePart::Provider),
         ];
         let refusals = [
             Prose::new().text("The agent ").name("p1").text(" is busy."),

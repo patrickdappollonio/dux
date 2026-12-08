@@ -187,15 +187,13 @@ impl Client {
             return Err(unknown.into());
         }
         if (200..300).contains(&reply.status) && reply.status != 202 {
-            return Err(CliError::new(
-                Exit::Unknown,
-                format!(
-                    "{} answered the change without the record it was asked for, so whether it \
-                     was made is unknown.",
-                    self.target()
-                ),
-            )
-            .into());
+            return Err(self
+                .error(
+                    Exit::Unknown,
+                    "answered the change without the record it was asked for, so whether it was \
+                     made is unknown. Check before running it again.",
+                )
+                .into());
         }
         if reply.status != 202 {
             let operation = reply
@@ -221,14 +219,12 @@ impl Client {
                 ..Refused::from(CliError::new(Exit::Unknown, sentence))
             });
         }
-        self.parse(&reply).map_err(|error| {
-            CliError::new(
+        serde_json::from_slice(&reply.body).map_err(|error| {
+            self.error(
                 Exit::Unknown,
                 format!(
-                    "{} took the change, so it may be running, but its answer could not be read: \
-                     {}",
-                    self.target(),
-                    error.message
+                    "took the change, so it may be running, but its answer could not be read: \
+                     {error}. Check before running it again."
                 ),
             )
             .into()
@@ -244,16 +240,42 @@ impl Client {
         {
             return None;
         }
-        Some(CliError::new(
-            Exit::Unknown,
+        let opening = super::connect::append_said(
             format!(
                 "{} answered the change with server error {}, so whether the change was made is \
-                 unknown: {}\nCheck before running it again.",
-                self.target(),
+                 unknown.",
+                self.subject(),
                 reply.status,
-                super::connect::reply_sentence(reply)
             ),
+            reply,
+        );
+        Some(CliError::new(
+            Exit::Unknown,
+            format!("{opening} Check before running it again."),
         ))
+    }
+
+    /// The unknown outcome for a change that answered with a reasonless 500/502/504
+    /// server error or a 2xx status other than the one this change expects.
+    pub(crate) fn unexpected_change_reply(
+        &self,
+        reply: &super::transport::Response,
+    ) -> Option<CliError> {
+        if let Some(err) = self.server_error(reply) {
+            return Some(err);
+        }
+        if (200..300).contains(&reply.status) {
+            return Some(self.error(
+                Exit::Unknown,
+                format!(
+                    "answered the change with HTTP status {}, which is not the answer this \
+                     change gets, so whether it was made is unknown.\nCheck before running it \
+                     again.",
+                    reply.status
+                ),
+            ));
+        }
+        None
     }
 
     /// The record `id` as it stands, without waiting.
@@ -267,12 +289,12 @@ impl Client {
             return self.parse(&reply);
         }
         if is_unknown_operation(&reply) {
-            return Err(CliError::new(
+            return Err(self.error(
                 Exit::Failed,
                 format!(
-                    "{} knows no operation {id}; a finished one is kept for \
-                     [server] operation_retention_seconds, and none survive a restart",
-                    self.target()
+                    "knows no operation {id}; a finished one is kept for \
+                     [server] operation_retention_seconds, and none survive a restart. Check the \
+                     current state directly if you need to know whether it finished."
                 ),
             ));
         }
@@ -351,12 +373,11 @@ impl Client {
                     std::thread::sleep(RETRY_PAUSE.min(left));
                 }
                 Ok(reply) if is_unknown_operation(&reply) => {
-                    return Err(CliError::new(
+                    return Err(self.error(
                         Exit::Unknown,
                         format!(
-                            "{} no longer knows operation {}, so how it ended is unknown; it may \
-                             have restarted",
-                            self.target(),
+                            "no longer knows operation {}, so how it ended is unknown; it may \
+                             have restarted. Check before running the command again.",
                             record.id
                         ),
                     ));
@@ -790,6 +811,37 @@ mod tests {
     }
 
     #[test]
+    fn a_change_whose_answer_cannot_be_read_is_told_once_with_one_instruction() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            _ => Reply::json(202, "x"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let error = client
+            .change(Method::Post, "/api/v1/sessions/a1/kill", None)
+            .unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the change, so it may be running, but its answer could not \
+             be read: expected value at line 1 column 1. Check before running it again."
+        );
+    }
+
+    #[test]
     fn a_wait_that_runs_out_is_unknown_and_names_the_id() {
         let dir = private_dir();
         // The first read is never answered: the wait still ends on time.
@@ -1037,5 +1089,80 @@ mod tests {
             "{}",
             unknown.message
         );
+    }
+
+    #[test]
+    fn non_dux_server_error_on_a_change_uses_full_sentences_for_html_empty_and_short_bodies() {
+        let (_fake, addr) = FakeDux::tcp(|seen| match seen.path.as_str() {
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":false,"required_here":false,"signed_in":false}"#,
+            ),
+            "/api/v1/build" => Reply::json(200, BUILD),
+            path if path.starts_with("/api/v1/change-html") => Reply::with_headers(
+                502,
+                &[],
+                "<html><body><h1>502 Bad Gateway</h1></body></html>",
+            ),
+            path if path.starts_with("/api/v1/change-empty") => Reply::with_headers(504, &[], ""),
+            path if path.starts_with("/api/v1/change-short") => {
+                Reply::with_headers(500, &[], "upstream timed out")
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let dir = private_dir();
+        let url = format!("http://{addr}");
+        let target = Target::Remote {
+            name: "work".to_string(),
+            remote: crate::client::remotes::Remote {
+                url: url.clone(),
+                insecure: false,
+                token: None,
+                instance: None,
+            },
+        };
+        let client = connect(&target, &dir.path().join("dux.lock")).unwrap();
+        let expected_target = format!("work ({url})");
+
+        let html = client
+            .change(Method::Post, "/api/v1/change-html", None)
+            .unwrap_err();
+        assert_eq!(html.exit, Exit::Unknown, "{html}");
+        assert_eq!(
+            html.message,
+            format!(
+                "{expected_target} answered the change with server error 502, so whether the \
+                 change was made is unknown. Check before running it again."
+            )
+        );
+        assert!(!html.message.contains("<html"), "{html}");
+        assert!(!html.message.contains("dux answered"), "{html}");
+
+        let empty = client
+            .change(Method::Post, "/api/v1/change-empty", None)
+            .unwrap_err();
+        assert_eq!(empty.exit, Exit::Unknown, "{empty}");
+        assert_eq!(
+            empty.message,
+            format!(
+                "{expected_target} answered the change with server error 504, so whether the \
+                 change was made is unknown. Check before running it again."
+            )
+        );
+        assert!(!empty.message.contains("dux answered"), "{empty}");
+
+        let short = client
+            .change(Method::Post, "/api/v1/change-short", None)
+            .unwrap_err();
+        assert_eq!(short.exit, Exit::Unknown, "{short}");
+        assert_eq!(
+            short.message,
+            format!(
+                "{expected_target} answered the change with server error 500, so whether the \
+                 change was made is unknown. It said: \"upstream timed out\". Check before \
+                 running it again."
+            )
+        );
+        assert!(!short.message.contains("dux answered"), "{short}");
     }
 }

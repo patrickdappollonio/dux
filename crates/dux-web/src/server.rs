@@ -877,7 +877,8 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
 }
 
 /// Build the dux web router; `extra_gated` is a test seam merged behind the same auth
-/// layer. Layers apply outermost first: host allowlist, access log, auth, REST mutation check.
+/// layer. Layers apply outermost first: host allowlist, access log, auth, REST mutation check
+/// (plus the test-only `assert_answer_contract` layer in `test`/`test-support` builds).
 pub fn build_app(
     engine: EngineHandle,
     extra_gated: Router<AppState>,
@@ -889,23 +890,11 @@ pub fn build_app(
     router
 }
 
-/// [`build_app`], also returning the bare registered routes before layers and fallbacks
-/// so contract tests can discover every path and method from the router itself.
+/// Build the router without [`build_app`]'s test-only `assert_answer_contract`
+/// layer, also returning the bare registered routes before layers and fallbacks
+/// so the route walker discovers every route and reports every violation directly.
 #[cfg(test)]
 pub(crate) fn build_app_and_routes(
-    engine: EngineHandle,
-    extra_gated: Router<AppState>,
-    params: RouterParams,
-) -> (Router, Router) {
-    let (app, raw) = build_app_with_routes(engine, extra_gated, params);
-    let app = app.layer(middleware::from_fn(assert_answer_contract));
-    (app, raw.expect("raw routes captured in test builds"))
-}
-
-/// [`build_app_and_routes`] without the response-contract middleware, only for
-/// testing that the route walker itself reports a violating probe route.
-#[cfg(test)]
-pub(crate) fn build_app_and_routes_unchecked(
     engine: EngineHandle,
     extra_gated: Router<AppState>,
     params: RouterParams,

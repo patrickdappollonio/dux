@@ -187,13 +187,13 @@ fn a_removal_waits_holds_claims_spawns_flush_then_looks() {
 fn a_removal_retry_looks_again_and_keeps_the_folder_for_a_new_occupant() {
     let looks = std::cell::Cell::new(0);
     let runs = std::cell::Cell::new(0);
-    let result: Result<(), String> = crate::engine::remove_after_last_look(
+    let result: Result<(), crate::status_text::StatusText> = crate::engine::remove_after_last_look(
         || {
             looks.set(looks.get() + 1);
             if looks.get() == 1 {
                 Ok(())
             } else {
-                Err("the worktree at x was kept: a terminal walked in".to_string())
+                Err("the worktree at x was kept: a terminal walked in".into())
             }
         },
         || {

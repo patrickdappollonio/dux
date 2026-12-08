@@ -214,8 +214,8 @@ pub enum RemovalOutcome {
     /// Something dux started is still running in the folder; nothing was removed,
     /// and this says what it is.
     Busy {
-        /// What is still running there.
-        reason: String,
+        /// What is occupying or running in the folder.
+        reason: crate::engine::KeptReason,
     },
     /// The worktree was removed.
     Removed {
@@ -322,23 +322,95 @@ impl std::fmt::Display for RemovalError {
 
 impl std::error::Error for RemovalError {}
 
+/// How a person sees which worktrees the manager lists now, which a refusal
+/// for a folder it no longer manages tells them to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListAgain {
+    /// The web dialog, whose list is refreshed in place.
+    Refresh,
+    /// The terminal UI's manager, which is reopened.
+    Reopen,
+}
+
+/// The refusal sentence for a worktree-manager removal that did not remove the
+/// worktree, built once with every path and occupant name as a chip so both
+/// surfaces render the same sentence. `None` when the worktree was removed.
+pub fn outcome_refusal_prose(
+    requested_path: &str,
+    outcome: &RemovalOutcome,
+) -> Option<crate::prose::Prose> {
+    outcome_refusal_prose_listing(requested_path, outcome, ListAgain::Refresh)
+}
+
+/// [`outcome_refusal_prose`], telling the person to see the current list the
+/// way `list_again` says.
+pub fn outcome_refusal_prose_listing(
+    requested_path: &str,
+    outcome: &RemovalOutcome,
+    list_again: ListAgain,
+) -> Option<crate::prose::Prose> {
+    match outcome {
+        RemovalOutcome::NotManaged => Some(
+            crate::prose::Prose::new()
+                .text("Nothing was removed: ")
+                .name(requested_path)
+                .text(" is not a managed worktree of this project. ")
+                .text(match list_again {
+                    ListAgain::Refresh => "Refresh the worktree list to see what exists now.",
+                    ListAgain::Reopen => "Reopen the worktree manager to see the current list.",
+                }),
+        ),
+        RemovalOutcome::Attached => Some(
+            crate::prose::Prose::new()
+                .text("An agent is working in ")
+                .name(requested_path)
+                .text(
+                    ", or one is being created on it. Delete that agent first (deleting a \
+                     standalone agent leaves its folder in place).",
+                ),
+        ),
+        RemovalOutcome::Busy { reason } => {
+            let prose = crate::prose::Prose::new()
+                .text("Nothing was removed from ")
+                .name(crate::home_path::shorten_home(Path::new(requested_path)))
+                .text(": ")
+                .then(crate::engine::strip_trailing_period(reason.prose()));
+            Some(match reason {
+                crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+                crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
+                    ". Try again once it has stopped (close that terminal, or wait for the \
+                     deleted agent to finish stopping).",
+                ),
+            })
+        }
+        RemovalOutcome::BeingRemoved => Some(
+            crate::prose::Prose::new()
+                .text("Nothing was removed: ")
+                .name(requested_path)
+                .text(
+                    " is already being removed because the agent that owned it was just deleted. \
+                     Wait for that removal to finish.",
+                ),
+        ),
+        RemovalOutcome::Removed { .. } => None,
+    }
+}
+
 /// The sentence for a worktree kept because something held or occupied it,
 /// starting with a capital and carrying the folder as a chip. Whether a second
 /// instruction is appended comes from the typed `reason`, never from its words.
 fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crate::prose::Prose {
-    let tail = match reason {
-        crate::engine::KeptReason::AlreadyInstructs(text) => {
-            format!(" was kept: {}.", text.trim_end_matches('.'))
-        }
-        crate::engine::KeptReason::NeedsInstruction(text) => format!(
-            " was kept: {}. Remove it from the worktree manager once that has finished.",
-            text.trim_end_matches('.'),
-        ),
-    };
-    crate::prose::Prose::new()
+    let prose = crate::prose::Prose::new()
         .text("The worktree at ")
         .name(crate::home_path::shorten_home(worktree))
-        .text(tail)
+        .text(" was kept: ")
+        .then(crate::engine::strip_trailing_period(reason.prose()));
+    match reason {
+        crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+        crate::engine::KeptReason::NeedsInstruction(_) => {
+            prose.text(". Remove it from the worktree manager once that has finished.")
+        }
+    }
 }
 
 /// The sentence when operations in `worktree` outlasted `waited`, carrying the
@@ -377,7 +449,9 @@ fn standalone_processes_in_the_way_prose(
         Err(reason) => {
             return Some(in_the_way_prose(
                 worktree,
-                &crate::engine::KeptReason::AlreadyInstructs(reason),
+                &crate::engine::KeptReason::AlreadyInstructs(crate::prose::Prose::from(
+                    reason.as_str(),
+                )),
             ));
         }
     };
@@ -390,11 +464,6 @@ fn standalone_processes_in_the_way_prose(
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
         .collect();
-    let other_folders: Vec<&str> = started_in
-        .iter()
-        .map(String::as_str)
-        .filter(|folder| *folder != short_worktree)
-        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -403,15 +472,11 @@ fn standalone_processes_in_the_way_prose(
     let described = crate::process_sessions::describe(&running);
     let mut prose = crate::prose::Prose::new()
         .text("The worktree at ")
-        .name(short_worktree)
+        .name(&short_worktree)
         .text(format!(
             " was kept: {some} that a standalone agent started in "
         ));
-    if other_folders.is_empty() {
-        prose.push_text("it");
-    } else {
-        prose.push_names(&other_folders);
-    }
+    crate::engine::push_started_in_folders(&mut prose, &short_worktree, &started_in);
     prose.push_text(format!(
         " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
          {them}, then remove the worktree from the worktree manager."
@@ -537,7 +602,7 @@ impl AdmittedRemoval {
                 match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None)
                 {
                     Ok(None) => None,
-                    Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome())),
+                    Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome(&worktree))),
                     Err(message) => Some(Err(RemovalError::Failed(message))),
                 }
             });
@@ -548,7 +613,7 @@ impl AdmittedRemoval {
         }
         if let Err(still) = lease.wait_for_holders(wait) {
             let prose = wait_expired_prose(&worktree, wait, &describe_holders(&still));
-            lease.finish(Err(prose.plain()));
+            lease.finish(Err(crate::status_text::StatusText::from(prose.clone())));
             return Err(RemovalError::InTheWay(prose));
         }
         // What dux started in the folder and left behind is ended first, then the
@@ -556,7 +621,7 @@ impl AdmittedRemoval {
         let requested_text = worktree.to_string_lossy().into_owned();
         if let Err(error) = end_processes_left_in(&registry, &processes, &worktree, &requested_text)
         {
-            lease.finish(Err(error.to_string()));
+            lease.finish(Err(removal_error_status(&error)));
             return Err(error);
         }
         let look = || {
@@ -579,29 +644,24 @@ impl AdmittedRemoval {
             )
             .map_err(|reason| RemovalError::InTheWay(in_the_way_prose(&worktree, &reason)))
         };
+        let branch_removal = if delete_branch {
+            BranchRemoval::Delete
+        } else {
+            BranchRemoval::Keep
+        };
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(
-                    &project,
-                    &paths,
-                    &[],
-                    &worktree,
-                    if delete_branch {
-                        BranchRemoval::Delete
-                    } else {
-                        BranchRemoval::Keep
-                    },
-                )
-                .map_err(|err| {
-                    crate::leftover_folders::record_if_leftover(
-                        &paths.sessions_db_path,
-                        Path::new(&project.path),
-                        &project.id,
-                        None,
-                        err,
-                    )
-                })
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, branch_removal)
+                    .map_err(|err| {
+                        crate::leftover_folders::record_if_leftover(
+                            &paths.sessions_db_path,
+                            Path::new(&project.path),
+                            &project.id,
+                            None,
+                            err,
+                        )
+                    })
             },
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
@@ -610,6 +670,13 @@ impl AdmittedRemoval {
         );
         lease.finish(lease_outcome(&outcome));
         outcome
+    }
+}
+
+fn removal_error_status(error: &RemovalError) -> crate::status_text::StatusText {
+    match error {
+        RemovalError::InTheWay(prose) => crate::status_text::StatusText::from(prose.clone()),
+        _ => crate::status_text::StatusText::plain(error.to_string()),
     }
 }
 
@@ -628,7 +695,10 @@ fn lease_outcome(
         Ok(_) => Ok(crate::engine::RemovedBranches::Kept(
             crate::model::BranchKeptReason::UserDeclined,
         )),
-        Err(error) => Err(error.to_string()),
+        Err(RemovalError::InTheWay(prose)) => {
+            Err(crate::status_text::StatusText::from(prose.clone()))
+        }
+        Err(error) => Err(crate::status_text::StatusText::plain(error.to_string())),
     }
 }
 
@@ -1164,6 +1234,158 @@ mod tests {
                 .count(),
             0,
             "occupant reason already instructs: {occupied_sentence}"
+        );
+    }
+
+    #[test]
+    fn occupied_in_the_way_prose_keeps_occupant_name_and_folder_as_chips() {
+        use crate::prose::ProseSegment;
+        let folder = Path::new("/tmp/wt/stuck");
+        let agent_reason = crate::engine::Occupant::Agent {
+            id: "a1".into(),
+            label: "solo".into(),
+            directory: "/tmp/wt/stuck".into(),
+            standalone: true,
+            exact: true,
+        }
+        .reason_for(folder);
+        let prose = in_the_way_prose(folder, &agent_reason);
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "/tmp/wt/stuck".into(),
+                quoted: false,
+            }),
+            "folder must be a chip segment: {:?}",
+            prose.segments()
+        );
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "solo".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip segment: {:?}",
+            prose.segments()
+        );
+    }
+
+    #[test]
+    fn outcome_refusal_prose_names_folder_once_and_gives_one_fitting_instruction() {
+        let folder = Path::new("/tmp/wt/x");
+        let project_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Project {
+                name: "p".into(),
+                path: "/tmp/wt/x".into(),
+            }
+            .reason_for(folder),
+        };
+        let project_sentence = outcome_refusal_prose("/tmp/wt/x", &project_busy)
+            .expect("busy refusal")
+            .plain();
+        assert_eq!(
+            project_sentence.matches("/tmp/wt/x").count(),
+            1,
+            "{project_sentence}"
+        );
+        assert!(
+            !project_sentence.contains("Try again once it has stopped"),
+            "project occupant already instructs: {project_sentence}"
+        );
+        let path_pos = project_sentence.find("/tmp/wt/x").expect("path present");
+        if let Some(here_pos) = project_sentence.find("here") {
+            assert!(
+                path_pos < here_pos,
+                "must never say 'here' before naming the path: {project_sentence}"
+            );
+        }
+
+        let agent_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Agent {
+                id: "a1".into(),
+                label: "a".into(),
+                directory: "/tmp/wt/x/sub".into(),
+                standalone: false,
+                exact: false,
+            }
+            .reason_for(folder),
+        };
+        let agent_sentence = outcome_refusal_prose("/tmp/wt/x", &agent_busy)
+            .expect("busy refusal")
+            .plain();
+        assert!(
+            !agent_sentence.contains("Try again once it has stopped"),
+            "agent occupant already instructs: {agent_sentence}"
+        );
+
+        let process_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Process("a terminal open in it").reason_for(folder),
+        };
+        let process_sentence = outcome_refusal_prose("/tmp/wt/x", &process_busy)
+            .expect("busy refusal")
+            .plain();
+        assert!(
+            process_sentence.contains("Try again once it has stopped"),
+            "process occupant needs stop instruction: {process_sentence}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn standalone_processes_in_worktree_and_subfolder_name_both_places() {
+        use std::os::unix::process::CommandExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let sub = wt.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let spawn_sleep = |dir: &Path| {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("30").current_dir(dir);
+            // SAFETY: setsid is async-signal-safe and allocates nothing.
+            unsafe {
+                cmd.pre_exec(|| {
+                    rustix::process::setsid().map_err(std::io::Error::from)?;
+                    Ok(())
+                });
+            }
+            cmd.spawn().unwrap()
+        };
+        let mut child_root = spawn_sleep(&wt);
+        let mut child_sub = spawn_sleep(&sub);
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+        registry.register_standalone(
+            "sa-root",
+            crate::process_sessions::ProcessSession::started_now(child_root.id()),
+            &wt,
+        );
+        registry.register_standalone(
+            "sa-sub",
+            crate::process_sessions::ProcessSession::started_now(child_sub.id()),
+            &sub,
+        );
+
+        let manager = standalone_processes_in_the_way_prose(&registry, &wt)
+            .expect("standalone processes must keep worktree");
+
+        let _ = child_root.kill();
+        let _ = child_root.wait();
+        let _ = child_sub.kill();
+        let _ = child_sub.wait();
+
+        let short_sub = crate::home_path::shorten_home(&sub);
+        let plain = manager.plain();
+        assert!(
+            plain.contains(&format!("started in it and {short_sub}")),
+            "must keep 'it' alongside the subfolder when processes started in both: {plain}"
+        );
+        assert!(
+            manager
+                .segments()
+                .contains(&crate::prose::ProseSegment::Name {
+                    name: short_sub,
+                    quoted: false,
+                }),
+            "subfolder must be a chip: {:?}",
+            manager.segments()
         );
     }
 }

@@ -6,7 +6,7 @@
 
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use dux_core::answer::{REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
+use dux_core::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 use dux_core::client::stated::{
     ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER,
     OPERATION_HEADER,
@@ -22,7 +22,7 @@ pub struct Answer {
     segments: Option<Vec<ProseSegment>>,
     subject: Option<Subject>,
     field: Option<String>,
-    done: Vec<String>,
+    done: Vec<DonePart>,
     not_tried: Vec<String>,
     operation: Option<String>,
     retry_after: Option<u64>,
@@ -110,14 +110,9 @@ impl Answer {
         self
     }
 
-    /// The request fields or parts applied before the answer's stop.
-    pub fn done(mut self, done: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.done = done.into_iter().map(Into::into).collect();
-        debug_assert!(
-            self.done.iter().all(|part| header_safe(part)),
-            "{:?} cannot be a header value",
-            self.done
-        );
+    /// The declared parts applied before the answer's stop.
+    pub fn done(mut self, done: impl IntoIterator<Item = DonePart>) -> Self {
+        self.done = done.into_iter().collect();
         self
     }
 
@@ -203,7 +198,13 @@ impl IntoResponse for Answer {
             headers.push((HeaderName::from_static(FIELD_HEADER), field));
         }
         if !self.done.is_empty() {
-            headers.push((HeaderName::from_static(DONE_HEADER), self.done.join(",")));
+            let joined = self
+                .done
+                .iter()
+                .map(|part| part.token())
+                .collect::<Vec<_>>()
+                .join(",");
+            headers.push((HeaderName::from_static(DONE_HEADER), joined));
         }
         if !self.not_tried.is_empty() {
             headers.push((
@@ -538,7 +539,7 @@ mod tests {
                     .text("."),
             )
             .field("provider")
-            .done(["title"])
+            .done([DonePart::Title])
             .not_tried(["env", "startup_command"])
             .operation("op-4")
             .retry_after(2)
@@ -599,7 +600,8 @@ mod tests {
     #[tokio::test]
     async fn a_driven_answer_is_one_plain_sentence() {
         let (status, headers, body) = read(
-            Answer::new(Reason::Driven, "This agent is being driven from a phone.").done(["title"]),
+            Answer::new(Reason::Driven, "This agent is being driven from a phone.")
+                .done([DonePart::Title]),
         )
         .await;
         assert_eq!(status, StatusCode::LOCKED);

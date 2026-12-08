@@ -1,7 +1,7 @@
 //! The words every dux answer that is not a 2xx is told apart by: one
 //! [`Reason`] per answer, carried in [`REASON_HEADER`], which fixes the HTTP
 //! status, a [`Subject`] in [`SUBJECT_HEADER`] where the reason needs one, and
-//! [`DonePart`] for the non-field parts `x-dux-done` names.
+//! [`DonePart`] for every word `x-dux-done` may name.
 //! The engine raises [`Refused`] and [`Failed`]; [`reason_of`] reads the
 //! reason off any engine error.
 //!
@@ -254,10 +254,34 @@ impl Subject {
 }
 
 enum_with_all! {
-/// A non-field part of a multi-step request that took effect before the
-/// request stopped, carried in `x-dux-done` alongside request field names.
+/// A part of a multi-step request that took effect before the request stopped,
+/// carried in `x-dux-done`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DonePart {
+    /// The agent's name.
+    Title,
+    /// The default or agent provider.
+    Provider,
+    /// Whether the agent reopens when dux starts.
+    AutoReopen,
+    /// Whether the project's agents reopen when dux starts.
+    AutoReopenAgents,
+    /// The project's startup command.
+    StartupCommand,
+    /// The project's environment variables.
+    Env,
+    /// Detaching a pull request succeeded in memory before persistence failed.
+    Detach,
+    /// Hiding a pull request succeeded in memory before persistence failed.
+    Hide,
+    /// Showing a pull request succeeded in memory before persistence failed.
+    Show,
+    /// Changing pull-request sort succeeded in memory before persistence failed.
+    Sort,
+    /// Moving a pull request succeeded in memory before persistence failed.
+    Move,
+    /// Reordering pull requests succeeded in memory before persistence failed.
+    Order,
     /// Some paths in a batch succeeded before the rest were refused.
     Paths,
     /// The worktree was removed before its branch deletion was refused.
@@ -279,6 +303,18 @@ impl DonePart {
     /// The value of `x-dux-done` that names it.
     pub fn token(self) -> &'static str {
         match self {
+            DonePart::Title => "title",
+            DonePart::Provider => "provider",
+            DonePart::AutoReopen => "auto_reopen",
+            DonePart::AutoReopenAgents => "auto_reopen_agents",
+            DonePart::StartupCommand => "startup_command",
+            DonePart::Env => "env",
+            DonePart::Detach => "detach",
+            DonePart::Hide => "hide",
+            DonePart::Show => "show",
+            DonePart::Sort => "sort",
+            DonePart::Move => "move",
+            DonePart::Order => "order",
             DonePart::Paths => "paths",
             DonePart::Worktree => "worktree",
             DonePart::Mode => "mode",
@@ -289,15 +325,33 @@ impl DonePart {
         }
     }
 
+    /// How a status sentence names this part in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            DonePart::Title => "the name",
+            DonePart::Provider => "the provider",
+            DonePart::AutoReopen | DonePart::AutoReopenAgents => "the startup auto-reopen setting",
+            DonePart::StartupCommand => "the startup command",
+            DonePart::Env => "the environment",
+            DonePart::Detach => "detaching the pull request",
+            DonePart::Hide => "hiding the pull request",
+            DonePart::Show => "showing the pull request",
+            DonePart::Sort => "the pull request sort order",
+            DonePart::Move => "moving the pull request",
+            DonePart::Order => "the pull request order",
+            DonePart::Paths => "some paths",
+            DonePart::Worktree => "the worktree",
+            DonePart::Mode => "the Tailscale mode",
+            DonePart::Folder => "the folder",
+            DonePart::FolderPartly => "part of the folder",
+            DonePart::File => "the file",
+            DonePart::Registration => "the worktree registration",
+        }
+    }
+
     /// The part `token` names, when it names one.
     pub fn parse(token: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|part| part.token() == token)
-    }
-}
-
-impl From<DonePart> for String {
-    fn from(part: DonePart) -> Self {
-        part.token().to_string()
     }
 }
 
@@ -372,6 +426,18 @@ impl Refused {
             segments: Some(prose.into_segments()),
         }
     }
+
+    /// An in-the-way conflict built from structured prose, keeping its names as chips.
+    pub fn in_the_way_prose(prose: crate::prose::Prose) -> Self {
+        let message = prose.plain();
+        Self {
+            reason: Reason::InTheWay,
+            subject: None,
+            field: None,
+            message,
+            segments: Some(prose.into_segments()),
+        }
+    }
 }
 
 impl std::fmt::Display for Refused {
@@ -437,8 +503,9 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
     } else if let Some(attached) = error.downcast_ref::<crate::engine::Attached>() {
         reasoned.reason = Reason::Attached;
         reasoned.blockers.clone_from(&attached.blockers);
-    } else if error.downcast_ref::<crate::engine::RowDriven>().is_some() {
+    } else if let Some(driven) = error.downcast_ref::<crate::engine::RowDriven>() {
         reasoned.reason = Reason::Driven;
+        reasoned.segments = Some(driven.prose().into_segments());
     } else if let Some(in_the_way) = error.downcast_ref::<crate::operations::InTheWay>() {
         reasoned.reason = Reason::InTheWay;
         reasoned.operation = Some(in_the_way.id.clone());
@@ -583,13 +650,18 @@ mod tests {
             (attached.reason, attached.blockers),
             (Reason::Attached, vec![blocker])
         );
+        let driven = crate::engine::RowDriven {
+            row: crate::pty_owners::RowKey::Agent("a1".to_string()),
+            driver: Some("Firefox on Linux".to_string()),
+            reach: crate::engine::Reach::Inside("feat/a".to_string()),
+        };
+        let driven_reasoned = reason_of(&anyhow::Error::new(driven.clone()));
+        assert_eq!(driven_reasoned.reason, Reason::Driven);
+        assert_eq!(driven_reasoned.subject, None);
+        assert_eq!(driven_reasoned.operation, None);
         assert_eq!(
-            reasoned(anyhow::Error::new(crate::engine::RowDriven {
-                row: crate::pty_owners::RowKey::Agent("a1".to_string()),
-                driver: None,
-                reach: crate::engine::Reach::Named,
-            })),
-            (Reason::Driven, None, None)
+            driven_reasoned.segments,
+            Some(driven.prose().into_segments())
         );
         assert_eq!(
             reasoned(anyhow::Error::new(crate::operations::InTheWay {

@@ -206,15 +206,16 @@ fn follow(
         },
     )?;
     if let Some(what) = oversized {
-        return Err(CliError::new(
-            Exit::Failed,
-            format!(
-                "{} sent {what}, so the client stopped reading it (HTTP status {})",
-                client.target(),
-                answer.status
-            ),
-        )
-        .into());
+        return Err(client
+            .error(
+                Exit::Failed,
+                format!(
+                    "sent {what}, so the client stopped reading it (HTTP status {}). Inspect the \
+                     log file directly if you need that line.",
+                    answer.status
+                ),
+            )
+            .into());
     }
     if answer.status != 200 {
         return Err(refused(client, &answer.with_body(refusal)));
@@ -227,15 +228,12 @@ fn follow(
     if stopped {
         return Ok(());
     }
-    Err(CliError::new(
-        Exit::NotRunning,
-        format!(
-            "{} ended the log stream: it is stopping, or this sign-in ended; run the command \
-             again",
-            client.target()
-        ),
-    )
-    .into())
+    Err(client
+        .error(
+            Exit::NotRunning,
+            "ended the log stream: it is stopping, or this sign-in ended; run the command again.",
+        )
+        .into())
 }
 
 /// [`log_tail`], reading the file at `paths` instead when the dux answered

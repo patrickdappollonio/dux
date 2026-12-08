@@ -1896,15 +1896,16 @@ pub fn delete_session_status_message(
 /// report, naming the agent when the facts are known because its row is already gone.
 pub fn delete_session_failure_message(
     facts: Option<&DeleteReportFacts>,
-    error: &str,
+    error: &StatusText,
 ) -> StatusText {
     match facts {
         Some(facts) if !facts.label.is_empty() => crate::status_text![
             "Worktree delete failed for ",
             facts.agent_noun(),
-            format!(": {error}")
+            ": ",
+            error
         ],
-        _ => format!("Worktree delete failed: {error}").into(),
+        _ => crate::status_text!["Worktree delete failed: ", error],
     }
 }
 
@@ -4861,7 +4862,7 @@ impl Engine {
                         crate::operations::agent_delete_failure_parts(
                             &facts.directory,
                             &facts.branch_name,
-                            message,
+                            message.message(),
                         ),
                     );
                 }
@@ -15065,7 +15066,7 @@ mod tests {
 
         let reaction = EventReaction::WorktreeRemoveFailed {
             session_id: "s1".to_string(),
-            message: "fatal: not a git repository".to_string(),
+            message: "fatal: not a git repository".into(),
         };
         let statuses = engine.drive_delete_followup(&reaction);
         assert_eq!(statuses.len(), 1);
@@ -15109,7 +15110,7 @@ mod tests {
 
         let reaction = EventReaction::WorktreeRemoveFailed {
             session_id: "s1".to_string(),
-            message: "fatal: not a git repository".to_string(),
+            message: "fatal: not a git repository".into(),
         };
         let statuses = engine.drive_delete_followup(&reaction);
         assert_eq!(statuses.len(), 1);

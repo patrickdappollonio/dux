@@ -289,23 +289,27 @@ impl Engine {
             client.set_recorded_members(Box::new(move || registry.survivors_of(&[process])));
             let name = &label;
             let what = match owner.as_ref() {
-                crate::model::TerminalOwnerRef::Session(session_id) => format!(
-                    "terminal \"{name}\" of agent \"{}\"",
-                    self.session_by_id(session_id).map_or_else(
+                crate::model::TerminalOwnerRef::Session(session_id) => crate::prose::Prose::new()
+                    .text("terminal ")
+                    .quoted(name)
+                    .text(" of agent ")
+                    .quoted(self.session_by_id(session_id).map_or_else(
                         || session_id.to_string(),
-                        super::super::model::AgentSession::display_label
-                    )
-                ),
-                crate::model::TerminalOwnerRef::Project(project_id) => format!(
-                    "project terminal \"{name}\" of project \"{}\"",
-                    self.projects
-                        .iter()
-                        .find(|project| project.id == project_id)
-                        .map_or_else(|| project_id.to_string(), |project| project.name.clone())
-                ),
-                crate::model::TerminalOwnerRef::Standalone => {
-                    format!("standalone terminal \"{name}\"")
-                }
+                        super::super::model::AgentSession::display_label,
+                    )),
+                crate::model::TerminalOwnerRef::Project(project_id) => crate::prose::Prose::new()
+                    .text("project terminal ")
+                    .quoted(name)
+                    .text(" of project ")
+                    .quoted(
+                        self.projects
+                            .iter()
+                            .find(|project| project.id == project_id)
+                            .map_or_else(|| project_id.to_string(), |project| project.name.clone()),
+                    ),
+                crate::model::TerminalOwnerRef::Standalone => crate::prose::Prose::new()
+                    .text("standalone terminal ")
+                    .quoted(name),
             };
             self.process_registry.label(process, what);
         }

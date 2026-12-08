@@ -187,7 +187,8 @@ pub enum Consent {
     Given,
 }
 
-/// Ask `question` about `target` before a change, on `terminal` (the prompt to stderr, the
+/// Ask `question` before a change made `place` ("on" and the dux, as
+/// [`super::connect::Client::on_target`] says it), on `terminal` (the prompt to stderr, the
 /// answer from stdin), unless `consent` was already given.
 ///
 /// # Errors
@@ -195,7 +196,7 @@ pub enum Consent {
 /// [`Exit::Refused`] when the answer is no, or when there is no terminal to ask on.
 pub fn confirm(
     question: &str,
-    target: &str,
+    place: &str,
     consent: Consent,
     terminal: Option<(&mut dyn BufRead, &mut dyn Write)>,
 ) -> Result<(), CliError> {
@@ -206,12 +207,12 @@ pub fn confirm(
         return Err(CliError::new(
             Exit::Refused,
             format!(
-                "{question} on {target}? There is no terminal to ask on, so nothing was changed; \
+                "{question} {place}? There is no terminal to ask on, so nothing was changed; \
                  add --yes to go ahead"
             ),
         ));
     };
-    let _ = write!(prompt, "{question} on {target}? [y/N] ");
+    let _ = write!(prompt, "{question} {place}? [y/N] ");
     let _ = prompt.flush();
     let mut answer = String::new();
     let _ = input.read_line(&mut answer);
@@ -347,11 +348,22 @@ mod tests {
 
     #[test]
     fn a_change_without_a_terminal_or_yes_is_refused() {
-        let refused =
-            confirm("Delete agent web", "this machine's dux", Consent::Ask, None).unwrap_err();
+        let refused = confirm(
+            "Delete agent web",
+            "on this machine's dux",
+            Consent::Ask,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(refused.exit, Exit::Refused);
         assert!(refused.message.contains("--yes"), "{}", refused.message);
-        assert!(refused.message.contains("Delete agent web"));
+        assert!(
+            refused
+                .message
+                .starts_with("Delete agent web on this machine's dux? "),
+            "{}",
+            refused.message
+        );
 
         assert_eq!(
             confirm("Delete agent web", "x", Consent::Given, None),
@@ -363,16 +375,15 @@ mod tests {
         assert_eq!(
             confirm(
                 "Delete agent web",
-                "remote work",
+                "on remote work",
                 Consent::Ask,
                 Some((&mut yes, &mut prompt))
             ),
             Ok(())
         );
         let asked = String::from_utf8(prompt).unwrap();
-        assert!(asked.contains("Delete agent web"), "{asked}");
         assert!(
-            asked.contains("remote work"),
+            asked.starts_with("Delete agent web on remote work? [y/N]"),
             "the prompt names its target: {asked}"
         );
 

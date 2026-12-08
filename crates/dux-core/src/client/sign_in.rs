@@ -3,7 +3,8 @@
 //! `remotes.toml` and sent as a bearer token with every request.
 
 use super::connect::{
-    reasonless_not_found, reasonless_sentence, refusal_for_reason, reply_sentence,
+    reasonless_not_found, reasonless_sentence, reasonless_unavailable, refusal_for_reason,
+    reply_sentence,
 };
 use super::remotes::Remote;
 use super::transport::{HttpTransport, Method, Request, Response, Transport, TransportError};
@@ -23,7 +24,7 @@ fn send(name: &str, remote: &Remote, request: &Request) -> Result<Response, CliE
                     Exit::Unknown,
                     format!(
                         "{name} ({}) stopped answering after the request was sent, so whether it \
-                         took effect is unknown: {why}",
+                         took effect is unknown: {why}. Check the remote before trying again.",
                         remote.url
                     ),
                 )
@@ -140,23 +141,76 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     // means it already ended (a password change ends them all).
     let old_sign_in_kept = remote.token.as_deref().and_then(|old| {
         let ended = token_may_go(name, remote).and_then(|()| end_sign_in(name, remote, old));
-        let why = match ended {
+        let (why, outcome) = match ended {
             Ok(reply) if (200..300).contains(&reply.status) || is_auth_required(&reply) => {
                 return None;
             }
-            Ok(reply) => sign_in_refused(name, &target, &reply).message,
-            Err(error) => error.message,
+            Ok(reply) => (
+                sign_in_refused(name, &target, &reply).message,
+                EndOutcome::Failed,
+            ),
+            Err(error) => (
+                error.message,
+                if error.exit == Exit::Unknown {
+                    EndOutcome::Unknown
+                } else {
+                    EndOutcome::Failed
+                },
+            ),
         };
-        Some(format!(
-            "Signed in again, but could not tell {name} to end the previous sign-in: {}. It \
-             ends on its own once it goes unused for [server.auth] cli_token_idle_days.",
-            why.trim_end_matches('.')
+        Some(unconfirmed_end_sentence(
+            "Signed in again",
+            outcome,
+            name,
+            remote,
+            "the previous sign-in",
+            &why,
         ))
     });
     Ok(SignedIn {
         token,
         old_sign_in_kept,
     })
+}
+
+/// Whether asking the remote to end a sign-in definitely failed or stopped
+/// answering after the request was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndOutcome {
+    /// The remote was not reached or refused the request.
+    Failed,
+    /// The request was sent and the remote stopped answering before confirming.
+    Unknown,
+}
+
+/// Sentence for a sign-in or sign-out whose remote end could not be confirmed:
+/// names the remote once and names the sign-in directly in the closing clause.
+pub fn unconfirmed_end_sentence(
+    opening_done: &str,
+    outcome: EndOutcome,
+    name: &str,
+    remote: &Remote,
+    sign_in_noun: &str,
+    why: &str,
+) -> String {
+    let target = format!("{name} ({})", remote.url);
+    let trimmed = why.trim_end().trim_end_matches('.');
+    let (named, reason) = match trimmed.strip_prefix(&format!("{target} ")) {
+        Some(rest) => (target.as_str(), format!("it {rest}")),
+        None => (name, trimmed.to_string()),
+    };
+    match outcome {
+        EndOutcome::Failed => format!(
+            "{opening_done}, but could not tell {named} to end {sign_in_noun}: {reason}. {} ends \
+             on its own once unused for [server.auth] cli_token_idle_days.",
+            super::workspace::sentence_start(sign_in_noun),
+        ),
+        EndOutcome::Unknown => format!(
+            "{opening_done}, but could not confirm whether {named} ended {sign_in_noun}: \
+             {reason}. If it did not, {sign_in_noun} ends on its own once unused for \
+             [server.auth] cli_token_idle_days.",
+        ),
+    }
 }
 
 /// The error a sign-in or sign-out refusal means, decided from `x-dux-reason`
@@ -169,12 +223,9 @@ fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
         return refusal_for_reason(target, Some(name), reply, &answered);
     }
     if matches!(reply.status, 502..=504) {
-        return CliError::new(
-            Exit::NotRunning,
-            format!("{target} does not answer: HTTP status {}", reply.status),
-        );
+        return CliError::new(Exit::NotRunning, reasonless_unavailable(target, reply));
     }
-    if let Some(sentence) = reasonless_not_found(target, reply) {
+    if let Some(sentence) = reasonless_not_found(target, Some(name), reply) {
         return CliError::new(Exit::Failed, sentence);
     }
     CliError::new(Exit::Failed, reasonless_sentence(target, reply))
@@ -509,17 +560,17 @@ mod tests {
             format!("work (http://{addr}) is now a different dux")
         );
         let signed_in = login("work", &pinned_elsewhere, "right").unwrap();
+        let kept = signed_in.old_sign_in_kept.as_deref().expect("warning");
         assert_eq!(
-            signed_in.old_sign_in_kept.as_deref(),
-            Some(
-                format!(
-                    "Signed in again, but could not tell work to end the previous sign-in: work \
-                     (http://{addr}) is now a different dux. It ends on its own once it goes \
-                     unused for [server.auth] cli_token_idle_days."
-                )
-                .as_str()
+            kept,
+            format!(
+                "Signed in again, but could not tell work (http://{addr}) to end the previous \
+                 sign-in: it is now a different dux. The previous sign-in ends on its own once \
+                 unused for [server.auth] cli_token_idle_days."
             )
         );
+        assert_eq!(kept.matches("work").count(), 1, "{kept}");
+        assert!(!kept.contains("It ends on its own"), "{kept}");
         assert!(
             fake.seen()
                 .iter()
@@ -558,7 +609,7 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert_eq!(
             error.message,
-            format!("work (http://{addr}) does not answer: HTTP status 503")
+            format!("work (http://{addr}) does not answer: HTTP status 503.")
         );
     }
 
@@ -638,7 +689,6 @@ mod tests {
             ("signed out with message (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required","message":"Proxy sign-in required."}"#, Exit::Failed, "Proxy sign-in required."),
             ("banned (reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("rate limited (reason)", 429, &[(R, "rate-limited"), ("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Refused, rate),
-            ("rate limited (reasonless)", 429, &[("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Failed, rate),
             ("wrong password (reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#, Exit::Failed, wrong),
             ("wrong password without message (reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password"}"#, Exit::Failed, wrong),
             ("no password (reason)", 422, &[(R, "refused")], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#, Exit::Failed, no_pw),
@@ -647,11 +697,52 @@ mod tests {
             ("broken config plain (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#, Exit::Failed, broken_plain),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
-            ("refused host (reasonless plain)", 403, &[], "this dux server does not serve the requested host", Exit::Failed, "this dux server does not serve the requested host"),
         ];
         assert_refusal_cases("login", login_cases, |remote| {
             login("work", remote, "pw").unwrap_err()
         });
+
+        // Reasonless login refusals name the remote and status, quoting a short plain body.
+        for (label, status, headers, body, want_quote) in [
+            (
+                "rate limited (reasonless)",
+                429u16,
+                &[("retry-after", "7")][..],
+                r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
+                "Too many sign-in attempts from this address right now. Try again in 7 seconds",
+            ),
+            (
+                "refused host (reasonless plain)",
+                403u16,
+                &[][..],
+                "this dux server does not serve the requested host",
+                "this dux server does not serve the requested host",
+            ),
+        ] {
+            let owned: Vec<(&'static str, String)> = headers
+                .iter()
+                .map(|(k, v)| (*k, (*v).to_string()))
+                .collect();
+            let (_fake, addr) = FakeDux::tcp(move |_| Reply::with_headers(status, &owned, body));
+            let remote = Remote {
+                url: format!("http://{addr}"),
+                insecure: false,
+                token: None,
+                instance: None,
+            };
+            let err = login("work", &remote, "pw").unwrap_err();
+            assert_eq!(
+                (err.exit, err.message.as_str()),
+                (
+                    Exit::Failed,
+                    format!(
+                        "work (http://{addr}) answered with HTTP status {status}. It said: \"{want_quote}\"."
+                    )
+                    .as_str()
+                ),
+                "login {label}"
+            );
+        }
 
         #[rustfmt::skip]
         let status_cases: &[RefusalCase] = &[
@@ -676,14 +767,15 @@ mod tests {
         };
         let want_404 = format!(
             "work (http://{addr}) answered with HTTP status 404 and no dux reason; the address \
-             may not be a dux, or it may be an older one."
+             may not be a dux, or it may be an older one. Check the remote's URL or update that \
+             dux, then try again."
         );
         let look_err = look("work", &remote).unwrap_err();
         assert_eq!(
             (look_err.exit, look_err.message.as_str()),
             (
                 Exit::Failed,
-                format!("work (http://{addr}) answers, but not as dux").as_str()
+                format!("work (http://{addr}) answers, but not as dux (HTTP status 404).").as_str()
             ),
             "look bare 404 json"
         );
@@ -695,6 +787,30 @@ mod tests {
                 (err.exit, err.message.as_str()),
                 (Exit::Failed, want_404.as_str()),
                 "{kind} bare 404 json"
+            );
+        }
+
+        // Plain-text 404 body is also wrapped in dux's sentence and quoted.
+        let (_plain_404, plain_addr) = FakeDux::tcp(|_| Reply::with_headers(404, &[], "Not Found"));
+        let plain_remote = Remote {
+            url: format!("http://{plain_addr}"),
+            insecure: false,
+            token: Some("T0K".to_string()),
+            instance: None,
+        };
+        let plain_want = format!(
+            "work (http://{plain_addr}) answered with HTTP status 404 and no dux reason; the \
+             address may not be a dux, or it may be an older one. It said: \"Not Found\". Check \
+             the remote's URL or update that dux, then try again."
+        );
+        for (kind, err) in [
+            ("login", login("work", &plain_remote, "pw").unwrap_err()),
+            ("logout", logout("work", &plain_remote, "T0K").unwrap_err()),
+        ] {
+            assert_eq!(
+                (err.exit, err.message.as_str()),
+                (Exit::Failed, plain_want.as_str()),
+                "{kind} plain 404"
             );
         }
 
@@ -729,7 +845,8 @@ mod tests {
                 Exit::Failed,
                 format!(
                     "work (http://{ord_addr}) answered with HTTP status 404 and no dux reason; \
-                     the address may not be a dux, or it may be an older one."
+                     the address may not be a dux, or it may be an older one. Check the remote's \
+                     URL or update that dux, then try again."
                 )
                 .as_str()
             )
@@ -801,7 +918,14 @@ mod tests {
             token: Some("T0K".to_string()),
             instance: None,
         };
-        let unreachable_msg = format!("work (http://{addr}) does not answer: HTTP status {status}");
+        let unreachable_msg = if body.starts_with('{') || body.starts_with('<') || body.is_empty() {
+            format!("work (http://{addr}) does not answer: HTTP status {status}.")
+        } else {
+            format!(
+                "work (http://{addr}) does not answer: HTTP status {status}. It said: \"{}\".",
+                body.trim_end_matches('.')
+            )
+        };
 
         let client = connect(
             &Target::Remote {
@@ -887,7 +1011,9 @@ mod tests {
             assert_eq!(err.exit, Exit::NotRunning, "look {status}: {}", err.message);
             assert_eq!(
                 err.message,
-                format!("work (http://{addr}) does not answer: HTTP status {status}")
+                format!(
+                    "work (http://{addr}) does not answer: HTTP status {status}. It said: \"proxy\"."
+                )
             );
         }
     }

@@ -142,11 +142,81 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
                     .collect()
             })
     };
+    let mut done = Vec::new();
+    for token in list(DONE_HEADER) {
+        if let Some(part) = dux_core::answer::DonePart::parse(&token) {
+            done.push(part);
+        } else {
+            dux_core::logger::warn(&format!(
+                "ignoring undeclared {DONE_HEADER} value {token:?}"
+            ));
+        }
+    }
     let mut refused = driven(&sentence)
-        .done(list(DONE_HEADER))
+        .done(done)
         .not_tried(list(NOT_TRIED_HEADER));
     if let Some(field) = list(FIELD_HEADER).into_iter().next() {
         refused = refused.field(field);
     }
     refused.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::middleware::from_fn;
+    use axum::routing::post;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn unknown_done_header_word_is_ignored_without_panicking() {
+        let app = Router::new()
+            .route(
+                "/test",
+                post(|| async {
+                    RowAsker::current().refuse("Another device drives this row.".into());
+                    let mut resp = StatusCode::CONFLICT.into_response();
+                    resp.headers_mut().insert(
+                        DONE_HEADER,
+                        HeaderValue::from_static("title, undeclared-word, provider"),
+                    );
+                    resp
+                }),
+            )
+            .layer(from_fn(identify));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::LOCKED);
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("driven")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(DONE_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("title,provider")
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"Another device drives this row.");
+    }
 }

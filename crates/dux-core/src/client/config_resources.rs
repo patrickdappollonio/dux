@@ -82,7 +82,9 @@ fn provider_items(source: &Source<'_>) -> Result<Vec<ProviderItem>, CliError> {
 
 fn key_items(source: &Source<'_>) -> Result<Vec<KeyItem>, CliError> {
     match source {
-        Source::File(paths) => resources::keys(&file(paths)?.raw).map_err(failed),
+        Source::File(paths) => {
+            resources::keys(&file(paths)?.raw).map_err(|prose| failed(prose.plain()))
+        }
         Source::Dux(client) => client.get_json("/api/v1/config/keys"),
     }
 }

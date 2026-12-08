@@ -207,7 +207,7 @@ impl App {
         if let Err(error) = outcome {
             match attached_refusal(error) {
                 Ok(refused) => self.reopen_naming_attached(asked, refused),
-                Err(error) => self.set_error(format!("{error:#}")),
+                Err(error) => self.set_engine_error(&error),
             }
         }
     }
@@ -758,5 +758,51 @@ mod tests {
 
         assert_eq!(app.selected_session().map(|s| s.id.as_str()), None);
         assert!(attached_here(&app).is_empty(), "{:?}", attached_here(&app));
+    }
+
+    #[test]
+    fn settle_guarded_shows_engine_refusals_through_set_engine_error() {
+        use dux_core::operations::{InTheWay, OperationKind};
+        use dux_core::prose::{Prose, ProseSegment};
+
+        let mut app = test_app(default_bindings());
+        app.settle_guarded(
+            PromptState::None,
+            Err(anyhow::Error::new(InTheWay {
+                id: "op-cfg-1".to_string(),
+                kind: OperationKind::ConfigWrite,
+            })),
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            !app.status.text().contains("op-cfg-1")
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
+            "settle_guarded must route ConfigWrite InTheWay through set_engine_error: {}",
+            app.status.text()
+        );
+
+        app.settle_guarded(
+            PromptState::None,
+            Err(anyhow::Error::new(
+                dux_core::answer::Refused::in_the_way_prose(
+                    Prose::new()
+                        .text("The agent ")
+                        .name("alpha")
+                        .text(" is busy."),
+                ),
+            )),
+        );
+        let (_, _, status_text) = app.status.most_recent_tui_status().expect("refusal status");
+        let prose = status_text.prose().expect("prose segments");
+        assert!(
+            prose
+                .segments()
+                .iter()
+                .any(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == "alpha")),
+            "expected chip for alpha: {prose:?}"
+        );
     }
 }
