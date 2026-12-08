@@ -15,6 +15,7 @@ import {
   boxCountFailures,
   branchesCheckFailedProse,
   branchesCheckedProse,
+  type CheckFailureReason,
   currentBranchCheckFailedProse,
   branchesCheckingProse,
   currentBranchLabelProse,
@@ -29,9 +30,9 @@ import {
   uncommittedAnswer,
   worktreeFilesNote,
 } from "@/lib/deleteAgent"
-import { errorNotice } from "@/lib/jsonRequest"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import type { Notice as NoticeText } from "@/lib/notify"
-import { type Prose, renderProse } from "@/lib/prose"
+import { type Prose, proseText, renderProse } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 import {
   type BranchBoxAnswer,
@@ -47,8 +48,19 @@ import { closeDelete, deleteSession, useDux } from "@/lib/store"
 // offered branch to the commit OID the server inspected.
 type OfferState =
   | { state: "pending" }
-  | { state: "failed"; notice: NoticeText }
+  | { state: "failed"; reason: CheckFailureReason }
   | { state: "ready"; offer: BranchOffer }
+
+function checkFailureReason(e: unknown): CheckFailureReason {
+  if (e instanceof ReplyError) {
+    const notice = errorNotice(e, "")
+    const text = typeof notice === "string" ? notice : proseText(notice)
+    if (text.trim() !== "") {
+      return { answer: typeof notice === "string" ? [notice] : notice }
+    }
+  }
+  return e instanceof Error && e.message.trim() !== "" ? e.message : "the request failed"
+}
 
 const PENDING: OfferState = { state: "pending" }
 
@@ -68,7 +80,7 @@ type BranchCheck =
 function branchCheck(offer: OfferState): BranchCheck {
   if (offer.state === "pending") return offer
   if (offer.state === "failed") {
-    return { state: "failed", prose: branchesCheckFailedProse(offer.notice) }
+    return { state: "failed", prose: branchesCheckFailedProse(offer.reason) }
   }
   const ready = offer.offer
   if (currentBranchFailed(ready))
@@ -120,7 +132,7 @@ function countFailures(offer: BranchOffer): [string | null, string | null] {
 
 function worktreeFiles(offer: OfferState, agent: string) {
   if (offer.state === "failed") {
-    return worktreeFilesNote(agent, { failed: offer.notice })
+    return worktreeFilesNote(agent, { failed: offer.reason })
   }
   return worktreeFilesNote(
     agent,
@@ -403,7 +415,7 @@ export function DeleteSessionDialog() {
       .catch((e: unknown) =>
         answered({
           state: "failed",
-          notice: errorNotice(e, "the request failed"),
+          reason: checkFailureReason(e),
         }),
       )
     return () => {

@@ -2,7 +2,7 @@
 // by `crates/dux-core/tests/fixtures/prose_cross_language.json`.
 
 import { assertNever } from "./assertNever"
-import { chip, joinProse, type Prose } from "./prose"
+import { chip, endProse, joinProse, type Prose } from "./prose"
 import type { FolderFilesReply } from "./sessionsApi"
 
 /** Mirrors dux-core's `unpushed_count_failure_prose`. */
@@ -279,81 +279,24 @@ export function boxCountFailures(
   ]
 }
 
-// Ordinary English sentence starters that may be lowercased inside parentheses;
-// any other capitalized leading word (browser, device, or proper name) keeps its case.
-const SENTENCE_STARTERS = new Set([
-  "A", "After", "Already", "An", "Another", "Any", "Are", "Ask",
-  "Because", "Before", "Branch", "Branches",
-  "Can", "Can't", "Cannot", "Changes", "Check", "Choose", "Clear", "Close",
-  "Commit", "Copy", "Could", "Couldn't", "Currently",
-  "Delete", "Did", "Didn't", "Discard", "Do", "Does", "Doesn't", "Don't",
-  "Engine", "Enter", "Error", "Every",
-  "Failed", "File", "Files", "Fix", "Folder",
-  "Had", "Has", "Hasn't", "Have", "Haven't", "Here's",
-  "If", "Invalid", "Is", "Isn't", "It", "It's", "Its",
-  "Keep", "Leave", "Look",
-  "May", "Might", "Missing", "Move", "Must",
-  "Network", "No", "Nobody", "None", "Not", "Nothing",
-  "Once", "Only", "Open", "Our",
-  "Path", "Paths", "Permission", "Pick", "Please", "Project", "Pull", "Push",
-  "Read", "Refresh", "Reload", "Remove", "Request", "Restart", "Run",
-  "Save", "See", "Select", "Send", "Server", "Session", "Should", "Shouldn't",
-  "Sign", "Some", "Something", "Stage", "Start", "Stop", "Switch",
-  "Take", "Temporarily", "That", "That's", "The", "There", "There's",
-  "These", "This", "Those", "Timeout", "Too", "Try",
-  "Unknown", "Unstage", "Until", "Update", "Use",
-  "Wait", "Was", "Wasn't", "Were", "What's", "When", "While", "Will",
-  "Won't", "Worktree", "Would", "Wouldn't", "Your",
-])
+/** A short app-supplied phrase (parenthetical) or dux's own sentence(s) from an answer. */
+export type CheckFailureReason = string | { answer: Prose }
 
-function lowercaseStarter(word: string): string {
-  const normalized = word.replace("’", "'")
-  return SENTENCE_STARTERS.has(normalized) ? word[0]!.toLowerCase() + word.slice(1) : word
-}
-
-// Fits a reason inside parentheses as part of a sentence: joins internal sentences
-// with a semicolon, lowercases only known sentence starters, and drops a trailing full stop.
-function parentheticalReason(reason: string | Prose): Prose {
-  const segments: Prose[number][] = typeof reason === "string" ? [reason] : [...reason]
-  if (segments.length === 0) return segments
-  if (typeof segments[0] === "string") {
-    segments[0] = segments[0]
-      .trimStart()
-      .replace(/^([A-Z][a-z]*(?:['’][a-z]+)?)(?=[\s,;:]|$)/, (_, word: string) =>
-        lowercaseStarter(word),
-      )
+export function branchesCheckFailedProse(reason: CheckFailureReason): Prose {
+  if (typeof reason === "string") {
+    return [`dux could not check the branches (${reason}), so they will be kept.`]
   }
-  const last = segments.length - 1
-  if (typeof segments[last] === "string") {
-    segments[last] = segments[last].trimEnd().replace(/\.$/, "")
-  }
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]
-    if (typeof seg !== "string") continue
-    let next = seg.replace(/\.\s+([^\s,;:]+)/g, (_, word: string) => `; ${lowercaseStarter(word)}`)
-    if (i < segments.length - 1) {
-      next = next.replace(/\.\s+$/, "; ")
-    }
-    segments[i] = next
-  }
-  return segments
-}
-
-export function branchesCheckFailedProse(reason: string | Prose): Prose {
   return joinProse(
-    [["dux could not check the branches ("], parentheticalReason(reason), ["), so they will be kept."]],
-    "",
+    [["dux could not check the branches, so they will be kept."], endProse(reason.answer)],
+    " ",
   )
 }
 
 export function currentBranchCheckFailedProse(
   branch: string,
-  reason: string | Prose,
+  reason: string,
 ): Prose {
-  return joinProse(
-    [["dux could not check ", chip(branch), " ("], parentheticalReason(reason), ["), so it will be kept."]],
-    "",
-  )
+  return ["dux could not check ", chip(branch), ` (${reason}), so it will be kept.`]
 }
 
 /** Mirrors dux-core's `protected_branches_prose`. */
@@ -366,7 +309,7 @@ export function protectedBranchesProse(branches: string[]): Prose {
   ]
 }
 
-export type UncommittedAnswer = { count: number } | { failed: string | Prose }
+export type UncommittedAnswer = { count: number } | { failed: CheckFailureReason }
 
 /** Mirrors dux-core's `worktree_files_checking_prose`. */
 export function worktreeFilesCheckingProse(agent: string): Prose {
@@ -378,15 +321,22 @@ export function worktreeFilesProse(
   agent: string,
   answer: UncommittedAnswer,
 ): Prose | null {
-  if ("failed" in answer)
+  if ("failed" in answer) {
+    if (typeof answer.failed === "string") {
+      return [
+        "dux could not look for uncommitted files in ",
+        chip(agent),
+        ` (${answer.failed}); check it before deleting it.`,
+      ]
+    }
     return joinProse(
       [
-        ["dux could not look for uncommitted files in ", chip(agent), " ("],
-        parentheticalReason(answer.failed),
-        ["); check it before deleting it."],
+        ["dux could not look for uncommitted files in ", chip(agent), "; check it before deleting it."],
+        endProse(answer.failed.answer),
       ],
-      "",
+      " ",
     )
+  }
   if (answer.count === 0) return null
   return answer.count === 1
     ? ["1 file in ", chip(agent), " isn't committed and will be deleted."]
