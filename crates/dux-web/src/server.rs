@@ -1293,8 +1293,8 @@ struct PtyBeatFrame {
     shown: bool,
 }
 
-/// Map a WebSocket upgrade rejection into the answer scheme, keeping 426 when
-/// the connection itself cannot be upgraded.
+/// Map a WebSocket upgrade rejection into the answer scheme as an invalid
+/// request.
 pub(crate) fn ws_upgrade_rejection(
     rejection: &axum::extract::ws::rejection::WebSocketUpgradeRejection,
 ) -> Response {
@@ -1302,15 +1302,7 @@ pub(crate) fn ws_upgrade_rejection(
         "Invalid WebSocket upgrade request: {}.",
         rejection.body_text().trim_end_matches('.')
     );
-    let mut response =
-        crate::answer::Answer::new(dux_core::answer::Reason::Invalid, sentence).into_response();
-    if matches!(
-        rejection,
-        axum::extract::ws::rejection::WebSocketUpgradeRejection::ConnectionNotUpgradable(_)
-    ) {
-        *response.status_mut() = axum::http::StatusCode::UPGRADE_REQUIRED;
-    }
-    response
+    crate::answer::Answer::new(dux_core::answer::Reason::Invalid, sentence).into_response()
 }
 
 struct WebSocketUpgrade(AxumWebSocketUpgrade);
@@ -8586,7 +8578,7 @@ mod tests {
     // The WS upgrade handlers use `WebSocketUpgrade` as a function argument,
     // which requires a real `hyper::upgrade::OnUpgrade` extension that axum
     // inserts only for genuine TCP connections. `oneshot` in tower does not
-    // set this extension, so `WebSocketUpgrade` extraction fails (426) before
+    // set this extension, so `WebSocketUpgrade` extraction fails (400) before
     // the handler body -- and therefore before the origin check -- can run.
     // These tests must use a real bound server via `boot_plain_test_server`.
 
@@ -8865,7 +8857,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_ws_upgrades_answer_400_invalid_and_non_upgradable_keeps_426() {
+    async fn every_rejected_ws_upgrade_answers_400_invalid() {
         let tmp = tempfile::tempdir().unwrap();
         let handle = seeded_engine_handle(tmp.path());
         let addr = serve_on_tcp(router(handle)).await;
@@ -8907,7 +8899,7 @@ mod tests {
             );
         }
 
-        // HTTP/1.0 connection cannot be upgraded -> keeps 426 Upgrade Required with x-dux-reason: invalid.
+        // An HTTP/1.0 connection cannot be upgraded -> 400 invalid too.
         let http10_upgrade = |host: SocketAddr, path: &str| {
             format!(
                 "GET {path} HTTP/1.0\r\n\
@@ -8922,12 +8914,12 @@ mod tests {
         for path in all_routes {
             assert_invalid_ws_reply(
                 &format!("http1.0 {path}"),
-                426,
+                400,
                 raw_http_reply(addr, &http10_upgrade(addr, path)).await,
             );
         }
 
-        // Sign-in layer's close_upgrade: HTTP/1.0 keeps 426 invalid; malformed HTTP/1.1 is 400 invalid.
+        // Sign-in layer's close_upgrade answers 400 invalid for every rejected upgrade.
         let blocked_tmp = tempfile::tempdir().unwrap();
         let blocked_handle = seeded_engine_handle(blocked_tmp.path());
         blocked_handle.live_limits().auth().store(
@@ -8940,7 +8932,7 @@ mod tests {
         let blocked_addr = serve_on_tcp(router(blocked_handle)).await;
         assert_invalid_ws_reply(
             "auth close_upgrade http1.0",
-            426,
+            400,
             raw_http_reply(blocked_addr, &http10_upgrade(blocked_addr, "/ws/events")).await,
         );
         let malformed_blocked = format!(
