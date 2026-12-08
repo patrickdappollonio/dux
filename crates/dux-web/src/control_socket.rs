@@ -248,7 +248,9 @@ mod tests {
     async fn the_socket_serves_the_rest_routes_and_not_the_pty_sockets() {
         let (_tmp, app) = crate::test_support::router_no_auth();
         assert_eq!(
-            response_over_socket(&app, "/api/v1/workspace").await.status(),
+            response_over_socket(&app, "/api/v1/workspace")
+                .await
+                .status(),
             StatusCode::OK
         );
         for absent in [

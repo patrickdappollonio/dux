@@ -734,9 +734,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_string()))
                 .collect();
-            let (_fake, addr) = FakeDux::tcp(move |_| {
-                Reply::with_headers(status, &owned_headers, body)
-            });
+            let (_fake, addr) =
+                FakeDux::tcp(move |_| Reply::with_headers(status, &owned_headers, body));
             let remote = Remote {
                 url: format!("http://{addr}"),
                 insecure: false,
@@ -792,9 +791,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_string()))
                 .collect();
-            let (_fake, addr) = FakeDux::tcp(move |_| {
-                Reply::with_headers(status, &owned_headers, body)
-            });
+            let (_fake, addr) =
+                FakeDux::tcp(move |_| Reply::with_headers(status, &owned_headers, body));
             let remote = Remote {
                 url: format!("http://{addr}"),
                 insecure: false,

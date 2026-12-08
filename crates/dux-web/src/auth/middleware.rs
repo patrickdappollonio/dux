@@ -127,10 +127,7 @@ pub(crate) fn broken_body(
     }
 }
 
-pub(crate) fn broken(
-    detail: &str,
-    classification: &super::provenance::Classification,
-) -> Response {
+pub(crate) fn broken(detail: &str, classification: &super::provenance::Classification) -> Response {
     auth_json(
         Reason::AuthConfigInvalid,
         broken_body(detail, classification),
@@ -156,7 +153,10 @@ async fn close_upgrade(request: Request, code: u16) -> Response {
             .into_response(),
         Err(rejection) => crate::answer::Answer::new(
             Reason::Invalid,
-            format!("Invalid WebSocket upgrade request: {}.", rejection.body_text()),
+            format!(
+                "Invalid WebSocket upgrade request: {}.",
+                rejection.body_text()
+            ),
         )
         .into_response(),
     }

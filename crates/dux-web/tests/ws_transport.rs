@@ -4233,8 +4233,14 @@ async fn rest_nested_git_and_file_routes_resolve() {
 
     // The retired body-keyed paths no longer reach a handler.
     for (path, label) in [
-        ("/api/v1/git/stage", "the old body-keyed /api/v1/git/* path must be gone"),
-        ("/api/v1/file/read", "the old body-keyed /api/v1/file/* path must be gone"),
+        (
+            "/api/v1/git/stage",
+            "the old body-keyed /api/v1/git/* path must be gone",
+        ),
+        (
+            "/api/v1/file/read",
+            "the old body-keyed /api/v1/file/* path must be gone",
+        ),
     ] {
         let resp = client
             .post(format!("http://{addr}{path}"))

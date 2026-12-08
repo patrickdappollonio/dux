@@ -5878,8 +5878,14 @@ mod tests {
         );
         // Body-keyed paths must not reach the handler (they hit the route fallback).
         for (path, label) in [
-            ("/api/v1/git/stage", "the old body-keyed /api/v1/git/* path must be gone"),
-            ("/api/v1/file/read", "the old body-keyed /api/v1/file/* path must be gone"),
+            (
+                "/api/v1/git/stage",
+                "the old body-keyed /api/v1/git/* path must be gone",
+            ),
+            (
+                "/api/v1/file/read",
+                "the old body-keyed /api/v1/file/* path must be gone",
+            ),
         ] {
             let reply = send_as_a_program(
                 app.clone(),
@@ -8627,7 +8633,9 @@ mod tests {
                 "{path} must reject cross-origin WS upgrade with 403; got: {body}"
             );
             assert_eq!(
-                headers.get(dux_core::answer::REASON_HEADER).map(String::as_str),
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
                 Some("forbidden"),
                 "{path}: {headers:?}"
             );
@@ -8665,12 +8673,16 @@ mod tests {
             let (status, headers, body) = raw_ws_refusal(seeded_addr, path, None).await;
             assert_eq!(status, 404, "{path}: {body}");
             assert_eq!(
-                headers.get(dux_core::answer::REASON_HEADER).map(String::as_str),
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
                 Some("unknown"),
                 "{path}: {headers:?}"
             );
             assert_eq!(
-                headers.get(dux_core::answer::SUBJECT_HEADER).map(String::as_str),
+                headers
+                    .get(dux_core::answer::SUBJECT_HEADER)
+                    .map(String::as_str),
                 Some(subject),
                 "{path}: {headers:?}"
             );
@@ -8693,15 +8705,13 @@ mod tests {
         );
         let zero_addr = serve_on_tcp(zero_caps).await;
         let extra_tab_path = format!("/ws/sessions/s1/tabs/{extra_tab_id}/pty");
-        for path in [
-            "/ws/events",
-            "/ws/sessions/s1/pty",
-            extra_tab_path.as_str(),
-        ] {
+        for path in ["/ws/events", "/ws/sessions/s1/pty", extra_tab_path.as_str()] {
             let (status, headers, body) = raw_ws_refusal(zero_addr, path, None).await;
             assert_eq!(status, 503, "{path}: {body}");
             assert_eq!(
-                headers.get(dux_core::answer::REASON_HEADER).map(String::as_str),
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
                 Some("at-capacity"),
                 "{path}: {headers:?}"
             );
@@ -8723,11 +8733,12 @@ mod tests {
             RouterParams::plain_http().with_max_websocket_connections(1, 1, 1, 1, 0),
         );
         let tab_quota_addr = serve_on_tcp(tab_quota_zero).await;
-        let (status, headers, body) =
-            raw_ws_refusal(tab_quota_addr, &extra_tab_path, None).await;
+        let (status, headers, body) = raw_ws_refusal(tab_quota_addr, &extra_tab_path, None).await;
         assert_eq!(status, 503, "per-agent tab quota: {body}");
         assert_eq!(
-            headers.get(dux_core::answer::REASON_HEADER).map(String::as_str),
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .map(String::as_str),
             Some("at-capacity")
         );
         assert!(
@@ -8755,7 +8766,9 @@ mod tests {
             let (status, headers, body) = raw_ws_refusal(closed_addr, path, None).await;
             assert_eq!(status, 503, "{path}: {body}");
             assert_eq!(
-                headers.get(dux_core::answer::REASON_HEADER).map(String::as_str),
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
                 Some("not-sent"),
                 "{path}: {headers:?}"
             );

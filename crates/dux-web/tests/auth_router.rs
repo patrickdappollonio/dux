@@ -4042,13 +4042,15 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
         .await;
     assert_eq!(
         (bad.status, bad.reason(), bad.error().as_deref()),
-        (StatusCode::BAD_REQUEST, Some("invalid"), Some("bad_request")),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("invalid"),
+            Some("bad_request")
+        ),
         "{}",
         bad.body
     );
-    let long_pw = open
-        .login(THIS_MACHINE, &"a".repeat(2000))
-        .await;
+    let long_pw = open.login(THIS_MACHINE, &"a".repeat(2000)).await;
     assert_eq!(
         (long_pw.status, long_pw.reason(), long_pw.error().as_deref()),
         (
@@ -4143,7 +4145,10 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
     let cookie = fresh.signed_in(THIS_MACHINE).await;
     std::fs::write(
         fresh.tmp.path().join("config.toml"),
-        format!("[server.auth]\npassword_hash = \"{}\"\n", hash_of(OTHER_PASSWORD)),
+        format!(
+            "[server.auth]\npassword_hash = \"{}\"\n",
+            hash_of(OTHER_PASSWORD)
+        ),
     )
     .unwrap();
     let changed = fresh

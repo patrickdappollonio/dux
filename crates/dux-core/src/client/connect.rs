@@ -725,9 +725,8 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// The sentence a refusal carries: a JSON body's `message` (else a sentence
-/// for its auth/fallback `error` code, else its `error`), a plain-text body as
-/// it is, or the status alone.
+/// The sentence a refusal carries: a JSON `message`, a known auth/fallback
+/// `error` code, the raw `error` token, plain text, or the status alone.
 pub(crate) fn reply_sentence(reply: &Response) -> String {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
         if let Some(text) = json
