@@ -155,6 +155,22 @@ impl DrivenFolders {
             .map(|(_, refusal)| refusal)
             .or_else(|| path.parent().and_then(|parent| self.refusal_inside(parent)))
     }
+
+    /// The refusal for a destructive change (delete, discard, move source) at
+    /// `path`: a symbolic link is judged at its own path and parent, any other
+    /// entry by containment in either direction. Reads the disk; call off-thread.
+    pub fn refusal_deleting(&self, path: &Path) -> Option<&RowDriven> {
+        if self.is_empty() {
+            return None;
+        }
+        let is_link =
+            std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+        if is_link {
+            self.refusal_unlinking_link(path)
+        } else {
+            self.refusal_touching(path)
+        }
+    }
 }
 
 /// What `command` would change; the exhaustive match makes a new command fail to

@@ -875,14 +875,8 @@ pub(crate) async fn refuse_destructive_landing_answered(
         return Ok(());
     }
     let refusal = tokio::task::spawn_blocking(move || {
-        let source_is_link =
-            std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.file_type().is_symlink());
-        let source_refusal = if source_is_link {
-            folders.refusal_unlinking_link(&source)
-        } else {
-            folders.refusal_touching(&source)
-        };
-        source_refusal
+        folders
+            .refusal_deleting(&source)
             .or_else(|| {
                 destination
                     .as_deref()

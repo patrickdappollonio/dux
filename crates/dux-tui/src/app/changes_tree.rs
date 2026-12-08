@@ -113,11 +113,7 @@ fn run_plain_folder_discard(
         .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(path)))?;
     let target = prepared.target();
     let driven = if prepared.is_symlink() {
-        folders.refusal_unlinking_link(target).or_else(|| {
-            target
-                .parent()
-                .and_then(|parent| folders.refusal_inside(parent))
-        })
+        folders.refusal_unlinking_link(target)
     } else {
         folders.refusal_touching(target)
     };
@@ -996,6 +992,13 @@ impl App {
         // project, something dux started) is asked of the engine's state here; the
         // blocking part of the answer is read on the worker.
         let destructive = self.engine.destructive_check(&target);
+        let driven = if op == FolderOp::Delete {
+            self.engine
+                .admit_write(&dux_core::engine::RowChange::NoRow)
+                .unwrap_or_default()
+        } else {
+            dux_core::engine::DrivenFolders::default()
+        };
         let confirmed = confirmed_entry(folder);
         // In line with every other git change to this worktree, from either
         // surface: it runs after the ones asked for before it.
@@ -1005,8 +1008,15 @@ impl App {
             .spawn(move || {
                 let _hold = hold;
                 let _turn = ticket.wait();
-                let outcome =
-                    run_folder_op(op, &worktree, path, confirmed, &destructive, claim.as_ref());
+                let outcome = run_folder_op(
+                    op,
+                    &worktree,
+                    path,
+                    confirmed,
+                    &driven,
+                    &destructive,
+                    claim.as_ref(),
+                );
                 let _ = tx.send(outcome.map_err(folder_op_error));
             });
         self.changes_tree.pending_ops.push(PendingFolderOp {
@@ -1374,6 +1384,8 @@ fn folder_op_error(err: anyhow::Error) -> FolderOpError {
         FolderOpError::Prose(refusal.as_prose().clone())
     } else if let Some(classify) = err.downcast_ref::<git::DiscardClassifyError>() {
         FolderOpError::Prose(classify.as_prose().clone())
+    } else if let Some(driven) = err.downcast_ref::<dux_core::engine::RowDriven>() {
+        FolderOpError::Prose(dux_core::prose::Prose::from(driven.to_string().as_str()))
     } else if let Some(segments) = dux_core::answer::reason_of(&err).segments {
         FolderOpError::Prose(dux_core::prose::Prose::from_segments(segments))
     } else {
@@ -1388,6 +1400,7 @@ fn run_folder_op(
     worktree: &Path,
     path: String,
     confirmed: git::ConfirmedEntry,
+    driven: &dux_core::engine::DrivenFolders,
     destructive: &dux_core::destructive::DestructiveCheck,
     claim: Option<&dux_core::worktree_ops::DestructiveClaim>,
 ) -> anyhow::Result<FolderOpDone> {
@@ -1397,11 +1410,14 @@ fn run_folder_op(
             deleted_files: 0,
         }),
         FolderOp::Unstage => git::unstage_file(worktree, &path).map(|()| FolderOpDone::default()),
-        FolderOp::Delete => delete_untracked_folder(worktree, &path, confirmed, destructive, claim)
-            .map(|deleted_files| FolderOpDone {
-                deleted_files,
-                ..FolderOpDone::default()
-            }),
+        FolderOp::Delete => {
+            delete_untracked_folder(worktree, &path, confirmed, driven, destructive, claim).map(
+                |deleted_files| FolderOpDone {
+                    deleted_files,
+                    ..FolderOpDone::default()
+                },
+            )
+        }
     }
 }
 
@@ -1412,9 +1428,13 @@ fn delete_untracked_folder(
     worktree: &Path,
     path: &str,
     confirmed: git::ConfirmedEntry,
+    driven: &dux_core::engine::DrivenFolders,
     check: &dux_core::destructive::DestructiveCheck,
     claim: Option<&dux_core::worktree_ops::DestructiveClaim>,
 ) -> anyhow::Result<usize> {
+    if let Some(refused) = driven.refusal_deleting(&worktree.join(path)) {
+        return Err(anyhow::Error::new(refused.clone()));
+    }
     if !git::discard_classify(worktree, path)? {
         anyhow::bail!(
             "it is no longer untracked, so dux left it alone; refresh the changes and look again"
@@ -2896,5 +2916,145 @@ mod tests {
         app.apply_reaction(reaction);
         drain_engine_until_error(&mut app, "discard changed folder");
         assert_status_chip(&mut app, "notes.md/");
+    }
+
+    #[test]
+    fn tui_discard_refuses_entries_inside_a_driven_nested_agent_folder() {
+        use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
+
+        let (mut app, worktree) = repo_app();
+        let nested = worktree.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("tracked.txt"), "committed\n").unwrap();
+        run_git(&worktree, &["add", "nested/tracked.txt"]);
+        run_git(&worktree, &["commit", "-q", "-m", "add tracked nested file"]);
+        std::fs::write(nested.join("tracked.txt"), "edited-by-nested\n").unwrap();
+        std::fs::write(nested.join("untracked.txt"), "draft-by-nested\n").unwrap();
+
+        let mut nested_agent = app.engine.sessions[0].clone();
+        nested_agent.id = "s_nested".to_string();
+        nested_agent.slot_tab_id = "s_nested-slot".to_string();
+        nested_agent.title = Some("nested-agent".to_string());
+        nested_agent.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(nested.to_string_lossy().into_owned()),
+        );
+        app.engine.sessions.push(nested_agent);
+        app.engine.attachments.register(
+            "browser-nested",
+            ConnectionFacts {
+                surface: Surface::Browser,
+                device: Some("Firefox".to_string()),
+                address: Some("10.0.0.7".parse().unwrap()),
+                verified: false,
+                events: true,
+                browser: None,
+            },
+            None,
+        );
+        app.engine
+            .attachments
+            .attach(
+                "browser-nested",
+                Target {
+                    kind: TargetKind::Tab,
+                    id: "s_nested-slot".to_string(),
+                    agent: Some("s_nested".to_string()),
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let owners = std::sync::Arc::new(dux_core::pty_owners::PtySizeOwners::default());
+        app.engine.attachments.use_owners(std::sync::Arc::clone(&owners));
+        let browser_conn = owners.next_conn_id();
+        owners.join_row(
+            "s_nested-slot",
+            dux_core::pty_owners::RowKey::Agent("s_nested".to_string()),
+        );
+        owners.claim_for_resize(
+            "s_nested-slot",
+            browser_conn,
+            dux_core::pty_owners::ResizeIntent::TakeOver {
+                expected_owner: None,
+            },
+            Some("Firefox"),
+            |_| {},
+        );
+        assert!(
+            !app.engine
+                .admit_write(&dux_core::engine::RowChange::NoRow)
+                .unwrap()
+                .is_empty(),
+            "s_nested must be driven by the browser"
+        );
+
+        // 1. Untracked file inside the driven nested agent's folder.
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/untracked.txt".to_string(),
+            kind: ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drain_engine_until_error(&mut app, "discard untracked in driven nested folder");
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("untracked.txt")).unwrap(),
+            "draft-by-nested\n",
+            "untracked file inside driven nested folder must not be deleted"
+        );
+
+        // 2. Tracked modified file inside the driven nested agent's folder.
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/tracked.txt".to_string(),
+            kind: ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drain_engine_until_error(&mut app, "discard tracked in driven nested folder");
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("tracked.txt")).unwrap(),
+            "edited-by-nested\n",
+            "tracked file inside driven nested folder must not be restored"
+        );
+
+        // 3. Untracked folder inside the driven nested agent's folder (FolderOp::Delete).
+        let sub = nested.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "keep-sub\n").unwrap();
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/sub".to_string(),
+            kind: ChangedFileKind::Directory(dux_core::model::FolderContents {
+                file_count: 1,
+                ..Default::default()
+            }),
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        settle(&mut app, idle);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal for folder delete, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(sub.join("a.txt")).unwrap(),
+            "keep-sub\n",
+            "folder inside driven nested folder must not be deleted"
+        );
     }
 }

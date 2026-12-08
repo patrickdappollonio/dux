@@ -342,6 +342,9 @@ impl Engine {
     ) -> anyhow::Result<EventReaction> {
         let _engine_thread = crate::engine::destructive_guard::engine_thread();
         let hold = self.hold_for_git_change(&worktree_path, "discard the change")?;
+        let driven = self
+            .admit_write(&crate::engine::RowChange::NoRow)
+            .unwrap_or_default();
         let target = worktree_path.join(&path);
         // Classified on the worker, so the message is decided there too.
         let classify = {
@@ -377,12 +380,16 @@ impl Engine {
             })
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+                GitOpError::Sentence(sentence) => crate::engine::Final::error(sentence.clone()),
                 GitOpError::Plain(error) => {
                     crate::engine::Final::error(format!("Discard failed: {error}"))
                 }
             });
             return Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
                 let _hold = hold;
+                if let Some(refused) = driven.refusal_deleting(&target) {
+                    return Err(GitOpError::Sentence(refused.to_string()));
+                }
                 let tracking = classify()?;
                 crate::git::discard_confirmed(
                     &worktree_path,
@@ -419,10 +426,15 @@ impl Engine {
             })
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-                GitOpError::Plain(error) => crate::engine::Final::error(error.clone()),
+                GitOpError::Sentence(sentence) | GitOpError::Plain(sentence) => {
+                    crate::engine::Final::error(sentence.clone())
+                }
             });
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
+            if let Some(refused) = driven.refusal_deleting(&target) {
+                return Err(GitOpError::Sentence(refused.to_string()));
+            }
             let tracking = classify()?;
             // The discard refuses anything no longer what was confirmed, so a
             // success is the kind the user confirmed.
@@ -2595,6 +2607,7 @@ fn reorder_in_place<T>(items: &mut Vec<T>, position: impl Fn(&T) -> Option<usize
 #[derive(Debug)]
 enum GitOpError {
     Prose(crate::prose::Prose),
+    Sentence(String),
     Plain(String),
 }
 
@@ -2621,6 +2634,7 @@ fn git_change_failed(
     let path = path.to_string();
     move |error: &GitOpError| match error {
         GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+        GitOpError::Sentence(sentence) => crate::engine::Final::error(sentence.clone()),
         GitOpError::Plain(error) => crate::engine::Final::error(crate::status_text![
             format!("Could not {verb} "),
             q(path.clone()),
