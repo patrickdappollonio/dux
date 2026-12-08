@@ -289,6 +289,9 @@ enum BodySpec {
         unknown_id: &'static str,
         stopped: &'static str,
     },
+    /// Route reads a JSON body listing the live terminals in the unknown-id pass
+    /// and `stopped` in the stopped-engine pass.
+    CurrentTerminals { stopped: &'static str },
     /// Route reads a raw non-JSON body.
     Raw(&'static str),
     /// Route takes no body.
@@ -779,7 +782,9 @@ const ROUTE_BODIES: &[RouteBody] = &[
     (
         "POST",
         "/api/v1/terminals/reorder",
-        BodySpec::json(r#"{"terminal_ids":[]}"#),
+        BodySpec::CurrentTerminals {
+            stopped: r#"{"terminal_ids":["t1"]}"#,
+        },
     ),
     // Standalone terminal files
     (
@@ -934,13 +939,47 @@ fn build_body_map(
     (map, violations)
 }
 
+async fn current_terminal_ids(app: &Router, transport: Transport) -> Vec<String> {
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/terminals")
+        .body(Body::empty())
+        .unwrap();
+    if matches!(transport, Transport::ControlSocket) {
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(Arrival::Unix { uid: 1000 }));
+    }
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "GET /api/v1/terminals must succeed while walking live routes"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    list.as_array()
+        .expect("GET /api/v1/terminals returns an array")
+        .iter()
+        .map(|terminal| {
+            terminal["id"]
+                .as_str()
+                .expect("terminal carries an id")
+                .to_string()
+        })
+        .collect()
+}
+
 /// Build a request for `(method, template)` aimed at hitting either an unknown
 /// id or (with the engine stopped) a syntactically valid request that reaches
 /// the engine.
-fn request_for(
+async fn request_for(
+    app: &Router,
     method: &Method,
     template: &str,
     shape: RequestShape,
+    transport: Transport,
     spec: Option<BodySpec>,
 ) -> Request<Body> {
     let uri = request_uri(method, template, shape);
@@ -964,6 +1003,16 @@ fn request_for(
             };
             Body::from(payload)
         }
+        Some(BodySpec::CurrentTerminals { stopped }) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            match shape {
+                RequestShape::UnknownId => {
+                    let ids = current_terminal_ids(app, transport).await;
+                    Body::from(serde_json::json!({ "terminal_ids": ids }).to_string())
+                }
+                RequestShape::ValidForStopped => Body::from(stopped),
+            }
+        }
         Some(BodySpec::Raw(raw)) => Body::from(raw),
         Some(BodySpec::Empty) | None => Body::empty(),
     };
@@ -985,7 +1034,7 @@ async fn walk_routes(
         if needs_body_entry && spec.is_none() {
             continue;
         }
-        let mut req = request_for(method, template, shape, spec);
+        let mut req = request_for(app, method, template, shape, transport, spec).await;
         if matches!(transport, Transport::ControlSocket) {
             req.extensions_mut()
                 .insert(axum::extract::ConnectInfo(Arrival::Unix { uid: 1000 }));

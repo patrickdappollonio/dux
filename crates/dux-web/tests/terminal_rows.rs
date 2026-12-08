@@ -376,7 +376,7 @@ async fn terminal_reorders_tell_a_malformed_order_from_a_changed_list() {
     let list_path = "/api/v1/terminals/reorder";
     for (ids, said) in [
         (vec![second.clone(), second.clone()], "duplicate ids"),
-        (vec![String::new()], "must not be empty"),
+        (Vec::new(), "got 0"),
     ] {
         let (status, reason, subject, body) =
             reorder_answer(addr, list_path, json!({ "terminal_ids": ids })).await;
@@ -388,7 +388,7 @@ async fn terminal_reorders_tell_a_malformed_order_from_a_changed_list() {
         let message = answer["message"].as_str().expect("a sentence");
         assert!(message.contains(said), "{ids:?}: {message}");
     }
-    for stale in [vec![second], Vec::new()] {
+    for stale in [vec![second], vec![String::new()]] {
         let (status, reason, subject, body) =
             reorder_answer(addr, list_path, json!({ "terminal_ids": stale })).await;
         assert_eq!(status, 409, "{stale:?}: {body}");

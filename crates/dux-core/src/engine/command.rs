@@ -2141,27 +2141,11 @@ impl Engine {
     /// `terminal_ids` must be exactly the full set; each terminal's runtime
     /// `sort_order` is stamped to its index, with no storage write.
     fn reorder_terminals(&mut self, terminal_ids: &[String]) -> anyhow::Result<()> {
-        if terminal_ids.iter().any(|id| id.trim().is_empty()) {
-            return Err(crate::answer::Refused::invalid(
-                Some("terminal_ids"),
-                "Cannot reorder terminals: terminal ids must not be empty.",
-            )
-            .into());
-        }
         let current: Vec<String> = self.companion_terminals.keys().cloned().collect();
         if let Err(problem) = validate_reorder(&current, terminal_ids, "terminal") {
-            let refused = match problem {
-                ReorderProblem::DuplicateIds { .. } => {
-                    crate::answer::Refused::invalid(None, problem.to_string())
-                }
-                ReorderProblem::NoIds { .. } | ReorderProblem::DifferentSet { .. } => {
-                    crate::answer::Refused::changed(
-                        crate::answer::Subject::List,
-                        "The terminals changed while you were moving one; try again.",
-                    )
-                }
-            };
-            return Err(refused.into());
+            return Err(problem
+                .refused_for_list("The terminals changed while you were moving one; try again.")
+                .into());
         }
 
         for (index, id) in terminal_ids.iter().enumerate() {
@@ -4666,12 +4650,12 @@ mod tests {
         insert_terminal(&mut engine, "term-1", 0);
         insert_terminal(&mut engine, "term-2", 1);
 
-        // Both a partial list and an empty list when terminals exist are stale lists.
-        for terminal_ids in [vec!["term-1".into()], Vec::new()] {
+        // Only one of the two terminals, or an unknown id, is a stale list.
+        for terminal_ids in [vec!["term-1".into()], vec![String::new()]] {
             let err = engine
                 .apply(Command::ReorderTerminals { terminal_ids })
                 .map(|_| ())
-                .expect_err("stale terminal list must error");
+                .expect_err("incomplete set must error");
             let reasoned = crate::answer::reason_of(&err);
             assert_eq!(
                 (reasoned.reason, reasoned.subject),
@@ -4688,12 +4672,12 @@ mod tests {
     }
 
     #[test]
-    fn reorder_terminals_rejects_duplicate_or_blank_ids_as_invalid() {
+    fn reorder_terminals_rejects_duplicate_or_no_ids_as_invalid() {
         let (mut engine, _tmp) = test_engine();
         insert_terminal(&mut engine, "term-1", 0);
         insert_terminal(&mut engine, "term-2", 1);
 
-        for terminal_ids in [vec!["term-1".into(), "term-1".into()], vec![String::new()]] {
+        for terminal_ids in [vec!["term-1".into(), "term-1".into()], Vec::new()] {
             let err = engine
                 .apply(Command::ReorderTerminals { terminal_ids })
                 .map(|_| ())
