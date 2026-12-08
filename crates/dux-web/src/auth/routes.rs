@@ -5,11 +5,13 @@
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use dux_core::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 use dux_core::auth::{MinimumFailure, Password};
+use dux_core::client::stated::DONE_HEADER;
 use dux_core::web_sessions::{NewToken, SessionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -81,15 +83,57 @@ async fn status(
     response
 }
 
-fn refusal(status: StatusCode, body: serde_json::Value) -> Response {
-    (status, Json(body)).into_response()
+fn refusal(reason: Reason, body: serde_json::Value) -> Response {
+    let status = StatusCode::from_u16(reason.status())
+        .expect("every reason's status is a valid HTTP status");
+    let mut response = (status, Json(body)).into_response();
+    response.headers_mut().insert(
+        HeaderName::from_static(REASON_HEADER),
+        HeaderValue::from_static(reason.token()),
+    );
+    response
+}
+
+fn password_changed(message: &str) -> Response {
+    let mut response = refusal(
+        Reason::Changed,
+        json!({
+            "error": "password_changed",
+            "message": message,
+        }),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static(SUBJECT_HEADER),
+        HeaderValue::from_static(Subject::Password.token()),
+    );
+    response
+}
+
+fn password_not_in_force(problems: &[String]) -> Response {
+    let mut response = refusal(
+        Reason::Refused,
+        json!({
+            "error": "password_not_in_force",
+            "message": format!(
+                "The new password is saved in config.toml, but dux cannot use it until \
+                 these problems in that file are fixed: {}. Until then the old password \
+                 stays in force.",
+                problems.join("; ")
+            ),
+        }),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static(DONE_HEADER),
+        HeaderValue::from_static(DonePart::File.token()),
+    );
+    response
 }
 
 fn rate_limited(limited: super::admission::Limited) -> Response {
     let seconds = limited.seconds;
     let from = limited.held_by.words();
     let mut response = refusal(
-        StatusCode::TOO_MANY_REQUESTS,
+        Reason::RateLimited,
         json!({
             "error": "rate_limited",
             "retry_after_seconds": seconds,
@@ -111,7 +155,7 @@ fn rate_limited(limited: super::admission::Limited) -> Response {
 
 fn busy() -> Response {
     let mut response = refusal(
-        StatusCode::TOO_MANY_REQUESTS,
+        Reason::RateLimited,
         json!({
             "error": "rate_limited",
             "retry_after_seconds": 1,
@@ -126,14 +170,14 @@ fn busy() -> Response {
 
 fn bad_request(message: &str) -> Response {
     refusal(
-        StatusCode::BAD_REQUEST,
+        Reason::Invalid,
         json!({ "error": "bad_request", "message": message }),
     )
 }
 
 fn too_long(maximum: u32) -> Response {
     refusal(
-        StatusCode::BAD_REQUEST,
+        Reason::Invalid,
         json!({
             "error": "password_too_long",
             "maximum": maximum,
@@ -146,7 +190,7 @@ fn too_long(maximum: u32) -> Response {
 
 fn server_error(message: &str) -> Response {
     refusal(
-        StatusCode::INTERNAL_SERVER_ERROR,
+        Reason::Failed,
         json!({ "error": "internal", "message": message }),
     )
 }
@@ -281,6 +325,9 @@ async fn sign_in(
     kind: SessionKind,
 ) -> SignIn {
     let snapshot = state.auth.snapshot();
+    if let Some(detail) = snapshot.broken.as_deref() {
+        return SignIn::Refused(super::middleware::broken(detail, &auth.0.classification));
+    }
     let config = &snapshot.config;
     let raw = match bounded_body(
         request.into_body(),
@@ -321,7 +368,7 @@ async fn sign_in(
             }
         }
         Verify::Wrong => SignIn::Refused(refusal(
-            StatusCode::UNAUTHORIZED,
+            Reason::WrongPassword,
             json!({ "error": "wrong_password", "message": "That password is not right." }),
         )),
         Verify::Blocked => SignIn::Refused(super::middleware::blocked()),
@@ -338,7 +385,7 @@ async fn sign_in(
 /// The answer to a sign-in on a dux with no password.
 fn no_password() -> Response {
     refusal(
-        StatusCode::CONFLICT,
+        Reason::Refused,
         json!({
             "error": "no_password",
             "message": "No password is set on this dux, so there is nothing to sign in to.",
@@ -348,12 +395,8 @@ fn no_password() -> Response {
 
 /// The answer to a sign-in whose password changed while it was checked.
 fn password_changed_meanwhile() -> Response {
-    refusal(
-        StatusCode::CONFLICT,
-        json!({
-            "error": "password_changed",
-            "message": "The password changed while this sign-in was being checked. Sign in with the new one.",
-        }),
+    password_changed(
+        "The password changed while this sign-in was being checked. Sign in with the new one.",
     )
 }
 
@@ -395,7 +438,7 @@ fn below_minimums(check: &dux_core::auth::MinimumCheck) -> Response {
         match failure {
             MinimumFailure::TooShort { minimum, .. } => {
                 return refusal(
-                    StatusCode::BAD_REQUEST,
+                    Reason::Invalid,
                     json!({
                         "error": "password_too_short",
                         "minimum": minimum,
@@ -410,7 +453,7 @@ fn below_minimums(check: &dux_core::auth::MinimumCheck) -> Response {
             // could never be used to sign in here.
             MinimumFailure::ControlCharacter => {
                 return refusal(
-                    StatusCode::BAD_REQUEST,
+                    Reason::Invalid,
                     json!({
                         "error": "password_control_character",
                         "message": "That password contains a line break, a tab or another \
@@ -424,7 +467,7 @@ fn below_minimums(check: &dux_core::auth::MinimumCheck) -> Response {
     }
     let strength = &check.strength;
     refusal(
-        StatusCode::BAD_REQUEST,
+        Reason::Invalid,
         json!({
             "error": "weak_password",
             "score": strength.score,
@@ -469,7 +512,7 @@ async fn expected_hash(
                         format!(" {}", route_refusal(a.classification.via, cause))
                     });
                 return WriteOver::Refused(refusal(
-                    StatusCode::FORBIDDEN,
+                    Reason::Forbidden,
                     json!({
                         // backtick-ok: an HTTP refusal body, not a status.
                         "error": "first_password_not_here",
@@ -486,7 +529,7 @@ async fn expected_hash(
         Some(hash) => {
             let Some(current) = current else {
                 return WriteOver::Refused(refusal(
-                    StatusCode::BAD_REQUEST,
+                    Reason::Invalid,
                     json!({
                         "error": "current_password_required",
                         "message": "Changing the password needs the current one.",
@@ -499,18 +542,15 @@ async fn expected_hash(
             WriteOver::Refused(match state.auth.verify(&a.classification, current).await {
                 Verify::Right { .. } => return WriteOver::Hash(hash.to_string()),
                 Verify::Wrong => refusal(
-                    StatusCode::FORBIDDEN,
+                    Reason::Forbidden,
                     json!({ "error": "wrong_current_password" }),
                 ),
                 Verify::Blocked => super::middleware::blocked(),
                 Verify::Wait(limited) => rate_limited(limited),
                 Verify::Busy => busy(),
-                Verify::NoPassword | Verify::Stale => refusal(
-                    StatusCode::CONFLICT,
-                    json!({
-                        "error": "password_changed",
-                        "message": "The password changed while this was being checked, so nothing was changed. Try again.",
-                    }),
+                Verify::NoPassword | Verify::Stale => password_changed(
+                    "The password changed while this was being checked, so nothing was changed. \
+                     Try again.",
                 ),
                 Verify::Failed(error) => {
                     server_error(&format!("Could not check the current password: {error}"))
@@ -632,18 +672,7 @@ async fn change_password(
     match written {
         // Stored, but the file has problems that stop dux starting with it, so the
         // reload is refused and the old password stays in force.
-        Ok(PasswordWrite::NotInForce(problems)) => refusal(
-            StatusCode::CONFLICT,
-            json!({
-                "error": "password_not_in_force",
-                "message": format!(
-                    "The new password is saved in config.toml, but dux cannot use it until \
-                     these problems in that file are fixed: {}. Until then the old password \
-                     stays in force.",
-                    problems.join("; ")
-                ),
-            }),
-        ),
+        Ok(PasswordWrite::NotInForce(problems)) => password_not_in_force(&problems),
         Ok(PasswordWrite::Written { hash, file_write }) => {
             match hash {
                 Some(hash) => state.auth.applied(
@@ -667,19 +696,16 @@ async fn change_password(
             check,
         ))) => below_minimums(&check),
         Ok(PasswordWrite::Refused(dux_core::config_keys::SetPasswordError::ChangedMeanwhile)) => {
-            refusal(
-                StatusCode::CONFLICT,
-                json!({
-                    "error": "password_changed",
-                    "message": "The password was changed by someone else meanwhile, so nothing was changed. Try again.",
-                }),
+            password_changed(
+                "The password was changed by someone else meanwhile, so nothing was changed. Try \
+                 again.",
             )
         }
         // What the file holds stops the change; the sentence says what to
         // fix, so it is the answer rather than a server error.
         Ok(PasswordWrite::Refused(dux_core::config_keys::SetPasswordError::Refused(sentence))) => {
             refusal(
-                StatusCode::CONFLICT,
+                Reason::Refused,
                 json!({
                     "error": "password_refused_by_config",
                     "message": format!(

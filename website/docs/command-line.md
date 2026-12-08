@@ -480,7 +480,7 @@ and bans included.
 A sign-in stays good until:
 
 - it goes unused for `[server.auth] cli_token_idle_days` on that dux (30 by default);
-- you run `dux remote logout`;
+- you run `dux remote logout`, which says so when the sign-in had already ended there;
 - the password changes, which signs every command line out at once.
 
 Signing in again where you already were ends the earlier sign-in on that dux. If it cannot
@@ -537,12 +537,17 @@ Scripts can rely on these:
 | Code | Meaning |
 |---|---|
 | `0` | It worked. |
-| `1` | The change failed or partly failed, or what you named does not exist. |
+| `1` | The change failed or partly failed, what was named does not exist, the password is wrong, this address is banned, or `[server.auth]` is broken on the server. |
 | `2` | The command line is wrong: a bad flag, a name two things share, an unknown remote. |
 | `3` | Refused: dux understood the request and did not do it; the sentence it printed says why and what to do next. |
-| `4` | dux isn't running, or does not answer. |
-| `5` | The remote asks for its password and this machine needs a sign-in there (none saved, or the saved one ended). |
-| `6` | The outcome is unknown: the wait ran out and the change keeps running, or the change was sent and its answer was lost or was a server error. |
+| `4` | dux isn't running, or does not answer (including a read, sign-in or sign-out answered 502, 503 or 504 with no dux reason, or a change answered 503 with no dux reason). |
+| `5` | The remote asks for its password and this machine needs a sign-in there (none saved, or the saved one ended); sign in with `dux remote login`. |
+| `6` | The outcome is unknown: the wait ran out and the change keeps running, or a change was sent and its answer was lost or was a server error (including a 502 or 504 with no dux reason). |
+
+Too many sign-in attempts (rate limited) exits 3; a wrong password, a banned address or a
+broken `[server.auth]` on the server exits 1; a 502, 503 or 504 with no dux reason exits 4
+for a read, sign-in or sign-out and for a change answered 503, and exits 6 for a change
+answered 502 or 504.
 
 `dux operations show <id>` exits 0 for a change that succeeded, 1 for one that failed or
 partly failed, and 6 for one still running.

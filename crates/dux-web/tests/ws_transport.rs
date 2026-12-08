@@ -4205,7 +4205,7 @@ async fn tearing_down_agent_pty_closes_its_attached_socket() {
 /// The session-nested git and file routes reach their handlers over real HTTP (a
 /// stage against an unknown session 404s), and the old body-keyed `/api/v1/git/*` /
 /// `/api/v1/file/*` paths no longer reach the handler (they fall through to the
-/// fallback's `{"error":"not_found"}`, never a handler's answer).
+/// fallback's 404 `unknown` / `route` envelope, never a handler's answer).
 #[tokio::test]
 async fn rest_nested_git_and_file_routes_resolve() {
     let (addr, _tmp) = boot().await;
@@ -4232,29 +4232,47 @@ async fn rest_nested_git_and_file_routes_resolve() {
     );
 
     // The retired body-keyed paths no longer reach a handler.
-    let old_git = client
-        .post(format!("http://{addr}/api/v1/git/stage"))
-        .json(&serde_json::json!({"session_id":"nope","path":"a.txt"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        old_git.text().await.unwrap(),
-        r#"{"error":"not_found"}"#,
-        "the old body-keyed /api/v1/git/* path must be gone"
-    );
-
-    let old_file = client
-        .post(format!("http://{addr}/api/v1/file/read"))
-        .json(&serde_json::json!({"session_id":"nope","path":"a.txt"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        old_file.text().await.unwrap(),
-        r#"{"error":"not_found"}"#,
-        "the old body-keyed /api/v1/file/* path must be gone"
-    );
+    for (path, label) in [
+        (
+            "/api/v1/git/stage",
+            "the old body-keyed /api/v1/git/* path must be gone",
+        ),
+        (
+            "/api/v1/file/read",
+            "the old body-keyed /api/v1/file/* path must be gone",
+        ),
+    ] {
+        let resp = client
+            .post(format!("http://{addr}{path}"))
+            .json(&serde_json::json!({"session_id":"nope","path":"a.txt"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 404, "{label}");
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown"),
+            "{label}"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("route"),
+            "{label}"
+        );
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "unknown",
+                "message": "That address is not one dux answers.",
+            }),
+            "{label}"
+        );
+    }
 }
 
 /// The thin programmability reads (`GET /api/v1/sessions/:id`, `/api/v1/sessions`,

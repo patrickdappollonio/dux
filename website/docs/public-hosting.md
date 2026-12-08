@@ -465,13 +465,13 @@ proxy_read_timeout 1h;      # or an idle agent's socket is closed under you
 > `require = "everywhere"` either way. Why:
 > [Behind a reverse proxy](/docs/web-login#behind-a-reverse-proxy).
 
-### `403 this dux server does not serve the requested host`
+### `403 This dux server does not serve the requested host.`
 
 The Host allowlist. The proxy is forwarding a `Host` that dux does not accept, almost
 always your public hostname before you added it to `allowed_hosts`. Add it and run
 **Reload config**: the running server answers by the new list with no restart.
 
-### `403 cross-origin WebSocket upgrade rejected`, or `cross-origin request rejected` on a write
+### `403 Cross-origin WebSocket upgrade rejected.`, or `Cross-origin request rejected.` on a write
 
 The same-origin check. dux compares the browser's `Origin` against the request's `Host` on
 every socket upgrade and every `POST`, `PATCH`, `PUT` and `DELETE`. A proxy that

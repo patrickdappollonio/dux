@@ -5,9 +5,10 @@
 
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use dux_core::answer::{REASON_HEADER, Reason};
 use serde_json::json;
 
 use super::RequestAuth;
@@ -58,31 +59,39 @@ fn is_websocket_upgrade(request: &Request) -> bool {
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
+fn auth_json(reason: Reason, body: serde_json::Value) -> Response {
+    let status = StatusCode::from_u16(reason.status())
+        .expect("every reason's status is a valid HTTP status");
+    let mut response = (status, axum::Json(body)).into_response();
+    response.headers_mut().insert(
+        HeaderName::from_static(REASON_HEADER),
+        HeaderValue::from_static(reason.token()),
+    );
+    response
+}
+
 /// The JSON refusals of the contract.
 pub(crate) fn auth_required() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        axum::Json(json!({ "error": "auth_required" })),
-    )
-        .into_response()
+    auth_json(Reason::AuthRequired, json!({ "error": "auth_required" }))
 }
 
 pub(crate) fn blocked() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        axum::Json(json!({ "error": "blocked" })),
-    )
-        .into_response()
+    auth_json(Reason::Blocked, json!({ "error": "blocked" }))
 }
 
 /// A fresh page load from a blocked address: see [`super::blocked_page`].
 fn blocked_page() -> Response {
-    (
+    let mut response = (
         StatusCode::FORBIDDEN,
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
         super::blocked_page::BLOCKED_PAGE.as_str(),
     )
-        .into_response()
+        .into_response();
+    response.headers_mut().insert(
+        HeaderName::from_static(REASON_HEADER),
+        HeaderValue::from_static(Reason::Blocked.token()),
+    );
+    response
 }
 
 /// Whether a request is the browser loading a page (a document
@@ -118,12 +127,11 @@ pub(crate) fn broken_body(
     }
 }
 
-fn broken(detail: &str, classification: &super::provenance::Classification) -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        axum::Json(broken_body(detail, classification)),
+pub(crate) fn broken(detail: &str, classification: &super::provenance::Classification) -> Response {
+    auth_json(
+        Reason::AuthConfigInvalid,
+        broken_body(detail, classification),
     )
-        .into_response()
 }
 
 /// Accept the upgrade and close it with `code`, so the browser hears why.
@@ -143,7 +151,7 @@ async fn close_upgrade(request: Request, code: u16) -> Response {
                     .await;
             })
             .into_response(),
-        Err(rejection) => rejection.into_response(),
+        Err(rejection) => crate::server::ws_upgrade_rejection(&rejection),
     }
 }
 

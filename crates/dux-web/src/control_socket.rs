@@ -7,10 +7,10 @@ use std::io;
 use axum::Router;
 use axum::extract::Request;
 use axum::extract::connect_info::Connected;
-use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::serve::IncomingStream;
+use dux_core::answer::{Reason, Subject};
 
 use crate::auth::Arrival;
 
@@ -51,21 +51,18 @@ pub(crate) async fn control_socket_routes(request: Request, next: Next) -> Respo
 }
 
 fn not_on_control_socket() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        "this route is not served on the control socket",
+    crate::answer::Answer::new(
+        Reason::Unknown,
+        "That address is not served on the control socket.",
     )
-        .into_response()
+    .subject(Subject::Route)
+    .into_response()
 }
 
 /// What answers a request no route matched, on every listener.
 pub(crate) async fn fallback(request: Request) -> Response {
     if request.uri().path().starts_with("/api/") {
-        return (
-            StatusCode::NOT_FOUND,
-            axum::Json(serde_json::json!({ "error": "not_found" })),
-        )
-            .into_response();
+        return crate::answer::unknown(Subject::Route).into_response();
     }
     if crate::auth::provenance::over_control_socket(&request) {
         return not_on_control_socket();
@@ -204,14 +201,45 @@ pub(crate) fn spawn_control_leg(
 mod tests {
     use super::*;
     use axum::body::Body;
+    use axum::http::StatusCode;
     use tower::ServiceExt;
 
-    async fn status_over_socket(app: &Router, path: &str) -> StatusCode {
+    async fn response_over_socket(app: &Router, path: &str) -> Response {
         let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
         request
             .extensions_mut()
             .insert(axum::extract::ConnectInfo(Arrival::Unix { uid: 1000 }));
-        app.clone().oneshot(request).await.unwrap().status()
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn assert_unknown_route(response: Response, label: &str) {
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{label}");
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown"),
+            "{label}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("route"),
+            "{label}"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{label}: {e}: {}", String::from_utf8_lossy(&bytes)));
+        assert_eq!(body["error"], "unknown", "{label}: {body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m.ends_with('.')),
+            "{label}: {body}"
+        );
     }
 
     /// The socket serves the REST API and nothing a browser drives: no PTY or
@@ -220,7 +248,9 @@ mod tests {
     async fn the_socket_serves_the_rest_routes_and_not_the_pty_sockets() {
         let (_tmp, app) = crate::test_support::router_no_auth();
         assert_eq!(
-            status_over_socket(&app, "/api/v1/workspace").await,
+            response_over_socket(&app, "/api/v1/workspace")
+                .await
+                .status(),
             StatusCode::OK
         );
         for absent in [
@@ -238,11 +268,16 @@ mod tests {
             "/api/v1/file-drop",
             "/api/v1/no-such-route",
         ] {
-            assert_eq!(
-                status_over_socket(&app, absent).await,
-                StatusCode::NOT_FOUND,
-                "{absent}"
-            );
+            assert_unknown_route(response_over_socket(&app, absent).await, absent).await;
+        }
+        // Unmatched /api/ paths over HTTP also answer 404 unknown/route in the envelope.
+        for absent in ["/api/v1/no-such-route", "/api/nothing/here"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(absent).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_unknown_route(response, absent).await;
         }
     }
 

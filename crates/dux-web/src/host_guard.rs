@@ -27,9 +27,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use dux_core::answer::Reason;
 
 // ── Host normalization helpers ─────────────────────────────────────────────
 
@@ -376,12 +376,17 @@ async fn host_allowlist_middleware(
         .and_then(crate::auth::provenance::header_text);
     match host {
         Some(h) if allowlist.allows_host(h) => next.run(request).await,
-        Some(_) => (
-            StatusCode::FORBIDDEN,
-            "this dux server does not serve the requested host",
+        Some(_) => crate::answer::Answer::new(
+            Reason::Forbidden,
+            "This dux server does not serve the requested host. Add it to [server] allowed_hosts \
+             if it should.",
         )
-            .into_response(),
-        None => (StatusCode::FORBIDDEN, "missing or invalid Host header").into_response(),
+        .into_response(),
+        None => crate::answer::Answer::new(
+            Reason::Forbidden,
+            "The request's Host header is missing or invalid.",
+        )
+        .into_response(),
     }
 }
 
@@ -397,6 +402,7 @@ pub fn host_allowlist_layer(router: Router, allowlist: HostAllowlist) -> Router 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use std::sync::atomic::AtomicBool;
 
     // ── strip_host_port ───────────────────────────────────────────────────
@@ -810,5 +816,45 @@ mod tests {
             TailscaleLiteralRule::Refuse,
         );
         assert!(al.allows_host("dux.example.com."), "trailing dot stripped");
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_missing_host_answers_forbidden_envelope() {
+        use tower::ServiceExt;
+        let router = host_allowlist_layer(
+            Router::new().route("/x", axum::routing::get(|| async { "ok" })),
+            HostAllowlist::new(&ips(&["127.0.0.1"]), &[], TailscaleLiteralRule::Refuse),
+        );
+        for (what, host) in [
+            ("disallowed host", Some("evil.example.com")),
+            ("missing host", None),
+        ] {
+            let mut req = axum::http::Request::builder().uri("/x");
+            if let Some(host) = host {
+                req = req.header("Host", host);
+            }
+            let response = router
+                .clone()
+                .oneshot(req.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|v| v.to_str().ok()),
+                Some("forbidden"),
+                "{what}"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("{what}: {e}: {}", String::from_utf8_lossy(&bytes)));
+            assert_eq!(body["error"], "forbidden", "{what}: {body}");
+            let message = body["message"].as_str().expect("message sentence");
+            assert!(message.ends_with('.'), "{what}: {message}");
+        }
     }
 }

@@ -12,9 +12,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade as AxumWebSocketUpgrade};
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::HeaderMap;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -1076,7 +1076,12 @@ async fn rest_mutation_origin_check(request: Request, next: Next) -> Response {
         && !crate::auth::provenance::over_control_socket(&request)
         && !same_origin_allowed(request.headers())
     {
-        return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
+        return crate::answer::Answer::new(
+            dux_core::answer::Reason::Forbidden,
+            "Cross-origin request rejected. Send the request from the same host, or forward the \
+             original Host header.",
+        )
+        .into_response();
     }
     next.run(request).await
 }
@@ -1173,22 +1178,27 @@ fn acquire_ws_permit(
     }
 }
 
+/// Wait advertised in `Retry-After` when a WebSocket connection cap is full.
+const WS_CAPACITY_RETRY_AFTER_SECS: u64 = 2;
+
 /// The 403 answering a WebSocket upgrade whose `Origin` is not this server's.
 pub(crate) fn cross_origin_upgrade_refused() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        "cross-origin WebSocket upgrade rejected",
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::Forbidden,
+        "Cross-origin WebSocket upgrade rejected. Connect from the same host, or forward the \
+         original Host header.",
     )
-        .into_response()
+    .into_response()
 }
 
 /// The 503 answering a WebSocket upgrade whose connection class is at its cap.
 fn too_many_ws_connections() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "too many WebSocket connections; try again shortly",
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::AtCapacity,
+        "Too many WebSocket connections are open right now. Try again shortly.",
     )
-        .into_response()
+    .retry_after(WS_CAPACITY_RETRY_AFTER_SECS)
+    .into_response()
 }
 
 /// Which PTY a nested socket streams: an agent session's provider PTY, a companion
@@ -1281,6 +1291,69 @@ struct PtyBeatFrame {
     /// screen is.
     #[serde(default)]
     shown: bool,
+}
+
+/// Map a WebSocket upgrade rejection into the answer scheme as an invalid
+/// request.
+pub(crate) fn ws_upgrade_rejection(
+    rejection: &axum::extract::ws::rejection::WebSocketUpgradeRejection,
+) -> Response {
+    let sentence = format!(
+        "Invalid WebSocket upgrade request: {}.",
+        rejection.body_text().trim_end_matches('.')
+    );
+    crate::answer::Answer::new(dux_core::answer::Reason::Invalid, sentence).into_response()
+}
+
+struct WebSocketUpgrade(AxumWebSocketUpgrade);
+
+impl WebSocketUpgrade {
+    fn max_message_size(self, max: usize) -> AxumWebSocketUpgrade {
+        self.0.max_message_size(max)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for WebSocketUpgrade {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        AxumWebSocketUpgrade::from_request_parts(parts, state)
+            .await
+            .map(Self)
+            .map_err(|rejection| ws_upgrade_rejection(&rejection))
+    }
+}
+
+struct Path<T>(T);
+
+impl<T, S> FromRequestParts<S> for Path<T>
+where
+    axum::extract::Path<T>:
+        FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
+    S: Send + Sync,
+{
+    type Rejection = crate::answer::Answer;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Path(value)| Self(value))
+            .map_err(|rejection| {
+                crate::answer::Answer::new(
+                    dux_core::answer::Reason::Invalid,
+                    format!(
+                        "Invalid path parameter: {}.",
+                        rejection.body_text().trim_end_matches('.')
+                    ),
+                )
+            })
+    }
 }
 
 /// What a terminal socket's upgrade handler extracted from its request.
@@ -1390,18 +1463,22 @@ async fn ws_session_pty_upgrade(
     // Validate the session before the upgrade, length-bound first, so a bad id is a clean
     // 404 rather than a socket that opens and closes.
     if !crate::rest_common::id_within_bound(&id) {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+        return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
     }
     match state.engine.session_worktree(id.clone()).await {
         Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Ok(None) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     // The PTY this route streams is the agent's SESSION-SLOT tab, whose id comes
     // from the resolver rather than being assumed equal to the path's session id.
     let slot_tab_id = match state.engine.slot_tab_id(id.clone()).await {
         Ok(Some(slot_tab_id)) => slot_tab_id,
-        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Ok(None) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     };
     let Some(permit) = acquire_ws_permit(
@@ -1441,12 +1518,17 @@ async fn ws_terminal_pty_upgrade(
     if !same_origin_allowed(&headers) {
         return cross_origin_upgrade_refused();
     }
-    if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+    if !crate::rest_common::id_within_bound(&id) {
+        return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+    }
+    if !crate::rest_common::id_within_bound(&tid) {
+        return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
     }
     match state.engine.session_worktree(id.clone()).await {
         Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Ok(None) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
@@ -1456,7 +1538,9 @@ async fn ws_terminal_pty_upgrade(
         .await
     {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Ok(false) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     let Some(permit) = acquire_ws_permit(
@@ -1496,8 +1580,11 @@ async fn ws_project_terminal_pty_upgrade(
     if !same_origin_allowed(&headers) {
         return cross_origin_upgrade_refused();
     }
-    if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+    if !crate::rest_common::id_within_bound(&id) {
+        return crate::answer::unknown(dux_core::answer::Subject::Project).into_response();
+    }
+    if !crate::rest_common::id_within_bound(&tid) {
+        return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
     }
     match state.engine.project_path(id.clone()).await {
         Ok(Some(_)) => {}
@@ -1511,7 +1598,9 @@ async fn ws_project_terminal_pty_upgrade(
         .await
     {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Ok(false) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     let terminal_row = match state.engine.terminal_row_of(tid.clone()).await {
@@ -1556,7 +1645,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&tid) {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+        return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
     }
     match state
         .engine
@@ -1564,7 +1653,9 @@ async fn ws_standalone_terminal_pty_upgrade(
         .await
     {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Ok(false) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     let terminal_row = match state.engine.terminal_row_of(tid.clone()).await {
@@ -1654,12 +1745,17 @@ async fn ws_tab_pty_upgrade(
     if !same_origin_allowed(&headers) {
         return cross_origin_upgrade_refused();
     }
-    if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tab) {
-        return (StatusCode::NOT_FOUND, "unknown tab").into_response();
+    if !crate::rest_common::id_within_bound(&id) {
+        return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+    }
+    if !crate::rest_common::id_within_bound(&tab) {
+        return crate::answer::unknown(dux_core::answer::Subject::Tab).into_response();
     }
     match state.engine.session_worktree(id.clone()).await {
         Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Ok(None) => {
+            return crate::answer::unknown(dux_core::answer::Subject::Session).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     }
     // Asked first: the resolver already answers whose slot tab it is.
@@ -1693,7 +1789,7 @@ async fn ws_tab_pty_upgrade(
     // Extra-tab ownership: `:tab` must belong to `:id`.
     match state.engine.tab_session(tab.clone()).await {
         Ok(Some(owner)) if owner == id => {}
-        Ok(_) => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
+        Ok(_) => return crate::answer::unknown(dux_core::answer::Subject::Tab).into_response(),
         Err(unanswered) => return unanswered.into_response(),
     }
     // Refuse a session already at its tab quota before taking a tab-pool permit, so one
@@ -1703,11 +1799,12 @@ async fn ws_tab_pty_upgrade(
         id.clone(),
         state.max_ws_tabs_per_agent,
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many tab connections for this agent; try again shortly",
+        return crate::answer::Answer::new(
+            dux_core::answer::Reason::AtCapacity,
+            "Too many tab connections are open for this agent right now. Try again shortly.",
         )
-            .into_response();
+        .retry_after(WS_CAPACITY_RETRY_AFTER_SECS)
+        .into_response();
     };
     let Some(permit) = acquire_ws_permit(
         &state.ws_tab_semaphore,
@@ -3841,6 +3938,7 @@ impl Drop for ClientCountGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use dux_core::client::stated::Stated;
 
     use crate::pty_owners::WriteClaim;
@@ -5633,27 +5731,6 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
-    /// [`oneshot_status`]'s request, answering the body instead.
-    async fn oneshot_body(app: &Router, method: &str, uri: &str, body: Option<&str>) -> String {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
-        let body = match body {
-            Some(b) => {
-                builder = builder.header("content-type", "application/json");
-                axum::body::Body::from(b.to_string())
-            }
-            None => axum::body::Body::empty(),
-        };
-        let response = app
-            .clone()
-            .oneshot(builder.body(body).unwrap())
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
     /// Helper: issue a request through the real router and return the status.
     async fn oneshot_status(
         app: &Router,
@@ -5833,7 +5910,7 @@ mod tests {
     /// The session-nested git/file routes reach their handlers: an unknown session
     /// resolves to 404 (auth off so the gate passes). Body-keyed
     /// `/api/v1/git/*` and `/api/v1/file/*` paths do not exist: they fall through
-    /// to the fallback's `{"error":"not_found"}`, never a handler's answer.
+    /// to the fallback's 404 `unknown` / `route` envelope, never a handler's answer.
     #[tokio::test]
     async fn nested_git_and_file_routes_reach_handlers() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -5862,29 +5939,45 @@ mod tests {
             StatusCode::NOT_FOUND,
             "the nested file route must reach the file handler and 404 the unknown session"
         );
-        // Body-keyed paths must not reach the handler (no 404 from it).
-        assert_eq!(
-            oneshot_body(
-                &app,
-                "POST",
+        // Body-keyed paths must not reach the handler (they hit the route fallback).
+        for (path, label) in [
+            (
                 "/api/v1/git/stage",
-                Some(r#"{"session_id":"nope","path":"a.txt"}"#)
-            )
-            .await,
-            r#"{"error":"not_found"}"#,
-            "the old body-keyed /api/v1/git/* path must be gone"
-        );
-        assert_eq!(
-            oneshot_body(
-                &app,
-                "POST",
+                "the old body-keyed /api/v1/git/* path must be gone",
+            ),
+            (
                 "/api/v1/file/read",
-                Some(r#"{"session_id":"nope","path":"a.txt"}"#)
+                "the old body-keyed /api/v1/file/* path must be gone",
+            ),
+        ] {
+            let reply = send_as_a_program(
+                app.clone(),
+                "POST",
+                path,
+                r#"{"session_id":"nope","path":"a.txt"}"#,
             )
-            .await,
-            r#"{"error":"not_found"}"#,
-            "the old body-keyed /api/v1/file/* path must be gone"
-        );
+            .await;
+            assert_eq!(reply.status, 404, "{label}");
+            assert_eq!(
+                reply.header(dux_core::answer::REASON_HEADER),
+                Some("unknown"),
+                "{label}"
+            );
+            assert_eq!(
+                reply.header(dux_core::answer::SUBJECT_HEADER),
+                Some("route"),
+                "{label}"
+            );
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "error": "unknown",
+                    "message": "That address is not one dux answers.",
+                }),
+                "{label}"
+            );
+        }
     }
 
     /// The literal `/reorder` segment does not collide with `:id` (a reorder with a
@@ -8385,6 +8478,22 @@ mod tests {
             StatusCode::FORBIDDEN,
             "cross-origin POST must be rejected"
         );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("forbidden")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&bytes)));
+        assert_eq!(body["error"], "forbidden", "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m.ends_with('.')),
+            "{body}"
+        );
     }
 
     /// A POST with `Origin: null` (sandboxed iframe / data: document) is always
@@ -8416,6 +8525,18 @@ mod tests {
             StatusCode::FORBIDDEN,
             "Origin: null must be treated as cross-origin and rejected"
         );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("forbidden")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&bytes)));
+        assert_eq!(body["error"], "forbidden", "{body}");
     }
 
     /// A POST with NO `Origin` header reaches the handler (non-browser client).
@@ -8457,7 +8578,7 @@ mod tests {
     // The WS upgrade handlers use `WebSocketUpgrade` as a function argument,
     // which requires a real `hyper::upgrade::OnUpgrade` extension that axum
     // inserts only for genuine TCP connections. `oneshot` in tower does not
-    // set this extension, so `WebSocketUpgrade` extraction fails (426) before
+    // set this extension, so `WebSocketUpgrade` extraction fails (400) before
     // the handler body -- and therefore before the origin check -- can run.
     // These tests must use a real bound server via `boot_plain_test_server`.
 
@@ -8473,45 +8594,360 @@ mod tests {
     /// strips hop-by-hop headers). A raw write exercises the same server code path
     /// as a real browser WS upgrade: the server sees an HTTP/1.1 GET with WS
     /// headers and runs the handler before any upgrade handshake.
+    /// Sends a raw HTTP/1.1 WebSocket upgrade request and parses the non-101 HTTP refusal.
+    async fn raw_http_reply(
+        addr: SocketAddr,
+        request: &str,
+    ) -> (u16, std::collections::HashMap<String, String>, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&raw[..end]);
+                let len = head
+                    .lines()
+                    .skip(1)
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= end + 4 + len {
+                    break;
+                }
+            }
+        }
+        let end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP response has headers");
+        let head = String::from_utf8_lossy(&raw[..end]);
+        let mut lines = head.lines();
+        let status_line = lines.next().expect("status line");
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse()
+            .expect("numeric status");
+        let mut headers = std::collections::HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let body = String::from_utf8_lossy(&raw[end + 4..]).into_owned();
+        (status, headers, body)
+    }
+
+    async fn raw_ws_refusal(
+        addr: SocketAddr,
+        path: &str,
+        origin: Option<&str>,
+    ) -> (u16, std::collections::HashMap<String, String>, String) {
+        let origin_line = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        let request = format!(
+            "GET {path} HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             {origin_line}\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             \r\n"
+        );
+        raw_http_reply(addr, &request).await
+    }
+
+    async fn serve_on_tcp(app: Router) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        addr
+    }
+
     #[tokio::test]
     async fn cross_origin_ws_upgrades_rejected_on_all_three_endpoints() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        // A real bound server so the `WebSocketUpgrade` extractor can find the
-        // hyper upgrade extension (which `oneshot` does not provide).
         let (_tmp, addr) = crate::test_support::boot_plain_test_server().await;
 
         let paths = [
             "/ws/events",
             "/ws/sessions/s1/pty",
             "/ws/sessions/s1/terminals/t1/pty",
+            "/ws/projects/p1/terminals/t1/pty",
+            "/ws/terminals/t1/pty",
+            "/ws/sessions/s1/tabs/tab1/pty",
         ];
 
         for path in &paths {
-            // Send a raw HTTP/1.1 WS upgrade request with a cross-origin Origin.
-            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let request = format!(
-                "GET {path} HTTP/1.1\r\n\
-                 Host: {addr}\r\n\
-                 Origin: http://evil.example.com\r\n\
+            let (status, headers, body) =
+                raw_ws_refusal(addr, path, Some("http://evil.example.com")).await;
+            assert_eq!(
+                status, 403,
+                "{path} must reject cross-origin WS upgrade with 403; got: {body}"
+            );
+            assert_eq!(
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
+                Some("forbidden"),
+                "{path}: {headers:?}"
+            );
+            let json: serde_json::Value =
+                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
+            assert_eq!(json["error"], "forbidden", "{path}: {json}");
+            assert!(
+                json["message"].as_str().is_some_and(|m| m.ends_with('.')),
+                "{path}: {json}"
+            );
+        }
+    }
+
+    async fn assert_ws_refusal(
+        addr: std::net::SocketAddr,
+        path: &str,
+        expected_status: u16,
+        expected_reason: &str,
+        expected_subject: Option<&str>,
+    ) -> std::collections::HashMap<String, String> {
+        let (status, headers, body) = raw_ws_refusal(addr, path, None).await;
+        assert_eq!(status, expected_status, "{path}: {body}");
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .map(String::as_str),
+            Some(expected_reason),
+            "{path}: {headers:?}"
+        );
+        if let Some(subject) = expected_subject {
+            assert_eq!(
+                headers
+                    .get(dux_core::answer::SUBJECT_HEADER)
+                    .map(String::as_str),
+                Some(subject),
+                "{path}: {headers:?}"
+            );
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
+        assert_eq!(json["error"], expected_reason, "{path}: {json}");
+        headers
+    }
+
+    #[tokio::test]
+    async fn ws_upgrade_refusals_carry_their_reason_subject_and_retry_after() {
+        use crate::engine_actor::{Pass, passing_through};
+
+        // Unknown agent, project, terminal and tab -> 404 unknown with its subject.
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let seeded_addr = serve_on_tcp(router(handle)).await;
+        let long = "x".repeat(crate::rest_common::MAX_ID_LEN + 1);
+        for (path, subject) in [
+            ("/ws/sessions/nope/pty", "session"),
+            (&format!("/ws/sessions/{long}/pty"), "session"),
+            ("/ws/sessions/nope/terminals/t1/pty", "session"),
+            ("/ws/sessions/s1/terminals/nope/pty", "terminal"),
+            (&format!("/ws/sessions/s1/terminals/{long}/pty"), "terminal"),
+            ("/ws/projects/nope/terminals/t1/pty", "project"),
+            ("/ws/projects/p1/terminals/nope/pty", "terminal"),
+            ("/ws/terminals/nope/pty", "terminal"),
+            ("/ws/sessions/nope/tabs/tab1/pty", "session"),
+            ("/ws/sessions/s1/tabs/nope/pty", "tab"),
+        ] {
+            assert_ws_refusal(seeded_addr, path, 404, "unknown", Some(subject)).await;
+        }
+
+        // At-capacity caps (global connection cap and per-agent tab quota) -> 503 at-capacity + Retry-After.
+        let cap_tmp = tempfile::tempdir().unwrap();
+        let cap_handle = seeded_engine_handle(cap_tmp.path());
+        let (extra_tab_id, _) = cap_handle
+            .create_agent_tab("s1".to_string(), None, None)
+            .await
+            .expect("create an extra tab for cap checks");
+        let zero_caps = build_app(
+            cap_handle.clone(),
+            Router::new(),
+            RouterParams::plain_http().with_max_websocket_connections(0, 0, 0, 0, 1),
+        );
+        let zero_addr = serve_on_tcp(zero_caps).await;
+        let extra_tab_path = format!("/ws/sessions/s1/tabs/{extra_tab_id}/pty");
+        for path in ["/ws/events", "/ws/sessions/s1/pty", extra_tab_path.as_str()] {
+            let headers = assert_ws_refusal(zero_addr, path, 503, "at-capacity", None).await;
+            assert!(
+                headers
+                    .get("retry-after")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|s| s >= 1),
+                "{path}: {headers:?}"
+            );
+        }
+        let tab_quota_zero = build_app(
+            cap_handle,
+            Router::new(),
+            RouterParams::plain_http().with_max_websocket_connections(1, 1, 1, 1, 0),
+        );
+        let tab_quota_addr = serve_on_tcp(tab_quota_zero).await;
+        let headers =
+            assert_ws_refusal(tab_quota_addr, &extra_tab_path, 503, "at-capacity", None).await;
+        assert!(
+            headers
+                .get("retry-after")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|s| s >= 1),
+            "{headers:?}"
+        );
+
+        // Stopped engine -> 503 not-sent on every PTY WebSocket upgrade.
+        let closed_tmp = tempfile::tempdir().unwrap();
+        let closed = passing_through(seeded_engine_handle(closed_tmp.path()), |_| {
+            Pass::ForwardThenClose
+        });
+        assert!(closed.spine().await.is_ok(), "closes after one request");
+        let closed_addr = serve_on_tcp(router(closed)).await;
+        for path in [
+            "/ws/sessions/s1/pty",
+            "/ws/sessions/s1/terminals/t1/pty",
+            "/ws/projects/p1/terminals/t1/pty",
+            "/ws/terminals/t1/pty",
+            "/ws/sessions/s1/tabs/tab1/pty",
+        ] {
+            assert_ws_refusal(closed_addr, path, 503, "not-sent", None).await;
+        }
+    }
+
+    fn assert_invalid_ws_reply(
+        label: &str,
+        want_status: u16,
+        (status, headers, body): (u16, std::collections::HashMap<String, String>, String),
+    ) {
+        assert_eq!(status, want_status, "{label}: {body}");
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .map(String::as_str),
+            Some("invalid"),
+            "{label}: {headers:?}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{label}: {e}: {body}"));
+        assert_eq!(json["error"], "invalid", "{label}: {json}");
+        assert!(
+            json["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty() && m.ends_with('.')),
+            "{label}: {json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_rejected_ws_upgrade_answers_400_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let addr = serve_on_tcp(router(handle)).await;
+
+        let all_routes = [
+            "/ws/events",
+            "/ws/sessions/s1/pty",
+            "/ws/sessions/s1/terminals/t1/pty",
+            "/ws/projects/p1/terminals/t1/pty",
+            "/ws/terminals/t1/pty",
+            "/ws/sessions/s1/tabs/tab1/pty",
+        ];
+
+        // Missing Upgrade / Connection headers on every WebSocket route -> 400 invalid.
+        for path in all_routes {
+            let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+            assert_invalid_ws_reply(
+                &format!("no upgrade {path}"),
+                400,
+                raw_http_reply(addr, &req).await,
+            );
+        }
+
+        // Invalid UTF-8 in path parameters with valid upgrade headers -> 400 invalid.
+        for path in [
+            "/ws/sessions/%FF/pty",
+            "/ws/sessions/%FF/terminals/t1/pty",
+            "/ws/sessions/s1/terminals/%FF/pty",
+            "/ws/projects/%FF/terminals/t1/pty",
+            "/ws/projects/p1/terminals/%FF/pty",
+            "/ws/terminals/%FF/pty",
+            "/ws/sessions/%FF/tabs/tab1/pty",
+            "/ws/sessions/s1/tabs/%FF/pty",
+        ] {
+            assert_invalid_ws_reply(
+                &format!("bad path {path}"),
+                400,
+                raw_ws_refusal(addr, path, None).await,
+            );
+        }
+
+        // An HTTP/1.0 connection cannot be upgraded -> 400 invalid too.
+        let http10_upgrade = |host: SocketAddr, path: &str| {
+            format!(
+                "GET {path} HTTP/1.0\r\n\
+                 Host: {host}\r\n\
                  Upgrade: websocket\r\n\
                  Connection: Upgrade\r\n\
                  Sec-WebSocket-Version: 13\r\n\
                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
                  \r\n"
-            );
-            stream.write_all(request.as_bytes()).await.unwrap();
-
-            // Read the HTTP response (status line is first).
-            let mut buf = [0u8; 1024];
-            let n = stream.read(&mut buf).await.unwrap();
-            let response = String::from_utf8_lossy(&buf[..n]);
-            // Status line is "HTTP/1.1 403 Forbidden\r\n..." or similar.
-            assert!(
-                response.starts_with("HTTP/1.1 403"),
-                "{path} must reject cross-origin WS upgrade with 403; got: {response}"
+            )
+        };
+        for path in all_routes {
+            assert_invalid_ws_reply(
+                &format!("http1.0 {path}"),
+                400,
+                raw_http_reply(addr, &http10_upgrade(addr, path)).await,
             );
         }
+
+        // Sign-in layer's close_upgrade answers 400 invalid for every rejected upgrade.
+        let blocked_tmp = tempfile::tempdir().unwrap();
+        let blocked_handle = seeded_engine_handle(blocked_tmp.path());
+        blocked_handle.live_limits().auth().store(
+            &dux_core::config::ServerAuthConfig {
+                blocked_addresses: vec!["127.0.0.1".to_string()],
+                ..dux_core::config::ServerAuthConfig::default()
+            },
+            None,
+        );
+        let blocked_addr = serve_on_tcp(router(blocked_handle)).await;
+        assert_invalid_ws_reply(
+            "auth close_upgrade http1.0",
+            400,
+            raw_http_reply(blocked_addr, &http10_upgrade(blocked_addr, "/ws/events")).await,
+        );
+        let malformed_blocked = format!(
+            "GET /ws/events HTTP/1.1\r\n\
+             Host: {blocked_addr}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             \r\n"
+        );
+        assert_invalid_ws_reply(
+            "auth close_upgrade missing key",
+            400,
+            raw_http_reply(blocked_addr, &malformed_blocked).await,
+        );
     }
 
     // --- subscribe catch-up ---

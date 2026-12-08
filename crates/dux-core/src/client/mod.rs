@@ -52,19 +52,32 @@ impl Exit {
     /// and the reference page print it.
     pub fn meaning(self) -> &'static str {
         match self {
-            Exit::Failed => "the change failed, or what was named does not exist",
-            Exit::Usage => "the command line is wrong",
+            Exit::Failed => {
+                // backtick-ok: printed by `dux --help` and the reference page only.
+                "the change failed or partly failed, what was named does not exist, the password \
+                 is wrong, this address is banned, or `[server.auth]` is broken on the server"
+            }
+            Exit::Usage => {
+                "the command line is wrong: a bad flag, a name two things share, an unknown remote"
+            }
             Exit::Refused => {
                 "refused: dux understood the request and did not do it; the sentence it \
                  printed says why and what to do next"
             }
-            Exit::NotRunning => "dux isn't running, or does not answer",
+            Exit::NotRunning => {
+                "dux isn't running, or does not answer (including a read, sign-in or sign-out \
+                 answered 502, 503 or 504 with no dux reason, or a change answered 503 with no \
+                 dux reason)"
+            }
             Exit::PasswordNeeded => {
                 // backtick-ok: printed by `dux --help` and the reference page only.
-                "the remote asks for its password; sign in with `dux remote login`"
+                "the remote asks for its password and this machine needs a sign-in there (none \
+                 saved, or the saved one ended); sign in with `dux remote login`"
             }
             Exit::Unknown => {
-                "the outcome is unknown: the wait ran out, and the change keeps running"
+                "the outcome is unknown: the wait ran out and the change keeps running, or a \
+                 change was sent and its answer was lost or was a server error (including a 502 \
+                 or 504 with no dux reason)"
             }
         }
     }
@@ -129,24 +142,67 @@ pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
 mod tests {
     use super::Exit;
 
-    /// The page's row for exit code 3 says what the code's text says, apart
-    /// from the capital the page starts its sentences with and the full stop.
+    /// Every exit code's row in `command-line.md` and `cli-reference.md` says
+    /// what `Exit::meaning` says, apart from the capital and full stop
+    /// `command-line.md` puts on its sentences.
     #[test]
-    fn the_pages_row_for_exit_three_says_what_the_codes_text_says() {
-        let page = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../website/docs/command-line.md"),
-        )
-        .unwrap();
-        let row = page
-            .lines()
-            .find_map(|line| line.strip_prefix("| `3` |"))
-            .expect("the exit code table has a row for 3");
-        let said = row
-            .trim()
-            .trim_end_matches('|')
-            .trim()
-            .trim_end_matches('.');
-        assert_eq!(said.to_lowercase(), Exit::Refused.meaning().to_lowercase());
+    fn the_docs_exit_code_tables_match_each_codes_meaning() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let guide = std::fs::read_to_string(root.join("../../website/docs/command-line.md"))
+            .expect("read command-line.md");
+        let reference = std::fs::read_to_string(root.join("../../website/docs/cli-reference.md"))
+            .expect("read cli-reference.md");
+        for exit in Exit::ALL {
+            let prefix = format!("| `{}` |", exit.code());
+            let guide_row = guide
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "command-line.md exit code table has no row for {}",
+                        exit.code()
+                    )
+                });
+            let guide_said = guide_row
+                .trim()
+                .trim_end_matches('|')
+                .trim()
+                .trim_end_matches('.');
+            assert_eq!(
+                guide_said.to_lowercase(),
+                exit.meaning().to_lowercase(),
+                "command-line.md row for exit {}",
+                exit.code()
+            );
+
+            let ref_row = reference
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "cli-reference.md exit code table has no row for {}",
+                        exit.code()
+                    )
+                });
+            let ref_said = ref_row.trim().trim_end_matches('|').trim();
+            assert_eq!(
+                ref_said,
+                exit.meaning(),
+                "cli-reference.md row for exit {}",
+                exit.code()
+            );
+        }
+
+        let failed = Exit::Failed.meaning();
+        assert!(failed.contains("banned"), "{failed}");
+        assert!(failed.contains("[server.auth]"), "{failed}");
+        let not_running = Exit::NotRunning.meaning();
+        for status in ["502", "503", "504"] {
+            assert!(not_running.contains(status), "{not_running}");
+        }
+        let unknown = Exit::Unknown.meaning();
+        for status in ["502", "504"] {
+            assert!(unknown.contains(status), "{unknown}");
+        }
     }
 }

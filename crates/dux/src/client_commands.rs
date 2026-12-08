@@ -380,14 +380,17 @@ fn remote_logout(
         Ok(())
     })?;
     match told {
-        Ok(()) => Ok(line(&format!("Signed out of {name}."))),
+        Ok(sign_in::Logout::Ended) => Ok(line(&format!("Signed out of {name}."))),
+        Ok(sign_in::Logout::AlreadyEnded) => Ok(line(&format!(
+            "The sign-in to {name} had already ended there, and was forgotten here."
+        ))),
         Err(error) => Err(CliError::new(
             error.exit,
             format!(
                 "Forgot the sign-in to {name} here, but could not tell {name} to end it: \
                  {}. It ends on its own once it goes unused for [server.auth] \
                  cli_token_idle_days.",
-                error.message
+                error.message.trim_end().trim_end_matches('.')
             ),
         )),
     }
