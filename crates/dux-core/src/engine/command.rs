@@ -346,23 +346,6 @@ impl Engine {
             .admit_write(&crate::engine::RowChange::NoRow)
             .unwrap_or_default();
         let target = worktree_path.join(&path);
-        // Classified on the worker, so the message is decided there too.
-        let classify = {
-            let worktree_path = worktree_path.clone();
-            let path = path.clone();
-            move || -> Result<FileTracking, GitOpError> {
-                let untracked = match untracked {
-                    Some(untracked) => untracked,
-                    None => crate::git::discard_classify(&worktree_path, &path)
-                        .map_err(GitOpError::from_anyhow)?,
-                };
-                Ok(if untracked {
-                    FileTracking::Untracked
-                } else {
-                    FileTracking::Tracked
-                })
-            }
-        };
         // A folder, nested repository or untracked link is removed whole through the
         // destructive protocol: claim in memory, ask occupancy under the claim, then
         // clear and delete on a worker; the engine thread never touches the session DB.
@@ -390,7 +373,7 @@ impl Engine {
                 if let Some(refused) = driven.refusal_deleting(&target) {
                     return Err(GitOpError::Sentence(refused.to_string()));
                 }
-                let tracking = classify()?;
+                let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
                 crate::git::discard_confirmed(
                     &worktree_path,
                     &path,
@@ -402,8 +385,7 @@ impl Engine {
                             crate::home_path::shorten_home(&target)
                         )))
                     },
-                )
-                .map_err(GitOpError::from_anyhow)?;
+                )?;
                 Ok(discard_message(&path, tracking, confirmed)(0))
             }));
         }
@@ -435,7 +417,7 @@ impl Engine {
             if let Some(refused) = driven.refusal_deleting(&target) {
                 return Err(GitOpError::Sentence(refused.to_string()));
             }
-            let tracking = classify()?;
+            let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
             // The discard refuses anything no longer what was confirmed, so a
             // success is the kind the user confirmed.
             let went = crate::git::discard_confirmed(
@@ -444,8 +426,7 @@ impl Engine {
                 tracking,
                 Some(confirmed),
                 || check.clear(&[&claim], "delete"),
-            )
-            .map_err(GitOpError::from_anyhow)?;
+            )?;
             Ok(discard_message(&path, tracking, confirmed)(went))
         }))
     }
@@ -880,7 +861,7 @@ impl Engine {
                 .on_failure(git_change_failed("stage", &path));
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
-            crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from_anyhow)
+            crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from)
         }))
     }
 
@@ -901,7 +882,7 @@ impl Engine {
         .on_failure(git_change_failed("unstage", &path));
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
-            crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from_anyhow)
+            crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from)
         }))
     }
 
@@ -2611,8 +2592,24 @@ enum GitOpError {
     Plain(String),
 }
 
-impl GitOpError {
-    fn from_anyhow(err: anyhow::Error) -> Self {
+fn classify_discard_tracking(
+    worktree_path: &std::path::Path,
+    path: &str,
+    untracked: Option<bool>,
+) -> Result<FileTracking, GitOpError> {
+    let untracked = match untracked {
+        Some(untracked) => untracked,
+        None => crate::git::discard_classify(worktree_path, path)?,
+    };
+    Ok(if untracked {
+        FileTracking::Untracked
+    } else {
+        FileTracking::Tracked
+    })
+}
+
+impl From<anyhow::Error> for GitOpError {
+    fn from(err: anyhow::Error) -> Self {
         if let Some(refusal) = err.downcast_ref::<crate::git::Refusal>() {
             Self::Prose(refusal.as_prose().clone())
         } else if let Some(classify) = err.downcast_ref::<crate::git::DiscardClassifyError>() {

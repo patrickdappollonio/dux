@@ -3501,36 +3501,6 @@ mod tests {
             );
         }
 
-        for uri in [
-            "/api/v1/sessions/sa1/changes",
-            "/api/v1/sessions/sa3/changes",
-        ] {
-            let (status, _headers, body) = get_answer(&app, uri).await;
-            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-            assert_eq!(body["staged"], serde_json::json!([]), "{uri}: {body}");
-            assert_eq!(body["unstaged"], serde_json::json!([]), "{uri}: {body}");
-        }
-
-        for uri in [
-            "/api/v1/sessions/sa1/changes/children?dir=sub&side=unstaged",
-            "/api/v1/sessions/sa3/changes/children?dir=sub&side=unstaged",
-        ] {
-            let (status, headers, body) = get_answer(&app, uri).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
-            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"), "{uri}");
-            assert_eq!(body["error"], "refused");
-        }
-
-        for uri in [
-            "/api/v1/sessions/sa1/git/refresh-changes",
-            "/api/v1/sessions/sa3/git/refresh-changes",
-        ] {
-            let (status, headers, body) = post_answer(&app, uri, "{}").await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
-            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"), "{uri}");
-            assert_eq!(body["error"], "refused");
-        }
-
         let deleting_id = "deleting-agent";
         let op_id = "op-deleting";
         state.engine.operations().open(
@@ -3578,6 +3548,42 @@ mod tests {
                 msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
                 "{uri}: {body}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn quiet_folder_changes_stay_200_while_children_and_refresh_refuse() {
+        let (tmp, app, _state) = router_with_session_and_state().await;
+        std::fs::remove_dir_all(tmp.path().join("doomed")).unwrap();
+
+        for uri in [
+            "/api/v1/sessions/sa1/changes",
+            "/api/v1/sessions/sa3/changes",
+        ] {
+            let (status, _headers, body) = get_answer(&app, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["staged"], serde_json::json!([]), "{uri}: {body}");
+            assert_eq!(body["unstaged"], serde_json::json!([]), "{uri}: {body}");
+        }
+
+        for uri in [
+            "/api/v1/sessions/sa1/changes/children?dir=sub&side=unstaged",
+            "/api/v1/sessions/sa3/changes/children?dir=sub&side=unstaged",
+        ] {
+            let (status, headers, body) = get_answer(&app, uri).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"), "{uri}");
+            assert_eq!(body["error"], "refused");
+        }
+
+        for uri in [
+            "/api/v1/sessions/sa1/git/refresh-changes",
+            "/api/v1/sessions/sa3/git/refresh-changes",
+        ] {
+            let (status, headers, body) = post_answer(&app, uri, "{}").await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"), "{uri}");
+            assert_eq!(body["error"], "refused");
         }
     }
 
