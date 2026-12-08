@@ -1018,6 +1018,17 @@ pub(crate) struct StopArgs {
     pub guarded: GuardedChangeFlags,
 }
 
+impl StopArgs {
+    /// Whether `--force` asks for the stop that ends everything at once.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
+}
+
 /// `dux agents start`.
 #[derive(Args, Debug)]
 pub(crate) struct StartArgs {
@@ -1029,6 +1040,17 @@ pub(crate) struct StartArgs {
     pub force: bool,
     #[command(flatten)]
     pub guarded: GuardedChangeFlags,
+}
+
+impl StartArgs {
+    /// Whether `--force` asks for a fresh start without the conversation.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
 }
 
 /// `dux agents recreate`.

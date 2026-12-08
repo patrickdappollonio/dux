@@ -829,16 +829,6 @@ fn change_on_dux(
     workspace::perform(&client, &planned, wait)
 }
 
-/// What `--dangerously-ignore-connected` answers for a change or a
-/// confirmation.
-fn if_attached_answer(ignore_connected: bool) -> workspace::IfAttached {
-    if ignore_connected {
-        workspace::IfAttached::GoAhead
-    } else {
-        workspace::IfAttached::Refuse
-    }
-}
-
 /// A guarded change: the same, going ahead over a device that drives what it
 /// changes, or dropped while driving it, only when asked to in so many words.
 fn guarded_on_dux(
@@ -847,7 +837,11 @@ fn guarded_on_dux(
     flags: &GuardedChangeFlags,
     plan: impl FnOnce(&connect::Client, workspace::IfAttached) -> Result<workspace::Planned, CliError>,
 ) -> Result<String, CliError> {
-    let force = if_attached_answer(flags.dangerously_ignore_connected);
+    let force = if flags.dangerously_ignore_connected {
+        workspace::IfAttached::GoAhead
+    } else {
+        workspace::IfAttached::Refuse
+    };
     change_on_dux(selection, err, &flags.change, |client, _| {
         plan(client, force)
     })
@@ -879,7 +873,11 @@ fn guarded_answer_on_dux(
         workspace::IfAttached,
     ) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
-    let force = if_attached_answer(flags.dangerously_ignore_connected);
+    let force = if flags.dangerously_ignore_connected {
+        workspace::IfAttached::GoAhead
+    } else {
+        workspace::IfAttached::Refuse
+    };
     answer_on_dux(selection, flags.confirm.yes.consent(), |client| {
         plan(client, force)
     })
@@ -1109,15 +1107,6 @@ fn flag_pair_answer(pair: (bool, bool)) -> Option<bool> {
     }
 }
 
-/// What `--force` answers for a stop or a start of an agent.
-fn force_answer(forced: bool) -> workspace::Force {
-    if forced {
-        workspace::Force::Forced
-    } else {
-        workspace::Force::Polite
-    }
-}
-
 pub(crate) fn agents(
     command: AgentsSub,
     selection: &Selection,
@@ -1198,10 +1187,10 @@ pub(crate) fn agents(
             })
         }
         AgentsSub::Stop(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
-            workspace::agents_stop(client, &args.agent, force_answer(args.force), force)
+            workspace::agents_stop(client, &args.agent, args.force(), force)
         }),
         AgentsSub::Start(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
-            workspace::agents_start(client, &args.agent, force_answer(args.force), force)
+            workspace::agents_start(client, &args.agent, args.force(), force)
         }),
         AgentsSub::Recreate(args) => {
             guarded_on_dux(selection, err, &args.guarded, |client, force| {
