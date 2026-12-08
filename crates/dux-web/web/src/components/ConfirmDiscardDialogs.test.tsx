@@ -418,7 +418,8 @@ describe("the single discard dialog", () => {
     )
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))
     await vi.waitFor(() => expect(closeDiscard).toHaveBeenCalledTimes(1))
-    expect(notifyWarning).toHaveBeenCalledWith(notChanged)
+    expect(notifySuccess).toHaveBeenCalledWith(notChanged)
+    expect(notifyWarning).not.toHaveBeenCalled()
     await vi.waitFor(() =>
       expect(
         fetchMock.mock.calls.some(([url]) =>

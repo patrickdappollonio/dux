@@ -15,25 +15,22 @@ import {
   git,
   type BatchResult,
   type DiscardConfirmation,
-  type DiscardManyFailure,
-  type DiscardManyStopped,
 } from "@/lib/git"
 import { ReplyError, errorNotice } from "@/lib/jsonRequest"
-import { notifyError, notifyInfo, notifySuccess, notifyWarning, type Notice } from "@/lib/notify"
-import { chip, endProse, joinProse, prose, type Prose } from "@/lib/prose"
+import { notifyError, notifyInfo, notifyWarning } from "@/lib/notify"
+import { chip, joinProse, prose, type Prose } from "@/lib/prose"
 import {
   bulkLeftOutNotice,
   discardLeftOutReason,
-  discardOutcome,
   leftOutNotice,
-  plainDiscardOutcome,
   selectedFileCount,
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
 import { discardActsOn, stageActsOn } from "@/lib/changedFiles"
 import {
-  discardManyFailureAnswer,
+  applyDiscardReport,
   reconcileChanges,
+  reportDiscard,
   type ChangesSlice,
   type ConfirmAnswer,
 } from "@/lib/store"
@@ -195,75 +192,6 @@ function bulkResultToast(
   notifyWarning(joinProse(parts, " "))
 }
 
-function discardResultToast(
-  result: {
-    done: string[]
-    // The server's count of what each done folder actually took.
-    deleted?: Record<string, number>
-    failed: DiscardManyFailure[]
-    stopped?: DiscardManyStopped
-  },
-  rows: readonly ChangedFileView[],
-  plainFolder: boolean,
-  uniqueReasons: readonly Notice[] = [],
-): void {
-  // Fallback for paths already gone from the listing: describe as a plain file.
-  const byPath = new Map(rows.map((row) => [row.path, row]))
-  const doneRows = result.done.map(
-    (path) =>
-      byPath.get(path) ?? {
-        path,
-        status: plainFolder ? "?" : "M",
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        diff_excluded: false,
-      },
-  )
-  const outcome = () =>
-    plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, result.deleted)
-  if (result.stopped) {
-    const { message, said, unsent } = result.stopped
-    const why = said ?? message
-    notifyError(
-      prose`${outcome()} The other ${formatRegularCount(
-        unsent,
-        "row",
-      )} ${unsent === 1 ? "was" : "were"} not discarded. ${why}`,
-    )
-    return
-  }
-  if (result.failed.length === 0) {
-    notifySuccess(outcome())
-    return
-  }
-  if (uniqueReasons.length > 0) {
-    const reasons = joinProse(
-      uniqueReasons.map((reason) => endProse(typeof reason === "string" ? [reason] : reason)),
-      " ",
-    )
-    notifyWarning(
-      prose`${outcome()} ${formatRegularCount(
-        result.failed.length,
-        "row",
-      )} could not be discarded. ${reasons}`,
-    )
-    return
-  }
-  const first = result.failed[0]!
-  notifyWarning(
-    first.said
-      ? prose`${outcome()} ${formatRegularCount(
-          result.failed.length,
-          "row",
-        )} could not be discarded: ${first.said}`
-      : prose`${outcome()} ${formatRegularCount(
-          result.failed.length,
-          "row",
-        )} could not be discarded, starting with ${chip(first.path)}: ${first.message}`,
-  )
-}
-
 interface BulkTransaction {
   verb: ChangesBulkVerb
   sessionId: string
@@ -346,34 +274,26 @@ async function runDiscardTransaction({
   const result = plainFolder
     ? await git.discardPlainMany(sessionId, paths)
     : await git.discardMany(sessionId, paths, confirmations)
-  if (result.done.length === 0) {
-    const { answer, reconcile } = discardManyFailureAnswer(sessionId, {
-      paths,
-      rows,
-      plainFolder,
-      failed: result.failed,
-      stopped: result.stopped,
-    })
-    if (reconcile) void reconcileChanges(sessionId)
-    return answer
+  const report = reportDiscard(sessionId, {
+    paths,
+    rows,
+    plainFolder,
+    done: result.done,
+    deleted: "deleted" in result ? result.deleted : undefined,
+    failed: result.failed,
+    stopped: result.stopped,
+  })
+  void reconcileChanges(sessionId)
+  if (report.untickPaths.length > 0) dropActed("unstaged", report.untickPaths)
+  if (report.discardedPaths.length > 0) {
+    refreshExpandedParents(sessionId, "unstaged", report.discardedPaths)
   }
-  const partialFailure =
-    result.failed.length > 0
-      ? discardManyFailureAnswer(sessionId, {
-          paths: result.failed.map((entry) => entry.path),
-          rows,
-          plainFolder,
-          failed: result.failed,
-        })
-      : null
-  if (partialFailure?.reconcile) void reconcileChanges(sessionId)
-  // On early stop, uncheck only completed rows so unsent ones stay selected.
-  dropActed("unstaged", result.stopped ? result.done : paths)
-  refreshExpandedParents(sessionId, "unstaged", result.done)
-  discardResultToast(result, rows, plainFolder, partialFailure?.uniqueReasons)
-  const notice = result.stopped === undefined ? bulkLeftOutNotice(leftOut) : null
-  if (notice) notifyInfo(notice)
-  return { kind: "went" }
+  const answer = applyDiscardReport(report)
+  if (report.close && result.stopped === undefined) {
+    const notice = bulkLeftOutNotice(leftOut)
+    if (notice) notifyInfo(notice)
+  }
+  return answer
 }
 
 function leftOutReasons(

@@ -136,14 +136,16 @@ export interface DiscardManyStopped {
   message: string
   said?: Prose
   unsent: number
+  paths?: string[]
   error?: unknown
 }
 
-function discardStoppedFrom(err: Error, unsent: number): DiscardManyStopped {
+function discardStoppedFrom(err: Error, paths: string[]): DiscardManyStopped {
   return {
     message: err.message,
     ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
-    unsent,
+    unsent: paths.length,
+    paths,
     error: err,
   }
 }
@@ -197,7 +199,7 @@ export const git = {
             done,
             deleted,
             failed,
-            stopped: discardStoppedFrom(err, paths.length - index),
+            stopped: discardStoppedFrom(err, paths.slice(index)),
           }
         }
         failed.push(discardFailureFrom(path, err))
@@ -242,7 +244,7 @@ export const git = {
           return {
             done,
             failed,
-            stopped: discardStoppedFrom(err, paths.length - index),
+            stopped: discardStoppedFrom(err, paths.slice(index)),
           }
         }
         failed.push(discardFailureFrom(path, err))

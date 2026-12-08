@@ -65,7 +65,12 @@ import { macroPayloadBytes, savedMacrosEdit, type MacrosEdit } from "./macros"
 import { unsavedChangesLabel } from "./unsavedChanges"
 import { normalizeLeftover } from "./leftoverFolder"
 import { reuseUnchangedFiles } from "./changedFiles"
-import { discardConfirmation, discardOutcome, plainDiscardOutcome } from "./discardOutcome"
+import {
+  discardConfirmation,
+  discardReport,
+  type DiscardEntryOutcome,
+  type DiscardReport,
+} from "./discardOutcome"
 import {
   refreshAllExpandedFolders,
   refreshExpandedParents,
@@ -5263,164 +5268,171 @@ function discardTargets(sessionId: string, path: string): GoneTargets {
   }
 }
 
-function classifyDiscardError(
-  e: unknown,
-  what: string,
-  targets: GoneTargets,
-): { answer: ConfirmAnswer; reconcile: boolean } {
-  if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
-    return { answer: { kind: "gone", message: confirmSentence(e, what) }, reconcile: true }
-  }
-  if (e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null) {
-    return {
-      answer: {
-        kind: "refused",
-        message: confirmSentence(e, what),
-        notice: "warning",
-        retryable: true,
-      },
-      reconcile: false,
-    }
-  }
-  const answer = refusedChange(e, what, targets)
-  const reconcile =
-    (answer.kind === "gone" &&
-      e instanceof ReplyError &&
-      (e.subject === "file" || e.subject === "folder")) ||
-    mayHaveBeenMade(e)
-  return { answer, reconcile }
-}
-
-function noticeKey(notice: Notice): string {
-  return typeof notice === "string" ? notice : proseText(notice)
-}
-
 function noticeAsProse(notice: Notice): Prose {
   return typeof notice === "string" ? [notice] : notice
 }
 
-function uniqueNotices(notices: readonly Notice[]): Notice[] {
-  const seen = new Set<string>()
-  const unique: Notice[] = []
-  for (const notice of notices) {
-    const key = noticeKey(notice)
-    if (seen.has(key)) continue
-    seen.add(key)
-    unique.push(notice)
+function classifyDiscardFailure(
+  sessionId: string,
+  path: string,
+  row: ChangedFileView | undefined,
+  e: unknown,
+  what: string,
+  fallbackReason?: Notice,
+): DiscardEntryOutcome {
+  if (e === undefined) {
+    return {
+      kind: "refused",
+      path,
+      row,
+      reason: noticeAsProse(fallbackReason ?? `Could not ${what}.`),
+      retryable: false,
+    }
   }
-  return unique
+  tellingFailedRecord(e)
+  if (e instanceof ReplyError && e.reason === "unknown" && e.subject === "session") {
+    return {
+      kind: "gone",
+      target: "session",
+      path,
+      row,
+      reason: goneSentence(agentNamed(sessionId)),
+    }
+  }
+  if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
+    return {
+      kind: "gone",
+      target: "file",
+      path,
+      row,
+      reason: noticeAsProse(confirmSentence(e, what)),
+    }
+  }
+  if (
+    e instanceof ReplyError &&
+    e.reason === "unknown" &&
+    (e.subject === "file" || e.subject === "folder")
+  ) {
+    const target = discardTargets(sessionId, path)[e.subject]!
+    return {
+      kind: "gone",
+      target: e.subject,
+      path,
+      row,
+      reason: goneSentence(target),
+    }
+  }
+  if (mayHaveBeenMade(e)) {
+    return {
+      kind: "unknown",
+      path,
+      row,
+      reason: noticeAsProse(confirmSentence(e, what)),
+    }
+  }
+  return {
+    kind: "refused",
+    path,
+    row,
+    reason: noticeAsProse(confirmSentence(e, what)),
+    retryable: e instanceof ReplyError && e.kind === "try-again",
+  }
 }
 
-function answerMessage(answer: ConfirmAnswer): Notice | null {
-  switch (answer.kind) {
-    case "gone":
-      return answer.message
-    case "attached":
-    case "refused":
-      return answer.message
-    case "went":
-    case "unanswered":
-      return null
-  }
-}
-
-/** Turns a multi-file discard's failed or stopped requests into the same
- * `ConfirmAnswer` and reconcile flag that single-file `discardFile` uses. */
-export function discardManyFailureAnswer(
+/** Classifies every file's discard answer and builds the shared report used by
+ * both single-file and multi-file discards. */
+export function reportDiscard(
   sessionId: string,
   params: {
     paths: readonly string[]
     rows: readonly ChangedFileView[]
     plainFolder: boolean
+    done: readonly string[]
+    deleted?: Readonly<Record<string, number>>
     failed: readonly DiscardManyFailure[]
     stopped?: DiscardManyStopped
   },
-): { answer: ConfirmAnswer; reconcile: boolean; uniqueReasons: Notice[] } {
-  const { paths, rows, plainFolder, failed, stopped } = params
+): DiscardReport {
+  const { paths, rows, plainFolder, done, deleted, failed, stopped } = params
   const byPath = new Map(rows.map((row) => [row.path, row]))
-  const batchWhat =
-    paths.length === 1
-      ? discardWhat(byPath.get(paths[0]!), plainFolder)
-      : plainFolder
-        ? "delete the files"
-        : "discard the files"
+  const fallbackRow = (path: string): ChangedFileView => ({
+    path,
+    status: plainFolder ? "?" : "M",
+    additions: 0,
+    deletions: 0,
+    binary: false,
+    diff_excluded: false,
+  })
 
-  const outcomes: Array<{ answer: ConfirmAnswer; reconcile: boolean }> = []
+  const entries: DiscardEntryOutcome[] = []
+  for (const path of done) {
+    entries.push({
+      kind: "discarded",
+      path,
+      row: byPath.get(path) ?? fallbackRow(path),
+      ...(deleted?.[path] !== undefined ? { deleted: deleted[path] } : {}),
+    })
+  }
   for (const entry of failed) {
-    if (entry.error !== undefined) {
-      outcomes.push(
-        classifyDiscardError(entry.error, batchWhat, discardTargets(sessionId, entry.path)),
-      )
-    } else {
-      outcomes.push({
-        answer: { kind: "refused", message: entry.said ?? entry.message, notice: "error" },
-        reconcile: false,
-      })
-    }
+    const row = byPath.get(entry.path)
+    const what = discardWhat(row, plainFolder)
+    entries.push(
+      classifyDiscardFailure(
+        sessionId,
+        entry.path,
+        row,
+        entry.error,
+        what,
+        entry.said ?? entry.message,
+      ),
+    )
   }
   if (stopped !== undefined) {
-    if (stopped.error !== undefined) {
-      outcomes.push(
-        classifyDiscardError(stopped.error, batchWhat, { session: agentNamed(sessionId) }),
-      )
-    } else {
-      outcomes.push({
-        answer: { kind: "refused", message: stopped.said ?? stopped.message, notice: "error" },
-        reconcile: false,
+    const doneSet = new Set(done)
+    const failedSet = new Set(failed.map((entry) => entry.path))
+    const stoppedPaths =
+      stopped.paths ?? paths.filter((path) => !doneSet.has(path) && !failedSet.has(path))
+    const what =
+      stoppedPaths.length === 1
+        ? discardWhat(byPath.get(stoppedPaths[0]!), plainFolder)
+        : plainFolder
+          ? "delete the files"
+          : "discard the files"
+    const reason =
+      stopped.error !== undefined
+        ? noticeAsProse(confirmSentence(stopped.error, what))
+        : noticeAsProse(stopped.said ?? stopped.message)
+    for (const path of stoppedPaths) {
+      entries.push({
+        kind: "unsent",
+        path,
+        row: byPath.get(path),
+        reason,
       })
     }
   }
+  return discardReport(entries, { plainFolder })
+}
 
-  const reconcile = outcomes.some((o) => o.reconcile)
-  const messages = outcomes
-    .map((o) => answerMessage(o.answer))
-    .filter((m): m is Notice => m !== null)
-  const uniqueReasons = uniqueNotices(messages)
-
-  if (outcomes.length === 0) return { answer: { kind: "went" }, reconcile, uniqueReasons }
-  if (outcomes.length === 1) return { answer: outcomes[0]!.answer, reconcile, uniqueReasons }
-
-  if (outcomes.every((o) => o.answer.kind === "gone")) {
-    const message: Notice | null =
-      uniqueReasons.length === 0
-        ? null
-        : uniqueReasons.length === 1
-          ? uniqueReasons[0]!
-          : joinProse(
-              uniqueReasons.map((reason) => endProse(noticeAsProse(reason))),
-              " ",
-            )
-    return { answer: { kind: "gone", message }, reconcile, uniqueReasons }
+/** Applies a discard report: raises its one notice when the confirmation closes,
+ * or keeps the confirmation open with the same message and tone. */
+export function applyDiscardReport(report: DiscardReport): ConfirmAnswer {
+  if (report.sessionGone) {
+    return { kind: "gone", message: report.message }
   }
-
-  const failedCount = failed.length + (stopped?.unsent ?? 0)
-  const message: Notice =
-    uniqueReasons.length <= 1
-      ? (uniqueReasons[0] ?? "Could not discard the selected files.")
-      : joinProse(
-          [
-            [`${formatRegularCount(failedCount, "file")} could not be discarded.`],
-            ...uniqueReasons.map((reason) => endProse(noticeAsProse(reason))),
-          ],
-          " ",
-        )
-  const allRetryable = outcomes.every(
-    (o) => o.answer.kind === "refused" && o.answer.retryable === true,
-  )
-  const allWarning = outcomes.every(
-    (o) =>
-      o.answer.kind === "gone" ||
-      (o.answer.kind === "refused" && o.answer.notice === "warning"),
-  )
+  if (report.close) {
+    if (report.message.length > 0) {
+      if (report.tone === "success") notifySuccess(report.message)
+      else if (report.tone === "warning") notifyWarning(report.message)
+      else notifyError(report.message)
+    }
+    return { kind: "went" }
+  }
   return {
-    answer: {
-      kind: "refused",
-      message,
-      notice: allWarning ? "warning" : "error",
-      ...(allRetryable ? { retryable: true } : {}),
-    },
-    reconcile,
-    uniqueReasons,
+    kind: "refused",
+    message: report.message,
+    notice: report.tone === "warning" ? "warning" : "error",
+    ...(report.retryable ? { retryable: true } : {}),
   }
 }
 
@@ -5428,23 +5440,39 @@ export function discardManyFailureAnswer(
 export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const plain = session !== undefined && isPlainFolderChanges(session.workspace)
-  const targets = discardTargets(sessionId, row.path)
-  const what = discardWhat(row, plain)
-  const request = plain
-    ? git.discardPlain(sessionId, row.path).then(() => {
-        refreshExpandedParents(sessionId, "unstaged", [row.path])
-        notifySuccess(plainDiscardOutcome([row]))
-      })
-    : git.discard(sessionId, row.path, discardConfirmation(row)).then((went) => {
-        refreshExpandedParents(sessionId, "unstaged", [row.path])
-        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went }))
-      })
+  const request: Promise<number | undefined> = plain
+    ? git.discardPlain(sessionId, row.path).then(() => undefined)
+    : git.discard(sessionId, row.path, discardConfirmation(row))
   return request.then(
-    (): ConfirmAnswer => ({ kind: "went" }),
+    (went): ConfirmAnswer => {
+      refreshExpandedParents(sessionId, "unstaged", [row.path])
+      void reconcileChanges(sessionId)
+      const report = reportDiscard(sessionId, {
+        paths: [row.path],
+        rows: [row],
+        plainFolder: plain,
+        done: [row.path],
+        deleted: went === undefined ? undefined : { [row.path]: went },
+        failed: [],
+      })
+      return applyDiscardReport(report)
+    },
     (e: unknown): ConfirmAnswer => {
-      const { answer, reconcile } = classifyDiscardError(e, what, targets)
-      if (reconcile) void reconcileChanges(sessionId)
-      return answer
+      if (!neverSent(e)) void reconcileChanges(sessionId)
+      const report = reportDiscard(sessionId, {
+        paths: [row.path],
+        rows: [row],
+        plainFolder: plain,
+        done: [],
+        failed: [
+          {
+            path: row.path,
+            message: e instanceof Error ? e.message : "discard failed",
+            error: e,
+          },
+        ],
+      })
+      return applyDiscardReport(report)
     },
   )
 }

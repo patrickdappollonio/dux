@@ -3,12 +3,16 @@ import { describe, expect, it } from "vitest"
 import {
   discardLeftOutReason,
   discardOutcome,
+  discardReport,
   plainDiscardOutcome,
   plainTargetsWords,
+  sameProse,
   selectedFileCount,
+  type DiscardEntryOutcome,
 } from "./discardOutcome"
 import { stageActsOn } from "./changedFiles"
-import { proseText } from "./prose"
+import { MAX_NAMED_FILES } from "./fileDrop"
+import { chip, proseText, quotedChip } from "./prose"
 import type { ChangedFileView } from "./types"
 
 function row(path: string, status: string, extra: Partial<ChangedFileView> = {}) {
@@ -147,5 +151,85 @@ describe("plainDiscardOutcome", () => {
       "Deleted 1 file and 1 folder from disk.",
     )
     expect(discardLeftOutReason(lazyDir)).toBeNull()
+  })
+})
+
+describe("sameProse", () => {
+  it("compares prose segment for segment, not by plain text alone", () => {
+    expect(sameProse(["Unstage ", chip("a.ts"), "."], ["Unstage ", chip("a.ts"), "."])).toBe(true)
+    expect(sameProse(["Unstage ", "a.ts."], ["Unstage a.ts."])).toBe(true)
+    expect(sameProse(["Unstage ", chip("a.ts"), "."], ["Unstage a.ts."])).toBe(false)
+    expect(sameProse(["Unstage ", quotedChip("a.ts"), "."], ["Unstage ", chip("a.ts"), "."])).toBe(
+      false,
+    )
+  })
+})
+
+describe("discardReport", () => {
+  const file = (path: string) => row(path, "M")
+
+  it("deduplicates refused reasons segment for segment and caps named files at MAX_NAMED_FILES", () => {
+    const chippedReason = ["Cannot discard ", chip("foo"), " right now."] as const
+    const plainReason = ["Cannot discard foo right now."] as const
+    const entries: DiscardEntryOutcome[] = [
+      ...Array.from({ length: MAX_NAMED_FILES + 2 }, (_, i) => ({
+        kind: "refused" as const,
+        path: `f${i + 1}.ts`,
+        row: file(`f${i + 1}.ts`),
+        reason: chippedReason,
+        retryable: false,
+      })),
+      {
+        kind: "refused",
+        path: "plain.ts",
+        row: file("plain.ts"),
+        reason: plainReason,
+        retryable: false,
+      },
+    ]
+    const report = discardReport(entries, { plainFolder: false })
+    expect(report.close).toBe(false)
+    expect(report.tone).toBe("error")
+    expect(report.untickPaths).toEqual([])
+    expect(proseText(report.message)).toBe(
+      `${MAX_NAMED_FILES + 3} files could not be discarded. f1.ts, f2.ts, f3.ts, f4.ts, f5.ts and 2 more: Cannot discard foo right now. plain.ts: Cannot discard foo right now.`,
+    )
+    expect(report.message).toContainEqual(chip("foo"))
+    expect(report.message).toContainEqual(chip("f1.ts"))
+    expect(report.message).toContainEqual(chip("plain.ts"))
+  })
+
+  it("orders all five groups canonically and uses the same group sentences in notice and confirmation", () => {
+    const entries: DiscardEntryOutcome[] = [
+      { kind: "unsent", path: "e.ts", row: file("e.ts"), reason: ["Driven by ", chip("Firefox"), "."] },
+      { kind: "unknown", path: "d.ts", row: file("d.ts"), reason: ["No answer."] },
+      { kind: "gone", path: "c.ts", row: file("c.ts"), target: "file", reason: ["Gone."] },
+      { kind: "refused", path: "b.ts", row: file("b.ts"), reason: ["Unstage ", chip("b.ts"), "."], retryable: false },
+      { kind: "discarded", path: "a.ts", row: file("a.ts") },
+    ]
+    const notice = discardReport(entries, { plainFolder: false })
+    expect(notice.close).toBe(true)
+    expect(notice.tone).toBe("warning")
+    expect(notice.untickPaths).toEqual(["a.ts", "c.ts"])
+    expect(proseText(notice.message)).toBe(
+      "Discarded the unstaged changes to a.ts. Staged changes, if any, are kept. " +
+        "1 file could not be discarded. b.ts: Unstage b.ts. " +
+        "1 file was no longer there: c.ts. " +
+        "dux did not answer for 1 file (d.ts), so it is not known whether it was discarded. Look before trying again. " +
+        "1 file was not sent (e.ts): Driven by Firefox.",
+    )
+
+    const confirmOnly = discardReport(
+      entries.filter((entry) => entry.kind !== "discarded" && entry.kind !== "gone"),
+      { plainFolder: false },
+    )
+    expect(confirmOnly.close).toBe(false)
+    expect(confirmOnly.tone).toBe("warning")
+    expect(confirmOnly.untickPaths).toEqual([])
+    expect(proseText(confirmOnly.message)).toBe(
+      "1 file could not be discarded. b.ts: Unstage b.ts. " +
+        "dux did not answer for 1 file (d.ts), so it is not known whether it was discarded. Look before trying again. " +
+        "1 file was not sent (e.ts): Driven by Firefox.",
+    )
   })
 })
