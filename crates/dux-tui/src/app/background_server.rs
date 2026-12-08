@@ -230,7 +230,9 @@ impl App {
         // Statuses a command-line change raised through the serve: no browser
         // stands in for this line.
         for status in outcome.statuses {
-            let mut update = dux_core::engine::StatusUpdate::info(status.message);
+            let mut update = dux_core::engine::StatusUpdate::info(
+                dux_core::status_text::StatusText::from_parts(status.message, status.segments),
+            );
             update.tone = StatusTone::from_wire(&status.tone);
             update.key = status.key;
             update.sticky = status.sticky;
@@ -3943,6 +3945,40 @@ pub(crate) mod tests {
                 .iter()
                 .any(|status| status.message.contains("from the command line")),
             "the change's status reaches the line"
+        );
+    }
+
+    /// A status a command-line change raised keeps the names it was built
+    /// from, so the status line draws each as a chip the way the browser does.
+    #[test]
+    fn a_command_line_status_reaches_the_line_with_its_names_as_chips() {
+        use dux_core::prose::Prose;
+        use dux_core::status_text::StatusText;
+
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        let said = Prose::new()
+            .text("Deleted agent ")
+            .quoted("feat")
+            .text(" from the command line.");
+        recorded.lock().expect("not poisoned").statuses_next =
+            vec![dux_core::wire::WireStatus::new(
+                "info",
+                StatusText::from(said.clone()),
+            )];
+
+        app.service_companion();
+
+        let (_, _, status) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the change's status reaches the line");
+        assert_eq!(status.message(), said.plain());
+        assert_eq!(
+            status.segments(),
+            Some(said.segments()),
+            "the names stay chips on the line"
         );
     }
 

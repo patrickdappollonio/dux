@@ -315,7 +315,15 @@ pub fn perform_worktree_removal(
             .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
-    let removed: Removed = client.parse(&reply)?;
+    let removed: Removed = serde_json::from_slice(&reply.body).map_err(|error| {
+        client.error(
+            Exit::Failed,
+            format!(
+                "took the removal, so whether the worktree was removed is unknown: {error}. \
+                 Check before running it again."
+            ),
+        )
+    })?;
     let Some(branch) = removed.branch else {
         return Ok(match &removal.branch {
             Some(kept) => format!(
@@ -575,7 +583,15 @@ pub fn perform_leftover_removal(
             .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
-    let deleted: Deleted = client.parse(&reply)?;
+    let deleted: Deleted = serde_json::from_slice(&reply.body).map_err(|error| {
+        client.error(
+            Exit::Failed,
+            format!(
+                "took the deletion, so whether the folder was removed is unknown: {error}. \
+                 Check before running it again."
+            ),
+        )
+    })?;
     // Every declined or partial deletion is a warning; a clean one, of a
     // folder that was there or already gone, is not.
     if deleted.warning {
@@ -790,6 +806,42 @@ mod tests {
         assert_eq!(
             perform_worktree_removal(c, &loose).unwrap_err().exit,
             Exit::Unknown
+        );
+    }
+
+    /// A 200 answer whose body cannot be read leaves the removal's outcome
+    /// unknown, so the sentence says so and sends the user to check before
+    /// running it again.
+    #[test]
+    fn an_unreadable_answer_to_a_removal_says_whether_it_happened_is_unknown() {
+        let dux = dux(|_| Reply::json(200, "not json"));
+        let c = &dux.client;
+        let removal = worktrees_rm(c, "app", "feat", BranchOnRemoval::Keep).unwrap();
+        let error = perform_worktree_removal(c, &removal).unwrap_err();
+        assert_eq!(error.exit, Exit::Failed, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the removal, so whether the worktree was removed is \
+             unknown: expected ident at line 1 column 2. Check before running it again."
+        );
+        assert!(
+            !error.message.contains("then try again"),
+            "{}",
+            error.message
+        );
+
+        let planned = leftovers_rm(c, "app", "old", &LeftoverBranches::None).unwrap();
+        let error = perform_leftover_removal(c, &planned).unwrap_err();
+        assert_eq!(error.exit, Exit::Failed, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the deletion, so whether the folder was removed is \
+             unknown: expected ident at line 1 column 2. Check before running it again."
+        );
+        assert!(
+            !error.message.contains("then try again"),
+            "{}",
+            error.message
         );
     }
 

@@ -115,8 +115,8 @@ impl TargetLabel {
         CliError::new(exit, message)
     }
 
-    /// [`Self::error`] with the next step this machine's dux gives for a
-    /// reasonless answer; a remote's sentence is left as it is.
+    /// The reasonless answer's `sentence`, with the next step this machine's
+    /// dux gives; a remote's sentence is left as it is.
     fn reasonless(&self, exit: Exit, sentence: String, next_step: &str) -> CliError {
         match self {
             Self::Local => CliError::new(exit, format!("{sentence} {next_step}")),

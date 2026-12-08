@@ -118,7 +118,7 @@ pub fn reload(client: &Client, wait: Option<Duration>) -> Result<String, CliErro
             Exit::Refused,
             format!(
                 "The running dux kept its current settings because something else was in the \
-                 way: {} Nothing is wrong with config.toml; run \"dux reload\" again in a moment.",
+                 way: {} Nothing is wrong with config.toml; run dux reload again in a moment.",
                 record.message
             ),
         )),
@@ -126,7 +126,7 @@ pub fn reload(client: &Client, wait: Option<Duration>) -> Result<String, CliErro
             Exit::Failed,
             format!(
                 "The running dux kept its current settings. {}. Fix config.toml, then run \
-                 \"dux reload\" again.",
+                 dux reload again.",
                 record.message.trim_end_matches('.')
             ),
         )),
@@ -390,7 +390,7 @@ mod tests {
             (
                 Exit::Failed,
                 "The running dux kept its current settings. Config reload failed: bad toml. Fix \
-                 config.toml, then run \"dux reload\" again."
+                 config.toml, then run dux reload again."
             )
         );
         let refused = reload_with(
@@ -411,7 +411,7 @@ mod tests {
                 Exit::Refused,
                 "The running dux kept its current settings because something else was in the \
                  way: Config writer is busy; please retry. Nothing is wrong with config.toml; run \
-                 \"dux reload\" again in a moment."
+                 dux reload again in a moment."
             )
         );
     }

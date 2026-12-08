@@ -735,14 +735,14 @@ fn reload_sentence(answer: &ReloadAnswer, remaining: Remaining) -> String {
             clause(said)
         ),
         ReloadAnswer::NotReached(why) => format!(
-            "The edit is saved in config.toml, but the running dux was not asked to reload it: \
-             {}. Until it is reloaded (Reload config in dux) or restarted it keeps its current \
-             settings, the old web UI password and its signed-in sessions included.{then}",
+            "The edit is saved in config.toml, but the running dux was not asked to reload it. \
+             {}. Until it is reloaded or restarted it keeps its current settings, the old web UI \
+             password and its signed-in sessions included.{then}",
             clause(why)
         ),
         ReloadAnswer::Unknown(why) => format!(
             "The edit is saved in config.toml, but it is not known whether the running dux \
-             reloaded it: {}. Until that is known, the running dux may still be on its current \
+             reloaded it. {}. Until that is known, the running dux may still be on its current \
              settings.{then}",
             clause(why)
         ),
@@ -1484,6 +1484,32 @@ port = 3890
         }
     }
 
+    /// A reason that is itself one or more sentences stands as sentences of
+    /// their own, so the sentence never capitalizes after a colon and gives
+    /// one instruction: the reason's own.
+    #[test]
+    fn a_reload_sentence_with_a_multi_sentence_reason_gives_one_instruction() {
+        let why = "This machine's dux (PID 7) is running without a control socket: the path is \
+                   too long. Fix that and restart it, then try again.";
+        for (answer, keeps) in [
+            (
+                ReloadAnswer::NotReached(why.to_string()),
+                "Until it is reloaded or restarted it keeps its current settings",
+            ),
+            (
+                ReloadAnswer::Unknown(why.to_string()),
+                "Until that is known, the running dux may still be on its current settings",
+            ),
+        ] {
+            let said = reload_sentence(&answer, Remaining::Clean);
+            assert!(said.contains(&format!(". {why}")), "{said}");
+            assert!(!said.contains(": This machine's dux"), "{said}");
+            assert_eq!(said.matches("then try again").count(), 1, "{said}");
+            assert!(!said.contains("Reload config in dux"), "{said}");
+            assert!(said.contains(keeps), "{said}");
+        }
+    }
+
     /// A reload the running dux refused, or applied with a step failed, fails
     /// the command (exit 1); one with no answer in time ends it with the
     /// unknown code (6); every other answer does not fail it.
@@ -2078,7 +2104,7 @@ port = 3890
             assert!(
                 said.starts_with(
                     "The edit is saved in config.toml, but it is not known whether the running \
-                     dux reloaded it:"
+                     dux reloaded it. "
                 ),
                 "{case}: {said}"
             );
