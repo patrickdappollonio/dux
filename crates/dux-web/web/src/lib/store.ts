@@ -137,7 +137,6 @@ import { formatRegularCount } from "./formatRegularCount"
 import {
   chip,
   endProse,
-  joinProse,
   type Prose,
   type ProseName,
   type ProseSegment,
@@ -5268,10 +5267,6 @@ function discardTargets(sessionId: string, path: string): GoneTargets {
   }
 }
 
-function noticeAsProse(notice: Notice): Prose {
-  return typeof notice === "string" ? [notice] : notice
-}
-
 function classifyDiscardFailure(
   sessionId: string,
   path: string,
@@ -5285,7 +5280,7 @@ function classifyDiscardFailure(
       kind: "refused",
       path,
       row,
-      reason: noticeAsProse(fallbackReason ?? `Could not ${what}.`),
+      reason: fallbackReason ?? `Could not ${what}.`,
       retryable: false,
     }
   }
@@ -5305,7 +5300,7 @@ function classifyDiscardFailure(
       target: "file",
       path,
       row,
-      reason: noticeAsProse(confirmSentence(e, what)),
+      reason: confirmSentence(e, what),
     }
   }
   if (
@@ -5327,15 +5322,15 @@ function classifyDiscardFailure(
       kind: "unknown",
       path,
       row,
-      reason: noticeAsProse(confirmSentence(e, what)),
+      reason: confirmSentence(e, what),
     }
   }
   return {
     kind: "refused",
     path,
     row,
-    reason: noticeAsProse(confirmSentence(e, what)),
-    retryable: e instanceof ReplyError && e.kind === "try-again",
+    reason: confirmSentence(e, what),
+    retryable: e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null,
   }
 }
 
@@ -5400,8 +5395,8 @@ export function reportDiscard(
           : "discard the files"
     const reason =
       stopped.error !== undefined
-        ? noticeAsProse(confirmSentence(stopped.error, what))
-        : noticeAsProse(stopped.said ?? stopped.message)
+        ? confirmSentence(stopped.error, what)
+        : (stopped.said ?? stopped.message)
     for (const path of stoppedPaths) {
       entries.push({
         kind: "unsent",

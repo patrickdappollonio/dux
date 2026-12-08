@@ -13,6 +13,7 @@ import {
 import { MAX_NAMED_FILES } from "@/lib/fileDrop"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import type { DiscardConfirmation, LeftOut } from "@/lib/git"
+import type { Notice } from "@/lib/notify"
 import { chip, endProse, joinProse, prose, type Prose, type ProseName, type ProseSegment } from "@/lib/prose"
 import type { ChangedFileView } from "@/lib/types"
 
@@ -343,9 +344,13 @@ export function bulkLeftOutNotice(reasons: readonly Prose[]): Prose | null {
   )}.`
 }
 
-function normalizeProse(input: Prose): ProseSegment[] {
+function toProse(notice: Notice): Prose {
+  return typeof notice === "string" ? (notice === "" ? [] : [notice]) : notice
+}
+
+function normalizeProse(input: Notice): ProseSegment[] {
   const out: ProseSegment[] = []
-  for (const segment of input) {
+  for (const segment of toProse(input)) {
     if (typeof segment === "string") {
       if (segment === "") continue
       const last = out.length - 1
@@ -361,7 +366,7 @@ function normalizeProse(input: Prose): ProseSegment[] {
 
 /** True when two prose values carry the exact same segments (text and chips),
  * rather than merely flattening to the same plain string. */
-export function sameProse(a: Prose, b: Prose): boolean {
+export function sameProse(a: Notice, b: Notice): boolean {
   const left = normalizeProse(a)
   const right = normalizeProse(b)
   if (left.length !== right.length) return false
@@ -379,19 +384,19 @@ export function sameProse(a: Prose, b: Prose): boolean {
 
 export type DiscardEntryOutcome =
   | { kind: "discarded"; path: string; row: ChangedFileView; deleted?: number }
-  | { kind: "refused"; path: string; row?: ChangedFileView; reason: Prose; retryable: boolean }
+  | { kind: "refused"; path: string; row?: ChangedFileView; reason: Notice; retryable: boolean }
   | {
       kind: "gone"
       path: string
       row?: ChangedFileView
-      reason: Prose
+      reason: Notice
       target: "file" | "folder" | "session"
     }
-  | { kind: "unknown"; path: string; row?: ChangedFileView; reason: Prose }
-  | { kind: "unsent"; path: string; row?: ChangedFileView; reason: Prose }
+  | { kind: "unknown"; path: string; row?: ChangedFileView; reason: Notice }
+  | { kind: "unsent"; path: string; row?: ChangedFileView; reason: Notice }
 
 export interface DiscardReport {
-  message: Prose
+  message: Notice
   tone: "success" | "warning" | "error"
   close: boolean
   retryable: boolean
@@ -469,7 +474,7 @@ export function discardReport(
     unsent.length === 0 &&
     refused.every((entry) => entry.retryable)
 
-  let message: Prose
+  let message: Notice
   if (entries.length === 0) {
     message = []
   } else if (entries.length === 1) {
@@ -479,7 +484,7 @@ export function discardReport(
         ? plainFolder
           ? plainDiscardOutcome(doneRows)
           : discardOutcome(doneRows, deleted)
-        : endProse(only.reason)
+        : only.reason
   } else {
     const parts: Prose[] = []
     if (discarded.length > 0) {
@@ -488,14 +493,14 @@ export function discardReport(
       )
     }
     if (refused.length > 0) {
-      const grouped: Array<{ reason: Prose; items: typeof refused }> = []
+      const grouped: Array<{ reason: Notice; items: typeof refused }> = []
       for (const entry of refused) {
         const match = grouped.find((group) => sameProse(group.reason, entry.reason))
         if (match) match.items.push(entry)
         else grouped.push({ reason: entry.reason, items: [entry] })
       }
       const details = grouped.map(
-        (group) => prose`${namedEntryPaths(group.items)}: ${endProse(group.reason)}`,
+        (group) => prose`${namedEntryPaths(group.items)}: ${endProse(toProse(group.reason))}`,
       )
       parts.push(
         prose`${formatRegularCount(refused.length, "file")} could not be discarded. ${joinProse(details, " ")}`,
@@ -509,7 +514,7 @@ export function discardReport(
       )
     }
     if (hasSessionGone) {
-      parts.push(endProse(sessionGoneEntries[0]!.reason))
+      parts.push(endProse(toProse(sessionGoneEntries[0]!.reason)))
     }
     if (unknown.length > 0) {
       parts.push(
@@ -524,7 +529,7 @@ export function discardReport(
       parts.push(
         prose`${formatRegularCount(unsent.length, "file")} ${
           unsent.length === 1 ? "was" : "were"
-        } not sent (${namedEntryPaths(unsent)}): ${endProse(unsent[0]!.reason)}`,
+        } not sent (${namedEntryPaths(unsent)}): ${endProse(toProse(unsent[0]!.reason))}`,
       )
     }
     message = joinProse(parts, " ")

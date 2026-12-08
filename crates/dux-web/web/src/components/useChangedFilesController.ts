@@ -272,14 +272,14 @@ async function runDiscardTransaction({
   leftOut,
 }: DiscardTransaction & { leftOut: readonly Prose[] }): Promise<ConfirmAnswer> {
   const result = plainFolder
-    ? await git.discardPlainMany(sessionId, paths)
+    ? { ...(await git.discardPlainMany(sessionId, paths)), deleted: undefined }
     : await git.discardMany(sessionId, paths, confirmations)
   const report = reportDiscard(sessionId, {
     paths,
     rows,
     plainFolder,
     done: result.done,
-    deleted: "deleted" in result ? result.deleted : undefined,
+    deleted: result.deleted,
     failed: result.failed,
     stopped: result.stopped,
   })
