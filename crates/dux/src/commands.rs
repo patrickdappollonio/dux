@@ -388,13 +388,8 @@ impl YesFlag {
 pub(crate) struct ChangeFlags {
     #[command(flatten)]
     pub yes: YesFlag,
-    /// Print the operation id and return without waiting for the change.
-    #[arg(long)]
-    pub no_wait: bool,
-    /// Wait at most this many seconds for the change to finish (at most a day).
-    /// Not with --no-wait.
-    #[arg(long, value_name = "SECONDS", conflicts_with = "no_wait")]
-    pub wait_timeout: Option<u64>,
+    #[command(flatten)]
+    pub wait: WaitFlags,
 }
 
 /// A change to an agent or terminal that another device may be driving, or

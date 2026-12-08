@@ -481,10 +481,10 @@ fn change_with(
         Reached::Dux(client) => client,
     };
     ask(question, &client.on_target(), flags.yes.consent(), stdin)?;
-    let wait = if flags.no_wait {
+    let wait = if flags.wait.no_wait {
         None
     } else {
-        Some(wait::wait_timeout(flags.wait_timeout, &paths.config_path))
+        Some(wait::wait_timeout(flags.wait.wait_timeout, &paths.config_path))
     };
     change(Writer::Dux {
         client: &client,
@@ -821,10 +821,10 @@ fn change_on_dux(
         flags.yes.consent(),
         Stdin::Free,
     )?;
-    let wait = if flags.no_wait {
+    let wait = if flags.wait.no_wait {
         None
     } else {
-        Some(wait::wait_timeout(flags.wait_timeout, &paths.config_path))
+        Some(wait::wait_timeout(flags.wait.wait_timeout, &paths.config_path))
     };
     workspace::perform(&client, &planned, wait)
 }
