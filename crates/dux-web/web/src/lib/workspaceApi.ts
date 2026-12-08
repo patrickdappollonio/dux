@@ -10,7 +10,7 @@ import type {
   SidebarModel,
   TerminalView,
 } from "./types"
-import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, replyErrorAs } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
 
 export interface Spine {
@@ -46,7 +46,7 @@ export async function fetchWorkspace(): Promise<Spine> {
   const outcome = await send<RawWorkspace>("GET", "/api/v1/workspace", { change: false })
   const raw = jsonBodyOr(
     outcome,
-    (failed) => new WorkspaceFetchError(failed.message, failed.reply.status, answerRead(failed)),
+    replyErrorAs((message, status, read) => new WorkspaceFetchError(message, status, read)),
   )
   const workspace = normalizeWorkspace(raw)
   return withClock(

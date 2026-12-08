@@ -2,7 +2,7 @@
 // Each request stamps the connection id so the server routes status back to this client.
 
 import type { ReleaseNotesView } from "./bootstrapApi"
-import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, replyErrorAs } from "./jsonRequest"
 import { bodyOr, jsonBodyOr, plainError, send } from "./reply"
 
 /** Thrown by `fetchReleaseNotes` with the reader's kind, reason, subject and prose:
@@ -35,7 +35,7 @@ export const firstLoadApi = {
     })
     return jsonBodyOr(
       outcome,
-      (failed) => new ReleaseNotesFetchError(failed.message, failed.reply.status, answerRead(failed)),
+      replyErrorAs((message, status, read) => new ReleaseNotesFetchError(message, status, read)),
     )
   },
 }

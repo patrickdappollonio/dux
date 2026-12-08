@@ -160,14 +160,19 @@ export function refusedReplyError(
   return toError(outcome)
 }
 
-/** For an API module that builds its own error from the reply's sentence,
- * status and read: the error a refused reply is read as, by `refusedReplyError`'s
- * rules. */
-export function refusalAs(
-  build: (message: string, status: number, read: AnswerRead) => Error,
-): (outcome: Outcome<unknown>) => Error {
-  return (outcome) =>
-    refusedReplyError(outcome, (failed) => build(failed.message, failed.reply.status, answerRead(failed)))
+type ReplyErrorBuilder = (message: string, status: number, read: AnswerRead) => Error
+
+/** For an API module with an error type of its own: builds it from a reply's
+ * sentence, status and read. */
+export function replyErrorAs(build: ReplyErrorBuilder): (outcome: Outcome<unknown>) => Error {
+  return (failed) => build(failed.message, failed.reply.status, answerRead(failed))
+}
+
+/** As `replyErrorAs`, for a request whose refusal can also be a record that
+ * already failed or an attached device, which `refusedReplyError` reads first. */
+export function refusalAs(build: ReplyErrorBuilder): (outcome: Outcome<unknown>) => Error {
+  const toError = replyErrorAs(build)
+  return (outcome) => refusedReplyError(outcome, toError)
 }
 
 type RequestErrorFactory = (
