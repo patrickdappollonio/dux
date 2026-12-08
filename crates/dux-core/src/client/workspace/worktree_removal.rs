@@ -317,10 +317,10 @@ pub fn perform_worktree_removal(
     }
     let removed: Removed = serde_json::from_slice(&reply.body).map_err(|error| {
         client.error(
-            Exit::Failed,
+            Exit::Unknown,
             format!(
-                "took the removal, so whether the worktree was removed is unknown: {error}. \
-                 Check before running it again."
+                "took the removal, but its answer could not be read: {error}. Whether the \
+                 worktree was removed is therefore unknown. Check before running it again."
             ),
         )
     })?;
@@ -585,10 +585,10 @@ pub fn perform_leftover_removal(
     }
     let deleted: Deleted = serde_json::from_slice(&reply.body).map_err(|error| {
         client.error(
-            Exit::Failed,
+            Exit::Unknown,
             format!(
-                "took the deletion, so whether the folder was removed is unknown: {error}. \
-                 Check before running it again."
+                "took the deletion, but its answer could not be read: {error}. Whether the \
+                 folder was removed is therefore unknown. Check before running it again."
             ),
         )
     })?;
@@ -818,11 +818,12 @@ mod tests {
         let c = &dux.client;
         let removal = worktrees_rm(c, "app", "feat", BranchOnRemoval::Keep).unwrap();
         let error = perform_worktree_removal(c, &removal).unwrap_err();
-        assert_eq!(error.exit, Exit::Failed, "{}", error.message);
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
         assert_eq!(
             error.message,
-            "This machine's dux took the removal, so whether the worktree was removed is \
-             unknown: expected ident at line 1 column 2. Check before running it again."
+            "This machine's dux took the removal, but its answer could not be read: expected \
+             ident at line 1 column 2. Whether the worktree was removed is therefore unknown. \
+             Check before running it again."
         );
         assert!(
             !error.message.contains("then try again"),
@@ -832,11 +833,12 @@ mod tests {
 
         let planned = leftovers_rm(c, "app", "old", &LeftoverBranches::None).unwrap();
         let error = perform_leftover_removal(c, &planned).unwrap_err();
-        assert_eq!(error.exit, Exit::Failed, "{}", error.message);
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
         assert_eq!(
             error.message,
-            "This machine's dux took the deletion, so whether the folder was removed is \
-             unknown: expected ident at line 1 column 2. Check before running it again."
+            "This machine's dux took the deletion, but its answer could not be read: expected \
+             ident at line 1 column 2. Whether the folder was removed is therefore unknown. \
+             Check before running it again."
         );
         assert!(
             !error.message.contains("then try again"),
