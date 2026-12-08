@@ -829,6 +829,16 @@ fn change_on_dux(
     workspace::perform(&client, &planned, wait)
 }
 
+/// What `--dangerously-ignore-connected` answers for a change or a
+/// confirmation.
+fn if_attached_answer(ignore_connected: bool) -> workspace::IfAttached {
+    if ignore_connected {
+        workspace::IfAttached::GoAhead
+    } else {
+        workspace::IfAttached::Refuse
+    }
+}
+
 /// A guarded change: the same, going ahead over a device that drives what it
 /// changes, or dropped while driving it, only when asked to in so many words.
 fn guarded_on_dux(
@@ -837,11 +847,7 @@ fn guarded_on_dux(
     flags: &GuardedChangeFlags,
     plan: impl FnOnce(&connect::Client, workspace::IfAttached) -> Result<workspace::Planned, CliError>,
 ) -> Result<String, CliError> {
-    let force = if flags.dangerously_ignore_connected {
-        workspace::IfAttached::GoAhead
-    } else {
-        workspace::IfAttached::Refuse
-    };
+    let force = if_attached_answer(flags.dangerously_ignore_connected);
     change_on_dux(selection, err, &flags.change, |client, _| {
         plan(client, force)
     })
@@ -873,11 +879,7 @@ fn guarded_answer_on_dux(
         workspace::IfAttached,
     ) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
-    let force = if flags.dangerously_ignore_connected {
-        workspace::IfAttached::GoAhead
-    } else {
-        workspace::IfAttached::Refuse
-    };
+    let force = if_attached_answer(flags.dangerously_ignore_connected);
     answer_on_dux(selection, flags.confirm.yes.consent(), |client| {
         plan(client, force)
     })
