@@ -884,6 +884,8 @@ pub fn build_app(
     params: RouterParams,
 ) -> Router {
     let (router, _) = build_app_with_routes(engine, extra_gated, params);
+    #[cfg(any(test, feature = "test-support"))]
+    let router = router.layer(middleware::from_fn(assert_answer_contract));
     router
 }
 
@@ -896,7 +898,96 @@ pub(crate) fn build_app_and_routes(
     params: RouterParams,
 ) -> (Router, Router) {
     let (app, raw) = build_app_with_routes(engine, extra_gated, params);
+    let app = app.layer(middleware::from_fn(assert_answer_contract));
     (app, raw.expect("raw routes captured in test builds"))
+}
+
+/// [`build_app_and_routes`] without the response-contract middleware, only for
+/// testing that the route walker itself reports a violating probe route.
+#[cfg(test)]
+pub(crate) fn build_app_and_routes_unchecked(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Router) {
+    let (app, raw) = build_app_with_routes(engine, extra_gated, params);
+    (app, raw.expect("raw routes captured in test builds"))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn assert_answer_contract(request: Request, next: Next) -> Response {
+    use axum::http::StatusCode;
+    use dux_core::answer::{REASON_HEADER, Reason};
+    use dux_core::client::stated::{ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER};
+
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let response = next.run(request).await;
+    let status = response.status();
+    if status == StatusCode::SWITCHING_PROTOCOLS || status == StatusCode::NOT_MODIFIED {
+        return response;
+    }
+    if status == StatusCode::ACCEPTED {
+        assert!(
+            response.headers().get(REASON_HEADER).is_none(),
+            "{method} {uri}: 202 must not carry {REASON_HEADER}: {:?}",
+            response.headers().get(REASON_HEADER)
+        );
+        if response
+            .headers()
+            .get(ACCEPTED_HEADER)
+            .and_then(|v| v.to_str().ok())
+            == Some(ACCEPTED_WITHOUT_RECORD)
+        {
+            return response;
+        }
+        let op_header = response
+            .headers()
+            .get(OPERATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 1024 * 1024)
+            .await
+            .expect("202 body must be readable");
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "{method} {uri}: 202 neither holds an operation record nor sets \
+                 {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} ({e}; body={:?})",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        let id = json.get("id").and_then(|v| v.as_str());
+        let kind = json.get("kind").and_then(|v| v.as_str());
+        let state = json.get("state").and_then(|v| v.as_str());
+        assert!(
+            id.is_some() && kind.is_some() && state.is_some(),
+            "{method} {uri}: 202 neither holds an operation record nor sets \
+             {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} (body={json})"
+        );
+        assert_eq!(
+            op_header.as_deref(),
+            id,
+            "{method} {uri}: 202 {OPERATION_HEADER} disagrees with record id"
+        );
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    if status.is_success() {
+        return response;
+    }
+    let token = response
+        .headers()
+        .get(REASON_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_else(|| panic!("{method} {uri}: {status} lacks {REASON_HEADER}"));
+    let reason = Reason::parse(token)
+        .unwrap_or_else(|| panic!("{method} {uri}: {status} carries unknown {REASON_HEADER}: {token:?}"));
+    assert_eq!(
+        status.as_u16(),
+        reason.status(),
+        "{method} {uri}: status {status} disagrees with {REASON_HEADER} {token:?}"
+    );
+    response
 }
 
 fn build_app_with_routes(

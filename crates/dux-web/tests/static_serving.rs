@@ -1022,3 +1022,22 @@ async fn live_server_serves_the_built_page_and_accepts_a_websocket() {
         "the websocket connected but never delivered the `connected` frame"
     );
 }
+
+#[tokio::test]
+#[should_panic(expected = "lacks x-dux-reason")]
+async fn integration_suite_router_checks_answer_contract() {
+    use axum::response::IntoResponse;
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let paths = paths::paths_in(tmp.path());
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    let mut engine = dux_web::bootstrap::bootstrap_engine(&paths).unwrap();
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    let (handle, _join) =
+        dux_web::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let probe = axum::Router::<dux_web::server::AppState>::new().route(
+        "/api/v1/probe-unreasoned",
+        axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "no reason").into_response() }),
+    );
+    let app = dux_web::server::build_app(handle, probe, dux_web::server::RouterParams::plain_http());
+    let _ = get(app, "/api/v1/probe-unreasoned").await;
+}

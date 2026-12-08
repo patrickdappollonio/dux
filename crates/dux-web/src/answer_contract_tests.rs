@@ -19,7 +19,9 @@ use dux_core::storage::SessionStore;
 use tower::ServiceExt;
 
 use crate::auth::Arrival;
-use crate::server::{AppState, RouterParams, build_app_and_routes};
+use crate::server::{
+    AppState, RouterParams, build_app_and_routes, build_app_and_routes_unchecked,
+};
 use crate::test_support::{bootstrap_test_engine, sample_agent, spawn_test_engine, test_paths};
 
 /// Extract every registered path template from axum's `Router` debug output.
@@ -511,7 +513,7 @@ async fn a_route_added_without_the_scheme_fails_the_walk() {
             }),
         );
 
-    let (app, raw_routes) = build_app_and_routes(handle, extra, test_params());
+    let (app, raw_routes) = build_app_and_routes_unchecked(handle, extra, test_params());
     let routes = discover_routes(&raw_routes).await;
     assert!(
         routes
@@ -808,4 +810,52 @@ fn after_tests_leak() -> StatusCode {
         hits[0].contains("StatusCode::INTERNAL_SERVER_ERROR"),
         "{hits:?}"
     );
+}
+
+#[tokio::test]
+#[should_panic(expected = "disagrees with x-dux-reason")]
+async fn router_contract_layer_panics_on_status_reason_mismatch() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+    let extra = Router::<AppState>::new().route(
+        "/api/v1/probe-bad-status",
+        get(|| async {
+            let mut headers = HeaderMap::new();
+            headers.insert(REASON_HEADER, HeaderValue::from_static("refused"));
+            (StatusCode::BAD_REQUEST, headers, "mismatch").into_response()
+        }),
+    );
+    let app = crate::server::build_app(handle, extra, test_params());
+    let _ = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/probe-bad-status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "202")]
+async fn router_contract_layer_panics_on_bare_202() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+    let extra = Router::<AppState>::new().route(
+        "/api/v1/probe-bare-202",
+        post(|| async { (StatusCode::ACCEPTED, "accepted").into_response() }),
+    );
+    let app = crate::server::build_app(handle, extra, test_params());
+    let _ = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/probe-bare-202")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
 }
