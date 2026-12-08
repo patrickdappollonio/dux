@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 use crate::auth::Arrival;
-use crate::server::{AppState, RouterParams, build_app_and_routes, build_app_and_routes_unchecked};
+use crate::server::{AppState, RouterParams, build_app_and_routes};
 use crate::test_support::{bootstrap_test_engine, sample_agent, spawn_test_engine, test_paths};
 
 /// Extract every registered path template from axum's `Router` debug output.
@@ -146,7 +146,7 @@ async fn check_accepted_response(
     let status = response.status();
     if let Some(reason) = response.headers().get(REASON_HEADER) {
         return Err(format!(
-            "{label}: 202 must not carry {REASON_HEADER}: {reason:?}"
+            "{label}: 202 must not carry {REASON_HEADER} ({reason:?}); return it through answer::accepted or answer::accepted_without_record"
         ));
     }
     let without_record = response
@@ -168,10 +168,14 @@ async fn check_accepted_response(
         .map(str::to_string);
     let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
-        .map_err(|e| format!("{label}: failed reading 202 body: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "{label}: failed reading 202 body ({e}); return 202 through answer::accepted or answer::accepted_without_record"
+            )
+        })?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
         format!(
-            "{label}: 202 body is not JSON and lacks {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD}: {e}"
+            "{label}: 202 body is not JSON and lacks {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} ({e}); return an operation record through answer::accepted or use answer::accepted_without_record"
         )
     })?;
     let id = json.get("id").and_then(|v| v.as_str());
@@ -179,12 +183,12 @@ async fn check_accepted_response(
     let state = json.get("state").and_then(|v| v.as_str());
     if id.is_none() || kind.is_none() || state.is_none() {
         return Err(format!(
-            "{label}: 202 body is not an operation record and lacks {ACCEPTED_HEADER}: {json}"
+            "{label}: 202 body is not an operation record and lacks {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} (body={json}); return an operation record through answer::accepted or use answer::accepted_without_record"
         ));
     }
     if op_header.as_deref() != id {
         return Err(format!(
-            "{label}: 202 {OPERATION_HEADER} ({op_header:?}) disagrees with record id ({id:?})"
+            "{label}: 202 {OPERATION_HEADER} ({op_header:?}) disagrees with record id ({id:?}); build the response through answer::accepted so the header matches the record"
         ));
     }
     Ok(CheckedResponse {
@@ -219,21 +223,23 @@ async fn check_response(label: &str, response: Response) -> Result<CheckedRespon
             .await
             .unwrap_or_default();
         return Err(format!(
-            "{label}: {status} lacks {REASON_HEADER} (body={:?})",
+            "{label}: {status} lacks {REASON_HEADER} (body={:?}); build the refusal through crates/dux-web/src/answer.rs instead of returning a raw status",
             String::from_utf8_lossy(&bytes)
         ));
     };
-    let token = raw_reason
-        .to_str()
-        .map_err(|e| format!("{label}: {status} has non-ASCII {REASON_HEADER}: {e}"))?;
+    let token = raw_reason.to_str().map_err(|e| {
+        format!(
+            "{label}: {status} has non-ASCII {REASON_HEADER} ({e}); build the refusal through crates/dux-web/src/answer.rs"
+        )
+    })?;
     let Some(reason) = Reason::parse(token) else {
         return Err(format!(
-            "{label}: {status} carries unknown {REASON_HEADER}: {token:?}"
+            "{label}: {status} carries unknown {REASON_HEADER}: {token:?}; use a Reason variant declared in dux_core::answer::Reason"
         ));
     };
     if reason.status() != status.as_u16() {
         return Err(format!(
-            "{label}: status {status} disagrees with {REASON_HEADER} {token:?} (expects {})",
+            "{label}: status {status} disagrees with {REASON_HEADER} {token:?} (expects {}); build the refusal through crates/dux-web/src/answer.rs so status and reason match",
             reason.status()
         ));
     }
@@ -244,7 +250,7 @@ async fn check_response(label: &str, response: Response) -> Result<CheckedRespon
             .and_then(|v| v.to_str().ok());
         if subject.and_then(Subject::parse).is_none() {
             return Err(format!(
-                "{label}: {status} {token} lacks a valid {SUBJECT_HEADER} (got {subject:?})"
+                "{label}: {status} {token} lacks a valid {SUBJECT_HEADER} (got {subject:?}); set a Subject via answer::unknown or answer::changed"
             ));
         }
     }
@@ -972,16 +978,7 @@ async fn walk_routes(
     transport: Transport,
 ) -> Vec<String> {
     let (body_map, mut violations) = build_body_map(routes, body_table);
-    // Walk deeper paths before shallower ones so sub-routes such as
-    // `/api/v1/terminals/reorder` run before `/api/v1/terminals` mutates state.
-    let mut ordered: Vec<&(Method, String)> = routes.iter().collect();
-    ordered.sort_by(|a, b| {
-        b.1.len()
-            .cmp(&a.1.len())
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.0.as_str().cmp(b.0.as_str()))
-    });
-    for (method, template) in ordered {
+    for (method, template) in routes {
         let needs_body_entry = matches!(*method, Method::POST | Method::PUT | Method::PATCH);
         let key = (method.as_str().to_string(), template.clone());
         let spec = body_map.get(&key).copied();
@@ -1149,7 +1146,7 @@ async fn walk_ws_routes_over_tcp(
                     || checked.reason == Some(Reason::Invalid) =>
             {
                 violations.push(format!(
-                    "{label}: answered {} invalid ({:?}) over TCP upgrade",
+                    "{label}: answered {} invalid ({:?}) over TCP upgrade; fix its URI or query parameters in request_uri",
                     checked.status, checked.body
                 ));
             }
@@ -1197,105 +1194,123 @@ fn test_params() -> RouterParams {
 
 #[tokio::test]
 async fn every_route_answers_within_the_scheme_for_unknown_ids_and_a_stopped_engine() {
-    // Pass 1: live engine, unknown ids on every route over HTTP and the control socket.
-    // Each transport gets its own fresh engine so mutations in one pass cannot affect the next.
-    let tmp = dux_core::test_scratch::ScratchDir::new();
-    let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
-    let (app, raw_routes) = build_app_and_routes(handle, Router::<AppState>::new(), test_params());
-    let routes = discover_routes(&raw_routes).await;
-
-    let mut violations = walk_routes(
-        &app,
-        &routes,
-        ROUTE_BODIES,
-        RequestShape::UnknownId,
-        Transport::Http,
-    )
-    .await;
-
-    let tmp_sock = dux_core::test_scratch::ScratchDir::new();
-    let sock_engine = seeded_engine_for_walk(tmp_sock.path());
-    let (sock_handle, _sock_join) = spawn_test_engine(sock_engine);
-    let (sock_app, sock_raw) =
-        build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
-    let sock_routes = discover_routes(&sock_raw).await;
-    violations.extend(
-        walk_routes(
-            &sock_app,
-            &sock_routes,
-            ROUTE_BODIES,
-            RequestShape::UnknownId,
-            Transport::ControlSocket,
-        )
-        .await,
-    );
-    violations.extend(walk_ws_routes_over_tcp(app.clone(), &routes, RequestShape::UnknownId).await);
-
-    // Static assets miss, unmatched /api/ path, and wrong-method requests.
-    for (label, method, uri) in [
-        ("missing asset", Method::GET, "/assets/no-such-bundle.js"),
-        ("unknown api route", Method::GET, "/api/v1/no-such-route"),
-        ("wrong method on api", Method::DELETE, "/api/v1/workspace"),
-        ("wrong method on healthz", Method::POST, "/healthz"),
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        if let Err(err) = check_response(label, resp).await {
-            violations.push(err);
+    let mut violations = Vec::new();
+    for reversed in [false, true] {
+        // Pass 1: live engine, unknown ids on every route over HTTP and the control socket.
+        // Each transport and order gets a fresh engine so mutations in one pass cannot affect the next.
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let engine = seeded_engine_for_walk(tmp.path());
+        let (handle, _join) = spawn_test_engine(engine);
+        let (app, raw_routes) =
+            build_app_and_routes(handle, Router::<AppState>::new(), test_params());
+        let mut routes = discover_routes(&raw_routes).await;
+        if reversed {
+            routes.reverse();
         }
+
+        violations.extend(
+            walk_routes(
+                &app,
+                &routes,
+                ROUTE_BODIES,
+                RequestShape::UnknownId,
+                Transport::Http,
+            )
+            .await,
+        );
+
+        let tmp_sock = dux_core::test_scratch::ScratchDir::new();
+        let sock_engine = seeded_engine_for_walk(tmp_sock.path());
+        let (sock_handle, _sock_join) = spawn_test_engine(sock_engine);
+        let (sock_app, sock_raw) =
+            build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
+        let mut sock_routes = discover_routes(&sock_raw).await;
+        if reversed {
+            sock_routes.reverse();
+        }
+        violations.extend(
+            walk_routes(
+                &sock_app,
+                &sock_routes,
+                ROUTE_BODIES,
+                RequestShape::UnknownId,
+                Transport::ControlSocket,
+            )
+            .await,
+        );
+        violations
+            .extend(walk_ws_routes_over_tcp(app.clone(), &routes, RequestShape::UnknownId).await);
+
+        if !reversed {
+            // Static assets miss, unmatched /api/ path, and wrong-method requests.
+            for (label, method, uri) in [
+                ("missing asset", Method::GET, "/assets/no-such-bundle.js"),
+                ("unknown api route", Method::GET, "/api/v1/no-such-route"),
+                ("wrong method on api", Method::DELETE, "/api/v1/workspace"),
+                ("wrong method on healthz", Method::POST, "/healthz"),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if let Err(err) = check_response(label, resp).await {
+                    violations.push(err);
+                }
+            }
+        }
+
+        // Pass 2: stopped engine, valid requests on every route over HTTP and the control socket.
+        let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
+        let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
+        let (stopped_handle, join) = spawn_test_engine(stopped_engine);
+        let (stopped_app, stopped_raw) = build_app_and_routes(
+            stopped_handle.clone(),
+            Router::<AppState>::new(),
+            test_params(),
+        );
+        let mut stopped_routes = discover_routes(&stopped_raw).await;
+        if reversed {
+            stopped_routes.reverse();
+        }
+        stopped_handle.shutdown().await;
+        let _ = join.join();
+
+        violations.extend(
+            walk_routes(
+                &stopped_app,
+                &stopped_routes,
+                ROUTE_BODIES,
+                RequestShape::ValidForStopped,
+                Transport::Http,
+            )
+            .await,
+        );
+        violations.extend(
+            walk_routes(
+                &stopped_app,
+                &stopped_routes,
+                ROUTE_BODIES,
+                RequestShape::ValidForStopped,
+                Transport::ControlSocket,
+            )
+            .await,
+        );
+        violations.extend(
+            walk_ws_routes_over_tcp(
+                stopped_app.clone(),
+                &stopped_routes,
+                RequestShape::ValidForStopped,
+            )
+            .await,
+        );
     }
-
-    // Pass 2: stopped engine, valid requests on every route over HTTP and the control socket.
-    let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
-    let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
-    let (stopped_handle, join) = spawn_test_engine(stopped_engine);
-    let (stopped_app, stopped_raw) = build_app_and_routes(
-        stopped_handle.clone(),
-        Router::<AppState>::new(),
-        test_params(),
-    );
-    let stopped_routes = discover_routes(&stopped_raw).await;
-    stopped_handle.shutdown().await;
-    let _ = join.join();
-
-    violations.extend(
-        walk_routes(
-            &stopped_app,
-            &stopped_routes,
-            ROUTE_BODIES,
-            RequestShape::ValidForStopped,
-            Transport::Http,
-        )
-        .await,
-    );
-    violations.extend(
-        walk_routes(
-            &stopped_app,
-            &stopped_routes,
-            ROUTE_BODIES,
-            RequestShape::ValidForStopped,
-            Transport::ControlSocket,
-        )
-        .await,
-    );
-    violations.extend(
-        walk_ws_routes_over_tcp(
-            stopped_app.clone(),
-            &stopped_routes,
-            RequestShape::ValidForStopped,
-        )
-        .await,
-    );
 
     assert!(
         violations.is_empty(),
@@ -1325,7 +1340,7 @@ async fn a_route_added_without_the_scheme_fails_the_walk() {
             }),
         );
 
-    let (app, raw_routes) = build_app_and_routes_unchecked(handle, extra, test_params());
+    let (app, raw_routes) = build_app_and_routes(handle, extra, test_params());
     let routes = discover_routes(&raw_routes).await;
     assert!(
         routes
@@ -1400,7 +1415,7 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
             ),
         );
 
-    let (app, raw_routes) = build_app_and_routes_unchecked(handle, extra, test_params());
+    let (app, raw_routes) = build_app_and_routes(handle, extra, test_params());
     let routes = discover_routes(&raw_routes).await;
 
     let bare_route: Vec<(Method, String)> = routes
@@ -2058,6 +2073,148 @@ fn getter(r: &Response) -> StatusCode { r.status() }
     assert!(
         ok_hits.is_empty(),
         "scanner raised false alarms: {ok_hits:?}"
+    );
+}
+
+#[tokio::test]
+async fn walk_failure_messages_name_the_route_and_say_what_to_do() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+
+    let extra = Router::<AppState>::new()
+        .route(
+            "/api/v1/probe-msg-missing-reason",
+            get(|| async { (StatusCode::BAD_REQUEST, "bare refusal").into_response() }),
+        )
+        .route(
+            "/api/v1/probe-msg-wrong-status",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(REASON_HEADER, HeaderValue::from_static("refused"));
+                (StatusCode::BAD_REQUEST, headers, "mismatch").into_response()
+            }),
+        )
+        .route(
+            "/api/v1/probe-msg-unknown-reason",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(REASON_HEADER, HeaderValue::from_static("not-a-reason"));
+                (StatusCode::BAD_REQUEST, headers, "unknown reason").into_response()
+            }),
+        )
+        .route(
+            "/api/v1/probe-msg-missing-subject",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(REASON_HEADER, HeaderValue::from_static("unknown"));
+                (StatusCode::NOT_FOUND, headers, "missing subject").into_response()
+            }),
+        )
+        .route(
+            "/api/v1/probe-msg-bare-202",
+            post(|| async { (StatusCode::ACCEPTED, "accepted").into_response() }),
+        );
+
+    let (app, raw_routes) = build_app_and_routes(handle, extra, test_params());
+    let probe_routes: Vec<(Method, String)> = discover_routes(&raw_routes)
+        .await
+        .into_iter()
+        .filter(|(_, p)| p.starts_with("/api/v1/probe-msg-"))
+        .collect();
+    let probe_bodies: &[RouteBody] = &[("POST", "/api/v1/probe-msg-bare-202", BodySpec::Empty)];
+    let violations = walk_routes(
+        &app,
+        &probe_routes,
+        probe_bodies,
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+
+    assert_eq!(violations.len(), 5, "{violations:?}");
+    for (route, guidance) in [
+        ("/api/v1/probe-msg-missing-reason", "answer.rs"),
+        ("/api/v1/probe-msg-wrong-status", "answer.rs"),
+        ("/api/v1/probe-msg-unknown-reason", "Reason"),
+        ("/api/v1/probe-msg-missing-subject", "answer::"),
+        ("/api/v1/probe-msg-bare-202", "answer::accepted"),
+    ] {
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains(route) && v.contains(guidance)),
+            "expected a violation naming {route:?} with guidance {guidance:?}; got {violations:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn walk_sends_requests_in_the_given_order_and_passes_reversed() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let seen_short = std::sync::Arc::clone(&seen);
+    let seen_long = std::sync::Arc::clone(&seen);
+
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+    let extra = Router::<AppState>::new()
+        .route(
+            "/api/v1/probe-order",
+            get(move || {
+                let seen_short = std::sync::Arc::clone(&seen_short);
+                async move {
+                    seen_short.lock().unwrap().push("short");
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/api/v1/probe-order/deeper",
+            get(move || {
+                let seen_long = std::sync::Arc::clone(&seen_long);
+                async move {
+                    seen_long.lock().unwrap().push("long");
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let (app, _) = build_app_and_routes(handle, extra, test_params());
+    let short_first = vec![
+        (Method::GET, "/api/v1/probe-order".to_string()),
+        (Method::GET, "/api/v1/probe-order/deeper".to_string()),
+    ];
+    let violations = walk_routes(
+        &app,
+        &short_first,
+        &[],
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["short", "long"],
+        "walk_routes must walk routes in the order given"
+    );
+
+    seen.lock().unwrap().clear();
+    let long_first: Vec<_> = short_first.into_iter().rev().collect();
+    let violations = walk_routes(
+        &app,
+        &long_first,
+        &[],
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["long", "short"],
+        "walk_routes must respect reversed route order"
     );
 }
 
