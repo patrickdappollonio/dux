@@ -1,8 +1,8 @@
 //! Contract tests keeping every route on the shared answer scheme:
 //! - walks every route discovered directly from the router (never a hand-kept list)
 //!   with unknown ids and with the engine stopped;
-//! - scans non-test server sources to keep non-2xx `StatusCode::` construction
-//!   inside `answer.rs` and `auth/`.
+//! - scans non-test server sources to keep non-2xx and hand-built 202 status
+//!   construction inside `answer.rs` and `auth/`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -1519,11 +1519,12 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
 const ALLOWED_STATUS_CONSTS: &[&str] = &[
     "OK",
     "CREATED",
-    "ACCEPTED",
     "NO_CONTENT",
     "SWITCHING_PROTOCOLS",
     "NOT_MODIFIED",
 ];
+
+const ALLOWED_STATUS_NUMS: &[u16] = &[101, 200, 201, 204, 304];
 
 fn mask_block_comment(bytes: &[u8], i: &mut usize, out: &mut String) {
     out.push_str("  ");
@@ -1652,12 +1653,139 @@ fn mask_non_code(source: &str) -> String {
     out
 }
 
-/// Find non-2xx `StatusCode::` constructions in non-test lines of `source`.
-/// Skips `#[cfg(test)]` blocks (including when production code follows them),
-/// allows the success/304 constants, and allows status comparisons (`==`/`!=`).
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Collect every local identifier that refers to `StatusCode` via `use ... as`
+/// or `type Alias = ...StatusCode;`.
+fn collect_status_code_names(non_test_code: &str) -> Vec<String> {
+    let mut names = vec!["StatusCode".to_string()];
+
+    // Match `...StatusCode as Alias` across lines (e.g., `use http::{StatusCode as S};`).
+    let mut tokens = Vec::new();
+    let bytes = non_test_code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_ident_char(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(bytes[i]) {
+                i += 1;
+            }
+            tokens.push(&non_test_code[start..i]);
+        } else if bytes[i] == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':' {
+            tokens.push("::");
+            i += 2;
+        } else if matches!(bytes[i], b'=' | b';' | b',' | b'{' | b'}') {
+            tokens.push(&non_test_code[i..=i]);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for idx in 0..tokens.len() {
+            // `StatusCode as Alias`
+            if idx + 2 < tokens.len()
+                && names.iter().any(|n| n == tokens[idx])
+                && tokens[idx + 1] == "as"
+                && tokens[idx + 2]
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            {
+                let alias = tokens[idx + 2];
+                if !names.iter().any(|n| n == alias) {
+                    names.push(alias.to_string());
+                    changed = true;
+                }
+            }
+            // `type Alias = [path::]*StatusCode;`
+            if tokens[idx] == "type"
+                && idx + 3 < tokens.len()
+                && tokens[idx + 2] == "="
+                && tokens[idx + 1]
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            {
+                let mut end = idx + 3;
+                while end < tokens.len() && tokens[end] != ";" {
+                    end += 1;
+                }
+                if end > idx + 3 && end < tokens.len() {
+                    let rhs = &tokens[idx + 3..end];
+                    let last = rhs[rhs.len() - 1];
+                    let path_only = rhs
+                        .iter()
+                        .all(|&t| t == "::" || t.bytes().all(is_ident_char));
+                    if path_only && names.iter().any(|n| n == last) {
+                        let alias = tokens[idx + 1];
+                        if !names.iter().any(|n| n == alias) {
+                            names.push(alias.to_string());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Parse a Rust integer literal such as `404`, `404u16`, `500_u16`, or `0x194`.
+fn parse_rust_status_literal(arg: &str) -> Option<u16> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_suffix = trimmed
+        .strip_suffix("u16")
+        .or_else(|| trimmed.strip_suffix("u32"))
+        .or_else(|| trimmed.strip_suffix("usize"))
+        .or_else(|| trimmed.strip_suffix("i32"))
+        .or_else(|| trimmed.strip_suffix("u64"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('_');
+    if let Some(hex) = without_suffix
+        .strip_prefix("0x")
+        .or_else(|| without_suffix.strip_prefix("0X"))
+    {
+        let clean: String = hex.chars().filter(|&c| c != '_').collect();
+        u16::from_str_radix(&clean, 16).ok()
+    } else if without_suffix
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b'_')
+    {
+        let clean: String = without_suffix.chars().filter(|&c| c != '_').collect();
+        clean.parse::<u16>().ok()
+    } else {
+        None
+    }
+}
+
+/// Whether `arg` names an allowed status constant (e.g. `StatusCode::OK` or `S::OK`).
+fn is_allowed_status_arg(arg: &str, status_names: &[String]) -> bool {
+    let trimmed = arg.trim();
+    if let Some(num) = parse_rust_status_literal(trimmed) {
+        return ALLOWED_STATUS_NUMS.contains(&num);
+    }
+    let Some((prefix, ident)) = trimmed.rsplit_once("::") else {
+        return false;
+    };
+    let type_name = prefix.rsplit("::").next().unwrap_or(prefix).trim();
+    status_names.iter().any(|n| n == type_name) && ALLOWED_STATUS_CONSTS.contains(&ident.trim())
+}
+
+/// Find non-2xx and hand-built 202 status constructions in non-test lines of
+/// `source`, including aliased `StatusCode` imports, `from_u16`, numeric
+/// `.status(...)` calls, `Response::builder().status(...)`, and `.status_mut()`.
 fn scan_disallowed_status_codes(path: &str, source: &str) -> Vec<String> {
     let masked = mask_non_code(source);
-    let mut hits = Vec::new();
+    let mut non_test_lines: Vec<(usize, &str, &str)> = Vec::new();
     let mut pending_cfg_test = false;
     let mut skip_brace_depth: usize = 0;
 
@@ -1698,24 +1826,97 @@ fn scan_disallowed_status_codes(path: &str, source: &str) -> Vec<String> {
             continue;
         }
 
-        let needle = "StatusCode::";
-        let mut search = code;
-        let mut offset = 0;
-        while let Some(pos) = search.find(needle) {
-            let abs = offset + pos;
-            let before = code[..abs].trim_end();
-            let after = &code[abs + needle.len()..];
-            let ident: String = after
-                .chars()
-                .take_while(|c| *c == '_' || c.is_ascii_alphanumeric())
-                .collect();
-            let is_comparison = before.ends_with("==") || before.ends_with("!=");
-            if !is_comparison && !ALLOWED_STATUS_CONSTS.contains(&ident.as_str()) {
-                hits.push(format!("{path}:{}: {}", idx + 1, raw_line.trim()));
+        non_test_lines.push((idx + 1, raw_line, code));
+    }
+
+    let joined_code: String = non_test_lines
+        .iter()
+        .map(|(_, _, code)| *code)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let status_names = collect_status_code_names(&joined_code);
+
+    let mut hits = Vec::new();
+    let mut in_response_builder = false;
+    for (line_no, raw_line, code) in non_test_lines {
+        let mut line_flagged = false;
+        let mut flag = || {
+            if !line_flagged {
+                hits.push(format!("{path}:{line_no}: {}", raw_line.trim()));
+                line_flagged = true;
             }
-            let step = pos + needle.len();
-            search = &search[step..];
-            offset += step;
+        };
+
+        for name in &status_names {
+            let needle = format!("{name}::");
+            let mut search = code;
+            let mut offset = 0;
+            while let Some(pos) = search.find(&needle) {
+                let abs = offset + pos;
+                let word_start = abs == 0 || !is_ident_char(code.as_bytes()[abs - 1]);
+                if word_start {
+                    let before = code[..abs].trim_end();
+                    let after = &code[abs + needle.len()..];
+                    let ident: String = after
+                        .chars()
+                        .take_while(|c| *c == '_' || c.is_ascii_alphanumeric())
+                        .collect();
+                    let after_ident = after[ident.len()..].trim_start();
+                    let is_comparison = before.ends_with("==")
+                        || before.ends_with("!=")
+                        || after_ident.starts_with("==")
+                        || after_ident.starts_with("!=");
+                    if !is_comparison && !ALLOWED_STATUS_CONSTS.contains(&ident.as_str()) {
+                        flag();
+                    }
+                }
+                let step = pos + needle.len();
+                search = &search[step..];
+                offset += step;
+            }
+        }
+
+        if code.contains("Response::builder") {
+            in_response_builder = true;
+        }
+
+        let mut search = code;
+        while let Some(pos) = search.find(".status(") {
+            let rest = &search[pos + ".status(".len()..];
+            let mut depth = 1usize;
+            let mut arg_end = rest.len();
+            for (k, ch) in rest.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            arg_end = k;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let arg = rest[..arg_end].trim();
+            if !arg.is_empty() {
+                if let Some(num) = parse_rust_status_literal(arg) {
+                    if !ALLOWED_STATUS_NUMS.contains(&num) {
+                        flag();
+                    }
+                } else if in_response_builder && !is_allowed_status_arg(arg, &status_names) {
+                    flag();
+                }
+            }
+            search = &search[pos + ".status(".len()..];
+        }
+
+        if code.contains(".status_mut(") {
+            flag();
+        }
+
+        if code.contains(';') {
+            in_response_builder = false;
         }
     }
     hits
@@ -1782,6 +1983,63 @@ fn after_tests_leak() -> StatusCode {
     assert!(
         hits[0].contains("StatusCode::INTERNAL_SERVER_ERROR"),
         "{hits:?}"
+    );
+}
+
+#[test]
+fn status_code_scanner_catches_numeric_aliased_and_202_statuses() {
+    let bad_sample = r"
+use axum::http::{HeaderMap, StatusCode as S};
+type Code = axum::http::StatusCode;
+
+fn bare_202() -> StatusCode { StatusCode::ACCEPTED }
+fn numeric_builder() { let _ = Response::builder().status(404u16); }
+fn numeric_202() { let _ = Response::builder().status(202); }
+fn numeric_var(code: u16) { let _ = Response::builder().status(code); }
+fn detached_numeric(b: Builder) { let _ = b.status(500_u16); }
+fn from_u16_call() { let _ = StatusCode::from_u16(404); }
+fn aliased_use() -> S { S::NOT_FOUND }
+fn aliased_202() -> S { S::ACCEPTED }
+fn aliased_type() -> Code { Code::BAD_REQUEST }
+fn mutate_status(r: &mut Response) { *r.status_mut() = StatusCode::OK; }
+";
+    let hits = scan_disallowed_status_codes("bad.rs", bad_sample);
+    for expected in [
+        "StatusCode::ACCEPTED",
+        "status(404u16)",
+        "status(202)",
+        "status(code)",
+        "status(500_u16)",
+        "StatusCode::from_u16(404)",
+        "S::NOT_FOUND",
+        "S::ACCEPTED",
+        "Code::BAD_REQUEST",
+        "status_mut()",
+    ] {
+        assert!(
+            hits.iter().any(|h| h.contains(expected)),
+            "scanner missed {expected:?}; hits={hits:?}"
+        );
+    }
+
+    let ok_sample = r"
+use axum::http::StatusCode as S;
+fn ok_const() -> StatusCode { StatusCode::OK }
+fn created_const() -> StatusCode { StatusCode::CREATED }
+fn no_content_const() -> StatusCode { StatusCode::NO_CONTENT }
+fn switching_const() -> StatusCode { StatusCode::SWITCHING_PROTOCOLS }
+fn not_modified_const() -> StatusCode { StatusCode::NOT_MODIFIED }
+fn ok_builder() { let _ = Response::builder().status(StatusCode::OK); }
+fn ok_builder_num() { let _ = Response::builder().status(200); }
+fn compare_alias(s: S) -> bool { s == S::NOT_FOUND || s != S::ACCEPTED }
+fn unrelated_suffix() { let _ = FS::NOT_FOUND; }
+fn domain_status(auth: &Auth) { let _ = auth.status(&req); }
+fn getter(r: &Response) -> StatusCode { r.status() }
+";
+    let ok_hits = scan_disallowed_status_codes("ok.rs", ok_sample);
+    assert!(
+        ok_hits.is_empty(),
+        "scanner raised false alarms: {ok_hits:?}"
     );
 }
 
