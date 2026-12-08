@@ -520,7 +520,8 @@ fn a_macro_or_env_change_with_no_terminal_and_no_yes_is_refused_and_writes_nothi
 }
 
 /// A lock that cannot be held while `config.toml` is edited changes nothing,
-/// and says what happened, that nothing was changed, and what to do next.
+/// and says what happened, that nothing was changed, and what to do next,
+/// naming the lock file's path once.
 #[test]
 fn a_config_edit_that_cannot_hold_the_lock_says_what_happened_and_what_is_next() {
     let dir = home("config-edit-lock");
@@ -529,22 +530,18 @@ fn a_config_edit_that_cannot_hold_the_lock_says_what_happened_and_what_is_next()
     let run = dux_in(&dir, &["macros", "add", "m", "hi", "--yes"], &[]);
     assert_eq!(run.code(), 1, "{}", run.stderr());
     let said = run.stderr();
-    assert!(
-        said.starts_with(&format!(
-            "Could not keep dux from starting while {} is edited, so nothing was changed: \
-             Failed to acquire lockfile at {}: ",
+    assert_eq!(
+        said,
+        format!(
+            "Could not keep dux from starting while {} is edited, so nothing was changed. \
+             Check that this user can write {}, then try again.\n",
             dir.join("config.toml").display(),
             dir.join("dux.lock").display()
-        )),
+        ),
         "{said}"
     );
-    assert!(
-        said.ends_with(&format!(
-            ". Check that this user can write {}, then try again.\n",
-            dir.join("dux.lock").display()
-        )),
-        "{said}"
-    );
+    let lock = dir.join("dux.lock").display().to_string();
+    assert_eq!(said.matches(lock.as_str()).count(), 1, "{said}");
     assert!(!dir.join("config.toml").exists(), "nothing was written");
 }
 

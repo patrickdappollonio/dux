@@ -521,11 +521,11 @@ fn reach<'a>(selection: &Selection, paths: &'a DuxPaths) -> Result<Reached<'a>, 
                     )
                 })
         }
-        Err(error) => Err(CliError::new(
+        Err(_) => Err(CliError::new(
             Exit::Failed,
             format!(
-                "Could not keep dux from starting while {} is edited, so nothing was changed: \
-                 {error}. Check that this user can write {}, then try again.",
+                "Could not keep dux from starting while {} is edited, so nothing was changed. \
+                 Check that this user can write {}, then try again.",
                 paths.config_path.display(),
                 paths.lock_path.display()
             ),
