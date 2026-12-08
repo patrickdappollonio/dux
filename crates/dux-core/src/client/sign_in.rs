@@ -2,7 +2,10 @@
 //! CLI token the remote issues for its password; it is kept in
 //! `remotes.toml` and sent as a bearer token with every request.
 
-use super::connect::reply_sentence;
+use super::connect::{
+    answered_for_legacy_reason, legacy_json_reason, rate_limited_error, refusal_for_reason,
+    reply_sentence,
+};
 use super::remotes::Remote;
 use super::transport::{HttpTransport, Method, Request, Response, Transport, TransportError};
 use super::{CliError, Exit};
@@ -120,8 +123,9 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
             timeout: None,
         },
     )?;
+    let target = format!("{name} ({})", remote.url);
     if reply.status != 200 {
-        return Err(sign_in_refused(name, &reply));
+        return Err(sign_in_refused(name, &target, &reply));
     }
     let token = serde_json::from_slice::<Issued>(&reply.body)
         .map(|issued| issued.token)
@@ -138,7 +142,14 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     let old_sign_in_kept = remote.token.as_deref().and_then(|old| {
         let ended = token_may_go(name, remote).and_then(|()| end_sign_in(name, remote, old));
         let why = match ended {
-            Ok(reply) if (200..300).contains(&reply.status) || reply.status == 401 => {
+            Ok(reply)
+                if (200..300).contains(&reply.status)
+                    || super::stated::Answered::read(&reply)
+                        .is_some_and(|answered| answered.reason == Reason::AuthRequired)
+                    || (super::stated::Answered::read(&reply).is_none()
+                        && (legacy_json_reason(&reply) == Some(Reason::AuthRequired)
+                            || reply.status == 401)) =>
+            {
                 return None;
             }
             Ok(reply) => reply_sentence(&reply),
@@ -156,33 +167,30 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     })
 }
 
-/// The error a sign-in answered with anything but a token means: too many
-/// attempts is a refusal that says to wait, read by its reason, else by its
-/// status when it states none; anything else fails with the remote's sentence.
-fn sign_in_refused(name: &str, reply: &Response) -> CliError {
-    let answered = super::stated::Answered::read(reply);
-    let rate_limited = match &answered {
-        Some(answered) => answered.reason == Reason::RateLimited,
-        None => reply.status == 429,
-    };
-    if !rate_limited {
-        return CliError::new(Exit::Failed, reply_sentence(reply));
+/// The error a sign-in or sign-out refusal means, decided from `x-dux-reason`
+/// when given, else from the JSON `error` code, else from the HTTP status.
+fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
+    if let Some(answered) = super::stated::Answered::read(reply) {
+        return refusal_for_reason(target, Some(name), reply, &answered);
     }
-    let said = serde_json::from_slice::<serde_json::Value>(&reply.body)
-        .ok()
-        .and_then(|json| json.get("message")?.as_str().map(str::to_string));
-    let message = said.unwrap_or_else(|| {
-        let wait = match reply
-            .header("retry-after")
-            .and_then(|seconds| seconds.trim().parse::<u64>().ok())
-        {
-            Some(1) => "1 second".to_string(),
-            Some(seconds) => format!("{seconds} seconds"),
-            None => "a moment".to_string(),
-        };
-        format!("{name} has had too many sign-in attempts; wait {wait}, then try again.")
-    });
-    CliError::new(Exit::Refused, message)
+    if let Some(reason) = legacy_json_reason(reply) {
+        return refusal_for_reason(
+            target,
+            Some(name),
+            reply,
+            &answered_for_legacy_reason(reason, reply),
+        );
+    }
+    if reply.status == 429 {
+        return rate_limited_error(name, reply);
+    }
+    if matches!(reply.status, 502 | 503 | 504) {
+        return CliError::new(
+            Exit::NotRunning,
+            format!("{target} does not answer: HTTP status {}", reply.status),
+        );
+    }
+    CliError::new(Exit::Failed, reply_sentence(reply))
 }
 
 /// A saved sign-in may go only to the dux that issued it; the remote is asked
@@ -215,10 +223,11 @@ fn token_may_go(name: &str, remote: &Remote) -> Result<(), CliError> {
 pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<(), CliError> {
     token_may_go(name, remote)?;
     let reply = end_sign_in(name, remote, token)?;
+    let target = format!("{name} ({})", remote.url);
     if (200..300).contains(&reply.status) {
         Ok(())
     } else {
-        Err(CliError::new(Exit::Failed, reply_sentence(&reply)))
+        Err(sign_in_refused(name, &target, &reply))
     }
 }
 
@@ -549,5 +558,255 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// Every gate and sign-in refusal the server sends — with `x-dux-reason` and
+    /// in its legacy JSON-code / plain-text form — tells the person the truth
+    /// with its expected exit code, on login, logout and status alike.
+    #[test]
+    fn sign_in_and_status_answers_tell_the_truth_with_their_exit_codes() {
+        use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
+        let blocked_msg = "dux refuses requests from this address. Remove it from [server.auth] \
+                           blocked_addresses in config.toml and reload.";
+        let broken_detail_msg = "Sign-in is misconfigured on the server: session_idle_seconds must \
+                                 be at least 1. Fix [server.auth] in config.toml and reload.";
+        let broken_plain_msg = "Sign-in is misconfigured on the server. Fix [server.auth] in \
+                                config.toml and reload.";
+        let no_pw_msg = "No password is set on this dux, so there is nothing to sign in to.";
+        let wrong_msg = "That password is not right.";
+        let unknown_route_msg = "That address is not one dux answers.";
+        let refused_host_msg = "This dux server does not serve the requested host. Add it to \
+                                [server] allowed_hosts if it should.";
+        let rate_msg = "Too many sign-in attempts from this address right now. Try again in 7 \
+                        seconds.";
+        let sign_in_needed = "work asks for its password; run \"dux remote login work\"";
+
+        type Case = (
+            &'static str,
+            u16,
+            Vec<(&'static str, &'static str)>,
+            &'static str,
+            Exit,
+            &'static str,
+        );
+
+        let login_cases: Vec<Case> = vec![
+            (
+                "signed out (reason)",
+                401,
+                vec![(REASON_HEADER, "auth-required")],
+                r#"{"error":"auth_required"}"#,
+                Exit::PasswordNeeded,
+                sign_in_needed,
+            ),
+            (
+                "signed out (json code)",
+                401,
+                vec![],
+                r#"{"error":"auth_required"}"#,
+                Exit::PasswordNeeded,
+                sign_in_needed,
+            ),
+            (
+                "banned (reason)",
+                403,
+                vec![(REASON_HEADER, "blocked")],
+                r#"{"error":"blocked"}"#,
+                Exit::Failed,
+                blocked_msg,
+            ),
+            (
+                "banned (json code)",
+                403,
+                vec![],
+                r#"{"error":"blocked"}"#,
+                Exit::Failed,
+                blocked_msg,
+            ),
+            (
+                "rate limited (reason)",
+                429,
+                vec![(REASON_HEADER, "rate-limited"), ("retry-after", "7")],
+                r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
+                Exit::Refused,
+                rate_msg,
+            ),
+            (
+                "rate limited (json code)",
+                429,
+                vec![("retry-after", "7")],
+                r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
+                Exit::Refused,
+                rate_msg,
+            ),
+            (
+                "wrong password (reason)",
+                401,
+                vec![(REASON_HEADER, "wrong-password")],
+                r#"{"error":"wrong_password","message":"That password is not right."}"#,
+                Exit::Failed,
+                wrong_msg,
+            ),
+            (
+                "wrong password (json code)",
+                401,
+                vec![],
+                r#"{"error":"wrong_password"}"#,
+                Exit::Failed,
+                wrong_msg,
+            ),
+            (
+                "no password (reason)",
+                422,
+                vec![(REASON_HEADER, "refused")],
+                r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#,
+                Exit::Failed,
+                no_pw_msg,
+            ),
+            (
+                "no password (legacy 409 json code)",
+                409,
+                vec![],
+                r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#,
+                Exit::Failed,
+                no_pw_msg,
+            ),
+            (
+                "broken config with detail (reason)",
+                503,
+                vec![(REASON_HEADER, "auth-config-invalid")],
+                r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#,
+                Exit::Failed,
+                broken_detail_msg,
+            ),
+            (
+                "broken config without detail (reason)",
+                503,
+                vec![(REASON_HEADER, "auth-config-invalid")],
+                r#"{"error":"auth_config_invalid"}"#,
+                Exit::Failed,
+                broken_plain_msg,
+            ),
+            (
+                "broken config (json code)",
+                503,
+                vec![],
+                r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#,
+                Exit::Failed,
+                broken_detail_msg,
+            ),
+            (
+                "unknown route (reason)",
+                404,
+                vec![(REASON_HEADER, "unknown"), (SUBJECT_HEADER, "route")],
+                r#"{"error":"unknown","message":"That address is not one dux answers."}"#,
+                Exit::Failed,
+                unknown_route_msg,
+            ),
+            (
+                "unknown route (json code)",
+                404,
+                vec![],
+                r#"{"error":"not_found"}"#,
+                Exit::Failed,
+                unknown_route_msg,
+            ),
+            (
+                "refused host (reason)",
+                403,
+                vec![(REASON_HEADER, "forbidden")],
+                r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#,
+                Exit::Failed,
+                refused_host_msg,
+            ),
+            (
+                "refused host (legacy plain text)",
+                403,
+                vec![],
+                "this dux server does not serve the requested host",
+                Exit::Failed,
+                "this dux server does not serve the requested host",
+            ),
+        ];
+
+        for (label, status, headers, body, want_exit, want_msg) in login_cases {
+            let owned_headers: Vec<(&'static str, String)> = headers
+                .iter()
+                .map(|(k, v)| (*k, (*v).to_string()))
+                .collect();
+            let (_fake, addr) = FakeDux::tcp(move |_| {
+                Reply::with_headers(status, &owned_headers, body)
+            });
+            let remote = Remote {
+                url: format!("http://{addr}"),
+                insecure: false,
+                token: None,
+                instance: None,
+            };
+            let err = login("work", &remote, "pw").unwrap_err();
+            assert_eq!(
+                (err.exit, err.message.as_str()),
+                (want_exit, want_msg),
+                "login {label}"
+            );
+        }
+
+        // The status check (`look` / `read_auth_status`) also reads banned,
+        // broken config, unknown route and refused Host as dux refusals.
+        let status_cases: Vec<Case> = vec![
+            (
+                "banned (reason)",
+                403,
+                vec![(REASON_HEADER, "blocked")],
+                r#"{"error":"blocked"}"#,
+                Exit::Failed,
+                blocked_msg,
+            ),
+            (
+                "broken config (reason)",
+                503,
+                vec![(REASON_HEADER, "auth-config-invalid")],
+                r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#,
+                Exit::Failed,
+                broken_detail_msg,
+            ),
+            (
+                "unknown route (reason)",
+                404,
+                vec![(REASON_HEADER, "unknown"), (SUBJECT_HEADER, "route")],
+                r#"{"error":"unknown","message":"That address is not one dux answers."}"#,
+                Exit::Failed,
+                unknown_route_msg,
+            ),
+            (
+                "refused host (reason)",
+                403,
+                vec![(REASON_HEADER, "forbidden")],
+                r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#,
+                Exit::Failed,
+                refused_host_msg,
+            ),
+        ];
+        for (label, status, headers, body, want_exit, want_msg) in status_cases {
+            let owned_headers: Vec<(&'static str, String)> = headers
+                .iter()
+                .map(|(k, v)| (*k, (*v).to_string()))
+                .collect();
+            let (_fake, addr) = FakeDux::tcp(move |_| {
+                Reply::with_headers(status, &owned_headers, body)
+            });
+            let remote = Remote {
+                url: format!("http://{addr}"),
+                insecure: false,
+                token: None,
+                instance: None,
+            };
+            let err = look("work", &remote).unwrap_err();
+            assert_eq!(
+                (err.exit, err.message.as_str()),
+                (want_exit, want_msg),
+                "look {label}"
+            );
+        }
     }
 }
