@@ -8855,33 +8855,40 @@ mod tests {
             "/ws/sessions/s1/tabs/tab1/pty",
         ];
 
-        let check_scheme =
-            |label: &str,
-             want_status: u16,
-             (status, headers, body): (u16, std::collections::HashMap<String, String>, String)| {
-                assert_eq!(status, want_status, "{label}: {body}");
-                assert_eq!(
-                    headers
-                        .get(dux_core::answer::REASON_HEADER)
-                        .map(String::as_str),
-                    Some("invalid"),
-                    "{label}: {headers:?}"
-                );
-                let json: serde_json::Value =
-                    serde_json::from_str(&body).unwrap_or_else(|e| panic!("{label}: {e}: {body}"));
-                assert_eq!(json["error"], "invalid", "{label}: {json}");
-                assert!(
-                    json["message"]
-                        .as_str()
-                        .is_some_and(|m| !m.is_empty() && m.ends_with('.')),
-                    "{label}: {json}"
-                );
-            };
+        let check_scheme = |label: &str,
+                            want_status: u16,
+                            (status, headers, body): (
+            u16,
+            std::collections::HashMap<String, String>,
+            String,
+        )| {
+            assert_eq!(status, want_status, "{label}: {body}");
+            assert_eq!(
+                headers
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(String::as_str),
+                Some("invalid"),
+                "{label}: {headers:?}"
+            );
+            let json: serde_json::Value =
+                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{label}: {e}: {body}"));
+            assert_eq!(json["error"], "invalid", "{label}: {json}");
+            assert!(
+                json["message"]
+                    .as_str()
+                    .is_some_and(|m| !m.is_empty() && m.ends_with('.')),
+                "{label}: {json}"
+            );
+        };
 
         // Missing Upgrade / Connection headers on every WebSocket route -> 400 invalid.
         for path in all_routes {
             let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n");
-            check_scheme(&format!("no upgrade {path}"), 400, raw_http_reply(addr, &req).await);
+            check_scheme(
+                &format!("no upgrade {path}"),
+                400,
+                raw_http_reply(addr, &req).await,
+            );
         }
 
         // Invalid UTF-8 in path parameters with valid upgrade headers -> 400 invalid.
@@ -8895,7 +8902,11 @@ mod tests {
             "/ws/sessions/%FF/tabs/tab1/pty",
             "/ws/sessions/s1/tabs/%FF/pty",
         ] {
-            check_scheme(&format!("bad path {path}"), 400, raw_ws_refusal(addr, path, None).await);
+            check_scheme(
+                &format!("bad path {path}"),
+                400,
+                raw_ws_refusal(addr, path, None).await,
+            );
         }
 
         // HTTP/1.0 connection cannot be upgraded -> keeps 426 Upgrade Required with x-dux-reason: invalid.
@@ -8909,7 +8920,11 @@ mod tests {
                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
                  \r\n"
             );
-            check_scheme(&format!("http1.0 {path}"), 426, raw_http_reply(addr, &req).await);
+            check_scheme(
+                &format!("http1.0 {path}"),
+                426,
+                raw_http_reply(addr, &req).await,
+            );
         }
 
         // Sign-in layer's close_upgrade: HTTP/1.0 keeps 426 invalid; malformed HTTP/1.1 is 400 invalid.

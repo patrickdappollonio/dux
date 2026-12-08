@@ -735,10 +735,18 @@ mod tests {
             };
 
             let login_err = login("work", &remote, "pw").unwrap_err();
-            assert_eq!(login_err.exit, want_exit, "login {label}: {}", login_err.message);
+            assert_eq!(
+                login_err.exit, want_exit,
+                "login {label}: {}",
+                login_err.message
+            );
 
             let logout_err = logout("work", &remote, "T0K").unwrap_err();
-            assert_eq!(logout_err.exit, want_exit, "logout {label}: {}", logout_err.message);
+            assert_eq!(
+                logout_err.exit, want_exit,
+                "logout {label}: {}",
+                logout_err.message
+            );
 
             let client = connect(
                 &Target::Remote {

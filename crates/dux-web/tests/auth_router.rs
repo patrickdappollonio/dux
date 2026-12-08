@@ -4287,7 +4287,11 @@ async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the
             "auth_config_invalid",
         );
         assert!(right.set_cookie().is_empty(), "{path}: {}", right.body);
-        assert!(right.json().get("token").is_none(), "{path}: {}", right.body);
+        assert!(
+            right.json().get("token").is_none(),
+            "{path}: {}",
+            right.body
+        );
 
         let malformed = dux
             .send_with_body(
