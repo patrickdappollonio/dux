@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -39,7 +39,7 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    DuxJson, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
+    DuxJson, DuxPath as Path, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
 };
 use crate::server::AppState;
 
@@ -1675,8 +1675,8 @@ mod tests {
     }
 
     /// Send `req` and answer what a client reads of an accepted change: its
-    /// status, the record id `x-dux-operation` names, whether any reason or
-    /// legacy failure header came with it, and the body.
+    /// status, the record id `x-dux-operation` names, whether any reason
+    /// header came with it, and the body.
     async fn accepted(
         app: &Router,
         req: Request<axum::body::Body>,
@@ -1689,8 +1689,7 @@ mod tests {
                 .map(|value| value.to_str().unwrap().to_string())
         };
         let operation = header(dux_core::client::stated::OPERATION_HEADER);
-        let stated = header(dux_core::answer::REASON_HEADER).is_some()
-            || header(dux_core::client::stated::FAILURE_HEADER).is_some();
+        let stated = header(dux_core::answer::REASON_HEADER).is_some();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -1842,11 +1841,6 @@ mod tests {
                 "{uri}"
             );
             assert_eq!(header(dux_core::answer::REASON_HEADER), None, "{uri}");
-            assert_eq!(
-                header(dux_core::client::stated::FAILURE_HEADER),
-                None,
-                "{uri}"
-            );
             assert_eq!(
                 header(dux_core::client::stated::OPERATION_HEADER),
                 None,

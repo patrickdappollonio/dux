@@ -808,9 +808,8 @@ fn optional_semaphore(limit: u32) -> Option<Arc<tokio::sync::Semaphore>> {
     }
 }
 
-/// Every route of the inner app behind the REST mutation check, the auth layer
-/// and the access log, with `state` attached.
-fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
+/// Every route registered on the server, before layers or fallbacks.
+fn registered_routes(state: &AppState, extra_gated: Router<AppState>) -> Router<AppState> {
     // Every route sits behind the auth layer added below; a test can inject a probe
     // route through `extra_gated`.
     Router::new()
@@ -843,7 +842,7 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .merge(crate::project_reads::routes())
         .merge(crate::startup_logs::routes())
         .merge(crate::terminal_actions::routes())
-        .merge(crate::file_drop_routes::routes(&state))
+        .merge(crate::file_drop_routes::routes(state))
         .merge(crate::tab_actions::routes())
         .merge(crate::operation_routes::routes())
         .merge(crate::server_inspect_routes::routes())
@@ -853,7 +852,14 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .merge(crate::auth::routes::routes())
         .merge(extra_gated)
         .route("/healthz", get(|| async { "ok" }))
+}
+
+/// Every route of the inner app behind the REST mutation check, the auth layer
+/// and the access log, with `state` attached.
+fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
+    registered_routes(&state, extra_gated)
         .fallback(crate::control_socket::fallback)
+        .method_not_allowed_fallback(crate::control_socket::method_not_allowed)
         .layer(middleware::from_fn(crate::row_asker::identify))
         // Cross-site REST mutation check: a present `Origin` must match `Host`, and the
         // check sits inside the access log so its 403s are logged.
@@ -877,6 +883,119 @@ pub fn build_app(
     extra_gated: Router<AppState>,
     params: RouterParams,
 ) -> Router {
+    let (router, _) = build_app_with_routes(engine, extra_gated, params);
+    #[cfg(any(test, feature = "test-support"))]
+    let router = router.layer(middleware::from_fn(assert_answer_contract));
+    router
+}
+
+/// [`build_app`], also returning the bare registered routes before layers and fallbacks
+/// so contract tests can discover every path and method from the router itself.
+#[cfg(test)]
+pub(crate) fn build_app_and_routes(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Router) {
+    let (app, raw) = build_app_with_routes(engine, extra_gated, params);
+    let app = app.layer(middleware::from_fn(assert_answer_contract));
+    (app, raw.expect("raw routes captured in test builds"))
+}
+
+/// [`build_app_and_routes`] without the response-contract middleware, only for
+/// testing that the route walker itself reports a violating probe route.
+#[cfg(test)]
+pub(crate) fn build_app_and_routes_unchecked(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Router) {
+    let (app, raw) = build_app_with_routes(engine, extra_gated, params);
+    (app, raw.expect("raw routes captured in test builds"))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn assert_answer_contract(request: Request, next: Next) -> Response {
+    use axum::http::StatusCode;
+    use dux_core::answer::{REASON_HEADER, Reason};
+    use dux_core::client::stated::{ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER};
+
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let response = next.run(request).await;
+    let status = response.status();
+    if status == StatusCode::SWITCHING_PROTOCOLS || status == StatusCode::NOT_MODIFIED {
+        return response;
+    }
+    if status == StatusCode::ACCEPTED {
+        assert!(
+            response.headers().get(REASON_HEADER).is_none(),
+            "{method} {uri}: 202 must not carry {REASON_HEADER}: {:?}",
+            response.headers().get(REASON_HEADER)
+        );
+        if response
+            .headers()
+            .get(ACCEPTED_HEADER)
+            .and_then(|v| v.to_str().ok())
+            == Some(ACCEPTED_WITHOUT_RECORD)
+        {
+            return response;
+        }
+        let op_header = response
+            .headers()
+            .get(OPERATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 1024 * 1024)
+            .await
+            .expect("202 body must be readable");
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "{method} {uri}: 202 neither holds an operation record nor sets \
+                 {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} ({e}; body={:?})",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        let id = json.get("id").and_then(|v| v.as_str());
+        let kind = json.get("kind").and_then(|v| v.as_str());
+        let state = json.get("state").and_then(|v| v.as_str());
+        assert!(
+            id.is_some() && kind.is_some() && state.is_some(),
+            "{method} {uri}: 202 neither holds an operation record nor sets \
+             {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD} (body={json})"
+        );
+        assert_eq!(
+            op_header.as_deref(),
+            id,
+            "{method} {uri}: 202 {OPERATION_HEADER} disagrees with record id"
+        );
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    if status.is_success() {
+        return response;
+    }
+    let token = response
+        .headers()
+        .get(REASON_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_else(|| panic!("{method} {uri}: {status} lacks {REASON_HEADER}"));
+    let reason = Reason::parse(token).unwrap_or_else(|| {
+        panic!("{method} {uri}: {status} carries unknown {REASON_HEADER}: {token:?}")
+    });
+    assert_eq!(
+        status.as_u16(),
+        reason.status(),
+        "{method} {uri}: status {status} disagrees with {REASON_HEADER} {token:?}"
+    );
+    response
+}
+
+fn build_app_with_routes(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Option<Router>) {
     warn_about_zero_connection_caps(&params);
     // `ChangesService::new` spawns its supervised poller, so this must run inside a
     // tokio runtime context.
@@ -911,6 +1030,7 @@ pub fn build_app(
     let guard_allowed_hosts = live_limits.allowed_hosts();
     let live_auth = live_limits.auth();
     let auth = start_auth(&engine, &params, &live_auth);
+    let allowlist = build_host_allowlist(&params, guard_allowed_hosts, live_auth);
     let connections = Arc::new(match params.connections_gauge {
         Some(gauge) => crate::rest_common::ConnectionRegistry::with_events_gauge(gauge),
         None => crate::rest_common::ConnectionRegistry::new(),
@@ -969,39 +1089,47 @@ pub fn build_app(
         detect_editors: Arc::clone(&params.detect_editors),
     };
 
+    #[cfg(test)]
+    let raw_routes = Some(registered_routes(&state, extra_gated.clone()).with_state(state.clone()));
+    #[cfg(not(test))]
+    let raw_routes = None;
     let router = gated_routes(state, extra_gated);
+    let app = crate::host_guard::host_allowlist_layer(router, allowlist)
+        // Outermost of all: the control socket's route set is decided before
+        // anything else reads the request.
+        .layer(middleware::from_fn(
+            crate::control_socket::control_socket_routes,
+        ));
+    (app, raw_routes)
+}
 
-    // Host allowlist, outermost so it runs before the access log; active when any bound
-    // address or configured host exists.
+fn build_host_allowlist(
+    params: &RouterParams,
+    guard_allowed_hosts: crate::host_guard::LiveHostNames,
+    live_auth: Arc<crate::auth::LiveAuth>,
+) -> crate::host_guard::HostAllowlist {
     let host_rules = !params.bound_ips.is_empty() || !params.configured_hosts.is_empty();
-    {
-        // Rule 4 reads the live limits' set rather than the list handed in, so a
-        // config reload rewrites `allowed_hosts` under this router.
-        let mut allowlist = crate::host_guard::HostAllowlist::new(
-            &params.bound_ips,
-            &[],
-            params.tailscale_host_literals,
-        )
-        .with_live_configured_hosts(guard_allowed_hosts);
-        if let Some(cell) = params.live_tailscale_host_literals {
-            allowlist = allowlist.with_live_tailscale_literals(cell);
-        }
-        if let Some(names) = params.live_own_magicdns_name {
-            allowlist = allowlist.with_live_own_magicdns_name(names);
-        }
-        if let Some(cell) = params.live_exposure {
-            allowlist = allowlist.with_exposure(cell, Arc::new(move || live_auth.has_password()));
-        }
-        if !host_rules {
-            allowlist = allowlist.without_host_rules();
-        }
-        crate::host_guard::host_allowlist_layer(router, allowlist)
-            // Outermost of all: the control socket's route set is decided before
-            // anything else reads the request.
-            .layer(middleware::from_fn(
-                crate::control_socket::control_socket_routes,
-            ))
+    // Rule 4 reads the live limits' set rather than the list handed in, so a
+    // config reload rewrites `allowed_hosts` under this router.
+    let mut allowlist = crate::host_guard::HostAllowlist::new(
+        &params.bound_ips,
+        &[],
+        params.tailscale_host_literals,
+    )
+    .with_live_configured_hosts(guard_allowed_hosts);
+    if let Some(cell) = params.live_tailscale_host_literals.clone() {
+        allowlist = allowlist.with_live_tailscale_literals(cell);
     }
+    if let Some(names) = params.live_own_magicdns_name.clone() {
+        allowlist = allowlist.with_live_own_magicdns_name(names);
+    }
+    if let Some(cell) = params.live_exposure.clone() {
+        allowlist = allowlist.with_exposure(cell, Arc::new(move || live_auth.has_password()));
+    }
+    if !host_rules {
+        allowlist = allowlist.without_host_rules();
+    }
+    allowlist
 }
 
 /// Per-request access-log middleware: print `method path status latencyms` after the
@@ -1327,34 +1455,7 @@ impl<S: Send + Sync> FromRequestParts<S> for WebSocketUpgrade {
     }
 }
 
-struct Path<T>(T);
-
-impl<T, S> FromRequestParts<S> for Path<T>
-where
-    axum::extract::Path<T>:
-        FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
-    S: Send + Sync,
-{
-    type Rejection = crate::answer::Answer;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        axum::extract::Path::<T>::from_request_parts(parts, state)
-            .await
-            .map(|axum::extract::Path(value)| Self(value))
-            .map_err(|rejection| {
-                crate::answer::Answer::new(
-                    dux_core::answer::Reason::Invalid,
-                    format!(
-                        "Invalid path parameter: {}.",
-                        rejection.body_text().trim_end_matches('.')
-                    ),
-                )
-            })
-    }
-}
+use crate::rest_common::DuxPath as Path;
 
 /// What a terminal socket's upgrade handler extracted from its request.
 struct PtyUpgrade<'a> {
@@ -3939,7 +4040,7 @@ impl Drop for ClientCountGuard {
 mod tests {
     use super::*;
     use axum::http::StatusCode;
-    use dux_core::client::stated::Stated;
+    use dux_core::client::stated::Answered;
 
     use crate::pty_owners::WriteClaim;
     use crate::test_support::test_engine_handle;
@@ -4245,7 +4346,7 @@ mod tests {
             reply.header("location"),
             Some(format!("/api/v1/operations/{operation}").as_str())
         );
-        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        assert_eq!(Answered::read(&reply), None, "no reason header on 202");
         assert_eq!(
             reply.header(dux_core::client::stated::FIELD_HEADER),
             Some("startup_command")
@@ -4298,7 +4399,7 @@ mod tests {
         drop(held);
         let message = String::from_utf8_lossy(&reply.body).into_owned();
         assert_eq!(reply.status, 202, "{message}");
-        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        assert_eq!(Answered::read(&reply), None, "no reason header on 202");
         let record: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(record["kind"], "project.remove", "{record}");
         assert_eq!(record["state"], "running", "{record}");

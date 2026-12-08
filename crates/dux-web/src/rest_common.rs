@@ -217,15 +217,6 @@ pub fn unknown_project() -> Response {
     crate::answer::unknown(dux_core::answer::Subject::Project).into_response()
 }
 
-/// The 500 for a blocking task that panicked or was cancelled, naming the task.
-pub fn blocking_failed(what: &str, error: &tokio::task::JoinError) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("{what} task failed: {error}"),
-    )
-        .into_response()
-}
-
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome
@@ -1013,6 +1004,37 @@ fn unreadable_request(why: &str) -> crate::answer::Answer {
         dux_core::answer::Reason::Invalid,
         format!("dux could not read the request: {why}. Fix the request and send it again."),
     )
+}
+
+/// A request's path parameters; one that cannot be decoded is answered 400 `invalid`.
+#[derive(Debug)]
+pub struct DuxPath<T>(pub T);
+
+impl<T, S> axum::extract::FromRequestParts<S> for DuxPath<T>
+where
+    axum::extract::Path<T>:
+        axum::extract::FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
+    S: Send + Sync,
+{
+    type Rejection = crate::answer::Answer;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Path(value)| Self(value))
+            .map_err(|rejection| {
+                crate::answer::Answer::new(
+                    dux_core::answer::Reason::Invalid,
+                    format!(
+                        "Invalid path parameter: {}.",
+                        rejection.body_text().trim_end_matches('.')
+                    ),
+                )
+            })
+    }
 }
 
 /// A request's query; one that cannot be read is answered 400 `invalid`.
@@ -1987,5 +2009,31 @@ mod tests {
                 "{refused:?} => {msg}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_path_parameter_answers_invalid() {
+        use tower::ServiceExt;
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        let resp = app
+            .oneshot(
+                axum::http::Request::get("/api/v1/sessions/%FF")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("invalid")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "invalid");
     }
 }

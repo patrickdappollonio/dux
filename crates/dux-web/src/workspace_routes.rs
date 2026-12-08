@@ -23,7 +23,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::header,
     response::{IntoResponse, Response},
     routing::get,
@@ -31,7 +31,7 @@ use axum::{
 use dux_core::viewmodel::{ProjectView, SessionView, TerminalOwnerView, TerminalView};
 use serde::Serialize;
 
-use crate::rest_common::{id_within_bound, unknown_session};
+use crate::rest_common::{DuxPath as Path, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// A `SessionView` with its terminals nested under it, the shape the thin session

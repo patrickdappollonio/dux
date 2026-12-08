@@ -1080,7 +1080,11 @@ mod tests {
                 "dux is in the middle of another change.",
             ),
             (
-                Reply::with_headers(423, &[], "Another device is driving agent feat."),
+                Reply::with_headers(
+                    423,
+                    &[(crate::answer::REASON_HEADER, "driven".to_string())],
+                    "Another device is driving agent feat.",
+                ),
                 Exit::Refused,
                 "Another device is driving agent feat.\nThe command line cannot take over.",
             ),

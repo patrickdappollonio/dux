@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::State,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -17,7 +17,9 @@ use dux_core::prose::Prose;
 use serde::{Deserialize, Serialize};
 
 use crate::answer::{self, Answer};
-use crate::rest_common::{DuxJson, DuxQuery, id_within_bound, unknown_project};
+use crate::rest_common::{
+    DuxJson, DuxPath as AxumPath, DuxQuery, id_within_bound, unknown_project,
+};
 use crate::server::AppState;
 
 /// Upper bound on the `?path=` query value before any filesystem touch (matches

@@ -282,7 +282,6 @@ async fn put_json_stated(
     let failure = resp
         .headers()
         .get(dux_core::answer::REASON_HEADER)
-        .or_else(|| resp.headers().get(dux_core::client::stated::FAILURE_HEADER))
         .map(|value| value.to_str().expect("a text header").to_string());
     let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
         .await
@@ -814,10 +813,10 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
     assert_eq!(
         response
             .headers()
-            .get(dux_core::client::stated::FAILURE_HEADER)
+            .get(dux_core::answer::REASON_HEADER)
             .and_then(|value| value.to_str().ok()),
         None,
-        "the older failure header is gone"
+        "a 202 carries no reason header"
     );
     let operation = response
         .headers()

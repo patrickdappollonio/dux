@@ -149,20 +149,12 @@ pub(crate) struct AuthStatus {
 }
 
 /// Parses `/api/v1/auth/status`, distinguishing non-dux responses (without
-/// echoing HTML/text bodies) from dux JSON refusals and restart gateway pages.
+/// echoing HTML/text bodies) from dux refusals and restart gateway pages.
 pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthStatus, CliError> {
     let not_dux = || CliError::new(Exit::Failed, format!("{target} answers, but not as dux"));
     if reply.status != 200 {
         if let Some(answered) = super::stated::Answered::read(reply) {
             return Err(refusal_for_reason(target, None, reply, &answered));
-        }
-        if let Some(reason) = legacy_json_reason(reply) {
-            return Err(refusal_for_reason(
-                target,
-                None,
-                reply,
-                &answered_for_legacy_reason(reason, reply),
-            ));
         }
         if matches!(reply.status, 502..=504) {
             return Err(CliError::new(
@@ -170,19 +162,11 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
                 format!("{target} does not answer: HTTP status {}", reply.status),
             ));
         }
-        let dux_refusal = serde_json::from_slice::<serde_json::Value>(&reply.body)
-            .is_ok_and(|json| json.get("error").is_some_and(serde_json::Value::is_string));
-        if dux_refusal {
-            if let Some(sentence) = reasonless_not_found(target, reply) {
-                return Err(CliError::new(Exit::Failed, sentence));
-            }
-            return Err(CliError::new(Exit::Failed, reply_sentence(reply)));
-        }
-        // No dux route answers these without its error code.
+        // No dux route answers these without x-dux-reason.
         if matches!(reply.status, 401 | 404 | 405) {
             return Err(not_dux());
         }
-        // HTML error pages indicate a proxy/gateway during restart; plain text is a Host-check refusal.
+        // HTML error pages indicate a proxy/gateway during restart.
         if String::from_utf8_lossy(&reply.body)
             .trim_start()
             .starts_with('<')
@@ -192,7 +176,10 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
                 format!("{target} does not answer: HTTP status {}", reply.status),
             ));
         }
-        return Err(CliError::new(Exit::Failed, reply_sentence(reply)));
+        return Err(CliError::new(
+            Exit::Failed,
+            reasonless_sentence(target, reply),
+        ));
     }
     serde_json::from_slice(&reply.body).map_err(|_| not_dux())
 }
@@ -403,48 +390,17 @@ impl Client {
         })
     }
 
-    /// The error a non-success reply means: the dux's own sentence, and the
-    /// exit code its reason, else what it stated about the change, else its
-    /// status, calls for.
+    /// The error a non-success reply means: decided from `x-dux-reason` when
+    /// present, else from the HTTP status alone as an answer that did not come
+    /// from dux's routes.
     pub fn refusal(&self, reply: &Response) -> CliError {
         if let Some(answered) = super::stated::Answered::read(reply) {
             return refusal_for_reason(&self.target, self.remote.as_deref(), reply, &answered);
-        }
-        if let Some(reason) = legacy_json_reason(reply) {
-            return refusal_for_reason(
-                &self.target,
-                self.remote.as_deref(),
-                reply,
-                &answered_for_legacy_reason(reason, reply),
-            );
         }
         if reply.status == 401
             && let Some(name) = &self.remote
         {
             return login_needed(name);
-        }
-        if reply.status == 409
-            && let Some(blockers) = attached_blockers(reply)
-        {
-            return attached(&blockers);
-        }
-        if reply.status == 423 {
-            return driven(&reply_sentence(reply));
-        }
-        if let Some(stated) = super::stated::Stated::read(reply) {
-            let exit = match stated.failure {
-                super::stated::Failure::NoAnswer | super::stated::Failure::StillWriting => {
-                    Exit::Unknown
-                }
-                super::stated::Failure::InTheWay => Exit::Refused,
-                super::stated::Failure::Refused
-                | super::stated::Failure::HalfSaved
-                | super::stated::Failure::NotSent => Exit::Failed,
-            };
-            let sentence = stated
-                .sentence(&self.target)
-                .unwrap_or_else(|| reply_sentence(reply));
-            return CliError::new(exit, sentence);
         }
         if let Some(sentence) = reasonless_not_found(&self.target, reply) {
             return CliError::new(Exit::Failed, sentence);
@@ -458,22 +414,13 @@ impl Client {
                 ),
             );
         }
-        let exit = match reply.status {
-            409 => Exit::Refused,
-            _ => Exit::Failed,
-        };
-        CliError::new(exit, reply_sentence(reply))
+        CliError::new(Exit::Failed, reasonless_sentence(&self.target, reply))
     }
 
-    /// Whether `reply` is the `409 {"error":"changed"}` a move answers when its
-    /// list changed, which a command reads without matching English prose.
+    /// Whether `reply` carries `Reason::Changed`.
     pub(crate) fn changed_refusal(reply: &Response) -> bool {
-        reply.status == 409
-            && serde_json::from_slice::<serde_json::Value>(&reply.body)
-                .ok()
-                .and_then(|body| body.get("error")?.as_str().map(str::to_string))
-                .as_deref()
-                == Some("changed")
+        super::stated::Answered::read(reply)
+            .is_some_and(|answered| answered.reason == crate::answer::Reason::Changed)
     }
 
     fn check_sign_in(&self, remote: &Remote) -> Result<AuthStatus, CliError> {
@@ -539,11 +486,10 @@ impl Client {
 fn attached_blockers(reply: &Response) -> Option<Vec<crate::attachments::Blocker>> {
     #[derive(serde::Deserialize)]
     struct Refusal {
-        error: String,
         blockers: Vec<crate::attachments::Blocker>,
     }
     let refusal: Refusal = serde_json::from_slice(&reply.body).ok()?;
-    (refusal.error == "attached").then_some(refusal.blockers)
+    Some(refusal.blockers)
 }
 
 /// The sentence for an agent whose branch already exists, from the
@@ -651,44 +597,6 @@ pub(crate) fn refusal_for_reason(
     CliError::new(exit, message)
 }
 
-/// The reason a legacy auth JSON body's `error` code names when the
-/// server did not send `x-dux-reason`.
-pub(crate) fn legacy_json_reason(reply: &Response) -> Option<crate::answer::Reason> {
-    use crate::answer::Reason;
-    let json: serde_json::Value = serde_json::from_slice(&reply.body).ok()?;
-    let code = json.get("error")?.as_str()?;
-    match code {
-        "auth_required" => Some(Reason::AuthRequired),
-        "wrong_password" => Some(Reason::WrongPassword),
-        "blocked" => Some(Reason::Blocked),
-        "auth_config_invalid" => Some(Reason::AuthConfigInvalid),
-        "rate_limited" => Some(Reason::RateLimited),
-        "no_password" | "password_refused_by_config" | "password_not_in_force" => {
-            Some(Reason::Refused)
-        }
-        "password_changed" => Some(Reason::Changed),
-        "first_password_not_here" | "wrong_current_password" => Some(Reason::Forbidden),
-        _ => None,
-    }
-}
-
-pub(crate) fn answered_for_legacy_reason(
-    reason: crate::answer::Reason,
-    reply: &Response,
-) -> super::stated::Answered {
-    super::stated::Answered {
-        reason,
-        subject: None,
-        field: None,
-        done: Vec::new(),
-        not_tried: Vec::new(),
-        operation: None,
-        retry_after: reply
-            .header("retry-after")
-            .and_then(|seconds| seconds.trim().parse().ok()),
-    }
-}
-
 pub(crate) fn rate_limited_error(who: &str, reply: &Response) -> CliError {
     let said = serde_json::from_slice::<serde_json::Value>(&reply.body)
         .ok()
@@ -761,7 +669,26 @@ pub(crate) fn reasonless_not_found(target: &str, reply: &Response) -> Option<Str
     }
     let text = String::from_utf8_lossy(&reply.body);
     let trimmed = text.trim();
-    (trimmed.is_empty() || trimmed.starts_with('<') || trimmed == "not_found").then_some(sentence)
+    (trimmed.is_empty() || trimmed.starts_with('<')).then_some(sentence)
+}
+
+/// The sentence a reasonless non-2xx reply carries: a JSON `message`, plain
+/// non-HTML text, or the status alone without decoding dux auth error codes.
+pub(crate) fn reasonless_sentence(target: &str, reply: &Response) -> String {
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body)
+        && let Some(text) = json
+            .get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    {
+        return text.to_string();
+    }
+    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+    if text.is_empty() || text.starts_with('<') || text.starts_with('{') {
+        format!("{target} answered with HTTP status {}", reply.status)
+    } else {
+        text
+    }
 }
 
 /// The sentence a refusal carries: a JSON `message`, a known auth `error`
@@ -1355,9 +1282,7 @@ mod tests {
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
-        use crate::client::stated::{
-            DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER,
-        };
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER};
         let blocker = serde_json::json!({
             "surface": "browser",
             "device": null,
@@ -1425,25 +1350,17 @@ mod tests {
             (remote, 503, vec![(REASON, "at-capacity")], envelope("at-capacity", "Full."), Exit::Refused, "Full.".into()),
             (remote, 503, vec![(REASON, "unavailable")], envelope("unavailable", "Git is slow."), Exit::Failed, "Git is slow.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], envelope("auth_config_invalid", "Broken."), Exit::Failed, "Broken.".into()),
-            // Answers this dux gives, without a reason.
+            // Reasonless answers are read from status alone, not dux body shapes.
             (remote, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::PasswordNeeded, login.into()),
-            (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "A valid sign-in is required.".into()),
-            (remote, 409, vec![], attached_body("attached"), Exit::Refused, attached_message.clone()),
-            (remote, 423, vec![], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
-            // Answers an older dux gives, which carry x-dux-failure.
-            (remote, 400, vec![(FAILURE, "refused")], "No.".into(), Exit::Failed, "No.".into()),
-            (remote, 500, vec![(FAILURE, "half-saved")], "Half.".into(), Exit::Failed, "Half.".into()),
-            (remote, 503, vec![(FAILURE, "not-sent"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Failed, not_sent.into()),
-            (remote, 503, vec![(FAILURE, "no-answer"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Unknown, no_answer.into()),
-            (remote, 409, vec![(FAILURE, "in-the-way")], "Busy.".into(), Exit::Refused, "Busy.".into()),
-            (remote, 202, vec![(FAILURE, "still-writing")], "Writing.".into(), Exit::Unknown, "Writing.".into()),
-            (remote, 409, vec![(FAILURE, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
-            (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
-            (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Refused, "Moved.".into()),
+            (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 401".into()),
+            (remote, 409, vec![], attached_body("attached"), Exit::Failed, "In use.".into()),
+            (remote, 423, vec![], "Driven from a phone.".into(), Exit::Failed, "Driven from a phone.".into()),
+            (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Failed, "Held.".into()),
+            (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Failed, "Moved.".into()),
             (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
             (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "cannot close the only tab".into()),
             (remote, 404, vec![], "unknown session".into(), Exit::Failed, "unknown session".into()),
-            (remote, 500, vec![], String::new(), Exit::Failed, "dux answered with HTTP status 500".into()),
+            (remote, 500, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 500".into()),
         ];
         for (remote, status, headers, body, exit, message) in cases {
             let error = client_of(remote).refusal(&answered(status, &headers, &body));
@@ -1462,21 +1379,22 @@ mod tests {
         #[rustfmt::skip]
         let cases: Vec<RefusalCase<'_>> = vec![
             (remote, 403, vec![(REASON, "blocked")], r#"{"error":"blocked"}"#.into(), Exit::Failed, "dux refuses requests from this address. Remove it from [server.auth] blocked_addresses in config.toml and reload.".into()),
-            (remote, 403, vec![], r#"{"error":"blocked"}"#.into(), Exit::Failed, "dux refuses requests from this address. Remove it from [server.auth] blocked_addresses in config.toml and reload.".into()),
+            (remote, 403, vec![], r#"{"error":"blocked"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 403".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash."}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"."}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server. Fix [server.auth] in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server. Fix [server.auth] in config.toml and reload.".into()),
-            (remote, 503, vec![], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
-            (remote, 401, vec![], r#"{"error":"wrong_password","message":"That password is not right."}"#.into(), Exit::Failed, "That password is not right.".into()),
-            (remote, 409, vec![], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#.into(), Exit::Failed, "No password is set on this dux, so there is nothing to sign in to.".into()),
-            (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Refused, "Too many sign-in attempts.".into()),
+            (remote, 503, vec![], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
+            (remote, 401, vec![(REASON, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#.into(), Exit::Failed, "That password is not right.".into()),
+            (remote, 422, vec![(REASON, "refused")], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#.into(), Exit::Failed, "No password is set on this dux, so there is nothing to sign in to.".into()),
+            (remote, 429, vec![(REASON, "rate-limited")], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Refused, "Too many sign-in attempts.".into()),
+            (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Failed, "Too many sign-in attempts.".into()),
             (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 502".into()),
             (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
             (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 504".into()),
             (remote, 404, vec![(REASON, "unknown"), (crate::answer::SUBJECT_HEADER, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#.into(), Exit::Failed, "That address is not one dux answers.".into()),
             (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
-            (remote, 404, vec![], "not_found".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
+            (remote, 404, vec![], "not_found".into(), Exit::Failed, "not_found".into()),
             (remote, 404, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
             (remote, 404, vec![], "<html><body>Not Found</body></html>".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
             (remote, 404, vec![], r#"{"error":"not_found","message":"No such endpoint."}"#.into(), Exit::Failed, "No such endpoint.".into()),
@@ -1489,6 +1407,54 @@ mod tests {
                 "{status} {headers:?} {body}"
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_without_reason_header_ignores_other_headers() {
+        let reply = answered(503, &[("x-dux-other", "no-answer")], "Gone.");
+        let error = client_of(Some("work")).refusal(&reply);
+        assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
+    }
+
+    #[test]
+    fn a_reasonless_answer_is_read_from_its_status_alone() {
+        let client = client_of(Some("work"));
+        let attached_reply = answered(
+            409,
+            &[],
+            r#"{"error":"attached","message":"In use.","blockers":[{"surface":"browser","device":null,"address":null,"verified":false,"driving":true,"target":{"kind":"tab","id":"t1"}}]}"#,
+        );
+        let err = client.refusal(&attached_reply);
+        assert_eq!(err.exit, Exit::Failed, "reasonless 409 attached: {err}");
+
+        let changed_reply = answered(409, &[], r#"{"error":"changed","message":"Moved."}"#);
+        assert!(!Client::changed_refusal(&changed_reply));
+        assert_eq!(client.refusal(&changed_reply).exit, Exit::Failed);
+
+        let driven_reply = answered(423, &[], "Driven from a phone.");
+        let err = client.refusal(&driven_reply);
+        assert_eq!(err.exit, Exit::Failed, "reasonless 423: {err}");
+        assert!(!err.message.contains("take over"), "{}", err.message);
+
+        let limited_reply = answered(429, &[], r#"{"error":"rate_limited","message":"Slow."}"#);
+        assert_eq!(client.refusal(&limited_reply).exit, Exit::Failed);
+
+        let blocked_reply = answered(403, &[], r#"{"error":"blocked"}"#);
+        let err = client.refusal(&blocked_reply);
+        assert_eq!(err.exit, Exit::Failed);
+        assert!(
+            !err.message.contains("blocked_addresses"),
+            "reasonless 403 must not decode dux auth codes: {}",
+            err.message
+        );
+
+        let broken_reply = answered(
+            503,
+            &[],
+            r#"{"error":"auth_config_invalid","detail":"bad hash"}"#,
+        );
+        let err = client.refusal(&broken_reply);
+        assert_eq!(err.exit, Exit::NotRunning, "reasonless 503: {err}");
     }
 
     #[test]

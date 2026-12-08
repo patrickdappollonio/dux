@@ -20,7 +20,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, patch, post, put},
@@ -33,9 +33,9 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound,
-    recorded_answer, refusal, scope_from_headers, settled_or_accepted, ticket_accepted,
-    unknown_session, unrecorded_answer,
+    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded,
+    id_within_bound, recorded_answer, refusal, scope_from_headers, settled_or_accepted,
+    ticket_accepted, unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 use std::sync::Arc;

@@ -3,8 +3,7 @@
 //! `remotes.toml` and sent as a bearer token with every request.
 
 use super::connect::{
-    answered_for_legacy_reason, legacy_json_reason, rate_limited_error, reasonless_not_found,
-    refusal_for_reason, reply_sentence,
+    reasonless_not_found, reasonless_sentence, refusal_for_reason, reply_sentence,
 };
 use super::remotes::Remote;
 use super::transport::{HttpTransport, Method, Request, Response, Transport, TransportError};
@@ -142,14 +141,7 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     let old_sign_in_kept = remote.token.as_deref().and_then(|old| {
         let ended = token_may_go(name, remote).and_then(|()| end_sign_in(name, remote, old));
         let why = match ended {
-            Ok(reply)
-                if (200..300).contains(&reply.status)
-                    || super::stated::Answered::read(&reply)
-                        .is_some_and(|answered| answered.reason == Reason::AuthRequired)
-                    || (super::stated::Answered::read(&reply).is_none()
-                        && (legacy_json_reason(&reply) == Some(Reason::AuthRequired)
-                            || reply.status == 401)) =>
-            {
+            Ok(reply) if (200..300).contains(&reply.status) || is_auth_required(&reply) => {
                 return None;
             }
             Ok(reply) => sign_in_refused(name, &target, &reply).message,
@@ -168,27 +160,13 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
 }
 
 /// The error a sign-in or sign-out refusal means, decided from `x-dux-reason`
-/// when given, else from the JSON `error` code, else from the HTTP status.
+/// when given, else from the HTTP status alone.
 fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
     if let Some(answered) = super::stated::Answered::read(reply) {
         if answered.reason == Reason::AuthRequired {
             return CliError::new(Exit::Failed, reply_sentence(reply));
         }
         return refusal_for_reason(target, Some(name), reply, &answered);
-    }
-    if let Some(reason) = legacy_json_reason(reply) {
-        if reason == Reason::AuthRequired {
-            return CliError::new(Exit::Failed, reply_sentence(reply));
-        }
-        return refusal_for_reason(
-            target,
-            Some(name),
-            reply,
-            &answered_for_legacy_reason(reason, reply),
-        );
-    }
-    if reply.status == 429 {
-        return rate_limited_error(name, reply);
     }
     if matches!(reply.status, 502..=504) {
         return CliError::new(
@@ -199,7 +177,7 @@ fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
     if let Some(sentence) = reasonless_not_found(target, reply) {
         return CliError::new(Exit::Failed, sentence);
     }
-    CliError::new(Exit::Failed, reply_sentence(reply))
+    CliError::new(Exit::Failed, reasonless_sentence(target, reply))
 }
 
 /// A saved sign-in may go only to the dux that issued it; the remote is asked
@@ -253,10 +231,8 @@ pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<Logout, CliErr
 }
 
 fn is_auth_required(reply: &Response) -> bool {
-    match super::stated::Answered::read(reply) {
-        Some(answered) => answered.reason == Reason::AuthRequired,
-        None => legacy_json_reason(reply) == Some(Reason::AuthRequired),
-    }
+    super::stated::Answered::read(reply)
+        .is_some_and(|answered| answered.reason == Reason::AuthRequired)
 }
 
 fn end_sign_in(name: &str, remote: &Remote, token: &str) -> Result<Response, CliError> {
@@ -321,15 +297,24 @@ mod tests {
             "/api/v1/auth/cli-login" if seen.body.contains(r#""password":"right""#) => {
                 Reply::json(200, r#"{"token":"T0K","expires_at":null}"#)
             }
-            "/api/v1/auth/cli-login" => Reply::json(
+            "/api/v1/auth/cli-login" => Reply::with_headers(
                 401,
+                &[(crate::answer::REASON_HEADER, "wrong-password".to_string())],
                 r#"{"error":"wrong_password","message":"That password is not right."}"#,
             ),
             "/api/v1/auth/cli-logout" if seen.header("authorization") == Some("Bearer BAD") => {
-                Reply::json(500, r#"{"message":"the session store is busy"}"#)
+                Reply::with_headers(
+                    500,
+                    &[(crate::answer::REASON_HEADER, "failed".to_string())],
+                    r#"{"message":"the session store is busy"}"#,
+                )
             }
             "/api/v1/auth/cli-logout" if seen.header("authorization") == Some("Bearer GONE") => {
-                Reply::json(401, r#"{"error":"auth_required"}"#)
+                Reply::with_headers(
+                    401,
+                    &[(crate::answer::REASON_HEADER, "auth-required".to_string())],
+                    r#"{"error":"auth_required"}"#,
+                )
             }
             "/api/v1/auth/cli-logout" => Reply::Raw("HTTP/1.1 204 No Content\r\n\r\n".into()),
             _ => Reply::json(404, "{}"),
@@ -408,7 +393,10 @@ mod tests {
         let (_fake, addr) = FakeDux::tcp(|seen| match seen.body.as_str() {
             body if body.contains("today") => Reply::with_headers(
                 429,
-                &[("retry-after", "7".to_string())],
+                &[
+                    (crate::answer::REASON_HEADER, "rate-limited".to_string()),
+                    ("retry-after", "7".to_string()),
+                ],
                 r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
             ),
             body if body.contains("stated") => Reply::with_headers(
@@ -417,6 +405,11 @@ mod tests {
                     (crate::answer::REASON_HEADER, "rate-limited".to_string()),
                     ("retry-after", "1".to_string()),
                 ],
+                "",
+            ),
+            body if body.contains("no-retry") => Reply::with_headers(
+                429,
+                &[(crate::answer::REASON_HEADER, "rate-limited".to_string())],
                 "",
             ),
             _ => Reply::with_headers(429, &[], ""),
@@ -443,14 +436,16 @@ mod tests {
                 "work has had too many sign-in attempts; wait 1 second, then try again."
             )
         );
-        let bare = login("work", &remote, "bare").unwrap_err();
+        let no_retry = login("work", &remote, "no-retry").unwrap_err();
         assert_eq!(
-            (bare.exit, bare.message.as_str()),
+            (no_retry.exit, no_retry.message.as_str()),
             (
                 Exit::Refused,
                 "work has had too many sign-in attempts; wait a moment, then try again."
             )
         );
+        let bare = login("work", &remote, "bare").unwrap_err();
+        assert_eq!(bare.exit, Exit::Failed);
     }
 
     #[test]
@@ -641,22 +636,18 @@ mod tests {
         let login_cases: &[RefusalCase] = &[
             ("signed out (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required"}"#, Exit::Failed, auth_required),
             ("signed out with message (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required","message":"Proxy sign-in required."}"#, Exit::Failed, "Proxy sign-in required."),
-            ("signed out (json code)", 401, &[], r#"{"error":"auth_required"}"#, Exit::Failed, auth_required),
             ("banned (reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
-            ("banned (json code)", 403, &[], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("rate limited (reason)", 429, &[(R, "rate-limited"), ("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Refused, rate),
-            ("rate limited (json code)", 429, &[("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Refused, rate),
+            ("rate limited (reasonless)", 429, &[("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Failed, rate),
             ("wrong password (reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#, Exit::Failed, wrong),
-            ("wrong password (json code)", 401, &[], r#"{"error":"wrong_password"}"#, Exit::Failed, wrong),
+            ("wrong password without message (reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password"}"#, Exit::Failed, wrong),
             ("no password (reason)", 422, &[(R, "refused")], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#, Exit::Failed, no_pw),
-            ("no password (legacy 409)", 409, &[], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#, Exit::Failed, no_pw),
             ("broken config detail (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("broken config detail with full stop (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1."}"#, Exit::Failed, broken_detail),
             ("broken config plain (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#, Exit::Failed, broken_plain),
-            ("broken config (json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
-            ("refused host (legacy plain)", 403, &[], "this dux server does not serve the requested host", Exit::Failed, "this dux server does not serve the requested host"),
+            ("refused host (reasonless plain)", 403, &[], "this dux server does not serve the requested host", Exit::Failed, "this dux server does not serve the requested host"),
         ];
         assert_refusal_cases("login", login_cases, |remote| {
             login("work", remote, "pw").unwrap_err()
@@ -687,8 +678,16 @@ mod tests {
             "work (http://{addr}) answered with HTTP status 404 and no dux reason; the address \
              may not be a dux, or it may be an older one."
         );
+        let look_err = look("work", &remote).unwrap_err();
+        assert_eq!(
+            (look_err.exit, look_err.message.as_str()),
+            (
+                Exit::Failed,
+                format!("work (http://{addr}) answers, but not as dux").as_str()
+            ),
+            "look bare 404 json"
+        );
         for (kind, err) in [
-            ("look", look("work", &remote).unwrap_err()),
             ("login", login("work", &remote, "pw").unwrap_err()),
             ("logout", logout("work", &remote, "T0K").unwrap_err()),
         ] {
@@ -740,30 +739,35 @@ mod tests {
     #[test]
     fn logout_treats_auth_required_as_already_ended() {
         use crate::answer::REASON_HEADER as R;
-        for (label, headers, body) in [
-            (
-                "reason",
-                vec![(R, "auth-required".to_string())],
+        let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+            "/api/v1/auth/cli-logout" => Reply::with_headers(
+                401,
+                &[(R, "auth-required".to_string())],
                 r#"{"error":"auth_required"}"#,
             ),
-            ("json code", vec![], r#"{"error":"auth_required"}"#),
-        ] {
-            let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
-                "/api/v1/auth/cli-logout" => Reply::with_headers(401, &headers, body),
-                _ => Reply::json(404, "{}"),
-            });
-            let remote = Remote {
-                url: format!("http://{addr}"),
-                insecure: false,
-                token: Some("EXPIRED".to_string()),
-                instance: None,
-            };
-            assert_eq!(
-                logout("work", &remote, "EXPIRED"),
-                Ok(Logout::AlreadyEnded),
-                "{label}"
-            );
-        }
+            _ => Reply::json(404, "{}"),
+        });
+        let remote = Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: Some("EXPIRED".to_string()),
+            instance: None,
+        };
+        assert_eq!(logout("work", &remote, "EXPIRED"), Ok(Logout::AlreadyEnded));
+
+        // Without x-dux-reason, a 401 is not assumed to be dux's auth-required.
+        let (_fake2, addr2) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+            "/api/v1/auth/cli-logout" => Reply::json(401, r#"{"error":"auth_required"}"#),
+            _ => Reply::json(404, "{}"),
+        });
+        let remote2 = Remote {
+            url: format!("http://{addr2}"),
+            ..remote
+        };
+        assert_eq!(
+            logout("work", &remote2, "EXPIRED").unwrap_err().exit,
+            Exit::Failed
+        );
     }
 
     type ExitCase = (
@@ -858,7 +862,7 @@ mod tests {
         #[rustfmt::skip]
         let cases: &[ExitCase] = &[
             ("broken auth config (503 reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed, Exit::Failed),
-            ("broken auth config (503 json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed, Exit::Failed),
+            ("reasonless 503 with auth json (not running)", 503, &[], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::NotRunning, Exit::NotRunning),
             ("reasonless 502 (read/auth not running, change unknown)", 502, &[], "Bad Gateway", Exit::NotRunning, Exit::Unknown),
             ("reasonless 503 (not running for reads, auth, and changes)", 503, &[], "Service Unavailable", Exit::NotRunning, Exit::NotRunning),
             ("reasonless 504 (read/auth not running, change unknown)", 504, &[], "Gateway Timeout", Exit::NotRunning, Exit::Unknown),

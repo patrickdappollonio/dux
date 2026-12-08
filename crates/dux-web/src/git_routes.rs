@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use axum::{
     Json, Router,
-    extract::{Path as ApiPath, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -33,8 +33,8 @@ use serde::Deserialize;
 
 use crate::answer::{Answer, task_failed};
 use crate::rest_common::{
-    DuxJson, DuxQuery, OperationQuery, RouteRejection, id_within_bound, scope_from_headers,
-    unknown_session,
+    DuxJson, DuxPath as ApiPath, DuxQuery, OperationQuery, RouteRejection, id_within_bound,
+    scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 

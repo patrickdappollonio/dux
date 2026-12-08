@@ -158,11 +158,11 @@ pub fn static_handler(uri: &Uri, headers: &HeaderMap) -> Response {
     // A miss under `assets/` is a chunk URL from a stale `index.html`; the SPA
     // fallback would hand HTML to a module import, so answer 404 instead.
     if path.starts_with("assets/") {
-        return (StatusCode::NOT_FOUND, "asset not found").into_response();
+        return crate::answer::unknown(dux_core::answer::Subject::File).into_response();
     }
     match WebAssets::get("index.html") {
         Some(content) => serve_embedded("text/html", "index.html", content, accepts_br, headers),
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+        None => crate::answer::unknown(dux_core::answer::Subject::File).into_response(),
     }
 }
 
@@ -271,7 +271,15 @@ fn serve_asset(
         // Rare client without Brotli support: decompress on the fly.
         return match decompress(&bytes) {
             Ok(raw) => (headers, raw).into_response(),
-            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "decode error").into_response(),
+            Err(err) => {
+                dux_core::logger::error(&format!("could not decode embedded web asset: {err}"));
+                crate::answer::Answer::new(
+                    dux_core::answer::Reason::Failed,
+                    "dux could not decode the embedded web asset. Rebuild or reinstall dux, or \
+                     check dux's log for details.",
+                )
+                .into_response()
+            }
         };
     }
 
@@ -587,5 +595,55 @@ mod tests {
             HeaderValue::from_static("gzip, deflate"),
         );
         assert!(!accepts_br(&h));
+    }
+
+    #[tokio::test]
+    async fn missing_asset_and_corrupt_brotli_carry_a_dux_reason() {
+        let missing_uri: Uri = "/assets/missing-deadbeef.js".parse().unwrap();
+        let missing = static_handler(&missing_uri, &HeaderMap::new());
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown")
+        );
+        assert_eq!(
+            missing
+                .headers()
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("file")
+        );
+        let bytes = axum::body::to_bytes(missing.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unknown");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
+
+        let corrupt = serve_asset(
+            "text/javascript",
+            vec![0xff, 0xfe, 0xfd, 0xfc],
+            Stored::Brotli,
+            ClientBrotli::Refused,
+            None,
+            None,
+        );
+        assert_eq!(corrupt.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            corrupt
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("failed")
+        );
+        let bytes = axum::body::to_bytes(corrupt.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "failed");
+        assert!(body["message"].as_str().is_some_and(|m| m.ends_with('.')));
     }
 }

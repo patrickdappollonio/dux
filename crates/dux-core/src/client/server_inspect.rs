@@ -19,10 +19,6 @@ use crate::file_follow::{LogError, MAX_LINES, open_log};
 /// How many lines `dux server logs` shows when `--lines` does not say.
 pub const DEFAULT_LINES: usize = 100;
 
-/// Error sentence returned by the log route when dux is not writing a server log.
-pub const NO_SERVER_LOG: &str = "this dux is not writing a server log right now: it is not \
-     serving the web UI, or it could not open the file (dux.log says why)";
-
 const LOG_ROUTE: &str = "/api/v1/server/log";
 
 /// `dux server connections ls`.
@@ -145,15 +141,12 @@ impl LogRefused {
 }
 
 /// `reply`'s refusal, told apart by whether it names the server log as what is
-/// not there; an answer without a reason is told by its sentence.
+/// not there.
 fn refused(client: &Client, reply: &Response) -> LogRefused {
     let error = client.refusal(reply);
-    let no_log = match super::stated::Answered::read(reply) {
-        Some(answered) => {
-            answered.reason == Reason::Unknown && answered.subject == Some(Subject::ServerLog)
-        }
-        None => error.message == NO_SERVER_LOG,
-    };
+    let no_log = super::stated::Answered::read(reply).is_some_and(|answered| {
+        answered.reason == Reason::Unknown && answered.subject == Some(Subject::ServerLog)
+    });
     if no_log {
         LogRefused::NoLog(error)
     } else {
@@ -347,6 +340,9 @@ mod tests {
     use crate::client::connect::{Target, connect};
     use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
+    const NO_SERVER_LOG: &str = "This dux is not writing a server log right now: it is not \
+         serving the web UI, or it could not open the file (dux.log says why).";
+
     fn log_tail(client: &Client, lines: usize) -> Result<(Vec<String>, Option<String>), CliError> {
         read_tail(client, lines).map_err(LogRefused::into_error)
     }
@@ -515,7 +511,11 @@ mod tests {
             "/api/v1/server/log?follow=true&lines=3" => {
                 chunked(&["cut"], std::time::Duration::ZERO, Ending::Cut)
             }
-            "/api/v1/server/log?follow=true&lines=2" => Reply::json(409, r#"{"error":"no log"}"#),
+            "/api/v1/server/log?follow=true&lines=2" => Reply::with_headers(
+                409,
+                &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
+                r#"{"error":"in-the-way","message":"no log"}"#,
+            ),
             "/api/v1/server/log?follow=true&lines=8" => Reply::Raw(
                 "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\na\r\nfirst\nlast\r\n0\r\n\r\n"
                     .to_string(),
@@ -621,6 +621,17 @@ mod tests {
         );
     }
 
+    fn unknown_log_reply(subject: &str, body: &str) -> Reply {
+        Reply::with_headers(
+            404,
+            &[
+                (crate::answer::REASON_HEADER, "unknown".to_string()),
+                (crate::answer::SUBJECT_HEADER, subject.to_string()),
+            ],
+            body,
+        )
+    }
+
     #[test]
     fn with_dux_stopped_the_log_is_the_file_the_config_names() {
         let dir = private_dir();
@@ -640,10 +651,11 @@ mod tests {
         std::fs::write(dir.path().join("server.log"), "from file\n").unwrap();
         let (_fake, _lock, client) = local_dux(dir.path(), |path| {
             if path.starts_with("/api/v1/server/log") {
-                Reply::Raw(format!(
-                    "HTTP/1.1 404 X\r\ncontent-length: {}\r\n\r\n{NO_SERVER_LOG}",
-                    NO_SERVER_LOG.len()
-                ))
+                unknown_log_reply(
+                    "server-log",
+                    &serde_json::json!({ "error": "unknown", "message": NO_SERVER_LOG })
+                        .to_string(),
+                )
             } else {
                 Reply::json(404, "{}")
             }
@@ -674,14 +686,7 @@ mod tests {
                 "route"
             };
             if path.starts_with("/api/v1/server/log") {
-                Reply::with_headers(
-                    404,
-                    &[
-                        (crate::answer::REASON_HEADER, "unknown".to_string()),
-                        (crate::answer::SUBJECT_HEADER, subject.to_string()),
-                    ],
-                    "Nothing is logged here.",
-                )
+                unknown_log_reply(subject, "Nothing is logged here.")
             } else {
                 Reply::json(404, "{}")
             }
@@ -732,5 +737,36 @@ mod tests {
         let refused = file_tail(&named, 2).unwrap_err();
         assert_eq!(refused.exit, Exit::Failed);
         assert!(refused.message.contains("symbolic link"), "{refused}");
+    }
+
+    #[test]
+    fn a_reasonless_404_with_the_no_log_sentence_is_not_read_as_no_server_log() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = local_dux(dir.path(), |_| Reply::json(404, "{}"));
+        let reasonless = Response {
+            status: 404,
+            body: NO_SERVER_LOG.as_bytes().to_vec(),
+            ..Response::default()
+        };
+        assert!(matches!(
+            refused(&client, &reasonless),
+            LogRefused::Other(_)
+        ));
+
+        let reasoned = Response {
+            status: 404,
+            headers: vec![
+                (
+                    crate::answer::REASON_HEADER.to_string(),
+                    "unknown".to_string(),
+                ),
+                (
+                    crate::answer::SUBJECT_HEADER.to_string(),
+                    "server-log".to_string(),
+                ),
+            ],
+            body: br#"{"error":"unknown","message":"Any wording."}"#.to_vec(),
+        };
+        assert!(matches!(refused(&client, &reasoned), LogRefused::NoLog(_)));
     }
 }

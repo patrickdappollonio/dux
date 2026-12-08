@@ -596,13 +596,16 @@ fn a_config_reset_refuses_while_another_dux_holds_the_lock_and_touches_nothing()
     }
 }
 
+type FakeReply = (u16, &'static [(&'static str, &'static str)], &'static str);
+
 /// Answer each request on a socket in `dir` from `reply`, given its method and
 /// path, as a running dux would, and hold `dux.lock` naming that socket.
 fn serve_as_dux(
     dir: &std::path::Path,
-    reply: fn(&str, &str) -> (u16, &'static str),
+    reply: fn(&str, &str) -> FakeReply,
 ) -> dux_core::lockfile::SingleInstanceLock {
-    use std::io::{BufRead, BufReader, Write};
+    use std::fmt::Write as _;
+    use std::io::{BufRead, BufReader, Write as _};
     let socket = dir.join("dux.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind the socket");
     std::thread::spawn(move || {
@@ -620,13 +623,17 @@ fn serve_as_dux(
             let mut words = request_line.split_whitespace();
             let method = words.next().unwrap_or_default();
             let path = words.next().unwrap_or_default();
-            let (status, body) = match path {
-                "/api/v1/build" => (200, r#"{"version":"v1","process":"p","api":1}"#),
+            let (status, headers, body) = match path {
+                "/api/v1/build" => (200, &[][..], r#"{"version":"v1","process":"p","api":1}"#),
                 other => reply(method, other),
             };
+            let mut extra = String::new();
+            for (name, value) in headers {
+                let _ = write!(extra, "{name}: {value}\r\n");
+            }
             let _ = write!(
                 reader.get_mut(),
-                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\n{extra}content-length: {}\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -651,17 +658,24 @@ fn an_operation_is_shown_and_exits_with_the_code_of_its_outcome() {
     let _dux = serve_as_dux(&dir, |_, path| match path {
         "/api/v1/operations/op-ok" => (
             200,
+            &[],
             r#"{"id":"op-ok","kind":"tab.close","state":"succeeded","message":"Closed the tab.","created":[],"removed":[],"parts":[]}"#,
         ),
         "/api/v1/operations/op-part" => (
             200,
+            &[],
             r#"{"id":"op-part","kind":"agent.delete","state":"partial","message":"Deleted web; kept its branch.","created":[],"removed":[],"parts":[]}"#,
         ),
         "/api/v1/operations/op-run" => (
             200,
+            &[],
             r#"{"id":"op-run","kind":"agent.delete","state":"running","message":"","created":[],"removed":[],"parts":[]}"#,
         ),
-        _ => (404, r#"{"error":"unknown_operation"}"#),
+        _ => (
+            404,
+            &[("x-dux-reason", "unknown"), ("x-dux-subject", "operation")],
+            r#"{"error":"unknown_operation"}"#,
+        ),
     });
     for (id, code, state) in [
         ("op-ok", 0, "succeeded"),
@@ -706,10 +720,20 @@ static PROVIDERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 fn dangerously_ignore_connected_on_a_provider_rename_or_removal_reaches_the_save() {
     let dir = home("provider-force");
     let _dux = serve_as_dux(&dir, |method, path| match (method, path) {
-        ("GET", "/api/v1/providers") => (200, PROVIDERS.as_str()),
-        ("PUT", "/api/v1/providers?force_connected=true") => (200, r#"{"message":"Went ahead."}"#),
-        ("PUT", "/api/v1/providers") => (423, "Another device is driving agent feat."),
-        _ => (404, "{}"),
+        ("GET", "/api/v1/providers") => (200, &[], PROVIDERS.as_str()),
+        ("PUT", "/api/v1/providers?force_connected=true") => {
+            (200, &[], r#"{"message":"Went ahead."}"#)
+        }
+        ("PUT", "/api/v1/providers") => (
+            423,
+            &[("x-dux-reason", "driven")],
+            "Another device is driving agent feat.",
+        ),
+        _ => (
+            404,
+            &[("x-dux-reason", "unknown"), ("x-dux-subject", "route")],
+            "{}",
+        ),
     });
     for change in [&["rename", "mine", "yours"][..], &["rm", "mine"]] {
         let mut args = vec!["providers"];

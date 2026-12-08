@@ -1007,7 +1007,7 @@ enum DiffAnswer {
 /// Monaco diff; a file past the size ceiling answers with the diff head instead.
 async fn diff_contents(
     State(state): State<AppState>,
-    ApiPath(id): ApiPath<String>,
+    crate::rest_common::DuxPath(id): crate::rest_common::DuxPath<String>,
     DuxJson(op): DuxJson<ReadOp>,
 ) -> Response {
     if !id_within_bound(&id) {

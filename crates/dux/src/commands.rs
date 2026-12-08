@@ -1950,9 +1950,80 @@ these exit codes:
   5  the remote asks for its password and this machine needs a sign-in there
      (none saved, or the saved one ended); sign in with `dux remote login`
   6  the outcome is unknown: the wait ran out and the change keeps running,
-     or a change was sent and its answer was lost or was a server error
-     (including a 502 or 504 with no dux reason)"
+     or a change was sent and its answer was lost, said dux stopped answering
+     before reporting the outcome, was a 500, 502 or 504 with no dux reason,
+     or was a success answer that is not the one a change gets"
         );
+    }
+
+    #[test]
+    fn exit_codes_match_across_help_reference_and_command_line_page() {
+        use clap::CommandFactory as _;
+
+        let help = Cli::command().render_help().to_string();
+        let marker = "these exit codes:\n";
+        let section = help
+            .split_once(marker)
+            .expect("top-level --help includes the exit code list")
+            .1;
+        let mut help_meanings = std::collections::BTreeMap::<i32, String>::new();
+        let mut current: Option<i32> = None;
+        for line in section.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("  ")
+                && let Some((code_str, text)) = rest.split_once("  ")
+                && let Ok(code) = code_str.trim().parse::<i32>()
+            {
+                current = Some(code);
+                help_meanings.insert(code, text.trim().to_string());
+            } else if let Some(code) = current {
+                let entry = help_meanings.get_mut(&code).expect("active code");
+                entry.push(' ');
+                entry.push_str(trimmed);
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let reference = std::fs::read_to_string(root.join("../../website/docs/cli-reference.md"))
+            .expect("read cli-reference.md");
+        let guide = std::fs::read_to_string(root.join("../../website/docs/command-line.md"))
+            .expect("read command-line.md");
+
+        for exit in dux_core::client::Exit::ALL {
+            let code = exit.code();
+            let help_said = help_meanings
+                .get(&code)
+                .unwrap_or_else(|| panic!("dux --help has no entry for exit {code}"));
+            let prefix = format!("| `{code}` |");
+            let ref_said = reference
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("cli-reference.md has no row for exit {code}"))
+                .trim()
+                .trim_end_matches('|')
+                .trim();
+            let guide_said = guide
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("command-line.md has no row for exit {code}"))
+                .trim()
+                .trim_end_matches('|')
+                .trim()
+                .trim_end_matches('.');
+
+            assert_eq!(
+                help_said, ref_said,
+                "help vs cli-reference.md for exit {code}"
+            );
+            assert_eq!(
+                help_said.to_lowercase(),
+                guide_said.to_lowercase(),
+                "help vs command-line.md for exit {code}"
+            );
+        }
     }
 
     #[test]

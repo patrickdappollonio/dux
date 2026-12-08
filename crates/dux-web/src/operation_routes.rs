@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     response::{IntoResponse, Response},
     routing::get,
 };
 use dux_core::answer::Subject;
 use serde::Deserialize;
 
-use crate::rest_common::{DuxQuery, id_within_bound};
+use crate::rest_common::{DuxPath as Path, DuxQuery, id_within_bound};
 use crate::server::AppState;
 
 /// The longest a single read waits for an outcome.

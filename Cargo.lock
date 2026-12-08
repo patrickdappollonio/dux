@@ -1235,6 +1235,7 @@ dependencies = [
  "brotli",
  "chrono",
  "dux-core",
+ "dux-web",
  "flate2",
  "futures-util",
  "reqwest",

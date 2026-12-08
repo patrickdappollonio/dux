@@ -76,8 +76,9 @@ impl Exit {
             }
             Exit::Unknown => {
                 "the outcome is unknown: the wait ran out and the change keeps running, or a \
-                 change was sent and its answer was lost or was a server error (including a 502 \
-                 or 504 with no dux reason)"
+                 change was sent and its answer was lost, said dux stopped answering before \
+                 reporting the outcome, was a 500, 502 or 504 with no dux reason, or was a \
+                 success answer that is not the one a change gets"
             }
         }
     }
@@ -201,8 +202,15 @@ mod tests {
             assert!(not_running.contains(status), "{not_running}");
         }
         let unknown = Exit::Unknown.meaning();
-        for status in ["502", "504"] {
-            assert!(unknown.contains(status), "{unknown}");
+        for expected in [
+            "500",
+            "502",
+            "504",
+            "with no dux reason",
+            "stopped answering",
+            "success answer",
+        ] {
+            assert!(unknown.contains(expected), "{unknown}");
         }
     }
 }

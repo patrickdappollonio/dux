@@ -1558,16 +1558,15 @@ fn still_writing(
     reply: &super::transport::Response,
     wait: Duration,
 ) -> Result<String, CliError> {
-    let (stated, record) = wait_for_the_write(client, reply, wait)?;
-    if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
+    let (not_tried, record) = wait_for_the_write(client, reply, wait)?;
+    if record.state == RecordState::Succeeded && not_tried.is_empty() {
         return Ok(format!("{}\n", change.success));
     }
     Err(CliError::new(Exit::Failed, record.message))
 }
 
-/// What a reply that answered "still being written" stated, and the record it
-/// named once that record ended, waited for up to `wait`. The reply is a `202`
-/// holding the record, or one stating `still-writing` in `x-dux-failure`.
+/// The fields never tried and the operation record of a `202` reply for a
+/// write still running, waited for up to `wait`.
 ///
 /// # Errors
 ///
@@ -1576,12 +1575,11 @@ pub(crate) fn wait_for_the_write(
     client: &Client,
     reply: &super::transport::Response,
     wait: Duration,
-) -> Result<(super::stated::Stated, OperationRecord), CliError> {
-    let stated = super::stated::Stated::read(reply)
-        .filter(|stated| stated.failure == super::stated::Failure::StillWriting)
-        .or_else(|| (reply.status == 202).then(|| super::stated::Stated::still_writing(reply)));
-    let operation = reply.header(super::stated::OPERATION_HEADER);
-    let (Some(stated), Some(operation)) = (stated, operation) else {
+) -> Result<(Vec<String>, OperationRecord), CliError> {
+    let operation = (reply.status == 202)
+        .then(|| reply.header(super::stated::OPERATION_HEADER))
+        .flatten();
+    let Some(operation) = operation else {
         return Err(CliError::new(
             Exit::Unknown,
             format!(
@@ -1592,6 +1590,7 @@ pub(crate) fn wait_for_the_write(
             ),
         ));
     };
+    let not_tried = super::stated::not_tried(reply);
     let pending = OperationRecord {
         id: operation.to_string(),
         kind: String::new(),
@@ -1602,7 +1601,7 @@ pub(crate) fn wait_for_the_write(
         parts: Vec::new(),
         reason: None,
     };
-    Ok((stated, client.wait(pending, wait)?))
+    Ok((not_tried, client.wait(pending, wait)?))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
@@ -2170,14 +2169,18 @@ fn post_for_answer<T: serde::de::DeserializeOwned>(
         bearer: None,
         timeout: None,
     })?;
-    match reply.status {
-        200 => client.parse(&reply),
-        400 => Err(CliError::new(
+    if reply.status == 200 {
+        return client.parse(&reply);
+    }
+    if super::stated::Answered::read(&reply)
+        .is_some_and(|answered| answered.reason == Reason::Invalid)
+    {
+        return Err(CliError::new(
             Exit::Refused,
             super::connect::reply_sentence(&reply),
-        )),
-        _ => Err(client.refusal(&reply)),
+        ));
     }
+    Err(client.refusal(&reply))
 }
 
 /// `dux agents add --from-pr <reference>` with no project: the project that has the repository,
@@ -5074,6 +5077,23 @@ mod create_wait_tests {
             if seen.path.starts_with("/api/v1/operations/op-1") {
                 let n = reads.fetch_add(1, Ordering::SeqCst);
                 let (status, body) = script.other[n.min(script.other.len() - 1)];
+                if status == 404 {
+                    return Reply::with_headers(
+                        404,
+                        &[
+                            (crate::answer::REASON_HEADER, "unknown".to_string()),
+                            (crate::answer::SUBJECT_HEADER, "operation".to_string()),
+                        ],
+                        body,
+                    );
+                }
+                if status == 400 {
+                    return Reply::with_headers(
+                        400,
+                        &[(crate::answer::REASON_HEADER, "invalid".to_string())],
+                        body,
+                    );
+                }
                 return Reply::json(status, body);
             }
             if seen.path.starts_with("/api/v1/operations/op-2") {
@@ -5235,7 +5255,7 @@ mod create_wait_tests {
         // Any other refusal of the read is the command's error, and nothing is sent again.
         let dir = private_dir();
         let mut script = Script::new(vec![NAMED]);
-        script.other = vec![(400, r#"{"error":"bad request"}"#)];
+        script.other = vec![(400, r#"{"error":"invalid","message":"bad request"}"#)];
         let (fake, _lock, client) = dux_running(dir.path(), script);
         let error = perform(&client, &add(&client), Some(Duration::from_secs(5))).unwrap_err();
         assert_eq!(error.exit, Exit::Failed);
@@ -7529,9 +7549,14 @@ mod ordering_tests {
             &[],
             "name",
             |seen| match seen.path.as_str() {
-                path if path.starts_with("/api/v1/sidebar/order") => {
-                    Reply::json(409, r#"{"error":"changed","message":"The list changed."}"#)
-                }
+                path if path.starts_with("/api/v1/sidebar/order") => Reply::with_headers(
+                    409,
+                    &[
+                        (crate::answer::REASON_HEADER, "changed".to_string()),
+                        (crate::answer::SUBJECT_HEADER, "list".to_string()),
+                    ],
+                    r#"{"error":"changed","message":"The list changed."}"#,
+                ),
                 _ => Reply::json(202, RECORD),
             },
         );
@@ -7555,9 +7580,14 @@ mod ordering_tests {
                 200,
                 r#"[{"id":"p1","name":"one","path":"/src/one"},{"id":"p2","name":"two","path":"/src/two"}]"#,
             ),
-            path if path.starts_with("/api/v1/projects/reorder") => {
-                Reply::json(409, r#"{"error":"changed","message":"The list changed."}"#)
-            }
+            path if path.starts_with("/api/v1/projects/reorder") => Reply::with_headers(
+                409,
+                &[
+                    (crate::answer::REASON_HEADER, "changed".to_string()),
+                    (crate::answer::SUBJECT_HEADER, "list".to_string()),
+                ],
+                r#"{"error":"changed","message":"The list changed."}"#,
+            ),
             _ => Reply::json(202, RECORD),
         });
         let planned = projects_move(&dux.client, "two", MoveTo::Top).unwrap();
@@ -7587,7 +7617,14 @@ mod ordering_tests {
             "manual",
             |seen| match seen.path.as_str() {
                 path if path.starts_with("/api/v1/sessions/a1/tabs/reorder") => {
-                    Reply::json(409, r#"{"error":"changed","message":"The strip changed."}"#)
+                    Reply::with_headers(
+                        409,
+                        &[
+                            (crate::answer::REASON_HEADER, "changed".to_string()),
+                            (crate::answer::SUBJECT_HEADER, "list".to_string()),
+                        ],
+                        r#"{"error":"changed","message":"The strip changed."}"#,
+                    )
                 }
                 _ => Reply::json(202, RECORD),
             },
@@ -7625,7 +7662,11 @@ mod ordering_tests {
             if seen.path.contains("force_connected=true") {
                 Reply::json(202, RECORD)
             } else if seen.path.starts_with("/api/v1/sessions/a1/tabs/reorder") {
-                Reply::json(423, driven)
+                Reply::with_headers(
+                    423,
+                    &[(crate::answer::REASON_HEADER, "driven".to_string())],
+                    driven,
+                )
             } else {
                 Reply::json(202, RECORD)
             }
@@ -7650,7 +7691,11 @@ mod ordering_tests {
             if seen.path.contains("force_connected=true") {
                 Reply::json(202, RECORD)
             } else {
-                Reply::json(423, driven)
+                Reply::with_headers(
+                    423,
+                    &[(crate::answer::REASON_HEADER, "driven".to_string())],
+                    driven,
+                )
             }
         });
         let planned = tabs_move(
@@ -8600,7 +8645,11 @@ mod settings_tests {
             }
             ("PATCH", "/api/v1/sessions/a1/tabs/a1-b?force_connected=true") => Reply::json(200, ""),
             ("PATCH", "/api/v1/sessions/a1" | "/api/v1/sessions/a1/tabs/a1-b") => {
-                Reply::json(423, DRIVEN)
+                Reply::with_headers(
+                    423,
+                    &[(crate::answer::REASON_HEADER, "driven".to_string())],
+                    DRIVEN,
+                )
             }
             _ => Reply::json(404, "{}"),
         });
@@ -9482,8 +9531,9 @@ mod repair_tests {
     #[test]
     fn a_repair_of_a_driven_row_is_refused_in_the_duxs_own_sentence() {
         let driven = dux(|seen| match seen.path.as_str() {
-            "/api/v1/sessions/a2/rerun-startup-command?operation=1" => Reply::json(
+            "/api/v1/sessions/a2/rerun-startup-command?operation=1" => Reply::with_headers(
                 423,
+                &[(crate::answer::REASON_HEADER, "driven".to_string())],
                 r#"{"message":"Agent here is being driven from another device."}"#,
             ),
             _ => Reply::json(404, "{}"),
