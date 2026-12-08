@@ -11558,10 +11558,7 @@ impl App {
             return;
         };
         let (lead, agent) = self.attach_pull_request_lead(session_id);
-        let has_own_repo = self
-            .engine
-            .session_by_id(session_id)
-            .is_none_or(crate::model::AgentSession::supports_branch_git);
+        let has_own_repo = self.attach_pull_request_has_own_repo(session_id);
         let PromptState::AttachPullRequestInput { input, .. } = &self.prompt else {
             return;
         };

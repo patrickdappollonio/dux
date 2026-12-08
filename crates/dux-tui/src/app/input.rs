@@ -10395,10 +10395,7 @@ impl App {
             _ => return,
         };
         if raw_input.is_empty() {
-            let has_own_repo = self
-                .engine
-                .session_by_id(&session_id)
-                .is_none_or(crate::model::AgentSession::supports_branch_git);
+            let has_own_repo = self.attach_pull_request_has_own_repo(&session_id);
             let msg = if has_own_repo {
                 "Enter a GitHub PR URL, owner/repo#123, or a PR number."
             } else {
