@@ -224,10 +224,17 @@ pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<(), CliError> 
     token_may_go(name, remote)?;
     let reply = end_sign_in(name, remote, token)?;
     let target = format!("{name} ({})", remote.url);
-    if (200..300).contains(&reply.status) {
+    if (200..300).contains(&reply.status) || is_auth_required(&reply) {
         Ok(())
     } else {
         Err(sign_in_refused(name, &target, &reply))
+    }
+}
+
+fn is_auth_required(reply: &Response) -> bool {
+    match super::stated::Answered::read(reply) {
+        Some(answered) => answered.reason == Reason::AuthRequired,
+        None => legacy_json_reason(reply) == Some(Reason::AuthRequired),
     }
 }
 
@@ -643,5 +650,30 @@ mod tests {
         assert_refusal_cases("look", status_cases, |remote| {
             look("work", remote).unwrap_err()
         });
+    }
+
+    #[test]
+    fn logout_treats_auth_required_as_already_ended() {
+        use crate::answer::REASON_HEADER as R;
+        for (label, headers, body) in [
+            (
+                "reason",
+                vec![(R, "auth-required".to_string())],
+                r#"{"error":"auth_required"}"#,
+            ),
+            ("json code", vec![], r#"{"error":"auth_required"}"#),
+        ] {
+            let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+                "/api/v1/auth/cli-logout" => Reply::with_headers(401, &headers, body),
+                _ => Reply::json(404, "{}"),
+            });
+            let remote = Remote {
+                url: format!("http://{addr}"),
+                insecure: false,
+                token: Some("EXPIRED".to_string()),
+                instance: None,
+            };
+            assert_eq!(logout("work", &remote, "EXPIRED"), Ok(()), "{label}");
+        }
     }
 }
