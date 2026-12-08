@@ -279,20 +279,62 @@ export function boxCountFailures(
   ]
 }
 
-// Fits a reason inside parentheses as part of a sentence: lowercases a
-// sentence-starting word and drops a trailing full stop, keeping chips intact.
+// Ordinary English sentence starters that may be lowercased inside parentheses;
+// any other capitalized leading word (browser, device, or proper name) keeps its case.
+const SENTENCE_STARTERS = new Set([
+  "A", "After", "Already", "An", "Another", "Any", "Are", "Ask",
+  "Because", "Before", "Branch", "Branches",
+  "Can", "Can't", "Cannot", "Changes", "Check", "Choose", "Clear", "Close",
+  "Commit", "Copy", "Could", "Couldn't", "Currently",
+  "Delete", "Did", "Didn't", "Discard", "Do", "Does", "Doesn't", "Don't",
+  "Engine", "Enter", "Error", "Every",
+  "Failed", "File", "Files", "Fix", "Folder",
+  "Had", "Has", "Hasn't", "Have", "Haven't", "Here's",
+  "If", "Invalid", "Is", "Isn't", "It", "It's", "Its",
+  "Keep", "Leave", "Look",
+  "May", "Might", "Missing", "Move", "Must",
+  "Network", "No", "Nobody", "None", "Not", "Nothing",
+  "Once", "Only", "Open", "Our",
+  "Path", "Paths", "Permission", "Pick", "Please", "Project", "Pull", "Push",
+  "Read", "Refresh", "Reload", "Remove", "Request", "Restart", "Run",
+  "Save", "See", "Select", "Send", "Server", "Session", "Should", "Shouldn't",
+  "Sign", "Some", "Something", "Stage", "Start", "Stop", "Switch",
+  "Take", "Temporarily", "That", "That's", "The", "There", "There's",
+  "These", "This", "Those", "Timeout", "Too", "Try",
+  "Unknown", "Unstage", "Until", "Update", "Use",
+  "Wait", "Was", "Wasn't", "Were", "What's", "When", "While", "Will",
+  "Won't", "Worktree", "Would", "Wouldn't", "Your",
+])
+
+function lowercaseStarter(word: string): string {
+  const normalized = word.replace("’", "'")
+  return SENTENCE_STARTERS.has(normalized) ? word[0]!.toLowerCase() + word.slice(1) : word
+}
+
+// Fits a reason inside parentheses as part of a sentence: joins internal sentences
+// with a semicolon, lowercases only known sentence starters, and drops a trailing full stop.
 function parentheticalReason(reason: string | Prose): Prose {
   const segments: Prose[number][] = typeof reason === "string" ? [reason] : [...reason]
   if (segments.length === 0) return segments
   if (typeof segments[0] === "string") {
-    const trimmed = segments[0].trimStart()
-    segments[0] = /^[A-Z][a-z]+(?=[\s,;:'’]|$)/.test(trimmed)
-      ? trimmed[0]!.toLowerCase() + trimmed.slice(1)
-      : trimmed
+    segments[0] = segments[0]
+      .trimStart()
+      .replace(/^([A-Z][a-z]*(?:['’][a-z]+)?)(?=[\s,;:]|$)/, (_, word: string) =>
+        lowercaseStarter(word),
+      )
   }
   const last = segments.length - 1
   if (typeof segments[last] === "string") {
     segments[last] = segments[last].trimEnd().replace(/\.$/, "")
+  }
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    if (typeof seg !== "string") continue
+    let next = seg.replace(/\.\s+([^\s,;:]+)/g, (_, word: string) => `; ${lowercaseStarter(word)}`)
+    if (i < segments.length - 1) {
+      next = next.replace(/\.\s+$/, "; ")
+    }
+    segments[i] = next
   }
   return segments
 }

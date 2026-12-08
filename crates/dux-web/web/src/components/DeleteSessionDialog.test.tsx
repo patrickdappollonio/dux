@@ -299,6 +299,84 @@ describe("DeleteSessionDialog", () => {
     ).toBeGreaterThan(0)
   })
 
+  it("joins multi-sentence reasons inside parentheses and keeps leading browser or device names capitalized", async () => {
+    // 1) Two-sentence reason: joined with a semicolon and lowercase continuation.
+    branchUnpushed.mockRejectedValueOnce(
+      new SessionsApiError("dux's engine could not be reached. Try again in a moment.", 503, null, {
+        ...answerRead(null),
+        kind: "no-answer",
+        reason: "not-sent",
+        said: ["dux's engine could not be reached. Try again in a moment."],
+      }),
+    )
+    seed("s1", [session1])
+    const { unmount } = render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    expect(screen.getByRole("status").textContent).toBe(
+      "dux could not check the branches (dux's engine could not be reached; try again in a moment), so they will be kept.",
+    )
+    const twoSentenceNote =
+      "dux could not look for uncommitted files in quacky-mallard (dux's engine could not be reached; try again in a moment); check it before deleting it."
+    expect(
+      screen.getAllByText(
+        (_, el) => el?.textContent === twoSentenceNote && el.querySelector("svg") !== null,
+      ).length,
+    ).toBeGreaterThan(0)
+    unmount()
+
+    // 2) Two-sentence reason with a chip right before the full stop.
+    branchUnpushed.mockRejectedValueOnce(
+      new SessionsApiError("Could not read dux/s1. Try again in a moment.", 500, null, {
+        ...answerRead(null),
+        kind: "failed",
+        reason: "failed",
+        said: ["Could not read ", chip("dux/s1"), ". Try again in a moment."],
+      }),
+    )
+    const second = render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    const chipPill = screen.getByRole("status")
+    expect(chipPill.textContent).toBe(
+      "dux could not check the branches (could not read dux/s1; try again in a moment), so they will be kept.",
+    )
+    expect(chipsIn(chipPill)).toEqual(["dux/s1"])
+    second.unmount()
+
+    // 3) Browser/device name at the start keeps its own capitalization, even with a second sentence.
+    for (const [raw, expectedInner] of [
+      [
+        "Firefox on Linux is driving this agent.",
+        "Firefox on Linux is driving this agent",
+      ],
+      [
+        "Chrome on macOS is driving this agent. Take over first.",
+        "Chrome on macOS is driving this agent; take over first",
+      ],
+      [
+        "Brave on Linux is driving this agent.",
+        "Brave on Linux is driving this agent",
+      ],
+    ] as const) {
+      branchUnpushed.mockRejectedValueOnce(
+        new SessionsApiError(raw, 423, null, {
+          ...answerRead(null),
+          kind: "driven",
+          reason: "driven",
+          said: raw,
+        }),
+      )
+      const view = render(<DeleteSessionDialog />)
+      await act(async () => {})
+      tickWorktree()
+      expect(screen.getByRole("status").textContent).toBe(
+        `dux could not check the branches (${expectedInner}), so they will be kept.`,
+      )
+      view.unmount()
+    }
+  })
+
   it("fails the first box alone when git could not read the current branch", async () => {
     branchUnpushed.mockResolvedValue(
       offer(null, [{ name: "spike", origin: "dux", oid: OID_B }]),
