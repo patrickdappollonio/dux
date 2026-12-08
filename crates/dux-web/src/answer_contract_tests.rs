@@ -139,6 +139,61 @@ struct CheckedResponse {
     body: String,
 }
 
+async fn check_accepted_response(
+    label: &str,
+    response: Response,
+) -> Result<CheckedResponse, String> {
+    let status = response.status();
+    if let Some(reason) = response.headers().get(REASON_HEADER) {
+        return Err(format!(
+            "{label}: 202 must not carry {REASON_HEADER}: {reason:?}"
+        ));
+    }
+    let without_record = response
+        .headers()
+        .get(ACCEPTED_HEADER)
+        .and_then(|v| v.to_str().ok())
+        == Some(ACCEPTED_WITHOUT_RECORD);
+    if without_record {
+        return Ok(CheckedResponse {
+            status,
+            reason: None,
+            body: String::new(),
+        });
+    }
+    let op_header = response
+        .headers()
+        .get(OPERATION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .map_err(|e| format!("{label}: failed reading 202 body: {e}"))?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        format!(
+            "{label}: 202 body is not JSON and lacks {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD}: {e}"
+        )
+    })?;
+    let id = json.get("id").and_then(|v| v.as_str());
+    let kind = json.get("kind").and_then(|v| v.as_str());
+    let state = json.get("state").and_then(|v| v.as_str());
+    if id.is_none() || kind.is_none() || state.is_none() {
+        return Err(format!(
+            "{label}: 202 body is not an operation record and lacks {ACCEPTED_HEADER}: {json}"
+        ));
+    }
+    if op_header.as_deref() != id {
+        return Err(format!(
+            "{label}: 202 {OPERATION_HEADER} ({op_header:?}) disagrees with record id ({id:?})"
+        ));
+    }
+    Ok(CheckedResponse {
+        status,
+        reason: None,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
 /// Verify a single HTTP response against the answer scheme.
 async fn check_response(label: &str, response: Response) -> Result<CheckedResponse, String> {
     let status = response.status();
@@ -150,54 +205,7 @@ async fn check_response(label: &str, response: Response) -> Result<CheckedRespon
         });
     }
     if status == StatusCode::ACCEPTED {
-        if let Some(reason) = response.headers().get(REASON_HEADER) {
-            return Err(format!(
-                "{label}: 202 must not carry {REASON_HEADER}: {reason:?}"
-            ));
-        }
-        let without_record = response
-            .headers()
-            .get(ACCEPTED_HEADER)
-            .and_then(|v| v.to_str().ok())
-            == Some(ACCEPTED_WITHOUT_RECORD);
-        if without_record {
-            return Ok(CheckedResponse {
-                status,
-                reason: None,
-                body: String::new(),
-            });
-        }
-        let op_header = response
-            .headers()
-            .get(OPERATION_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .map_err(|e| format!("{label}: failed reading 202 body: {e}"))?;
-        let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-            format!(
-                "{label}: 202 body is not JSON and lacks {ACCEPTED_HEADER}: {ACCEPTED_WITHOUT_RECORD}: {e}"
-            )
-        })?;
-        let id = json.get("id").and_then(|v| v.as_str());
-        let kind = json.get("kind").and_then(|v| v.as_str());
-        let state = json.get("state").and_then(|v| v.as_str());
-        if id.is_none() || kind.is_none() || state.is_none() {
-            return Err(format!(
-                "{label}: 202 body is not an operation record and lacks {ACCEPTED_HEADER}: {json}"
-            ));
-        }
-        if op_header.as_deref() != id {
-            return Err(format!(
-                "{label}: 202 {OPERATION_HEADER} ({op_header:?}) disagrees with record id ({id:?})"
-            ));
-        }
-        return Ok(CheckedResponse {
-            status,
-            reason: None,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        });
+        return check_accepted_response(label, response).await;
     }
     if status.is_success() {
         return Ok(CheckedResponse {
@@ -344,7 +352,7 @@ const ROUTE_BODIES: &[RouteBody] = &[
         BodySpec::json(r#"{"content":"","token":"t"}"#),
     ),
     ("POST", "/api/v1/config/reload", BodySpec::Empty),
-    ("PATCH", "/api/v1/config/settings", BodySpec::json(r#"{}"#)),
+    ("PATCH", "/api/v1/config/settings", BodySpec::json("{}")),
     (
         "POST",
         "/api/v1/defaults/toggle-randomized-pet-name",
@@ -1082,17 +1090,17 @@ async fn send_ws_upgrade_over_tcp(addr: SocketAddr, path: &str, origin: Option<&
     }
 
     let mut body_bytes = raw[head_end + 4..].to_vec();
-    if status != StatusCode::SWITCHING_PROTOCOLS {
-        if let Some(expected_len) = content_length {
-            while body_bytes.len() < expected_len {
-                let n = stream.read(&mut buf).await.expect("read WS refusal body");
-                if n == 0 {
-                    break;
-                }
-                body_bytes.extend_from_slice(&buf[..n]);
+    if status != StatusCode::SWITCHING_PROTOCOLS
+        && let Some(expected_len) = content_length
+    {
+        while body_bytes.len() < expected_len {
+            let n = stream.read(&mut buf).await.expect("read WS refusal body");
+            if n == 0 {
+                break;
             }
-            body_bytes.truncate(expected_len);
+            body_bytes.extend_from_slice(&buf[..n]);
         }
+        body_bytes.truncate(expected_len);
     }
     builder
         .body(Body::from(body_bytes))
@@ -1448,10 +1456,14 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
         assert!(violations.is_empty(), "{violations:?}");
     }
 
+    assert_probe_body_table_guards(&app, &scheme_route).await;
+}
+
+async fn assert_probe_body_table_guards(app: &Router, scheme_route: &[(Method, String)]) {
     // Missing from body table -> fails naming the route and what to add.
     let missing = walk_routes(
-        &app,
-        &scheme_route,
+        app,
+        scheme_route,
         &[],
         RequestShape::UnknownId,
         Transport::Http,
@@ -1471,8 +1483,8 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
         BodySpec::json(r#"{"name":"probe"}"#),
     )];
     let wrong_method = walk_routes(
-        &app,
-        &scheme_route,
+        app,
+        scheme_route,
         wrong_method_bodies,
         RequestShape::UnknownId,
         Transport::Http,
@@ -1499,8 +1511,8 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
         BodySpec::json("{}"),
     )];
     let rejected = walk_routes(
-        &app,
-        &scheme_route,
+        app,
+        scheme_route,
         bad_body,
         RequestShape::UnknownId,
         Transport::Http,
@@ -1780,12 +1792,9 @@ fn is_allowed_status_arg(arg: &str, status_names: &[String]) -> bool {
     status_names.iter().any(|n| n == type_name) && ALLOWED_STATUS_CONSTS.contains(&ident.trim())
 }
 
-/// Find non-2xx and hand-built 202 status constructions in non-test lines of
-/// `source`, including aliased `StatusCode` imports, `from_u16`, numeric
-/// `.status(...)` calls, `Response::builder().status(...)`, and `.status_mut()`.
-fn scan_disallowed_status_codes(path: &str, source: &str) -> Vec<String> {
-    let masked = mask_non_code(source);
-    let mut non_test_lines: Vec<(usize, &str, &str)> = Vec::new();
+/// Return every `(1-based line_no, raw_line, masked_code)` outside `#[cfg(test)]` items.
+fn non_test_code_lines<'a>(source: &'a str, masked: &'a str) -> Vec<(usize, &'a str, &'a str)> {
+    let mut non_test_lines = Vec::new();
     let mut pending_cfg_test = false;
     let mut skip_brace_depth: usize = 0;
 
@@ -1828,6 +1837,15 @@ fn scan_disallowed_status_codes(path: &str, source: &str) -> Vec<String> {
 
         non_test_lines.push((idx + 1, raw_line, code));
     }
+    non_test_lines
+}
+
+/// Find non-2xx and hand-built 202 status constructions in non-test lines of
+/// `source`, including aliased `StatusCode` imports, `from_u16`, numeric
+/// `.status(...)` calls, `Response::builder().status(...)`, and `.status_mut()`.
+fn scan_disallowed_status_codes(path: &str, source: &str) -> Vec<String> {
+    let masked = mask_non_code(source);
+    let non_test_lines = non_test_code_lines(source, &masked);
 
     let joined_code: String = non_test_lines
         .iter()
