@@ -190,7 +190,8 @@ fn remote_and_local_cannot_be_combined() {
 
 #[test]
 fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() {
-    const NOT_RUNNING: &str = "dux isn't running; start it with \"dux\" or \"dux server\"\n";
+    const NOT_RUNNING: &str =
+        "This machine's dux isn't running. Start it with dux or dux server, then try again.\n";
     for (args, code, stdout, stderr) in [
         (&["projects", "ls"][..], 4, "", NOT_RUNNING),
         (&["projects", "list"][..], 4, "", NOT_RUNNING),
@@ -303,7 +304,7 @@ fn ordering_commands_answer_with_no_dux_running_and_never_create_the_database() 
         assert_eq!(run.code(), 4, "{args:?}: {}", run.stderr());
         assert_eq!(
             run.stderr(),
-            "dux isn't running; start it with \"dux\" or \"dux server\"\n",
+            "This machine's dux isn't running. Start it with dux or dux server, then try again.\n",
             "{args:?}"
         );
         assert_eq!(run.stdout(), "", "{args:?}");

@@ -12,6 +12,7 @@ use super::transport::{
 };
 use super::{API_VERSION, CliError, Exit};
 use crate::lockfile::LockFileContents;
+use crate::prose::Prose;
 use crate::reload_signal::LockHolder;
 
 /// The variable that names a remote for every command, unless `--local` or
@@ -101,6 +102,33 @@ impl TargetLabel {
             Self::Remote(label) => label,
         }
     }
+
+    /// A [`CliError`] whose sentence opens with [`Self::as_subject`] and ends
+    /// with a full stop.
+    fn error(&self, exit: Exit, predicate: impl std::fmt::Display) -> CliError {
+        let mut message = format!("{} {predicate}", self.as_subject());
+        let trimmed_len = message.trim_end().len();
+        message.truncate(trimmed_len);
+        if !message.ends_with(['.', '!', '?']) {
+            message.push('.');
+        }
+        CliError::new(exit, message)
+    }
+
+    /// [`Self::error`] with the next step this machine's dux gives for a
+    /// reasonless answer; a remote's sentence is left as it is.
+    fn reasonless(&self, exit: Exit, sentence: String, next_step: &str) -> CliError {
+        match self {
+            Self::Local => CliError::new(exit, format!("{sentence} {next_step}")),
+            Self::Remote(_) => CliError::new(exit, sentence),
+        }
+    }
+}
+
+/// A [`CliError`] about this machine's dux: the sentence opens with it and
+/// ends with a full stop.
+pub fn local_error(exit: Exit, predicate: impl std::fmt::Display) -> CliError {
+    TargetLabel::Local.error(exit, predicate)
 }
 
 /// A dux that answered, ready for requests.
@@ -245,9 +273,15 @@ fn local_client(transport: UnixTransport) -> Client {
 
 fn find_local(lock_path: &Path) -> Result<UnixTransport, CliError> {
     find_running_local(lock_path)?.ok_or_else(|| {
-        CliError::new(
+        local_error(
             Exit::NotRunning,
-            "dux isn't running; start it with \"dux\" or \"dux server\"",
+            Prose::new()
+                .text("isn't running. Start it with ")
+                .name("dux")
+                .text(" or ")
+                .name("dux server")
+                .text(", then try again")
+                .plain(),
         )
     })
 }
@@ -284,44 +318,52 @@ fn find_running_local(lock_path: &Path) -> Result<Option<UnixTransport>, CliErro
             return Ok(Some(transport));
         }
     }
-    let not_running = |message: String| CliError::new(Exit::NotRunning, message);
+    let not_running = |predicate: String| local_error(Exit::NotRunning, predicate);
     match crate::reload_signal::lock_holder(lock_path) {
         LockHolder::Free => Ok(None),
         LockHolder::Held(pid) => {
             let lock = read();
             if lock.config_edit {
-                return Err(CliError::new(
+                return Err(local_error(
                     Exit::Refused,
-                    format!(
-                        "another dux command (PID {pid}) is editing config.toml while dux is \
-                         stopped; try again when it finishes"
-                    ),
+                    Prose::new()
+                        .text(format!(
+                            "is stopped, and another dux command (PID {pid}) is editing "
+                        ))
+                        .name("config.toml")
+                        .text(". Try again when it finishes")
+                        .plain(),
                 ));
             }
             match (lock.control_socket_unavailable, lock.control_socket) {
                 (Some(reason), _) => Err(not_running(format!(
-                    "dux (PID {pid}) is running without a control socket: {reason}"
+                    "(PID {pid}) is running without a control socket: {}. Fix that and restart \
+                     it, then try again",
+                    reason.trim_end_matches('.')
                 ))),
                 (None, None) => Err(not_running(format!(
-                    "dux (PID {pid}) is still starting and has not opened its control socket \
-                     yet; try again in a moment"
+                    "(PID {pid}) is still starting and has not opened its control socket yet. \
+                     Try again in a moment"
                 ))),
                 (None, Some(_)) => Err(not_running(format!(
-                    "dux (PID {pid}) is running but does not answer on its control socket; \
-                     restart it"
+                    "(PID {pid}) is running but does not answer on its control socket. Restart \
+                     it, then try again"
                 ))),
             }
         }
         LockHolder::Unknown(reason) => Err(not_running(format!(
-            "could not tell whether dux is running: {reason}"
+            "may be running, but that could not be checked: {}. Check that this user can read \
+             that file, then try again",
+            reason.trim_end_matches('.')
         ))),
     }
 }
 
 impl Client {
-    /// The dux this client talks to, as a prompt names it mid-sentence.
-    pub fn target(&self) -> &str {
-        self.target.in_prompt()
+    /// Where a confirmation prompt says the change happens: "on" and the dux
+    /// this client talks to.
+    pub fn on_target(&self) -> String {
+        format!("on {}", self.target.in_prompt())
     }
 
     /// The dux this client talks to, as a sentence opens with it: capitalized
@@ -333,13 +375,7 @@ impl Client {
     /// Build a [`CliError`] whose sentence opens with [`Self::subject`] and
     /// ends with a full stop.
     pub(crate) fn error(&self, exit: Exit, predicate: impl std::fmt::Display) -> CliError {
-        let mut message = format!("{} {predicate}", self.subject());
-        let trimmed_len = message.trim_end().len();
-        message.truncate(trimmed_len);
-        if !message.ends_with(['.', '!', '?']) {
-            message.push('.');
-        }
-        CliError::new(exit, message)
+        self.target.error(exit, predicate)
     }
 
     /// The saved remote's name, when the target is one.
@@ -394,7 +430,13 @@ impl Client {
     pub(crate) fn no_reply(&self, method: Method, error: &TransportError) -> CliError {
         match error {
             TransportError::Refused(why) => CliError::new(Exit::Failed, why.clone()),
-            TransportError::NotOwner(why) => CliError::new(Exit::NotRunning, why.clone()),
+            TransportError::NotOwner(why) => self.error(
+                Exit::NotRunning,
+                format!(
+                    "could not be asked: {why}. Check which user runs the dux serving it, then \
+                     try again."
+                ),
+            ),
             TransportError::DroppedAfterSend(why) if method != Method::Get => self.error(
                 Exit::Unknown,
                 format!(
@@ -459,9 +501,17 @@ impl Client {
             return CliError::new(Exit::Failed, sentence);
         }
         if matches!(reply.status, 502..=504) {
-            return CliError::new(Exit::NotRunning, reasonless_unavailable(subject, reply));
+            return self.target.reasonless(
+                Exit::NotRunning,
+                reasonless_unavailable(subject, reply),
+                "Check that it is running, then try again.",
+            );
         }
-        CliError::new(Exit::Failed, reasonless_sentence(subject, reply))
+        self.target.reasonless(
+            Exit::Failed,
+            reasonless_sentence(subject, reply),
+            "Check its log for why, then try again.",
+        )
     }
 
     /// Whether `reply` carries `Reason::Changed`.
@@ -863,7 +913,7 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert_eq!(
             error.message,
-            "dux isn't running; start it with \"dux\" or \"dux server\""
+            "This machine's dux isn't running. Start it with dux or dux server, then try again."
         );
         // A lock file left by a dux that exited, naming a socket nobody serves.
         std::fs::write(
@@ -877,11 +927,44 @@ mod tests {
         let error = connect(&Target::Local, &dir.path().join("dux.lock")).unwrap_err();
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
-            error.message.starts_with("dux isn't running"),
+            error
+                .message
+                .starts_with("This machine's dux isn't running"),
             "{}",
             error.message
         );
         assert!(!dir.path().join("sessions.sqlite3").exists());
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_checked_says_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_dir();
+        let lock_path = dir.path().join("dux.lock");
+        std::fs::write(&lock_path, "1\n").unwrap();
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&lock_path).is_ok() {
+            // Running as a user every file opens for.
+            return;
+        }
+        let error = connect(&Target::Local, &lock_path).unwrap_err();
+        assert_eq!(error.exit, Exit::NotRunning);
+        assert!(
+            error.message.starts_with(&format!(
+                "This machine's dux may be running, but that could not be checked: could not \
+                 open {}: ",
+                lock_path.display()
+            )),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .ends_with(". Check that this user can read that file, then try again."),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -902,8 +985,8 @@ mod tests {
         assert_eq!(
             error.message,
             format!(
-                "another dux command (PID {pid}) is editing config.toml while dux is stopped; \
-                 try again when it finishes"
+                "This machine's dux is stopped, and another dux command (PID {pid}) is editing \
+                 config.toml. Try again when it finishes."
             )
         );
     }
@@ -923,8 +1006,8 @@ mod tests {
         assert_eq!(
             error.message,
             format!(
-                "dux (PID {pid}) is still starting and has not opened its control socket yet; \
-                 try again in a moment"
+                "This machine's dux (PID {pid}) is still starting and has not opened its control \
+                 socket yet. Try again in a moment."
             )
         );
         let waited = asked.elapsed();
@@ -962,13 +1045,24 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
             error.message.starts_with(&format!(
-                "dux (PID {pid}) is running without a control socket: "
+                "This machine's dux (PID {pid}) is running without a control socket: "
             )),
             "{}",
             error.message
         );
         assert!(
-            error.message.len() > "dux (PID 1) is running without a control socket: ".len() + 3
+            error
+                .message
+                .ends_with(". Fix that and restart it, then try again."),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.len()
+                > "This machine's dux (PID 1) is running without a control socket: . Fix that \
+                   and restart it, then try again."
+                    .len()
+                    + 3
         );
     }
 
@@ -1011,7 +1105,7 @@ mod tests {
             &lock_path,
         )
         .expect("--local reaches the local dux whatever the default says");
-        assert_eq!(client.target(), "this machine's dux");
+        assert_eq!(client.on_target(), "on this machine's dux");
         assert_eq!(local.seen().len(), 1);
     }
 
@@ -1252,7 +1346,14 @@ mod tests {
         super::super::transport::OWNER_OVERRIDE.with(|owner| owner.set(None));
         assert_eq!(error.exit, Exit::NotRunning);
         assert!(
-            error.message.contains("belongs to another user"),
+            error
+                .message
+                .starts_with("This machine's dux could not be asked: the control socket at ")
+                && error.message.contains("belongs to another user")
+                && error.message.ends_with(
+                    ", so nothing was sent to it. Check which user runs the dux serving it, then \
+                     try again."
+                ),
             "{}",
             error.message
         );
@@ -1683,13 +1784,40 @@ mod tests {
             "This machine's dux answered with HTTP status 404 and no dux reason; it may be an \
              older dux. It said: \"Not Found\". Update and restart dux, then try again."
         );
-        let local_503 = local_client.refusal(&answered(503, &[], ""));
-        assert!(
-            local_503
-                .message
-                .starts_with("This machine's dux does not answer: HTTP status 503."),
-            "{}",
-            local_503.message
+        for (status, exit, message) in [
+            (
+                500,
+                Exit::Failed,
+                "This machine's dux answered with HTTP status 500. Check its log for why, then \
+                 try again.",
+            ),
+            (
+                502,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 502. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                503,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 503. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                504,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 504. Check that it is running, \
+                 then try again.",
+            ),
+        ] {
+            let error = local_client.refusal(&answered(status, &[], ""));
+            assert_eq!((error.exit, error.message.as_str()), (exit, message));
+        }
+        let said = local_client.refusal(&answered(500, &[], "busy"));
+        assert_eq!(
+            said.message,
+            "This machine's dux answered with HTTP status 500. It said: \"busy\". Check its log \
+             for why, then try again."
         );
 
         for (status, body, want_exit, want_quote) in [

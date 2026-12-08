@@ -472,7 +472,7 @@ fn change_with(
         Reached::File(stopped) => {
             ask(
                 question,
-                &paths.config_path.display().to_string(),
+                &format!("on {}", paths.config_path.display()),
                 flags.yes.consent(),
                 stdin,
             )?;
@@ -480,7 +480,7 @@ fn change_with(
         }
         Reached::Dux(client) => client,
     };
-    ask(question, client.target(), flags.yes.consent(), stdin)?;
+    ask(question, &client.on_target(), flags.yes.consent(), stdin)?;
     let wait = if flags.no_wait {
         None
     } else {
@@ -514,10 +514,10 @@ fn reach<'a>(selection: &Selection, paths: &'a DuxPaths) -> Result<Reached<'a>, 
             client_if_running(&target, paths)?
                 .map(Reached::Dux)
                 .ok_or_else(|| {
-                    CliError::new(
+                    connect::local_error(
                         Exit::NotRunning,
-                        "dux started while this command ran and does not answer yet; try again \
-                         in a moment",
+                        "started while this command ran and does not answer yet. Try again in a \
+                         moment",
                     )
                 })
         }
@@ -546,7 +546,7 @@ fn client_if_running(
 /// Confirm a change on the terminal, or take `--yes` for it.
 fn ask(
     question: &str,
-    target: &str,
+    place: &str,
     consent: output::Consent,
     stdin: Stdin,
 ) -> Result<(), CliError> {
@@ -555,11 +555,11 @@ fn ask(
         && std::io::stdin().is_terminal()
         && std::io::stderr().is_terminal();
     if !terminal {
-        return output::confirm(question, target, consent, None);
+        return output::confirm(question, place, consent, None);
     }
     let mut input = std::io::stdin().lock();
     let mut prompt = std::io::stderr();
-    output::confirm(question, target, consent, Some((&mut input, &mut prompt)))
+    output::confirm(question, place, consent, Some((&mut input, &mut prompt)))
 }
 
 pub(crate) fn macros(command: MacrosSub, selection: &Selection) -> Result<String, CliError> {
@@ -692,7 +692,7 @@ fn provider_change(
             }
             ask(
                 &planned.question,
-                &paths.config_path.display().to_string(),
+                &format!("on {}", paths.config_path.display()),
                 consent,
                 Stdin::Free,
             )?;
@@ -704,7 +704,7 @@ fn provider_change(
             if let Some(notice) = &planned.notice {
                 note(err, notice);
             }
-            ask(&planned.question, client.target(), consent, Stdin::Free)?;
+            ask(&planned.question, &client.on_target(), consent, Stdin::Free)?;
             providers::send(
                 &client,
                 &planned,
@@ -816,7 +816,7 @@ fn change_on_dux(
     }
     ask(
         &planned.question,
-        client.target(),
+        &client.on_target(),
         flags.yes.consent(),
         Stdin::Free,
     )?;
@@ -855,7 +855,7 @@ fn answer_on_dux(
 ) -> Result<String, CliError> {
     let (paths, client) = running(selection)?;
     let planned = plan(&client)?;
-    ask(&planned.question, client.target(), consent, Stdin::Free)?;
+    ask(&planned.question, &client.on_target(), consent, Stdin::Free)?;
     workspace::perform_answered(
         &client,
         &planned,
@@ -997,7 +997,7 @@ fn worktrees(command: WorktreesSub, selection: &Selection) -> Result<String, Cli
             let removal = workspace::worktrees_rm(&client, &project, &worktree, branch)?;
             ask(
                 &removal.question,
-                client.target(),
+                &client.on_target(),
                 confirm.yes.consent(),
                 Stdin::Free,
             )?;
@@ -1030,7 +1030,7 @@ fn leftovers(command: LeftoversSub, selection: &Selection) -> Result<String, Cli
             let removal = workspace::leftovers_rm(&client, &project, &folder, &branches)?;
             ask(
                 &removal.question,
-                client.target(),
+                &client.on_target(),
                 confirm.yes.consent(),
                 Stdin::Free,
             )?;
@@ -1069,7 +1069,7 @@ fn project_env(command: ProjectEnvSub, selection: &Selection) -> Result<String, 
             };
             ask(
                 &variable.set_question(),
-                client.target(),
+                &client.on_target(),
                 confirm.yes.consent(),
                 answer_stdin,
             )?;

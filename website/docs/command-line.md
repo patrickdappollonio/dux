@@ -41,7 +41,7 @@ in the background, or `dux server`. Nothing needs turning on.
 With no dux running, those commands stop and say so:
 
 ```text
-dux isn't running; start it with "dux" or "dux server"
+This machine's dux isn't running. Start it with dux or dux server, then try again.
 ```
 
 A dux that is running but cannot be reached says that instead, with its PID, and why
