@@ -456,6 +456,8 @@ export function discardReport(
     if (entry.deleted !== undefined) deleted[entry.path] = entry.deleted
   }
   const doneRows = discarded.map((entry) => entry.row)
+  const discardedMessage = (): Prose =>
+    plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, deleted)
 
   const hasSessionGone = sessionGoneEntries.length > 0
   const close = discarded.length > 0 || fileGone.length > 0 || hasSessionGone
@@ -479,19 +481,10 @@ export function discardReport(
     message = []
   } else if (entries.length === 1) {
     const only = entries[0]!
-    message =
-      only.kind === "discarded"
-        ? plainFolder
-          ? plainDiscardOutcome(doneRows)
-          : discardOutcome(doneRows, deleted)
-        : only.reason
+    message = only.kind === "discarded" ? discardedMessage() : only.reason
   } else {
     const parts: Prose[] = []
-    if (discarded.length > 0) {
-      parts.push(
-        plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, deleted),
-      )
-    }
+    if (discarded.length > 0) parts.push(discardedMessage())
     if (refused.length > 0) {
       const grouped: Array<{ reason: Notice; items: typeof refused }> = []
       for (const entry of refused) {
@@ -540,13 +533,7 @@ export function discardReport(
     tone,
     close,
     retryable,
-    sessionGone:
-      hasSessionGone &&
-      discarded.length === 0 &&
-      fileGone.length === 0 &&
-      refused.length === 0 &&
-      unknown.length === 0 &&
-      unsent.length === 0,
+    sessionGone: hasSessionGone && sessionGoneEntries.length === entries.length,
     untickPaths: [...discarded.map((e) => e.path), ...fileGone.map((e) => e.path)],
     discardedPaths: discarded.map((e) => e.path),
   }
