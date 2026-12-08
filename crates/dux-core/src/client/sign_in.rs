@@ -814,7 +814,8 @@ mod tests {
                 token: Some("T0K".to_string()),
                 instance: None,
             };
-            let unreachable_msg = format!("work (http://{addr}) does not answer: HTTP status {status}");
+            let unreachable_msg =
+                format!("work (http://{addr}) does not answer: HTTP status {status}");
 
             let login_err = login("work", &remote, "pw").unwrap_err();
             assert_eq!(
@@ -881,7 +882,9 @@ mod tests {
                         change_err.message
                     );
                     assert!(
-                        change_err.message.contains("Check before running it again."),
+                        change_err
+                            .message
+                            .contains("Check before running it again."),
                         "change {label}: {}",
                         change_err.message
                     );

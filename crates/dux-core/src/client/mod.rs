@@ -158,7 +158,10 @@ mod tests {
                 .lines()
                 .find_map(|line| line.strip_prefix(&prefix))
                 .unwrap_or_else(|| {
-                    panic!("command-line.md exit code table has no row for {}", exit.code())
+                    panic!(
+                        "command-line.md exit code table has no row for {}",
+                        exit.code()
+                    )
                 });
             let guide_said = guide_row
                 .trim()
@@ -176,7 +179,10 @@ mod tests {
                 .lines()
                 .find_map(|line| line.strip_prefix(&prefix))
                 .unwrap_or_else(|| {
-                    panic!("cli-reference.md exit code table has no row for {}", exit.code())
+                    panic!(
+                        "cli-reference.md exit code table has no row for {}",
+                        exit.code()
+                    )
                 });
             let ref_said = ref_row.trim().trim_end_matches('|').trim();
             assert_eq!(
