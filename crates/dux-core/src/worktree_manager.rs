@@ -325,10 +325,7 @@ impl std::error::Error for RemovalError {}
 /// The sentence for a worktree kept because something held or occupied it,
 /// starting with a capital and carrying the folder as a chip. Whether a second
 /// instruction is appended comes from the typed `reason`, never from its words.
-fn in_the_way_prose(
-    worktree: &Path,
-    reason: &crate::engine::KeptReason,
-) -> crate::prose::Prose {
+fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crate::prose::Prose {
     let tail = match reason {
         crate::engine::KeptReason::AlreadyInstructs(text) => {
             format!(" was kept: {}.", text.trim_end_matches('.'))
@@ -1113,9 +1110,7 @@ mod tests {
 
         let needs_instruction = in_the_way_prose(
             Path::new("/tmp/wt/stuck"),
-            &crate::engine::KeptReason::NeedsInstruction(
-                "an agent is being created in it".into(),
-            ),
+            &crate::engine::KeptReason::NeedsInstruction("an agent is being created in it".into()),
         )
         .plain();
         assert_eq!(

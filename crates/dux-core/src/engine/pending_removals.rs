@@ -764,16 +764,22 @@ impl Occupant {
             Occupant::Project { name, path } => {
                 let dir = folder(path);
                 let phrase = if dir == target_short {
-                    format!("project \"{name}\" has its repository here; remove the project from dux first")
+                    format!(
+                        "project \"{name}\" has its repository here; remove the project from dux first"
+                    )
                 } else {
-                    format!("project \"{name}\" has its repository at {dir}; remove the project from dux first")
+                    format!(
+                        "project \"{name}\" has its repository at {dir}; remove the project from dux first"
+                    )
                 };
                 super::events::KeptReason::AlreadyInstructs(phrase)
             }
-            Occupant::BeingCreated => {
-                super::events::KeptReason::NeedsInstruction("an agent is being created in it".to_string())
+            Occupant::BeingCreated => super::events::KeptReason::NeedsInstruction(
+                "an agent is being created in it".to_string(),
+            ),
+            Occupant::Process(what) => {
+                super::events::KeptReason::NeedsInstruction((*what).to_string())
             }
-            Occupant::Process(what) => super::events::KeptReason::NeedsInstruction((*what).to_string()),
         }
     }
 

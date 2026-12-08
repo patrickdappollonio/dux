@@ -2972,14 +2972,10 @@ impl App {
             && file.kind == dux_core::model::ChangedFileKind::LinkedWorktree
         {
             let path = file.path.clone();
-            self.set_error(
-                dux_core::prose::Prose::new()
-                    .name(format!("{path}/"))
-                    .text(
-                        " is a worktree of this same repository; staging it would record a link \
+            self.set_error(dux_core::prose::Prose::new().name(format!("{path}/")).text(
+                " is a worktree of this same repository; staging it would record a link \
                          to it, not its files. Manage it from the worktree manager.",
-                    ),
-            );
+            ));
             return Ok(());
         }
         if file.is_folder() {
@@ -3063,14 +3059,10 @@ impl App {
             }
             dux_core::model::ChangedFileKind::LinkedWorktree => {
                 let path = file.path.clone();
-                self.set_error(
-                    dux_core::prose::Prose::new()
-                        .name(format!("{path}/"))
-                        .text(
-                            " is a worktree of this same repository, not a repository of its own; \
+                self.set_error(dux_core::prose::Prose::new().name(format!("{path}/")).text(
+                    " is a worktree of this same repository, not a repository of its own; \
                              remove it from the worktree manager so git forgets it too.",
-                        ),
-                );
+                ));
                 return;
             }
             dux_core::model::ChangedFileKind::File

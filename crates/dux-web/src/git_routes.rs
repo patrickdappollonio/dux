@@ -3813,12 +3813,8 @@ mod tests {
         // 1. "… changed since you looked" answers 409 changed with x-dux-subject: file.
         std::fs::create_dir_all(worktree.join("dir_changed")).unwrap();
         std::fs::write(worktree.join("dir_changed/a.txt"), "a\n").unwrap();
-        let (status, headers, body) = post_answer(
-            &app,
-            uri,
-            r#"{"path":"dir_changed","kind":"file"}"#,
-        )
-        .await;
+        let (status, headers, body) =
+            post_answer(&app, uri, r#"{"path":"dir_changed","kind":"file"}"#).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(hdr(&headers, "x-dux-reason"), Some("changed"), "{body}");
         assert_eq!(hdr(&headers, "x-dux-subject"), Some("file"), "{body}");
@@ -3832,7 +3828,11 @@ mod tests {
 
         // 2. Nothing confirming a target as a folder answers 422 refused (never 409 in-the-way).
         let target = worktree.join("dir_changed");
-        let check = state.engine.destructive_check(target.clone()).await.unwrap();
+        let check = state
+            .engine
+            .destructive_check(target.clone())
+            .await
+            .unwrap();
         let hold = state
             .engine
             .worktree_ops()

@@ -5931,10 +5931,7 @@ impl App {
         }
         match status_text.prose() {
             Some(prose) => spans.extend(prose_spans(prose, text_style, &self.theme)),
-            None => spans.push(Span::styled(
-                status_text.message().to_string(),
-                text_style,
-            )),
+            None => spans.push(Span::styled(status_text.message().to_string(), text_style)),
         }
         let status_line = Line::from(spans);
         let rows = usize::from(status_area.height);
@@ -15879,11 +15876,7 @@ fn countdown_columns(label: &str) -> usize {
 
 /// The status footer's height: two rows when the rendered status width plus its
 /// prefix and countdown would wrap, one otherwise.
-fn status_footer_lines_for_width(
-    status_width: usize,
-    width: u16,
-    countdown_columns: usize,
-) -> u16 {
+fn status_footer_lines_for_width(status_width: usize, width: u16, countdown_columns: usize) -> u16 {
     if width == 0 {
         return 1;
     }

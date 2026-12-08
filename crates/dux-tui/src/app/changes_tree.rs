@@ -2927,7 +2927,10 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("tracked.txt"), "committed\n").unwrap();
         run_git(&worktree, &["add", "nested/tracked.txt"]);
-        run_git(&worktree, &["commit", "-q", "-m", "add tracked nested file"]);
+        run_git(
+            &worktree,
+            &["commit", "-q", "-m", "add tracked nested file"],
+        );
         std::fs::write(nested.join("tracked.txt"), "edited-by-nested\n").unwrap();
         std::fs::write(nested.join("untracked.txt"), "draft-by-nested\n").unwrap();
 
@@ -2965,7 +2968,9 @@ mod tests {
             )
             .unwrap();
         let owners = std::sync::Arc::new(dux_core::pty_owners::PtySizeOwners::default());
-        app.engine.attachments.use_owners(std::sync::Arc::clone(&owners));
+        app.engine
+            .attachments
+            .use_owners(std::sync::Arc::clone(&owners));
         let browser_conn = owners.next_conn_id();
         owners.join_row(
             "s_nested-slot",

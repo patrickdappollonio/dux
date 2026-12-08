@@ -549,7 +549,10 @@ mod tests {
         for token in &fixture.done_parts {
             assert!(DonePart::parse(token).is_some(), "{token}");
         }
-        assert_eq!(DonePart::parse("folder-partly"), Some(DonePart::FolderPartly));
+        assert_eq!(
+            DonePart::parse("folder-partly"),
+            Some(DonePart::FolderPartly)
+        );
         assert_eq!(Reason::parse("still-writing"), None);
         assert_eq!(Subject::parse(""), None);
         assert_eq!(DonePart::parse("unknown-part"), None);

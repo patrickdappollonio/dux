@@ -1897,12 +1897,11 @@ mod tests {
     #[tokio::test]
     async fn claim_destructive_refusal_never_repeats_the_path_or_doubles_instructions() {
         use axum::response::IntoResponse;
-        use dux_core::worktree_ops::{ClaimRefused, OverlappingOperation, WorktreeOpKind, WorktreeOps};
+        use dux_core::worktree_ops::{
+            ClaimRefused, OverlappingOperation, WorktreeOpKind, WorktreeOps,
+        };
 
-        async fn answer_message(
-            target: &std::path::Path,
-            refused: &ClaimRefused,
-        ) -> String {
+        async fn answer_message(target: &std::path::Path, refused: &ClaimRefused) -> String {
             let response = claim_destructive_refusal("delete", target, refused).into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
