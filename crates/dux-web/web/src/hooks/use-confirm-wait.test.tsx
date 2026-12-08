@@ -65,8 +65,36 @@ describe("a confirm dialog's wait for dux", () => {
     const { view, closes } = await answered(refused, { left: false })
     expect(closes).toBe(false)
     expect(view.result.current.refusal).toBe("dux said no.")
+    expect(view.result.current.refusalTone).toBe("error")
     expect(notifyError).not.toHaveBeenCalled()
     expect(notifyWarning).not.toHaveBeenCalled()
+  })
+
+  it("reports a warning tone for warning refusals and resets it on a later error or reopen", async () => {
+    const view = renderHook(({ open, target }) => useConfirmWait(open, target), {
+      initialProps: { open: true, target: "s1" as string | null },
+    })
+    await act(async () => {
+      await view.result.current.confirm(() => Promise.resolve(unsure))
+    })
+    expect(view.result.current.refusal).toBe("It is not known whether it was done.")
+    expect(view.result.current.refusalTone).toBe("warning")
+    expect(view.result.current.refusalRetryable).toBe(false)
+
+    await act(async () => {
+      await view.result.current.confirm(() => Promise.resolve(refused))
+    })
+    expect(view.result.current.refusal).toBe("dux said no.")
+    expect(view.result.current.refusalTone).toBe("error")
+
+    await act(async () => {
+      await view.result.current.confirm(() => Promise.resolve(unsure))
+    })
+    expect(view.result.current.refusalTone).toBe("warning")
+
+    view.rerender({ open: false, target: "s1" })
+    expect(view.result.current.refusal).toBeNull()
+    expect(view.result.current.refusalTone).toBe("error")
   })
 
   it("names who is attached in the dialog, and raises nothing, while it is open", async () => {

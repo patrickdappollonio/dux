@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
@@ -205,29 +205,18 @@ export function ConfirmDiscardFilesDialog({
   const vanished = targets.length + leftOut.length === 0
   const waitOpen = dialogOpen && !vanished
   const waitTarget = dialogOpen ? sessionId : null
-  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(waitOpen, waitTarget)
-  const [warningRefusal, setWarningRefusal] = useState(false)
-  const openingKey = waitOpen ? waitTarget : null
-  const openingRef = useRef(openingKey)
-  useEffect(() => {
-    openingRef.current = openingKey
-  }, [openingKey])
+  const { pending, refusal, refusalTone, refusalRetryable, confirm } = useConfirmWait(
+    waitOpen,
+    waitTarget,
+  )
 
   async function handleConfirm() {
     const nextPaths = targets.map((f) => f.path)
     const confirmations = Object.fromEntries(
       targets.flatMap((f) => (f.kind ? [[f.path, discardConfirmation(f)]] : [])),
     )
-    const sentFor = openingKey
-    setWarningRefusal(false)
     if (
-      await confirm(async () => {
-        const answer = (await onConfirm(nextPaths, confirmations)) ?? { kind: "went" }
-        if (openingRef.current === sentFor) {
-          setWarningRefusal(answer.kind === "refused" && answer.notice === "warning")
-        }
-        return answer
-      })
+      await confirm(async () => (await onConfirm(nextPaths, confirmations)) ?? { kind: "went" })
     ) {
       onCancel()
     }
@@ -275,7 +264,7 @@ export function ConfirmDiscardFilesDialog({
           </>
         )}
       </p>
-      {refusal !== null && (refusalRetryable || warningRefusal) ? (
+      {refusal !== null && (refusalRetryable || refusalTone === "warning") ? (
         <Notice
           shape="box"
           tone="warning"

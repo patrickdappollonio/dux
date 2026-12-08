@@ -20,6 +20,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
   const [blockers, setBlockers] = useState<AttachedBlocker[] | null>(null)
   const [pending, setPending] = useState(false)
   const [refusal, setRefusal] = useState<Notice | null>(null)
+  const [refusalTone, setRefusalTone] = useState<"error" | "warning">("error")
   const [refusalRetryable, setRefusalRetryable] = useState(false)
   const [opening, setOpening] = useState({ open, target, generation: 0 })
   const generation = useRef(0)
@@ -31,6 +32,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
     setBlockers(null)
     setPending(false)
     setRefusal(null)
+    setRefusalTone("error")
     setRefusalRetryable(false)
   }
 
@@ -54,6 +56,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
     const sentDraft = held.current
     setPending(true)
     setRefusal(null)
+    setRefusalTone("error")
     setRefusalRetryable(false)
     let answer: ConfirmAnswer
     try {
@@ -80,6 +83,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
         return false
       case "refused":
         setRefusal(answer.message)
+        setRefusalTone(answer.notice === "warning" ? "warning" : "error")
         setRefusalRetryable(answer.retryable === true)
         return false
       case "unanswered": {
@@ -93,7 +97,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
     }
   }
 
-  return { blockers, pending, refusal, refusalRetryable, cancelRef, confirm }
+  return { blockers, pending, refusal, refusalTone, refusalRetryable, cancelRef, confirm }
 }
 
 // The dialog closes, so the notice is what tells a gone target from a change that went.

@@ -3,7 +3,7 @@ import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { Notice } from "@/components/Notice"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
-import { useEffect, useRef, useState } from "react"
+import { useEffect } from "react"
 
 import { isPlainFolderChanges } from "@/lib/agentWorkspace"
 import { useExpansions } from "@/lib/changesExpansion"
@@ -51,28 +51,15 @@ export function ConfirmDiscardFileDialog() {
 
   const targetKey = discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`
   const isOpen = discardTarget !== null && live !== undefined
-  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(isOpen, targetKey)
-  const [warningRefusal, setWarningRefusal] = useState(false)
-  const openingKey = isOpen ? targetKey : null
-  const openingRef = useRef(openingKey)
-  useEffect(() => {
-    openingRef.current = openingKey
-  }, [openingKey])
+  const { pending, refusal, refusalTone, refusalRetryable, confirm } = useConfirmWait(
+    isOpen,
+    targetKey,
+  )
 
   async function handleConfirm() {
     if (!discardTarget) return
     const { sessionId, row: confirmed } = discardTarget
-    const sentFor = openingKey
-    setWarningRefusal(false)
-    if (
-      await confirm(async () => {
-        const answer = await discardFile(sessionId, confirmed)
-        if (openingRef.current === sentFor) {
-          setWarningRefusal(answer.kind === "refused" && answer.notice === "warning")
-        }
-        return answer
-      })
-    ) {
+    if (await confirm(() => discardFile(sessionId, confirmed))) {
       closeDiscard()
     }
   }
@@ -94,7 +81,7 @@ export function ConfirmDiscardFileDialog() {
       }}
     >
       <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
-      {refusal !== null && (refusalRetryable || warningRefusal) ? (
+      {refusal !== null && (refusalRetryable || refusalTone === "warning") ? (
         <Notice
           shape="box"
           tone="warning"
