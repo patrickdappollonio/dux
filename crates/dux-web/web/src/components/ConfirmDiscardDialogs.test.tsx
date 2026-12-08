@@ -148,6 +148,38 @@ describe("the single discard dialog", () => {
     })
   })
 
+  // A discard that was made asks the pane to catch up, so the file does not
+  // sit there until something else refreshes the list.
+  it("refreshes the pane after a single-file discard is made", async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
+        return new Response("", { status: 200 })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/changes")) {
+        return new Response(JSON.stringify({ rev: 2, staged: [], unstaged: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const { selectSession } = await import("@/lib/store")
+    selectSession("s1")
+
+    openOn("notes.md")
+    screen.getByRole("button", { name: "Discard" }).click()
+    await vi.waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
+        ),
+      ).toBe(true),
+    )
+  })
+
   // The dialog says what it opened on, and that is what a click confirms: a
   // folder that becomes a repository while the dialog is open closes it and
   // says so, rather than quietly turning into the history warning one click
