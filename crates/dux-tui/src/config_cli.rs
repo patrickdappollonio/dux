@@ -112,6 +112,14 @@ fn write_get_value(
     Ok(())
 }
 
+/// The name a surface is said by, as the sentences below print it.
+fn surface_name(surface: Surface) -> &'static str {
+    match surface {
+        Surface::TerminalUi => "the terminal UI",
+        Surface::DuxServer => "dux server",
+    }
+}
+
 /// One correction line of `dux config get`: what the load changes about the
 /// value, and which surface changes it.
 fn write_correction(
@@ -127,8 +135,7 @@ fn write_correction(
     // has one there, and what dux does with it.
     if correction.value_hidden {
         let who = match correction.surface {
-            Some(Surface::TerminalUi) => "the terminal UI",
-            Some(Surface::DuxServer) => "dux server",
+            Some(surface) => surface_name(surface),
             None => users,
         };
         match &correction.used {
@@ -146,10 +153,7 @@ fn write_correction(
     }
     // A correction only one surface makes is said for that surface.
     if let Some(surface) = correction.surface {
-        let name = match surface {
-            Surface::TerminalUi => "the terminal UI",
-            Surface::DuxServer => "dux server",
-        };
+        let name = surface_name(surface);
         match (&correction.in_file, &correction.used) {
             (Some(in_file), Some(used)) if !hide => writeln!(
                 err,
@@ -274,10 +278,7 @@ pub(crate) fn run_get(
         write_correction(correction, &raw, &wording, err)?;
     }
     for (surface, why) in &report.refused_by {
-        let name = match surface {
-            Surface::TerminalUi => "the terminal UI",
-            Surface::DuxServer => "dux server",
-        };
+        let name = surface_name(*surface);
         writeln!(
             err,
             "({name} will not start with this file, so it has no value in use for {path}: \
