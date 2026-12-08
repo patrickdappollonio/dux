@@ -2084,7 +2084,7 @@ mod tests {
                 folder: worktree.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("an agent's startup command".to_string()),
+                label: Some("an agent's startup command".into()),
             }])
             .expect("save the registry");
         drop(store);
@@ -2155,7 +2155,7 @@ mod tests {
                 folder: project_repo.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("a project terminal".to_string()),
+                label: Some("a project terminal".into()),
             }])
             .expect("save the registry");
         drop(store);
@@ -2219,7 +2219,7 @@ mod tests {
                 folder: repo.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("a project terminal".to_string()),
+                label: Some("a project terminal".into()),
             }])
             .expect("save the registry");
         drop(store);
@@ -2304,7 +2304,7 @@ mod tests {
                 folder: repo.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("a project terminal".to_string()),
+                label: Some("a project terminal".into()),
             }])
             .expect("save the registry");
         drop(store);
@@ -4728,7 +4728,7 @@ mod tests {
                 folder: home.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("a standalone terminal".to_string()),
+                label: Some("a standalone terminal".into()),
             }])
             .expect("save the registry");
         drop(store);
@@ -4794,7 +4794,7 @@ mod tests {
                 folder: worktree.clone(),
                 standalone: false,
                 survivors: Vec::new(),
-                label: Some("terminal of agent m1".to_string()),
+                label: Some("terminal of agent m1".into()),
             }])
             .expect("save the registry");
         drop(store);

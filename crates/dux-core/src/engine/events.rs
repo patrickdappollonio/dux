@@ -937,11 +937,6 @@ pub(crate) fn standalone_processes_keep_in(
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
         .collect();
-    let other_folders: Vec<&str> = started_in
-        .iter()
-        .map(String::as_str)
-        .filter(|folder| *folder != short_folder)
-        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -952,15 +947,11 @@ pub(crate) fn standalone_processes_keep_in(
         RemovalPlace::Worktree => {
             let mut prose = crate::prose::Prose::new()
                 .text("the worktree at ")
-                .name(short_folder)
+                .name(&short_folder)
                 .text(format!(
                     " was kept: {some} that a standalone agent started in "
                 ));
-            if other_folders.is_empty() {
-                prose.push_text("it");
-            } else {
-                prose.push_names(&other_folders);
-            }
+            push_started_in_folders(&mut prose, &short_folder, &started_in);
             prose.push_text(format!(
                 " {are} still running ({described}). dux never ends a standalone agent's \
                  processes; stop {them}, then remove the worktree from the worktree manager."
@@ -970,11 +961,7 @@ pub(crate) fn standalone_processes_keep_in(
         RemovalPlace::CreatedFolder => {
             let mut prose = crate::prose::Prose::new()
                 .text(format!("{some} that a standalone agent started in "));
-            if other_folders.is_empty() {
-                prose.push_text("it");
-            } else {
-                prose.push_names(&other_folders);
-            }
+            push_started_in_folders(&mut prose, &short_folder, &started_in);
             prose.push_text(format!(
                 " {are} still running ({described}), and dux never ends a standalone agent's \
                  processes; stop {them} first"
@@ -982,6 +969,33 @@ pub(crate) fn standalone_processes_keep_in(
             prose
         }
     })
+}
+
+/// Append the places processes started in, replacing `short_folder` with "it"
+/// and keeping it alongside any subfolders when processes started in both.
+pub(crate) fn push_started_in_folders(
+    prose: &mut crate::prose::Prose,
+    short_folder: &str,
+    started_in: &[String],
+) {
+    let has_self = started_in.iter().any(|folder| folder == short_folder);
+    let other_folders: Vec<&str> = started_in
+        .iter()
+        .map(String::as_str)
+        .filter(|folder| *folder != short_folder)
+        .collect();
+    if other_folders.is_empty() {
+        prose.push_text("it");
+    } else if has_self {
+        prose.push_text(if other_folders.len() == 1 {
+            "it and "
+        } else {
+            "it, "
+        });
+        prose.push_names(&other_folders);
+    } else {
+        prose.push_names(&other_folders);
+    }
 }
 
 /// Remove trailing full stops from `prose` while keeping every name chip intact.
@@ -1094,7 +1108,7 @@ pub(crate) fn occupant_after_wait(
     // Where every process dux follows is standing NOW: a shell that was
     // `cd`'d into the folder while the removal waited occupies it too.
     live.cwd_occupant(lease.path(), &processes.sessions)
-        .map(|reason| KeptReason::AlreadyInstructs(crate::prose::Prose::from(reason.as_str())))
+        .map(KeptReason::AlreadyInstructs)
 }
 
 /// How long a removal waits for the registry's writer to save what it knows
@@ -1156,10 +1170,10 @@ pub(crate) fn cwd_keeps_in(
         RemovalPlace::Worktree => crate::prose::Prose::new()
             .text("the worktree at ")
             .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
-            .text(format!(
-                " was kept: {reason}, then remove the worktree from the worktree manager."
-            )),
-        RemovalPlace::CreatedFolder => crate::prose::Prose::from(reason.as_str()),
+            .text(" was kept: ")
+            .then(reason)
+            .text(", then remove the worktree from the worktree manager."),
+        RemovalPlace::CreatedFolder => reason,
     })
 }
 
@@ -1996,8 +2010,12 @@ impl Engine {
             let registry = self.process_registry.clone();
             client.set_recorded_members(Box::new(move || registry.survivors_of(&[process])));
             if let Some(session) = self.session_by_id(&session_id) {
-                self.process_registry
-                    .label(process, format!("agent \"{}\"", session.display_label()));
+                self.process_registry.label(
+                    process,
+                    crate::prose::Prose::new()
+                        .text("agent ")
+                        .quoted(session.display_label()),
+                );
             }
         }
         self.providers.insert(tab_id.clone(), client);

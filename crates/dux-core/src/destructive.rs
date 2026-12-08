@@ -192,9 +192,7 @@ impl DestructiveCheck {
                     if crate::engine::is_symlink(&target.path) {
                         return None;
                     }
-                    self.registry
-                        .cwd_occupant(&target.path, &[])
-                        .map(|reason| crate::prose::Prose::new().text(reason))
+                    self.registry.cwd_occupant(&target.path, &[])
                 });
             if let Some(reason) = reason {
                 return Err(refused(reason));

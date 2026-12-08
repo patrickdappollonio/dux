@@ -239,7 +239,10 @@ impl CheckoutMoveGuard {
                 )));
             }
         }
-        Ok(self.registry.cwd_occupant_where(&around, &[]))
+        Ok(self
+            .registry
+            .cwd_occupant_where(&around, &[])
+            .map(|reason| reason.plain()))
     }
 
     fn check(&self, folder: &Path, shape: LocationShape) -> crate::destructive::DestructiveCheck {

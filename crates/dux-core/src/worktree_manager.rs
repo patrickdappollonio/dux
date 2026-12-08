@@ -443,11 +443,6 @@ fn standalone_processes_in_the_way_prose(
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
         .collect();
-    let other_folders: Vec<&str> = started_in
-        .iter()
-        .map(String::as_str)
-        .filter(|folder| *folder != short_worktree)
-        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -456,15 +451,11 @@ fn standalone_processes_in_the_way_prose(
     let described = crate::process_sessions::describe(&running);
     let mut prose = crate::prose::Prose::new()
         .text("The worktree at ")
-        .name(short_worktree)
+        .name(&short_worktree)
         .text(format!(
             " was kept: {some} that a standalone agent started in "
         ));
-    if other_folders.is_empty() {
-        prose.push_text("it");
-    } else {
-        prose.push_names(&other_folders);
-    }
+    crate::engine::push_started_in_folders(&mut prose, &short_worktree, &started_in);
     prose.push_text(format!(
         " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
          {them}, then remove the worktree from the worktree manager."
@@ -1313,6 +1304,67 @@ mod tests {
         assert!(
             process_sentence.contains("Try again once it has stopped"),
             "process occupant needs stop instruction: {process_sentence}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn standalone_processes_in_worktree_and_subfolder_name_both_places() {
+        use std::os::unix::process::CommandExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let sub = wt.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let spawn_sleep = |dir: &Path| {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("30").current_dir(dir);
+            // SAFETY: setsid is async-signal-safe and allocates nothing.
+            unsafe {
+                cmd.pre_exec(|| {
+                    rustix::process::setsid().map_err(std::io::Error::from)?;
+                    Ok(())
+                });
+            }
+            cmd.spawn().unwrap()
+        };
+        let mut child_root = spawn_sleep(&wt);
+        let mut child_sub = spawn_sleep(&sub);
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+        registry.register_standalone(
+            "sa-root",
+            crate::process_sessions::ProcessSession::started_now(child_root.id()),
+            &wt,
+        );
+        registry.register_standalone(
+            "sa-sub",
+            crate::process_sessions::ProcessSession::started_now(child_sub.id()),
+            &sub,
+        );
+
+        let manager = standalone_processes_in_the_way_prose(&registry, &wt)
+            .expect("standalone processes must keep worktree");
+
+        let _ = child_root.kill();
+        let _ = child_root.wait();
+        let _ = child_sub.kill();
+        let _ = child_sub.wait();
+
+        let short_sub = crate::home_path::shorten_home(&sub);
+        let plain = manager.plain();
+        assert!(
+            plain.contains(&format!("started in it and {short_sub}")),
+            "must keep 'it' alongside the subfolder when processes started in both: {plain}"
+        );
+        assert!(
+            manager
+                .segments()
+                .contains(&crate::prose::ProseSegment::Name {
+                    name: short_sub,
+                    quoted: false,
+                }),
+            "subfolder must be a chip: {:?}",
+            manager.segments()
         );
     }
 }

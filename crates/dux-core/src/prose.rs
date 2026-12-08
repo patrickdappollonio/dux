@@ -185,6 +185,18 @@ impl From<&str> for Prose {
     }
 }
 
+impl Serialize for Prose {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.segments.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Prose {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<ProseSegment>::deserialize(deserializer).map(Prose::from_segments)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

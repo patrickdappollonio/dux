@@ -245,3 +245,297 @@ fn a_folder_holding_a_projects_repository_is_refused_naming_the_project() {
             .is_ok()
     );
 }
+
+fn spawn_agent_terminal_in(
+    engine: &mut crate::engine::Engine,
+    session_id: &str,
+    dir: &std::path::Path,
+) -> (String, String) {
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        format!("cd '{}' && exec sleep 60", dir.display()),
+    ];
+    let (terminal_id, label) = engine
+        .create_companion_terminal(session_id, 24, 80)
+        .expect("companion terminal");
+    let pid = engine.companion_terminals[&terminal_id]
+        .client
+        .process_session()
+        .expect("a session")
+        .sid;
+    let want = dir.canonicalize().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while cwd_of(pid).as_deref() != Some(want.as_path()) {
+        assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (terminal_id, label)
+}
+
+fn assert_terminal_occupant_chips(
+    segments: &[crate::prose::ProseSegment],
+    term_label: &str,
+    agent_label: &str,
+    folder: &std::path::Path,
+) {
+    use crate::prose::ProseSegment;
+    assert!(
+        segments.contains(&ProseSegment::Name {
+            name: term_label.to_string(),
+            quoted: true,
+        }),
+        "terminal name must be a chip segment: {segments:?}"
+    );
+    assert!(
+        segments.contains(&ProseSegment::Name {
+            name: agent_label.to_string(),
+            quoted: true,
+        }),
+        "terminal's agent name must be a chip segment: {segments:?}"
+    );
+    assert!(
+        segments.contains(&ProseSegment::Name {
+            name: crate::home_path::shorten_home(folder),
+            quoted: false,
+        }),
+        "folder must be a chip segment: {segments:?}"
+    );
+}
+
+#[test]
+fn agent_delete_refusal_chips_terminal_agent_and_folder_when_terminal_occupies_worktree() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.shutdown_timeout_seconds = 1;
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let wt_delete = agent_worktree(&mut engine, tmp.path(), &repo, "victim");
+    let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
+    let helper_label = engine
+        .session_by_id("s-helper")
+        .unwrap()
+        .display_label();
+
+    let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &wt_delete);
+    assert!(matches!(
+        engine.begin_delete_session("s-victim", crate::engine::WorktreeOnDelete::Remove, None),
+        crate::engine::BeginDeleteSessionOutcome::AsyncStarted { .. }
+    ));
+    let _ = engine.finish_delete_session("s-victim").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let delete_err = loop {
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        match engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result })
+                if session_id == "s-victim" =>
+            {
+                let reaction = engine.process_worker_event(
+                    crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result },
+                );
+                let crate::engine::EventReaction::WorktreeRemoveFailed { message, .. } = reaction
+                else {
+                    panic!("expected WorktreeRemoveFailed, got {reaction:?}");
+                };
+                break message;
+            }
+            Ok(other) => {
+                let _ = engine.process_worker_event(other);
+            }
+            Err(_) => assert!(
+                std::time::Instant::now() < deadline,
+                "the removal never reported"
+            ),
+        }
+    };
+    if let Some(t) = engine.companion_terminals.remove(&term_id) {
+        t.client.force_terminate();
+    }
+    let segments = delete_err
+        .segments()
+        .expect("agent delete refusal must carry prose segments");
+    assert_terminal_occupant_chips(segments, &term_label, &helper_label, &wt_delete);
+}
+
+#[test]
+fn worktree_manager_refusal_chips_terminal_agent_and_folder_when_terminal_occupies_worktree() {
+    use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalError};
+
+    let (mut engine, tmp) = test_engine();
+    engine.config.shutdown_timeout_seconds = 1;
+    let repo = repo(tmp.path());
+    let project = sample_project("p1", repo.to_str().unwrap());
+    let project_name = project.name.clone();
+    engine.projects.push(project);
+    let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
+    let helper_label = engine
+        .session_by_id("s-helper")
+        .unwrap()
+        .display_label();
+    let wt_free = engine
+        .paths
+        .worktrees_root
+        .join(&project_name)
+        .join("free-wt");
+    std::fs::create_dir_all(wt_free.parent().unwrap()).unwrap();
+    crate::engine::test_support::git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "free-branch",
+            wt_free.to_str().unwrap(),
+        ],
+    );
+    let wt_free = wt_free.canonicalize().unwrap();
+
+    let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &wt_free);
+    let Some(RemovalAdmission::Admitted(ticket)) =
+        engine.admit_manager_removal("p1", &wt_free, BranchRemoval::Keep)
+    else {
+        panic!("expected manager removal to be admitted and fail in worker");
+    };
+    let manager_err = ticket
+        .run()
+        .expect_err("terminal standing in free worktree must keep it");
+    if let Some(t) = engine.companion_terminals.remove(&term_id) {
+        t.client.force_terminate();
+    }
+    let RemovalError::InTheWay(prose) = manager_err else {
+        panic!("expected RemovalError::InTheWay, got {manager_err:?}");
+    };
+    assert_terminal_occupant_chips(prose.segments(), &term_label, &helper_label, &wt_free);
+}
+
+#[test]
+fn leftover_folder_refusal_chips_terminal_agent_and_folder_when_terminal_occupies_folder() {
+    use crate::leftover_folders::{
+        LeftoverAdmission, LeftoverRemovalOutcome, leftover_removal_report,
+    };
+
+    let (mut engine, tmp) = test_engine();
+    engine.config.shutdown_timeout_seconds = 1;
+    let repo = repo(tmp.path());
+    let project = sample_project("p1", repo.to_str().unwrap());
+    let project_name = project.name.clone();
+    engine.projects.push(project);
+    let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
+    let helper_label = engine
+        .session_by_id("s-helper")
+        .unwrap()
+        .display_label();
+    let leftover = engine
+        .paths
+        .worktrees_root
+        .join(&project_name)
+        .join("leftover-wt");
+    std::fs::create_dir_all(&leftover).unwrap();
+    let leftover = leftover.canonicalize().unwrap();
+    engine
+        .session_store
+        .upsert_project(&crate::config::ProjectConfig {
+            id: "p1".to_string(),
+            path: repo.to_string_lossy().into_owned(),
+            name: Some(project_name),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .unwrap();
+    let err = crate::git::remove_worktree(&repo, &leftover, "missing-branch", None)
+        .expect_err("not a registered worktree");
+    let _ = crate::leftover_folders::record_if_leftover(
+        &engine.paths.sessions_db_path,
+        &repo,
+        "p1",
+        Some(crate::model::BranchProvenance::CreatedByDux),
+        err,
+    );
+
+    let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &leftover);
+    let Some(LeftoverAdmission::Admitted(ticket)) =
+        engine.admit_leftover_removal("p1", &leftover, Vec::new())
+    else {
+        panic!("expected leftover removal to be admitted and find terminal occupant");
+    };
+    let outcome = ticket
+        .run()
+        .expect("leftover removal run must return Busy outcome");
+    if let Some(t) = engine.companion_terminals.remove(&term_id) {
+        t.client.force_terminate();
+    }
+    assert!(
+        matches!(outcome, LeftoverRemovalOutcome::Busy { .. }),
+        "expected Busy outcome, got {outcome:?}"
+    );
+    let report = leftover_removal_report(leftover.to_str().unwrap(), &outcome);
+    let segments = report
+        .message
+        .segments()
+        .expect("leftover refusal must carry prose segments");
+    assert_terminal_occupant_chips(segments, &term_label, &helper_label, &leftover);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn standalone_processes_keep_in_worktree_and_subfolder_names_both_places() {
+    use std::os::unix::process::CommandExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = tmp.path().join("wt");
+    let sub = wt.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let spawn_sleep = |dir: &std::path::Path| {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").current_dir(dir);
+        // SAFETY: setsid is async-signal-safe and allocates nothing.
+        unsafe {
+            cmd.pre_exec(|| {
+                rustix::process::setsid().map_err(std::io::Error::from)?;
+                Ok(())
+            });
+        }
+        cmd.spawn().unwrap()
+    };
+    let mut child_root = spawn_sleep(&wt);
+    let mut child_sub = spawn_sleep(&sub);
+    let registry = crate::process_sessions::AgentProcessRegistry::default();
+    registry.register_standalone(
+        "sa-root",
+        crate::process_sessions::ProcessSession::started_now(child_root.id()),
+        &wt,
+    );
+    registry.register_standalone(
+        "sa-sub",
+        crate::process_sessions::ProcessSession::started_now(child_sub.id()),
+        &sub,
+    );
+
+    let prose = super::events::standalone_processes_keep(&registry, wt.to_str().unwrap())
+        .expect("standalone processes must keep worktree");
+    let _ = child_root.kill();
+    let _ = child_root.wait();
+    let _ = child_sub.kill();
+    let _ = child_sub.wait();
+
+    let short_sub = crate::home_path::shorten_home(&sub);
+    let plain = prose.plain();
+    assert!(
+        plain.contains(&format!("started in it and {short_sub}")),
+        "must keep 'it' alongside the subfolder when processes started in both: {plain}"
+    );
+    assert!(
+        prose.segments().contains(&crate::prose::ProseSegment::Name {
+            name: short_sub,
+            quoted: false,
+        }),
+        "subfolder must be a chip: {:?}",
+        prose.segments()
+    );
+}
