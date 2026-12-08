@@ -118,7 +118,7 @@ fn run_plain_folder_discard(
         folders.refusal_touching(target)
     };
     if let Some(refused) = driven {
-        return Err(refused.to_string().into());
+        return Err(refused.prose().into());
     }
     let claims = [claim];
     prepared
@@ -949,7 +949,11 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &worktree, what) {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                self.set_error(refused.to_string());
+                if let Some(segments) = dux_core::answer::reason_of(&refused).segments {
+                    self.set_error(dux_core::prose::Prose::from_segments(segments));
+                } else {
+                    self.set_error(refused.to_string());
+                }
                 return;
             }
             None => return,
@@ -967,10 +971,7 @@ impl App {
             ) {
                 Ok(claim) => Some(claim),
                 Err(reason) => {
-                    self.set_error(format!(
-                        "dux did not delete {}: {reason}.",
-                        dux_core::home_path::shorten_home(&target)
-                    ));
+                    self.set_error(reason.prose("delete", &target));
                     return;
                 }
             }
@@ -1057,7 +1058,11 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &folder, "delete the file") {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                self.set_error(refused.to_string());
+                if let Some(segments) = dux_core::answer::reason_of(&refused).segments {
+                    self.set_error(dux_core::prose::Prose::from_segments(segments));
+                } else {
+                    self.set_error(refused.to_string());
+                }
                 return;
             }
             None => return,
@@ -1068,7 +1073,7 @@ impl App {
         {
             Ok(folders) => folders,
             Err(driven) => {
-                self.set_error(driven.to_string());
+                self.set_error(driven.prose());
                 return;
             }
         };
@@ -1081,14 +1086,7 @@ impl App {
         ) {
             Ok(claim) => claim,
             Err(reason) => {
-                self.set_status_text(
-                    StatusTone::Error,
-                    dux_core::status_text![
-                        "dux did not delete ",
-                        q(dux_core::home_path::shorten_home(&target)),
-                        format!(": {reason}.")
-                    ],
-                );
+                self.set_error(reason.prose("delete", &target));
                 return;
             }
         };
@@ -1389,7 +1387,7 @@ fn folder_op_error(err: &anyhow::Error) -> FolderOpError {
     } else if let Some(classify) = err.downcast_ref::<git::DiscardClassifyError>() {
         FolderOpError::Prose(classify.as_prose().clone())
     } else if let Some(driven) = err.downcast_ref::<dux_core::engine::RowDriven>() {
-        FolderOpError::Prose(dux_core::prose::Prose::from(driven.to_string().as_str()))
+        FolderOpError::Prose(driven.prose())
     } else if let Some(segments) = dux_core::answer::reason_of(err).segments {
         FolderOpError::Prose(dux_core::prose::Prose::from_segments(segments))
     } else {
@@ -1445,13 +1443,24 @@ fn delete_untracked_folder(
         );
     }
     let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = claim.into_iter().collect();
+    let mut refused_prose = None;
     git::discard_confirmed(
         worktree,
         path,
         dux_core::git::FileTracking::Untracked,
         Some(confirmed),
-        || check.clear(&claims, "delete"),
+        || {
+            check.clear_prose(&claims, "delete").map_err(|prose| {
+                let plain = prose.plain();
+                refused_prose = Some(prose);
+                dux_core::destructive::Refused(plain)
+            })
+        },
     )
+    .map_err(|err| match refused_prose {
+        Some(prose) => anyhow::Error::new(dux_core::answer::Refused::in_the_way_prose(prose)),
+        None => err,
+    })
 }
 
 #[cfg(test)]
@@ -3016,6 +3025,11 @@ mod tests {
             "expected driven refusal, got: {}",
             app.status.text()
         );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "untracked file in driven folder",
+        );
         assert_eq!(
             std::fs::read_to_string(nested.join("untracked.txt")).unwrap(),
             "draft-by-nested\n",
@@ -3036,6 +3050,11 @@ mod tests {
             app.status.text().contains("being driven from"),
             "expected driven refusal, got: {}",
             app.status.text()
+        );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "tracked file in driven folder",
         );
         assert_eq!(
             std::fs::read_to_string(nested.join("tracked.txt")).unwrap(),
@@ -3065,10 +3084,151 @@ mod tests {
             "expected driven refusal for folder delete, got: {}",
             app.status.text()
         );
+        assert_status_has_prose_chips(
+            &app,
+            &["nested-agent", "Firefox"],
+            "folder delete in driven folder",
+        );
         assert_eq!(
             std::fs::read_to_string(sub.join("a.txt")).unwrap(),
             "keep-sub\n",
             "folder inside driven nested folder must not be deleted"
+        );
+    }
+
+    fn assert_status_has_prose_chips(app: &App, expected_names: &[&str], context: &str) {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: missing status text"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|seg| match seg {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        for expected in expected_names {
+            assert!(
+                names.contains(expected),
+                "{context}: expected chip {expected:?}, got chips {names:?} in {prose:?}"
+            );
+        }
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "{context}: rendered prose must not quote names: {rendered}"
+        );
+    }
+
+    #[test]
+    fn tui_claimed_and_occupied_folder_refusals_use_shared_prose_chips() {
+        let (mut app, worktree) = repo_app();
+        let target = worktree.join("node_modules");
+        let short_target = dux_core::home_path::shorten_home(&target);
+
+        // 1. Folder claimed for removal: FolderOp::Delete uses ClaimRefused::prose.
+        let claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive_as(&target, Duration::ZERO, "an editor delete")
+            .expect("claim target");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Delete, &folder("node_modules", "?", 13));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let (_, _, status_text) = app.status.most_recent_tui_status().expect("status");
+        let expected_claim = dux_core::worktree_ops::ClaimRefused::CoveredByRemoval {
+            by: Some("an editor delete"),
+            covering: None,
+        }
+        .prose("delete", &target);
+        assert_eq!(
+            status_text.prose(),
+            Some(&expected_claim),
+            "claimed folder refusal must match ClaimRefused::prose"
+        );
+        assert_status_has_prose_chips(&app, &[short_target.as_str()], "claimed folder delete");
+
+        // 2. Command::DiscardFile on a claimed folder returns the same ClaimRefused::prose.
+        let err = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFile {
+                worktree_path: worktree.clone(),
+                path: "node_modules".to_string(),
+                is_untracked: true,
+                confirmed: git::ConfirmedEntry::Folder { files: 13 },
+            })
+            .expect_err("claimed folder discard must be refused");
+        let segments = dux_core::answer::reason_of(&err)
+            .segments
+            .expect("DiscardFile claim refusal must carry prose segments");
+        assert_eq!(
+            dux_core::prose::Prose::from_segments(segments),
+            expected_claim
+        );
+        drop(claim);
+
+        // 3. Occupied folder: a standalone agent inside `node_modules` refuses FolderOp::Delete
+        //    and Command::DiscardFile with the path and agent name as chips.
+        let nested_dir = target.join("pkg0");
+        let short_nested = dux_core::home_path::shorten_home(&nested_dir);
+        let mut occupant = app.engine.sessions[0].clone();
+        occupant.id = "s_occ".to_string();
+        occupant.slot_tab_id = "s_occ-slot".to_string();
+        occupant.title = Some("occ-agent".to_string());
+        occupant.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(nested_dir.to_string_lossy().into_owned()),
+        );
+        app.engine.sessions.push(occupant);
+
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Delete, &folder("node_modules", "?", 13));
+        settle(&mut app, idle);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(
+            &app,
+            &[short_target.as_str(), "occ-agent", short_nested.as_str()],
+            "occupied folder delete",
+        );
+
+        let err = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFile {
+                worktree_path: worktree.clone(),
+                path: "node_modules".to_string(),
+                is_untracked: true,
+                confirmed: git::ConfirmedEntry::Folder { files: 13 },
+            })
+            .expect_err("occupied folder discard must be refused");
+        let segments = dux_core::answer::reason_of(&err)
+            .segments
+            .expect("DiscardFile occupant refusal must carry prose segments");
+        let prose = dux_core::prose::Prose::from_segments(segments);
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|seg| match seg {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&short_target.as_str())
+                && names.contains(&"occ-agent")
+                && names.contains(&short_nested.as_str()),
+            "DiscardFile occupant prose must chip target, agent, and nested path: {prose:?}"
         );
     }
 }

@@ -207,7 +207,13 @@ impl App {
         if let Err(error) = outcome {
             match attached_refusal(error) {
                 Ok(refused) => self.reopen_naming_attached(asked, refused),
-                Err(error) => self.set_error(format!("{error:#}")),
+                Err(error) => {
+                    if let Some(segments) = dux_core::answer::reason_of(&error).segments {
+                        self.set_error(dux_core::prose::Prose::from_segments(segments));
+                    } else {
+                        self.set_error(format!("{error:#}"));
+                    }
+                }
             }
         }
     }

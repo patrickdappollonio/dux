@@ -261,7 +261,7 @@ impl CheckoutMoveGuard {
                 &facts,
             )
         }
-        .map(|occupant| occupant.reason());
+        .map(|occupant| occupant.prose());
         let sessions = if link {
             self.registry.sessions_matching(|recorded| {
                 crate::engine::recorded_at_or_through_link(folder, recorded)

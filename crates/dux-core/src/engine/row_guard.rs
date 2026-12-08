@@ -80,35 +80,57 @@ pub struct RowDriven {
     pub reach: Reach,
 }
 
-impl std::fmt::Display for RowDriven {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl RowDriven {
+    /// The refusal sentence as prose, with the affected agent or terminal and
+    /// the named device as name chips.
+    pub fn prose(&self) -> crate::prose::Prose {
         let what = match self.row {
             RowKey::Agent(_) => "agent",
             RowKey::Terminal(_) => "terminal",
         };
-        let who = self.driver.as_deref().unwrap_or("another device");
+        let mut prose = crate::prose::Prose::new();
+        let push_driver = |prose: &mut crate::prose::Prose| match self.driver.as_deref() {
+            Some(who) => prose.push_name(who),
+            None => prose.push_text("another device"),
+        };
         match &self.reach {
-            Reach::Named => write!(
-                f,
-                "This {what} is being driven from {who} right now, and only the device \
-                 driving it can change it, so dux did not make the change. Take it over on \
-                 this device first, then try again."
-            ),
-            Reach::Also(label) => write!(
-                f,
-                "This would also change the {what} \"{label}\", which is being driven from \
-                 {who} right now, and only the device driving it can change it, so dux did \
-                 not make the change. Take that {what} over on this device first, then try \
-                 again."
-            ),
-            Reach::Inside(label) => write!(
-                f,
-                "This would write inside the folder of the agent \"{label}\", which is being \
-                 driven from {who} right now, and only the device driving it can change its \
-                 files through dux, so dux did not make the change. Take that agent over on \
-                 this device first, then try again."
-            ),
+            Reach::Named => {
+                prose.push_text(format!("This {what} is being driven from "));
+                push_driver(&mut prose);
+                prose.push_text(
+                    " right now, and only the device driving it can change it, so dux did not \
+                     make the change. Take it over on this device first, then try again.",
+                );
+            }
+            Reach::Also(label) => {
+                prose.push_text(format!("This would also change the {what} "));
+                prose.push_quoted(label);
+                prose.push_text(", which is being driven from ");
+                push_driver(&mut prose);
+                prose.push_text(format!(
+                    " right now, and only the device driving it can change it, so dux did not \
+                     make the change. Take that {what} over on this device first, then try again."
+                ));
+            }
+            Reach::Inside(label) => {
+                prose.push_text("This would write inside the folder of the agent ");
+                prose.push_quoted(label);
+                prose.push_text(", which is being driven from ");
+                push_driver(&mut prose);
+                prose.push_text(
+                    " right now, and only the device driving it can change its files through dux, \
+                     so dux did not make the change. Take that agent over on this device first, \
+                     then try again.",
+                );
+            }
         }
+        prose
+    }
+}
+
+impl std::fmt::Display for RowDriven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.prose().plain())
     }
 }
 
@@ -1042,5 +1064,68 @@ mod tests {
             engine.agents_reordered_by(&swapped),
             vec![RowKey::Agent("s1".to_string())]
         );
+    }
+
+    #[test]
+    fn row_driven_prose_chips_agent_and_named_device_and_matches_display() {
+        use crate::prose::ProseSegment;
+
+        let cases = [
+            (
+                RowDriven {
+                    row: RowKey::Agent("a1".into()),
+                    driver: Some("Firefox on Linux".into()),
+                    reach: Reach::Named,
+                },
+                vec![ProseSegment::Name {
+                    name: "Firefox on Linux".into(),
+                    quoted: false,
+                }],
+            ),
+            (
+                RowDriven {
+                    row: RowKey::Terminal("t1".into()),
+                    driver: None,
+                    reach: Reach::Also("shell".into()),
+                },
+                vec![ProseSegment::Name {
+                    name: "shell".into(),
+                    quoted: true,
+                }],
+            ),
+            (
+                RowDriven {
+                    row: RowKey::Agent("a1".into()),
+                    driver: Some("Safari on macOS".into()),
+                    reach: Reach::Inside("feat/a".into()),
+                },
+                vec![
+                    ProseSegment::Name {
+                        name: "feat/a".into(),
+                        quoted: true,
+                    },
+                    ProseSegment::Name {
+                        name: "Safari on macOS".into(),
+                        quoted: false,
+                    },
+                ],
+            ),
+        ];
+        for (driven, expected_names) in cases {
+            let prose = driven.prose();
+            assert_eq!(prose.plain(), driven.to_string());
+            let names: Vec<ProseSegment> = prose
+                .segments()
+                .iter()
+                .filter(|seg| matches!(seg, ProseSegment::Name { .. }))
+                .cloned()
+                .collect();
+            assert_eq!(names, expected_names, "{driven:?}");
+            for seg in prose.segments() {
+                if let ProseSegment::Text(text) = seg {
+                    assert!(!text.contains('"'), "quotes leaked into text: {text:?}");
+                }
+            }
+        }
     }
 }

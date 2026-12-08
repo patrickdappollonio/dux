@@ -372,6 +372,18 @@ impl Refused {
             segments: Some(prose.into_segments()),
         }
     }
+
+    /// An in-the-way conflict built from structured prose, keeping its names as chips.
+    pub fn in_the_way_prose(prose: crate::prose::Prose) -> Self {
+        let message = prose.plain();
+        Self {
+            reason: Reason::InTheWay,
+            subject: None,
+            field: None,
+            message,
+            segments: Some(prose.into_segments()),
+        }
+    }
 }
 
 impl std::fmt::Display for Refused {
@@ -437,8 +449,9 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
     } else if let Some(attached) = error.downcast_ref::<crate::engine::Attached>() {
         reasoned.reason = Reason::Attached;
         reasoned.blockers.clone_from(&attached.blockers);
-    } else if error.downcast_ref::<crate::engine::RowDriven>().is_some() {
+    } else if let Some(driven) = error.downcast_ref::<crate::engine::RowDriven>() {
         reasoned.reason = Reason::Driven;
+        reasoned.segments = Some(driven.prose().into_segments());
     } else if let Some(in_the_way) = error.downcast_ref::<crate::operations::InTheWay>() {
         reasoned.reason = Reason::InTheWay;
         reasoned.operation = Some(in_the_way.id.clone());
@@ -583,13 +596,25 @@ mod tests {
             (attached.reason, attached.blockers),
             (Reason::Attached, vec![blocker])
         );
+        let driven = crate::engine::RowDriven {
+            row: crate::pty_owners::RowKey::Agent("a1".to_string()),
+            driver: Some("Firefox on Linux".to_string()),
+            reach: crate::engine::Reach::Inside("feat/a".to_string()),
+        };
+        let driven_reasoned = reason_of(&anyhow::Error::new(driven.clone()));
         assert_eq!(
-            reasoned(anyhow::Error::new(crate::engine::RowDriven {
-                row: crate::pty_owners::RowKey::Agent("a1".to_string()),
-                driver: None,
-                reach: crate::engine::Reach::Named,
-            })),
-            (Reason::Driven, None, None)
+            (
+                driven_reasoned.reason,
+                driven_reasoned.subject,
+                driven_reasoned.operation,
+                driven_reasoned.segments
+            ),
+            (
+                Reason::Driven,
+                None,
+                None,
+                Some(driven.prose().into_segments())
+            )
         );
         assert_eq!(
             reasoned(anyhow::Error::new(crate::operations::InTheWay {

@@ -203,7 +203,15 @@ impl Engine {
     ) -> anyhow::Result<crate::worktree_ops::WorktreeOpGuard> {
         self.worktree_ops()
             .hold(worktree, WorktreeOpKind::GitChange)
-            .map_err(|refused| anyhow::anyhow!(refused.sentence(what).to_string()))
+            .map_err(|refused| {
+                let text = refused.sentence(what);
+                match text.prose() {
+                    Some(prose) => {
+                        anyhow::Error::new(crate::answer::Refused::in_the_way_prose(prose.clone()))
+                    }
+                    None => anyhow::anyhow!(text.message().to_string()),
+                }
+            })
     }
 
     /// Claims everything a startup-command rerun needs before it starts: the

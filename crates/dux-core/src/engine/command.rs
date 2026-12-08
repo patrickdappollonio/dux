@@ -363,7 +363,6 @@ impl Engine {
             })
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-                GitOpError::Sentence(sentence) => crate::engine::Final::error(sentence.clone()),
                 GitOpError::Plain(error) => {
                     crate::engine::Final::error(format!("Discard failed: {error}"))
                 }
@@ -371,21 +370,31 @@ impl Engine {
             return Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
                 let _hold = hold;
                 if let Some(refused) = driven.refusal_deleting(&target) {
-                    return Err(GitOpError::Sentence(refused.to_string()));
+                    return Err(GitOpError::Prose(refused.prose()));
                 }
                 let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-                crate::git::discard_confirmed(
+                let mut refused_prose = None;
+                let res = crate::git::discard_confirmed(
                     &worktree_path,
                     &path,
                     tracking,
                     Some(confirmed),
                     || {
-                        Err(crate::destructive::Refused(format!(
-                            "dux did not delete {}: it was confirmed as a file",
-                            crate::home_path::shorten_home(&target)
-                        )))
+                        let prose = crate::prose::Prose::new()
+                            .text("dux did not delete ")
+                            .name(crate::home_path::shorten_home(&target))
+                            .text(": it was confirmed as a file.");
+                        let plain = prose.plain();
+                        refused_prose = Some(prose);
+                        Err(crate::destructive::Refused(plain))
                     },
-                )?;
+                );
+                if let Err(err) = res {
+                    return Err(match refused_prose {
+                        Some(prose) => GitOpError::Prose(prose),
+                        None => GitOpError::from(err),
+                    });
+                }
                 Ok(discard_message(&path, tracking, confirmed)(0))
             }));
         }
@@ -393,14 +402,15 @@ impl Engine {
             .worktree_ops()
             .claim_for_destructive_as(&target, std::time::Duration::ZERO, "a changes-pane delete")
             .map_err(|reason| {
-                anyhow::Error::new(crate::destructive::Refused(format!(
-                    "dux did not delete {}: {reason}.",
-                    crate::home_path::shorten_home(&target)
-                )))
+                anyhow::Error::new(crate::answer::Refused::in_the_way_prose(
+                    reason.prose("delete", &target),
+                ))
             })?;
         let check = self.destructive_check(&target);
-        if let Some(refused) = check.refused_now("delete") {
-            return Err(anyhow::Error::new(refused));
+        if let Some(refused) = check.refused_now_prose("delete") {
+            return Err(anyhow::Error::new(
+                crate::answer::Refused::in_the_way_prose(refused),
+            ));
         }
         let op = crate::engine::status_op(crate::status_text!["Deleting ", q(path), "\u{2026}"])
             .on_success(|message: &crate::status_text::StatusText| {
@@ -408,25 +418,34 @@ impl Engine {
             })
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-                GitOpError::Sentence(sentence) | GitOpError::Plain(sentence) => {
-                    crate::engine::Final::error(sentence.clone())
-                }
+                GitOpError::Plain(sentence) => crate::engine::Final::error(sentence.clone()),
             });
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             if let Some(refused) = driven.refusal_deleting(&target) {
-                return Err(GitOpError::Sentence(refused.to_string()));
+                return Err(GitOpError::Prose(refused.prose()));
             }
             let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
             // The discard refuses anything no longer what was confirmed, so a
             // success is the kind the user confirmed.
+            let mut refused_prose = None;
             let went = crate::git::discard_confirmed(
                 &worktree_path,
                 &path,
                 tracking,
                 Some(confirmed),
-                || check.clear(&[&claim], "delete"),
-            )?;
+                || {
+                    check.clear_prose(&[&claim], "delete").map_err(|prose| {
+                        let plain = prose.plain();
+                        refused_prose = Some(prose);
+                        crate::destructive::Refused(plain)
+                    })
+                },
+            )
+            .map_err(|err| match refused_prose {
+                Some(prose) => GitOpError::Prose(prose),
+                None => GitOpError::from(err),
+            })?;
             Ok(discard_message(&path, tracking, confirmed)(went))
         }))
     }
@@ -2588,7 +2607,6 @@ fn reorder_in_place<T>(items: &mut Vec<T>, position: impl Fn(&T) -> Option<usize
 #[derive(Debug)]
 enum GitOpError {
     Prose(crate::prose::Prose),
-    Sentence(String),
     Plain(String),
 }
 
@@ -2631,7 +2649,6 @@ fn git_change_failed(
     let path = path.to_string();
     move |error: &GitOpError| match error {
         GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-        GitOpError::Sentence(sentence) => crate::engine::Final::error(sentence.clone()),
         GitOpError::Plain(error) => crate::engine::Final::error(crate::status_text![
             format!("Could not {verb} "),
             q(path.clone()),

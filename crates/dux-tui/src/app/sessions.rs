@@ -3057,7 +3057,13 @@ impl App {
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
                     Ok(refused) => return Some(refused),
-                    Err(e) => self.set_error(format!("{e:#}")),
+                    Err(e) => {
+                        if let Some(segments) = dux_core::answer::reason_of(&e).segments {
+                            self.set_error(dux_core::prose::Prose::from_segments(segments));
+                        } else {
+                            self.set_error(format!("{e:#}"));
+                        }
+                    }
                 }
                 return None;
             }
@@ -3077,7 +3083,13 @@ impl App {
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
                     Ok(refused) => return Some(refused),
-                    Err(e) => self.set_error(format!("{e:#}")),
+                    Err(e) => {
+                        if let Some(segments) = dux_core::answer::reason_of(&e).segments {
+                            self.set_error(dux_core::prose::Prose::from_segments(segments));
+                        } else {
+                            self.set_error(format!("{e:#}"));
+                        }
+                    }
                 }
                 return None;
             }

@@ -690,8 +690,8 @@ impl Occupant {
         }
     }
 
-    /// What is in the way, as a phrase for the manager's row and refusal.
-    pub(crate) fn reason(&self) -> String {
+    /// What is in the way, as structured prose for a refusal.
+    pub(crate) fn prose(&self) -> crate::prose::Prose {
         let folder =
             |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
         match self {
@@ -700,26 +700,37 @@ impl Occupant {
                 directory,
                 standalone: true,
                 ..
-            } => format!(
-                "standalone agent \"{label}\" runs in {}; delete that agent, or move its folder out, first",
-                folder(directory)
-            ),
+            } => crate::prose::Prose::new()
+                .text("standalone agent ")
+                .quoted(label)
+                .text(" runs in ")
+                .name(folder(directory))
+                .text("; delete that agent, or move its folder out, first"),
             Occupant::Agent {
                 label,
                 directory,
                 standalone: false,
                 ..
-            } => format!(
-                "agent \"{label}\" has its worktree at {}; delete that agent first",
-                folder(directory)
-            ),
-            Occupant::Project { name, path } => format!(
-                "project \"{name}\" has its repository at {}; remove the project from dux first",
-                folder(path)
-            ),
-            Occupant::BeingCreated => "an agent is being created in it".to_string(),
-            Occupant::Process(what) => (*what).to_string(),
+            } => crate::prose::Prose::new()
+                .text("agent ")
+                .quoted(label)
+                .text(" has its worktree at ")
+                .name(folder(directory))
+                .text("; delete that agent first"),
+            Occupant::Project { name, path } => crate::prose::Prose::new()
+                .text("project ")
+                .quoted(name)
+                .text(" has its repository at ")
+                .name(folder(path))
+                .text("; remove the project from dux first"),
+            Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
+            Occupant::Process(what) => crate::prose::Prose::from(*what),
         }
+    }
+
+    /// What is in the way, as a phrase for the manager's row and refusal.
+    pub(crate) fn reason(&self) -> String {
+        self.prose().plain()
     }
 
     /// What is in the way of removing `target_folder`, carrying whether the
@@ -904,7 +915,7 @@ impl Engine {
         } else {
             self.folder_occupant(target, None, StoppingProcesses::Occupy)
         };
-        let occupant = occupant.map(|occupant| occupant.reason()).or_else(|| {
+        let occupant = occupant.map(|occupant| occupant.prose()).or_else(|| {
             // Operations running in a link's target are not in a link
             // removal's way: the target stays.
             if link {
@@ -912,10 +923,10 @@ impl Engine {
             }
             let holders = self.removal_coordination.ops.holders(target);
             (!holders.is_empty()).then(|| {
-                format!(
+                crate::prose::Prose::new().text(format!(
                     "{} is running in it",
                     crate::worktree_ops::describe_holders(&holders)
-                )
+                ))
             })
         });
         let sessions = if link {
