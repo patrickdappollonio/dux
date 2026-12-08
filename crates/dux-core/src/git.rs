@@ -6597,13 +6597,10 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
     }
     if under_a_folder && staged_row.is_none() && unstaged_row.is_none() {
         return Err(anyhow::Error::new(DiscardClassifyError::NotChanged(
-            crate::prose::Prose::new()
-                .text("File ")
-                .name(path)
-                .text(
-                    " is not a change git lists; it may be ignored, missing, or inside a \
+            crate::prose::Prose::new().text("File ").name(path).text(
+                " is not a change git lists; it may be ignored, missing, or inside a \
                      repository of its own. Refresh the changes and try again.",
-                ),
+            ),
         )));
     }
     // Reject a staged file with no separate unstaged change; both surfaces say
@@ -7218,144 +7215,163 @@ fn normalize_remaining(base: &Path, steps: impl IntoIterator<Item = WalkStep>) -
     out
 }
 
-fn classify_stopped_walk(
-    real_worktree: &Path,
-    cur: &Path,
-    name: std::ffi::OsString,
+struct WorktreeWalk<'a> {
+    real_worktree: &'a Path,
+    cur: PathBuf,
     queue: std::collections::VecDeque<WalkStep>,
+    active_links: Vec<PathBuf>,
+    hops: usize,
     saw_git: bool,
-) -> WalkOutcome {
-    // Once the walk has left the worktree and hit an unreadable or missing step,
-    // never let unverified `..` segments claim to return.
-    if !cur.starts_with(real_worktree) {
-        return WalkOutcome::EscapesWorktree;
+}
+
+impl<'a> WorktreeWalk<'a> {
+    fn new(real_worktree: &'a Path, rel_path: &str) -> Self {
+        let mut queue = std::collections::VecDeque::new();
+        push_path_steps_front(Path::new(rel_path), &mut queue);
+        Self {
+            real_worktree,
+            cur: real_worktree.to_path_buf(),
+            queue,
+            active_links: Vec::new(),
+            hops: 0,
+            saw_git: false,
+        }
     }
-    let dest = normalize_remaining(cur, std::iter::once(WalkStep::Normal(name)).chain(queue));
-    let outcome = classify_path(real_worktree, &dest);
-    if outcome == WalkOutcome::StaysInside && saw_git {
-        WalkOutcome::GitDirectory
-    } else {
-        outcome
+
+    fn finish_with_git(&self, outcome: WalkOutcome) -> WalkOutcome {
+        if outcome == WalkOutcome::StaysInside && self.saw_git {
+            WalkOutcome::GitDirectory
+        } else {
+            outcome
+        }
+    }
+
+    fn stopped(&mut self, name: std::ffi::OsString) -> WalkOutcome {
+        // Once the walk has left the worktree and hit an unreadable or missing step,
+        // never let unverified `..` segments claim to return.
+        if !self.cur.starts_with(self.real_worktree) {
+            return WalkOutcome::EscapesWorktree;
+        }
+        let rest = std::mem::take(&mut self.queue);
+        let dest = normalize_remaining(
+            &self.cur,
+            std::iter::once(WalkStep::Normal(name)).chain(rest),
+        );
+        self.finish_with_git(classify_path(self.real_worktree, &dest))
+    }
+
+    fn step_symlink(&mut self, name: std::ffi::OsString, next: PathBuf) -> Option<WalkOutcome> {
+        const MAX_SYMLINK_HOPS: usize = 40;
+        if let Some(cycle_start) = self.active_links.iter().position(|p| p == &next) {
+            let cycle = &self.active_links[cycle_start..];
+            if cycle.iter().any(|p| !p.starts_with(self.real_worktree)) {
+                return Some(WalkOutcome::EscapesWorktree);
+            }
+            if self.saw_git
+                || cycle.iter().any(|p| {
+                    p.strip_prefix(self.real_worktree)
+                        .is_ok_and(has_git_component)
+                })
+            {
+                return Some(WalkOutcome::GitDirectory);
+            }
+            return Some(WalkOutcome::StaysInside);
+        }
+        if self.hops >= MAX_SYMLINK_HOPS {
+            if self
+                .active_links
+                .iter()
+                .any(|p| !p.starts_with(self.real_worktree))
+                || !next.starts_with(self.real_worktree)
+            {
+                return Some(WalkOutcome::EscapesWorktree);
+            }
+            let rest = std::mem::take(&mut self.queue);
+            let dest = normalize_remaining(
+                &self.cur,
+                std::iter::once(WalkStep::Normal(name)).chain(rest),
+            );
+            return Some(self.finish_with_git(classify_path(self.real_worktree, &dest)));
+        }
+        let must_be_inside = next.starts_with(self.real_worktree);
+        match std::fs::read_link(&next) {
+            Ok(target) => {
+                self.hops += 1;
+                self.active_links.push(next);
+                self.queue.push_front(WalkStep::EndLink { must_be_inside });
+                push_path_steps_front(&target, &mut self.queue);
+                None
+            }
+            Err(_) => Some(self.stopped(name)),
+        }
+    }
+
+    fn run(mut self) -> WalkOutcome {
+        while let Some(step) = self.queue.pop_front() {
+            match step {
+                WalkStep::EndLink { must_be_inside } => {
+                    self.active_links.pop();
+                    if must_be_inside {
+                        if !self.cur.starts_with(self.real_worktree) {
+                            return WalkOutcome::EscapesWorktree;
+                        }
+                        if self
+                            .cur
+                            .strip_prefix(self.real_worktree)
+                            .is_ok_and(has_git_component)
+                        {
+                            self.saw_git = true;
+                        }
+                    } else if !self.real_worktree.starts_with(&self.cur)
+                        || self.cur == self.real_worktree
+                    {
+                        // An external symlink is allowed only when it resolves an OS ancestor
+                        // prefix of the worktree (such as `/var` -> `/private/var`).
+                        return WalkOutcome::EscapesWorktree;
+                    }
+                }
+                WalkStep::Root => self.cur = PathBuf::from("/"),
+                WalkStep::Parent => {
+                    self.cur.pop();
+                    if self.active_links.is_empty() && !self.cur.starts_with(self.real_worktree) {
+                        return WalkOutcome::EscapesWorktree;
+                    }
+                }
+                WalkStep::Normal(name) => {
+                    let next = self.cur.join(&name);
+                    if next
+                        .strip_prefix(self.real_worktree)
+                        .is_ok_and(has_git_component)
+                    {
+                        self.saw_git = true;
+                    }
+                    match std::fs::symlink_metadata(&next) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            if let Some(outcome) = self.step_symlink(name, next) {
+                                return outcome;
+                            }
+                        }
+                        Ok(_) => {
+                            if !next.starts_with(self.real_worktree)
+                                && !self.real_worktree.starts_with(&next)
+                            {
+                                return WalkOutcome::EscapesWorktree;
+                            }
+                            self.cur = next;
+                        }
+                        Err(_) => return self.stopped(name),
+                    }
+                }
+            }
+        }
+        self.finish_with_git(classify_path(self.real_worktree, &self.cur))
     }
 }
 
 /// Walk `rel_path` from `real_worktree`, expanding symlinks manually so dangling,
 /// looping, escaping, or unreadable paths are classified as inside, `.git`, or escaping.
 pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOutcome {
-    const MAX_SYMLINK_HOPS: usize = 40;
-    let mut cur = real_worktree.to_path_buf();
-    let mut queue = std::collections::VecDeque::new();
-    push_path_steps_front(Path::new(rel_path), &mut queue);
-    let mut active_links: Vec<PathBuf> = Vec::new();
-    let mut hops: usize = 0;
-    let mut saw_git = false;
-
-    while let Some(step) = queue.pop_front() {
-        match step {
-            WalkStep::EndLink { must_be_inside } => {
-                active_links.pop();
-                if must_be_inside {
-                    if !cur.starts_with(real_worktree) {
-                        return WalkOutcome::EscapesWorktree;
-                    }
-                    if cur
-                        .strip_prefix(real_worktree)
-                        .is_ok_and(has_git_component)
-                    {
-                        saw_git = true;
-                    }
-                } else if !real_worktree.starts_with(&cur) || cur == real_worktree {
-                    // An external symlink is allowed only when it resolves an OS ancestor
-                    // prefix of the worktree (such as `/var` -> `/private/var`).
-                    return WalkOutcome::EscapesWorktree;
-                }
-            }
-            WalkStep::Root => cur = PathBuf::from("/"),
-            WalkStep::Parent => {
-                cur.pop();
-                if active_links.is_empty() && !cur.starts_with(real_worktree) {
-                    return WalkOutcome::EscapesWorktree;
-                }
-            }
-            WalkStep::Normal(name) => {
-                let next = cur.join(&name);
-                if next
-                    .strip_prefix(real_worktree)
-                    .is_ok_and(has_git_component)
-                {
-                    saw_git = true;
-                }
-                match std::fs::symlink_metadata(&next) {
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        if let Some(cycle_start) = active_links.iter().position(|p| p == &next) {
-                            let cycle = &active_links[cycle_start..];
-                            if cycle.iter().any(|p| !p.starts_with(real_worktree)) {
-                                return WalkOutcome::EscapesWorktree;
-                            }
-                            if saw_git
-                                || cycle.iter().any(|p| {
-                                    p.strip_prefix(real_worktree).is_ok_and(has_git_component)
-                                })
-                            {
-                                return WalkOutcome::GitDirectory;
-                            }
-                            return WalkOutcome::StaysInside;
-                        }
-                        if hops >= MAX_SYMLINK_HOPS {
-                            if active_links.iter().any(|p| !p.starts_with(real_worktree))
-                                || !next.starts_with(real_worktree)
-                            {
-                                return WalkOutcome::EscapesWorktree;
-                            }
-                            let rest = normalize_remaining(
-                                &cur,
-                                std::iter::once(WalkStep::Normal(name)).chain(queue),
-                            );
-                            let outcome = classify_path(real_worktree, &rest);
-                            return if outcome == WalkOutcome::StaysInside && saw_git {
-                                WalkOutcome::GitDirectory
-                            } else {
-                                outcome
-                            };
-                        }
-                        let must_be_inside = next.starts_with(real_worktree);
-                        match std::fs::read_link(&next) {
-                            Ok(target) => {
-                                hops += 1;
-                                active_links.push(next);
-                                queue.push_front(WalkStep::EndLink { must_be_inside });
-                                push_path_steps_front(&target, &mut queue);
-                            }
-                            Err(_) => {
-                                return classify_stopped_walk(
-                                    real_worktree,
-                                    &cur,
-                                    name,
-                                    queue,
-                                    saw_git,
-                                );
-                            }
-                        }
-                    }
-                    Ok(_) => {
-                        if !next.starts_with(real_worktree) && !real_worktree.starts_with(&next) {
-                            return WalkOutcome::EscapesWorktree;
-                        }
-                        cur = next;
-                    }
-                    Err(_) => {
-                        return classify_stopped_walk(real_worktree, &cur, name, queue, saw_git);
-                    }
-                }
-            }
-        }
-    }
-    let outcome = classify_path(real_worktree, &cur);
-    if outcome == WalkOutcome::StaysInside && saw_git {
-        WalkOutcome::GitDirectory
-    } else {
-        outcome
-    }
+    WorktreeWalk::new(real_worktree, rel_path).run()
 }
 
 /// Whether `path` has a `.git` component, ignoring case.

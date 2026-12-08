@@ -146,10 +146,10 @@ pub(crate) fn session_missing_or_deleting(state: &AppState, session_id: String) 
         .operations()
         .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
     {
-        Some(in_the_way) => crate::rest_common::refusal(crate::engine_actor::WireError::of(
-            &in_the_way.into(),
-        ))
-        .into(),
+        Some(in_the_way) => {
+            crate::rest_common::refusal(crate::engine_actor::WireError::of(&in_the_way.into()))
+                .into()
+        }
         None => unknown_session().into(),
     }
 }
@@ -290,23 +290,22 @@ async fn validate_changed_path(
     let wt = worktree.to_path_buf();
     let p = path.to_string();
     let checked = tokio::task::spawn_blocking(move || {
-        let result = dux_core::git::changed_files_for_decisions(&wt).and_then(
-            |(staged, unstaged)| {
+        let result =
+            dux_core::git::changed_files_for_decisions(&wt).and_then(|(staged, unstaged)| {
                 use dux_core::git::{ChangesSide, rows_answering};
                 let asked = [p.clone()];
-                let on_staged = rows_answering(&wt, &staged, ChangesSide::Staged, &asked)?
-                    .contains(&p);
+                let on_staged =
+                    rows_answering(&wt, &staged, ChangesSide::Staged, &asked)?.contains(&p);
                 let on_unstaged = if on_staged {
                     false
                 } else {
                     rows_answering(&wt, &unstaged, ChangesSide::Unstaged, &asked)?.contains(&p)
                 };
                 Ok(on_staged || on_unstaged)
-            },
-        );
+            });
         result.map_err(|e| {
-            let locked = dux_core::git::index_is_locked(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), locked)
+            let lock_state = index_lock_state(&wt);
+            (e, std::fs::canonicalize(&wt).ok(), lock_state)
         })
     })
     .await;
@@ -314,10 +313,9 @@ async fn validate_changed_path(
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Answer::prose(
             Reason::Changed,
-            Prose::new()
-                .text("File ")
-                .name(path)
-                .text(" is not changed in this working copy any more. Refresh the changes and try again."),
+            Prose::new().text("File ").name(path).text(
+                " is not changed in this working copy any more. Refresh the changes and try again.",
+            ),
         )
         .subject(Subject::File)
         .into_response()
@@ -387,7 +385,25 @@ async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, Rout
     let ticket = dux_core::changes_lane::ticket(worktree);
     tokio::task::spawn_blocking(move || ticket.wait())
         .await
-        .map_err(|e| task_failed("wait for the worktree", &e).into_response().into())
+        .map_err(|e| {
+            task_failed("wait for the worktree", &e)
+                .into_response()
+                .into()
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexLockState {
+    Locked,
+    Unlocked,
+}
+
+fn index_lock_state(worktree: &Path) -> IndexLockState {
+    if dux_core::git::index_is_locked(worktree) {
+        IndexLockState::Locked
+    } else {
+        IndexLockState::Unlocked
+    }
 }
 
 fn git_error_response(
@@ -395,7 +411,7 @@ fn git_error_response(
     worktree: &Path,
     e: &anyhow::Error,
     canonical: Option<&Path>,
-    locked: bool,
+    lock_state: IndexLockState,
 ) -> RouteRejection {
     if let Some(refusal) = e.downcast_ref::<dux_core::git::Refusal>() {
         return Answer::prose(Reason::Refused, refusal.redacted(worktree, canonical))
@@ -423,7 +439,7 @@ fn git_error_response(
             .into_response()
             .into();
     }
-    if locked {
+    if lock_state == IndexLockState::Locked {
         dux_core::logger::warn(&format!("[web] could not {action} (index locked): {e:#}"));
         return Answer::new(
             Reason::InTheWay,
@@ -469,8 +485,8 @@ where
         let _hold = hold;
         let _turn = turn;
         op().map_err(|e| {
-            let locked = dux_core::git::index_is_locked(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), locked)
+            let lock_state = index_lock_state(&wt);
+            (e, std::fs::canonicalize(&wt).ok(), lock_state)
         })
     })
     .await
@@ -482,12 +498,12 @@ where
                 .into_response()
                 .into())
         }
-        Ok(Err((e, canonical, locked))) => Err(git_error_response(
+        Ok(Err((e, canonical, lock_state))) => Err(git_error_response(
             action,
             &worktree,
             &e,
             canonical.as_deref(),
-            locked,
+            lock_state,
         )),
         Err(e) => Err(task_failed(action, &e).into_response().into()),
     }
@@ -513,8 +529,13 @@ where
         let mut refused_prose = None;
         let res = op(&mut refused_prose);
         res.map_err(|e| {
-            let locked = dux_core::git::index_is_locked(&wt);
-            (e, refused_prose, std::fs::canonicalize(&wt).ok(), locked)
+            let lock_state = index_lock_state(&wt);
+            (
+                e,
+                refused_prose,
+                std::fs::canonicalize(&wt).ok(),
+                lock_state,
+            )
         })
     })
     .await
@@ -529,12 +550,12 @@ where
             };
             Err(answer.into_response().into())
         }
-        Ok(Err((e, _, canonical, locked))) => Err(git_error_response(
+        Ok(Err((e, _, canonical, lock_state))) => Err(git_error_response(
             action,
             &worktree,
             &e,
             canonical.as_deref(),
-            locked,
+            lock_state,
         )),
         Err(e) => Err(task_failed(action, &e).into_response().into()),
     }
@@ -610,9 +631,14 @@ async fn unstage(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    file_op(state, id, op.path, "unstage", "unstage the file", |wt, p| {
-        dux_core::git::unstage_file(&wt, &p)
-    })
+    file_op(
+        state,
+        id,
+        op.path,
+        "unstage",
+        "unstage the file",
+        |wt, p| dux_core::git::unstage_file(&wt, &p),
+    )
     .await
 }
 
@@ -622,8 +648,8 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
     let wt = worktree.to_path_buf();
     match tokio::task::spawn_blocking(move || {
         dux_core::git::discard_classify(&wt, &path).map_err(|e| {
-            let locked = dux_core::git::index_is_locked(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), locked)
+            let lock_state = index_lock_state(&wt);
+            (e, std::fs::canonicalize(&wt).ok(), lock_state)
         })
     })
     .await
@@ -663,6 +689,31 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
     }
 }
 
+fn clear_discard_target<'a>(
+    check: &'a dux_core::destructive::DestructiveCheck,
+    claim: Option<&'a dux_core::worktree_ops::DestructiveClaim>,
+    target: &Path,
+    refused_prose: &mut Option<Prose>,
+) -> Result<dux_core::destructive::Cleared<'a>, dux_core::destructive::Refused> {
+    let Some(claim) = claim else {
+        let prose = Prose::new()
+            .text("Could not delete ")
+            .name(dux_core::home_path::shorten_home(target))
+            .text(
+                " because nothing confirmed it as a folder. Refresh the changes and delete it \
+                 from its row.",
+            );
+        let plain = prose.plain();
+        *refused_prose = Some(prose);
+        return Err(dux_core::destructive::Refused(plain));
+    };
+    check.clear_prose(&[claim], "delete").map_err(|prose| {
+        let plain = prose.plain();
+        *refused_prose = Some(prose);
+        dux_core::destructive::Refused(plain)
+    })
+}
+
 async fn discard(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
@@ -696,20 +747,19 @@ async fn discard(
     // A link at the path is removed whether it is untracked or stands where a tracked
     // file was, since the restore replaces it.
     let link = target.clone();
-    let deletes_a_link = match off_runtime("check the file to discard", move || is_a_link(&link))
-        .await
-    {
-        Ok(is_link) => is_link,
-        Err(r) => return r.into_response(),
-    };
-    let claim = match confirmed {
+    let deletes_a_link =
+        match off_runtime("check the file to discard", move || is_a_link(&link)).await {
+            Ok(is_link) => is_link,
+            Err(r) => return r.into_response(),
+        };
+    let needs_claim = matches!(
+        confirmed,
         Some(
             dux_core::git::ConfirmedEntry::Folder { .. }
-            | dux_core::git::ConfirmedEntry::Repository,
-        ) => true,
-        _ => deletes_a_link,
-    };
-    let claim = if claim {
+                | dux_core::git::ConfirmedEntry::Repository
+        )
+    ) || deletes_a_link;
+    let claim = if needs_claim {
         match crate::rest_common::claim_destructive_target_answered(
             &state,
             target.clone(),
@@ -728,43 +778,20 @@ async fn discard(
         Ok(check) => check,
         Err(unanswered) => return unanswered.into_response(),
     };
-    // A folder no longer what the user confirmed is a refusal they can act on, which
-    // `run_git_with_clearance` answers as one.
+    let tracking = if untracked {
+        dux_core::git::FileTracking::Untracked
+    } else {
+        dux_core::git::FileTracking::Tracked
+    };
     let files_deleted = match run_git_with_clearance(
         "discard the file's changes",
         &worktree,
         hold,
         turn,
         move |refused_prose| {
-            dux_core::git::discard_confirmed(
-                &wt,
-                &path,
-                if untracked {
-                    dux_core::git::FileTracking::Untracked
-                } else {
-                    dux_core::git::FileTracking::Tracked
-                },
-                confirmed,
-                || match &claim {
-                    Some(claim) => match check.clear_prose(&[claim], "delete") {
-                        Ok(cleared) => Ok(cleared),
-                        Err(prose) => {
-                            let plain = prose.plain();
-                            *refused_prose = Some(prose);
-                            Err(dux_core::destructive::Refused(plain))
-                        }
-                    },
-                    None => {
-                        let prose = Prose::new()
-                            .text("Could not delete ")
-                            .name(dux_core::home_path::shorten_home(&target))
-                            .text(" because nothing confirmed it as a folder. Refresh the changes and delete it from its row.");
-                        let plain = prose.plain();
-                        *refused_prose = Some(prose);
-                        Err(dux_core::destructive::Refused(plain))
-                    }
-                },
-            )
+            dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
+                clear_discard_target(&check, claim.as_ref(), &target, refused_prose)
+            })
         },
     )
     .await
@@ -896,8 +923,8 @@ async fn partition_batch(
                 Ok((done, refused))
             })
             .map_err(|e| {
-                let locked = dux_core::git::index_is_locked(&wt);
-                (e, std::fs::canonicalize(&wt).ok(), locked)
+                let lock_state = index_lock_state(&wt);
+                (e, std::fs::canonicalize(&wt).ok(), lock_state)
             })
     })
     .await;
@@ -3443,68 +3470,59 @@ mod tests {
         (status, headers, json)
     }
 
+    fn hdr<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    async fn get_answer(
+        app: &axum::Router,
+        uri: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        read_answer(app.clone().oneshot(get_req(uri)).await.unwrap()).await
+    }
+
+    async fn post_answer(
+        app: &axum::Router,
+        uri: &str,
+        payload: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        read_answer(
+            app.clone()
+                .oneshot(json_req("POST", uri, payload))
+                .await
+                .unwrap(),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn changes_and_children_reads_follow_the_answer_scheme() {
         let (tmp, app, state) = router_with_session_and_state().await;
         let worktree = tmp.path().join("wt");
         std::fs::remove_dir_all(tmp.path().join("doomed")).unwrap();
 
-        // Unknown agent -> 404 unknown/session.
         for uri in [
             "/api/v1/sessions/nobody/changes",
             "/api/v1/sessions/nobody/changes/children?dir=node_modules&side=unstaged",
         ] {
-            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = get_answer(&app, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("unknown"),
-                "{uri}"
-            );
-            assert_eq!(
-                headers.get("x-dux-subject").and_then(|v| v.to_str().ok()),
-                Some("session"),
-                "{uri}"
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("unknown"), "{uri}");
+            assert_eq!(hdr(&headers, "x-dux-subject"), Some("session"), "{uri}");
             assert_eq!(body["error"], "unknown");
         }
 
-        // Bad side -> 400 invalid, field side; bad dir -> 400 invalid, field dir with chip.
-        let resp = app
-            .clone()
-            .oneshot(get_req(&children_uri("node_modules", "sideways")))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) =
+            get_answer(&app, &children_uri("node_modules", "sideways")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("invalid")
-        );
-        assert_eq!(
-            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-            Some("side")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"));
+        assert_eq!(hdr(&headers, "x-dux-field"), Some("side"));
 
         for dir in ["../outside", "missing_dir"] {
-            let resp = app
-                .clone()
-                .oneshot(get_req(&children_uri(dir, "unstaged")))
-                .await
-                .unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = get_answer(&app, &children_uri(dir, "unstaged")).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{dir}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("invalid"),
-                "{dir}"
-            );
-            assert_eq!(
-                headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-                Some("dir"),
-                "{dir}"
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"), "{dir}");
+            assert_eq!(hdr(&headers, "x-dux-field"), Some("dir"), "{dir}");
             let msg = body["message"].as_str().unwrap();
             assert!(
                 msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
@@ -3518,23 +3536,16 @@ mod tests {
             );
         }
 
-        // Folder with no repository or missing working copy -> 422 refused.
         for uri in [
             "/api/v1/sessions/sa1/changes/children?dir=sub&side=unstaged",
             "/api/v1/sessions/sa3/changes/children?dir=sub&side=unstaged",
         ] {
-            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = get_answer(&app, uri).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("refused"),
-                "{uri}"
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"), "{uri}");
             assert_eq!(body["error"], "refused");
         }
 
-        // Agent being deleted -> 409 in-the-way on both /changes and /changes/children.
         let deleting_id = "deleting-agent";
         let op_id = "op-deleting";
         state.engine.operations().open(
@@ -3561,35 +3572,20 @@ mod tests {
             format!("/api/v1/sessions/{deleting_id}/changes"),
             format!("/api/v1/sessions/{deleting_id}/changes/children?dir=sub&side=unstaged"),
         ] {
-            let resp = app.clone().oneshot(get_req(&uri)).await.unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = get_answer(&app, &uri).await;
             assert_eq!(status, StatusCode::CONFLICT, "{uri}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("in-the-way"),
-                "{uri}"
-            );
-            assert_eq!(
-                headers.get("x-dux-operation").and_then(|v| v.to_str().ok()),
-                Some(op_id),
-                "{uri}"
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("in-the-way"), "{uri}");
+            assert_eq!(hdr(&headers, "x-dux-operation"), Some(op_id), "{uri}");
         }
 
-        // Git failure on /changes and /changes/children -> 503 unavailable + Retry-After.
         std::fs::remove_dir_all(worktree.join(".git")).unwrap();
         for uri in [
             "/api/v1/sessions/s1/changes",
             "/api/v1/sessions/s1/changes/children?dir=sub&side=unstaged",
         ] {
-            let resp = app.clone().oneshot(get_req(uri)).await.unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = get_answer(&app, uri).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("unavailable"),
-                "{uri}"
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("unavailable"), "{uri}");
             assert!(headers.get("retry-after").is_some(), "{uri}");
             assert_eq!(body["error"], "unavailable");
             let msg = body["message"].as_str().unwrap();
@@ -3605,115 +3601,51 @@ mod tests {
         let (tmp, app, _state) = router_with_session_and_state().await;
         let worktree = tmp.path().join("wt");
 
-        // Unknown agent -> 404 unknown/session.
         for (route, payload) in [
             ("stage", r#"{"path":"f.txt"}"#),
             ("unstage", r#"{"path":"f.txt"}"#),
             ("discard", r#"{"path":"f.txt","kind":"file"}"#),
         ] {
-            let resp = app
-                .clone()
-                .oneshot(json_req(
-                    "POST",
-                    &format!("/api/v1/sessions/nobody/git/{route}"),
-                    payload,
-                ))
-                .await
-                .unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let uri = format!("/api/v1/sessions/nobody/git/{route}");
+            let (status, headers, body) = post_answer(&app, &uri, payload).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{route}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("unknown")
-            );
-            assert_eq!(
-                headers.get("x-dux-subject").and_then(|v| v.to_str().ok()),
-                Some("session")
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("unknown"));
+            assert_eq!(hdr(&headers, "x-dux-subject"), Some("session"));
         }
 
-        // Malformed JSON -> 400 invalid.
-        let resp = app
-            .clone()
-            .oneshot(json_req("POST", "/api/v1/sessions/s1/git/stage", "{bad"))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) =
+            post_answer(&app, "/api/v1/sessions/s1/git/stage", "{bad").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("invalid")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"));
 
-        // Standalone non-repo folder -> 422 refused.
         for route in ["stage", "unstage", "discard"] {
-            let resp = app
-                .clone()
-                .oneshot(json_req(
-                    "POST",
-                    &format!("/api/v1/sessions/sa1/git/{route}"),
-                    r#"{"path":"f.txt"}"#,
-                ))
-                .await
-                .unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let uri = format!("/api/v1/sessions/sa1/git/{route}");
+            let (status, headers, body) = post_answer(&app, &uri, r#"{"path":"f.txt"}"#).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("refused")
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
         }
 
-        // Bad path -> 400 invalid, field path.
         for (route, path) in [
             ("stage", "../outside"),
             ("stage", ""),
             ("unstage", "../outside"),
             ("discard", "../outside"),
         ] {
+            let uri = format!("/api/v1/sessions/s1/git/{route}");
             let payload = serde_json::json!({ "path": path }).to_string();
-            let resp = app
-                .clone()
-                .oneshot(json_req(
-                    "POST",
-                    &format!("/api/v1/sessions/s1/git/{route}"),
-                    &payload,
-                ))
-                .await
-                .unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let (status, headers, body) = post_answer(&app, &uri, &payload).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {path:?}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("invalid")
-            );
-            assert_eq!(
-                headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-                Some("path")
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"));
+            assert_eq!(hdr(&headers, "x-dux-field"), Some("path"));
         }
 
-        // Path that is not changed any more -> 409 changed/file.
         for route in ["stage", "unstage", "discard"] {
-            let resp = app
-                .clone()
-                .oneshot(json_req(
-                    "POST",
-                    &format!("/api/v1/sessions/s1/git/{route}"),
-                    r#"{"path":"f.txt","kind":"file"}"#,
-                ))
-                .await
-                .unwrap();
-            let (status, headers, body) = read_answer(resp).await;
+            let uri = format!("/api/v1/sessions/s1/git/{route}");
+            let (status, headers, body) =
+                post_answer(&app, &uri, r#"{"path":"f.txt","kind":"file"}"#).await;
             assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
-            assert_eq!(
-                headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-                Some("changed")
-            );
-            assert_eq!(
-                headers.get("x-dux-subject").and_then(|v| v.to_str().ok()),
-                Some("file")
-            );
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("changed"));
+            assert_eq!(hdr(&headers, "x-dux-subject"), Some("file"));
             assert!(
                 body["segments"]
                     .as_array()
@@ -3722,43 +3654,27 @@ mod tests {
             );
         }
 
-        // Staged-only file on discard -> 422 refused.
         std::fs::write(worktree.join("f.txt"), "changed\n").unwrap();
         run_git(&worktree, &["add", "f.txt"]);
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/discard",
-                r#"{"path":"f.txt","kind":"file"}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/discard",
+            r#"{"path":"f.txt","kind":"file"}"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("refused")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
 
-        // Index locked by another git process -> 409 in-the-way + Retry-After.
         std::fs::write(worktree.join(".git/index.lock"), "").unwrap();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/unstage",
-                r#"{"path":"f.txt"}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/unstage",
+            r#"{"path":"f.txt"}"#,
+        )
+        .await;
         std::fs::remove_file(worktree.join(".git/index.lock")).unwrap();
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("in-the-way")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("in-the-way"));
         assert!(headers.get("retry-after").is_some(), "{body}");
     }
 
@@ -3768,128 +3684,63 @@ mod tests {
         let worktree = tmp.path().join("wt");
         dirty_three(&worktree);
 
-        // Empty list -> 400 invalid, field paths.
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/stage-files",
-                r#"{"paths":[]}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/stage-files",
+            r#"{"paths":[]}"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("invalid")
-        );
-        assert_eq!(
-            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-            Some("paths")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"));
+        assert_eq!(hdr(&headers, "x-dux-field"), Some("paths"));
 
-        // Over path count cap -> 413 too-large.
         let paths: Vec<String> = (0..=MAX_BATCH_PATHS).map(|i| format!("f{i}.txt")).collect();
         let payload = serde_json::json!({ "paths": paths }).to_string();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/stage-files",
-                &payload,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) =
+            post_answer(&app, "/api/v1/sessions/s1/git/stage-files", &payload).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("too-large")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("too-large"));
 
-        // Over body size cap -> 413 too-large with reason header.
-        let filler = "x".repeat(MAX_BATCH_BODY_BYTES + 1);
-        let payload = serde_json::json!({ "paths": [filler] }).to_string();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/stage-files",
-                &payload,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let payload =
+            serde_json::json!({ "paths": ["x".repeat(MAX_BATCH_BODY_BYTES + 1)] }).to_string();
+        let (status, headers, body) =
+            post_answer(&app, "/api/v1/sessions/s1/git/stage-files", &payload).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("too-large")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("too-large"));
 
-        // Every path left its section -> 409 changed, subject paths.
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/unstage-files",
-                r#"{"paths":["f.txt"]}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/unstage-files",
+            r#"{"paths":["f.txt"]}"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("changed")
-        );
-        assert_eq!(
-            headers.get("x-dux-subject").and_then(|v| v.to_str().ok()),
-            Some("paths")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("changed"));
+        assert_eq!(hdr(&headers, "x-dux-subject"), Some("paths"));
 
-        // Some done, some refused -> 422 refused, x-dux-done: paths, done + refused data.
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/stage-files",
-                r#"{"paths":["f.txt","ghost.txt"]}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/stage-files",
+            r#"{"paths":["f.txt","ghost.txt"]}"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("refused")
-        );
-        assert_eq!(
-            headers.get("x-dux-done").and_then(|v| v.to_str().ok()),
-            Some("paths")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
+        assert_eq!(hdr(&headers, "x-dux-done"), Some("paths"));
         assert_eq!(body["done"], serde_json::json!(["f.txt"]));
         assert_eq!(body["refused"], serde_json::json!(["ghost.txt"]));
 
-        // Every path refused (repos-only folder) -> 422 refused, no x-dux-done.
         std::fs::create_dir_all(worktree.join("only/lib")).unwrap();
         std::fs::write(worktree.join("only/lib/own.txt"), "own\n").unwrap();
         run_git(&worktree.join("only/lib"), &["init", "-q"]);
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/stage-files",
-                r#"{"paths":["only"]}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/stage-files",
+            r#"{"paths":["only"]}"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("refused")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
         assert_eq!(headers.get("x-dux-done"), None);
     }
 
@@ -3897,108 +3748,44 @@ mod tests {
     async fn commit_route_follows_the_answer_scheme() {
         let (tmp, app, _state) = router_with_session_and_state().await;
         let worktree = tmp.path().join("wt");
+        let uri = "/api/v1/sessions/s1/git/commit";
 
-        // Empty message -> 400 invalid, field message.
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/commit",
-                r#"{"message":"   "}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("invalid")
-        );
-        assert_eq!(
-            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-            Some("message")
-        );
+        for payload in [
+            r#"{"message":"   "}"#.to_string(),
+            serde_json::json!({ "message": "a".repeat(MAX_COMMIT_MSG_LEN + 1) }).to_string(),
+        ] {
+            let (status, headers, body) = post_answer(&app, uri, &payload).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(hdr(&headers, "x-dux-reason"), Some("invalid"));
+            assert_eq!(hdr(&headers, "x-dux-field"), Some("message"));
+        }
 
-        // Too long message -> 400 invalid, field message.
-        let long_msg = "a".repeat(MAX_COMMIT_MSG_LEN + 1);
-        let payload = serde_json::json!({ "message": long_msg }).to_string();
-        let resp = app
-            .clone()
-            .oneshot(json_req("POST", "/api/v1/sessions/s1/git/commit", &payload))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("invalid")
-        );
-        assert_eq!(
-            headers.get("x-dux-field").and_then(|v| v.to_str().ok()),
-            Some("message")
-        );
-
-        // Nothing staged -> 422 refused.
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/commit",
-                r#"{"message":"nothing staged"}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) =
+            post_answer(&app, uri, r#"{"message":"nothing staged"}"#).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("refused")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
 
-        // Index locked -> 409 in-the-way + Retry-After.
         std::fs::write(worktree.join("f.txt"), "staged\n").unwrap();
         run_git(&worktree, &["add", "f.txt"]);
         std::fs::write(worktree.join(".git/index.lock"), "").unwrap();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/commit",
-                r#"{"message":"locked"}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(&app, uri, r#"{"message":"locked"}"#).await;
         std::fs::remove_file(worktree.join(".git/index.lock")).unwrap();
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("in-the-way")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("in-the-way"));
         assert!(headers.get("retry-after").is_some(), "{body}");
 
-        // Failing pre-commit hook -> 500 failed with hook output readable.
         let hook = worktree.join(".git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\necho 'lint check failed on f.txt' >&2\nexit 1\n")
-            .unwrap();
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\necho 'lint check failed on f.txt' >&2\nexit 1\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "POST",
-                "/api/v1/sessions/s1/git/commit",
-                r#"{"message":"hook fails"}"#,
-            ))
-            .await
-            .unwrap();
-        let (status, headers, body) = read_answer(resp).await;
+        let (status, headers, body) = post_answer(&app, uri, r#"{"message":"hook fails"}"#).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert_eq!(
-            headers.get("x-dux-reason").and_then(|v| v.to_str().ok()),
-            Some("failed")
-        );
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("failed"));
         assert!(
             body["message"]
                 .as_str()

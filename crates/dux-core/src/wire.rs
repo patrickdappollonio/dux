@@ -4227,10 +4227,10 @@ impl Engine {
             None
         } else {
             if !crate::git::is_valid_agent_name(trimmed) {
-                return Err(crate::answer::Refused::prose(
-                    crate::git::invalid_agent_name_refusal(trimmed),
-                )
-                .into());
+                return Err(
+                    crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                        .into(),
+                );
             }
             Some(trimmed.to_string())
         };
@@ -5474,10 +5474,10 @@ impl Engine {
             None
         } else {
             if !crate::git::is_valid_agent_name(trimmed) {
-                return Err(crate::answer::Refused::prose(
-                    crate::git::invalid_agent_name_refusal(trimmed),
-                )
-                .into());
+                return Err(
+                    crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                        .into(),
+                );
             }
             Some(trimmed.to_string())
         };
@@ -5534,10 +5534,10 @@ impl Engine {
             anyhow::bail!("Agent name cannot be empty.");
         }
         if !crate::git::is_valid_agent_name(trimmed) {
-            return Err(crate::answer::Refused::prose(
-                crate::git::invalid_agent_name_refusal(trimmed),
-            )
-            .into());
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                    .into(),
+            );
         }
         let name = trimmed.to_string();
         let busy_message = crate::status_text![
@@ -5595,10 +5595,10 @@ impl Engine {
             anyhow::bail!("Agent name cannot be empty.");
         }
         if !crate::git::is_valid_agent_name(trimmed) {
-            return Err(crate::answer::Refused::prose(
-                crate::git::invalid_agent_name_refusal(trimmed),
-            )
-            .into());
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                    .into(),
+            );
         }
         let display_name = trimmed.to_string();
         let busy_message = crate::status_text![

@@ -5052,9 +5052,9 @@ mod tests {
             "{body}"
         );
         assert!(
-            body["segments"]
-                .as_array()
-                .is_some_and(|segs| segs.contains(&serde_json::json!({ "name": "..", "quoted": false }))),
+            body["segments"].as_array().is_some_and(
+                |segs| segs.contains(&serde_json::json!({ "name": "..", "quoted": false }))
+            ),
             "{body}"
         );
     }

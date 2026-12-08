@@ -1061,7 +1061,10 @@ mod tests {
             unchecked_branches: vec![("chk".into(), "raw git err".into())],
             git_error: "dir not empty".into(),
         };
-        assert_eq!(leftover_folder_prose(&leftover).plain(), leftover.to_string());
+        assert_eq!(
+            leftover_folder_prose(&leftover).plain(),
+            leftover.to_string()
+        );
         assert!(!leftover.to_string().contains("raw git err"));
 
         let already_instructed = in_the_way_prose(

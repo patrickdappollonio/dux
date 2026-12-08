@@ -608,20 +608,22 @@ async fn chosen_folder_without_repo_stays_quiet() {
     assert_eq!(body["staged"], json!([]));
     assert_eq!(body["unstaged"], json!([]));
 
-    let (child_status, _) = get_json(
+    let (child_status, child_body) = get_json(
         fx.addr,
         "/api/v1/sessions/chosen/changes/children?dir=sub&side=unstaged",
     )
     .await;
-    assert_eq!(child_status, 409);
+    assert_eq!(child_status, 422, "{child_body}");
+    assert_eq!(child_body["error"], "refused");
 
-    let (refresh_status, _, _, _) = post_answer(
+    let (refresh_status, refresh_reason, _, _) = post_answer(
         fx.addr,
         "/api/v1/sessions/chosen/git/refresh-changes",
         json!({}),
     )
     .await;
-    assert_eq!(refresh_status, 409);
+    assert_eq!(refresh_status, 422);
+    assert_eq!(refresh_reason.as_deref(), Some("refused"));
 }
 
 #[tokio::test]

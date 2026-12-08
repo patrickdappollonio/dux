@@ -5277,11 +5277,9 @@ mod tests {
     }
 
     /// A nested git route with a KNOWN seeded session id resolves the worktree
-    /// from `:id` and gets past routing: the path-validation step rejects it as a
-    /// non-changed file (400), proving `:id` was extracted rather than 404-ing on
-    /// an unknown session. (The seeded worktree is not a real git repo, so the
-    /// changed-file membership check fails: a non-routing outcome, which is the
-    /// point.)
+    /// from `:id` and gets past routing: the seeded folder is not a real git repo,
+    /// so the changed-file check fails in git (500 failed), proving `:id` was
+    /// extracted rather than 404-ing on an unknown session.
     #[tokio::test]
     async fn nested_git_stage_resolves_known_session() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5302,8 +5300,8 @@ mod tests {
         );
         assert_eq!(
             status,
-            StatusCode::BAD_REQUEST,
-            "the seeded worktree is not a git repo, so the changed-file guard rejects it as 400"
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the seeded worktree is not a git repo, so git fails as 500"
         );
     }
 

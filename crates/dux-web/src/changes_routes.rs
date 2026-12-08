@@ -22,9 +22,7 @@ use dux_core::viewmodel::ChangedFileView;
 
 use crate::answer::Answer;
 use crate::changes::GitError;
-use crate::git_routes::{
-    refresh_changed_files_now, resolve_worktree, session_missing_or_deleting,
-};
+use crate::git_routes::{refresh_changed_files_now, resolve_worktree, session_missing_or_deleting};
 use crate::rest_common::{
     DuxJson, DuxQuery, Landing, guard_destructive_targets_answered, id_within_bound,
     refuse_landing_answered, unknown_session,
@@ -114,13 +112,10 @@ fn list_children(
     }
     if !dux_core::model::is_lexically_normal_path(dir) {
         return Err(ChildrenError::InvalidDir(
-            Prose::new()
-                .text("Cannot list ")
-                .name(dir)
-                .text(
-                    " because it is not a plain path inside this working copy. Choose a folder \
+            Prose::new().text("Cannot list ").name(dir).text(
+                " because it is not a plain path inside this working copy. Choose a folder \
                      from the changes list and try again.",
-                ),
+            ),
         ));
     }
     // What is at the path, not followed through a link. A refusal names a
@@ -157,13 +152,10 @@ fn list_children(
     };
     if !listed {
         return Err(ChildrenError::InvalidDir(
-            Prose::new()
-                .text("Cannot expand ")
-                .name(&shown)
-                .text(
-                    " because it is not a folder the changes list shows. Refresh the changes and \
+            Prose::new().text("Cannot expand ").name(&shown).text(
+                " because it is not a folder the changes list shows. Refresh the changes and \
                      expand a folder from its row.",
-                ),
+            ),
         ));
     }
     // The unstaged side lists the working tree, so the folder must be a real
@@ -174,13 +166,10 @@ fn list_children(
     };
     if !listable {
         return Err(ChildrenError::InvalidDir(
-            Prose::new()
-                .text("Cannot expand ")
-                .name(&shown)
-                .text(
-                    " because it is not a folder in this working copy. Refresh the changes and \
+            Prose::new().text("Cannot expand ").name(&shown).text(
+                " because it is not a folder in this working copy. Refresh the changes and \
                      expand a folder from its row.",
-                ),
+            ),
         ));
     }
     changed_dir_children(worktree, dir, side).map_err(|e| ChildrenError::Git(format!("{e:#}")))

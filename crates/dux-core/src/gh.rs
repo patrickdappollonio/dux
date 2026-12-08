@@ -5272,7 +5272,10 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
             "{message}"
         );
-        assert!(!message.contains('"'), "no quotes around names: {message}");
+        assert!(
+            !message.bytes().any(|b| b == b'\x22'),
+            "no quotes around names: {message}"
+        );
         let segments = segments.expect("host_not_signed_in builds structured prose");
         assert!(
             segments.contains(&crate::prose::ProseSegment::Name {

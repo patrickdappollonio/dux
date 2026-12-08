@@ -935,6 +935,17 @@ pub fn in_use_sentence(reason: &str) -> String {
     format!("In use: {reason}. Delete it once that has stopped.")
 }
 
+fn logged_warning(
+    log_line: &str,
+    message: crate::status_text::StatusText,
+) -> crate::worktree_manager::RemovalReport {
+    crate::logger::warn(log_line);
+    crate::worktree_manager::RemovalReport {
+        message,
+        warning: true,
+    }
+}
+
 /// What a surface says about a Delete folder request: the sentence, and
 /// whether it is a warning. Built once, for both surfaces.
 pub fn leftover_removal_report(
@@ -962,32 +973,28 @@ pub fn leftover_removal_report(
             n(path),
             "; refresh the worktree manager."
         ]),
-        LeftoverRemovalOutcome::Unreadable { reason } => {
-            crate::logger::warn(&format!(
-                "left-over folder delete could not read {path}: {reason}"
-            ));
-            warning(crate::status_text![
+        LeftoverRemovalOutcome::Unreadable { reason } => logged_warning(
+            &format!("left-over folder delete could not read {path}: {reason}"),
+            crate::status_text![
                 "Nothing was deleted: could not read ",
                 n(path),
                 ". Check its permissions and try again; dux's log has the details."
-            ])
-        }
+            ],
+        ),
         LeftoverRemovalOutcome::Symlink => warning(crate::status_text![
             "Nothing was deleted: ",
             n(path),
             " is reached through a symbolic link, and dux deletes only a real folder it made."
         ]),
-        LeftoverRemovalOutcome::GitUnknown { reason } => {
-            crate::logger::warn(&format!(
-                "left-over folder delete could not ask git about {path}: {reason}"
-            ));
-            warning(crate::status_text![
+        LeftoverRemovalOutcome::GitUnknown { reason } => logged_warning(
+            &format!("left-over folder delete could not ask git about {path}: {reason}"),
+            crate::status_text![
                 "Nothing was deleted: git could not tell whether ",
                 n(path),
                 " is or holds a worktree. Check the repository and try again; dux's log has the \
                  details."
-            ])
-        }
+            ],
+        ),
         LeftoverRemovalOutcome::Registered => warning(crate::status_text![
             "Nothing was deleted: git lists ",
             n(path),
@@ -1003,19 +1010,19 @@ pub fn leftover_removal_report(
         LeftoverRemovalOutcome::Unlookable {
             path: inner,
             reason,
-        } => {
-            crate::logger::warn(&format!(
+        } => logged_warning(
+            &format!(
                 "left-over folder delete could not look inside {} (for {path}): {reason}",
                 inner.display()
-            ));
-            warning(crate::status_text![
+            ),
+            crate::status_text![
                 "Nothing was deleted: could not look inside ",
                 n(inner.display()),
                 ", so dux cannot tell whether another checkout is in ",
                 n(path),
                 ". Check its permissions and try again; dux's log has the details."
-            ])
-        }
+            ],
+        ),
         LeftoverRemovalOutcome::BeingRemoved => warning(crate::status_text![
             "Nothing was deleted: ",
             n(path),
@@ -1030,12 +1037,10 @@ pub fn leftover_removal_report(
             leftovers,
             more,
             error,
-        } => {
-            crate::logger::warn(&format!(
-                "left-over folder delete could not empty {path}: {error}"
-            ));
-            warning(still_there_message(path, leftovers, *more))
-        }
+        } => logged_warning(
+            &format!("left-over folder delete could not empty {path}: {error}"),
+            still_there_message(path, leftovers, *more),
+        ),
         LeftoverRemovalOutcome::Removed { branches } => branches_report(
             crate::status_text!["Deleted the left-over folder at ", n(path)],
             FolderOnDisk::Present,
