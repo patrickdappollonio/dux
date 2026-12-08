@@ -54,6 +54,11 @@ function makeBootstrap(): Bootstrap {
 }
 
 let deleteReply: () => Response = () => new Response(JSON.stringify({ branch: null }), { status: 200 })
+let worktreesReply: () => Response | Promise<Response> = () =>
+  new Response(JSON.stringify({ entries: [], leftovers: [] }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  })
 let worktreeListCalls = 0
 let countCalls = 0
 
@@ -83,10 +88,7 @@ const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
   }
   if (url.includes("/api/v1/projects/p1/worktrees")) {
     worktreeListCalls += 1
-    return new Response(JSON.stringify({ entries: [], leftovers: [] }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    })
+    return worktreesReply()
   }
   if (url.includes("/api/v1/projects/p1/leftover-folders/delete")) {
     return deleteReply()
@@ -101,6 +103,11 @@ beforeEach(() => {
   notices.length = 0
   worktreeListCalls = 0
   countCalls = 0
+  worktreesReply = () =>
+    new Response(JSON.stringify({ entries: [], leftovers: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -329,7 +336,17 @@ describe("deleteLeftoverFolder", () => {
     await vi.waitFor(() => expect(countCalls).toBe(1))
   })
 
-  it("warns once and refreshes when files remain after dux tried to remove the folder (500 x-dux-done: folder-partly)", async () => {
+  it("warns once, keeps the leftover row, and refreshes when files remain after dux tried to remove the folder (500 x-dux-done: folder-partly)", async () => {
+    const stuck = {
+      path: "/wt/stuck",
+      branches: ["feat"],
+      undeletable: [],
+      branch_provenance: "created",
+      left_by: "agent",
+      offers_delete: true,
+      in_use: null,
+      folder_present: true,
+    }
     const sentence = [
       "Tried to delete ",
       chip("/wt/stuck"),
@@ -337,17 +354,43 @@ describe("deleteLeftoverFolder", () => {
       chip("lock"),
       " and 2 more are still there.",
     ]
+    let releaseRefresh: (r: Response) => void = () => {}
+    let listCall = 0
+    worktreesReply = () => {
+      listCall += 1
+      if (listCall === 1) {
+        return new Response(JSON.stringify({ entries: [], leftovers: [stuck] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Promise<Response>((resolve) => {
+        releaseRefresh = resolve
+      })
+    }
     deleteReply = () =>
       duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder-partly" }, sentence)
     const mod = await loadStore()
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"]),
+    )
     const answer = await mod.deleteLeftoverFolder("p1", "/wt/stuck", [])
     expect(answer).toEqual({ kind: "went" })
+    expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"])
     expect(notices).toHaveLength(1)
     expect(notices[0].tone).toBe("warning")
     expect(notices[0].sticky).toBe(true)
     expect(notices[0].message).toEqual(sentence)
     await vi.waitFor(() => expect(worktreeListCalls).toBe(1))
     await vi.waitFor(() => expect(countCalls).toBe(1))
+    releaseRefresh(
+      new Response(JSON.stringify({ entries: [], leftovers: [stuck] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"])
   })
 
   it.each([
