@@ -722,6 +722,61 @@ impl Occupant {
         }
     }
 
+    /// What is in the way of removing `target_folder`, carrying whether the
+    /// reason already tells the user what to do and omitting `target_folder`
+    /// when the occupant sits directly at it so sentences never name it twice.
+    pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
+        let target_short = crate::home_path::shorten_home(target_folder);
+        let folder =
+            |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
+        match self {
+            Occupant::Agent {
+                label,
+                directory,
+                standalone: true,
+                ..
+            } => {
+                let dir = folder(directory);
+                let where_it_runs = if dir == target_short {
+                    "in it".to_string()
+                } else {
+                    format!("in {dir}")
+                };
+                super::events::KeptReason::AlreadyInstructs(format!(
+                    "standalone agent \"{label}\" runs {where_it_runs}; delete that agent, or move \
+                     its folder out, first"
+                ))
+            }
+            Occupant::Agent {
+                label,
+                directory,
+                standalone: false,
+                ..
+            } => {
+                let dir = folder(directory);
+                let phrase = if dir == target_short {
+                    format!("agent \"{label}\" owns it; delete that agent first")
+                } else {
+                    format!("agent \"{label}\" has its worktree at {dir}; delete that agent first")
+                };
+                super::events::KeptReason::AlreadyInstructs(phrase)
+            }
+            Occupant::Project { name, path } => {
+                let dir = folder(path);
+                let phrase = if dir == target_short {
+                    format!("project \"{name}\" has its repository here; remove the project from dux first")
+                } else {
+                    format!("project \"{name}\" has its repository at {dir}; remove the project from dux first")
+                };
+                super::events::KeptReason::AlreadyInstructs(phrase)
+            }
+            Occupant::BeingCreated => {
+                super::events::KeptReason::NeedsInstruction("an agent is being created in it".to_string())
+            }
+            Occupant::Process(what) => super::events::KeptReason::NeedsInstruction((*what).to_string()),
+        }
+    }
+
     /// The final for an agent delete's removal kept because of this.
     fn kept_message(&self, worktree: &str) -> StatusText {
         match self {

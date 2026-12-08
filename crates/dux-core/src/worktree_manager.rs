@@ -323,16 +323,20 @@ impl std::fmt::Display for RemovalError {
 impl std::error::Error for RemovalError {}
 
 /// The sentence for a worktree kept because something held or occupied it,
-/// starting with a capital and carrying the folder as a chip.
-fn in_the_way_prose(worktree: &Path, reason: &str) -> crate::prose::Prose {
-    let reason = reason.trim_end_matches('.');
-    let already_instructs = reason.contains("; try again")
-        || reason.contains("; make it ")
-        || reason.contains("; close it");
-    let tail = if already_instructs {
-        format!(" was kept: {reason}.")
-    } else {
-        format!(" was kept: {reason}. Remove it from the worktree manager once that has finished.")
+/// starting with a capital and carrying the folder as a chip. Whether a second
+/// instruction is appended comes from the typed `reason`, never from its words.
+fn in_the_way_prose(
+    worktree: &Path,
+    reason: &crate::engine::KeptReason,
+) -> crate::prose::Prose {
+    let tail = match reason {
+        crate::engine::KeptReason::AlreadyInstructs(text) => {
+            format!(" was kept: {}.", text.trim_end_matches('.'))
+        }
+        crate::engine::KeptReason::NeedsInstruction(text) => format!(
+            " was kept: {}. Remove it from the worktree manager once that has finished.",
+            text.trim_end_matches('.'),
+        ),
     };
     crate::prose::Prose::new()
         .text("The worktree at ")
@@ -373,17 +377,27 @@ fn standalone_processes_in_the_way_prose(
     }
     let running = match registry.running_members(&sessions, &[]) {
         Ok(running) => running,
-        Err(reason) => return Some(in_the_way_prose(worktree, &reason)),
+        Err(reason) => {
+            return Some(in_the_way_prose(
+                worktree,
+                &crate::engine::KeptReason::AlreadyInstructs(reason),
+            ));
+        }
     };
     if running.is_empty() {
         return None;
     }
+    let short_worktree = crate::home_path::shorten_home(worktree);
     let started_in: Vec<String> = registry
         .folders_of(&sessions)
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
         .collect();
-    let started_in_refs: Vec<&str> = started_in.iter().map(String::as_str).collect();
+    let other_folders: Vec<&str> = started_in
+        .iter()
+        .map(String::as_str)
+        .filter(|folder| *folder != short_worktree)
+        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -392,11 +406,15 @@ fn standalone_processes_in_the_way_prose(
     let described = crate::process_sessions::describe(&running);
     let mut prose = crate::prose::Prose::new()
         .text("The worktree at ")
-        .name(crate::home_path::shorten_home(worktree))
+        .name(short_worktree)
         .text(format!(
             " was kept: {some} that a standalone agent started in "
         ));
-    prose.push_names(&started_in_refs);
+    if other_folders.is_empty() {
+        prose.push_text("it");
+    } else {
+        prose.push_names(&other_folders);
+    }
     prose.push_text(format!(
         " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
          {them}, then remove the worktree from the worktree manager."
@@ -440,7 +458,12 @@ fn end_processes_left_in(
             processes,
             crate::engine::RemovalPlace::CreatedFolder,
         )
-        .map(|reason| in_the_way_prose(worktree, &reason))
+        .map(|reason| {
+            in_the_way_prose(
+                worktree,
+                &crate::engine::KeptReason::AlreadyInstructs(reason),
+            )
+        })
     }) {
         return Err(RemovalError::InTheWay(prose));
     }
@@ -1069,21 +1092,83 @@ mod tests {
 
         let already_instructed = in_the_way_prose(
             Path::new("/tmp/wt/stuck"),
-            "another delete is still running after 5 seconds; try again once it has finished",
+            &crate::engine::KeptReason::AlreadyInstructs(
+                "standalone agent \"a\" runs in it; delete that agent first".into(),
+            ),
         )
         .plain();
-        assert!(
-            !already_instructed.contains("Remove it from the worktree manager"),
-            "must not append a second instruction: {already_instructed}"
+        assert_eq!(
+            already_instructed
+                .matches("Remove it from the worktree manager")
+                .count(),
+            0,
+            "typed AlreadyInstructs must not append a second instruction regardless of wording: \
+             {already_instructed}"
         );
-        let plain_reason = in_the_way_prose(
+        assert_eq!(
+            already_instructed.matches("/tmp/wt/stuck").count(),
+            1,
+            "{already_instructed}"
+        );
+
+        let needs_instruction = in_the_way_prose(
             Path::new("/tmp/wt/stuck"),
-            "a git change of /tmp/wt/stuck is running",
+            &crate::engine::KeptReason::NeedsInstruction(
+                "an agent is being created in it".into(),
+            ),
         )
         .plain();
-        assert!(
-            plain_reason.contains("Remove it from the worktree manager once that has finished."),
-            "{plain_reason}"
+        assert_eq!(
+            needs_instruction
+                .matches("Remove it from the worktree manager once that has finished.")
+                .count(),
+            1,
+            "{needs_instruction}"
+        );
+        assert_eq!(
+            needs_instruction.matches("/tmp/wt/stuck").count(),
+            1,
+            "{needs_instruction}"
+        );
+
+        // Even if NeedsInstruction text contains words like "; try again", the
+        // variant decides, not a word search.
+        let variant_decides = in_the_way_prose(
+            Path::new("/tmp/wt/stuck"),
+            &crate::engine::KeptReason::NeedsInstruction(
+                "a task named '; try again' is running in it".into(),
+            ),
+        )
+        .plain();
+        assert_eq!(
+            variant_decides
+                .matches("Remove it from the worktree manager once that has finished.")
+                .count(),
+            1,
+            "{variant_decides}"
+        );
+
+        let same_folder_occupant = crate::engine::Occupant::Agent {
+            id: "a1".into(),
+            label: "solo".into(),
+            directory: "/tmp/wt/stuck".into(),
+            standalone: true,
+            exact: true,
+        }
+        .reason_for(Path::new("/tmp/wt/stuck"));
+        let occupied_sentence =
+            in_the_way_prose(Path::new("/tmp/wt/stuck"), &same_folder_occupant).plain();
+        assert_eq!(
+            occupied_sentence.matches("/tmp/wt/stuck").count(),
+            1,
+            "same-folder occupant must not name the path twice: {occupied_sentence}"
+        );
+        assert_eq!(
+            occupied_sentence
+                .matches("Remove it from the worktree manager")
+                .count(),
+            0,
+            "occupant reason already instructs: {occupied_sentence}"
         );
     }
 }

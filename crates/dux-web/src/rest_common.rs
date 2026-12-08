@@ -798,20 +798,11 @@ pub(crate) fn hold_refusal_answer(
 pub(crate) fn claim_destructive_refusal(
     what: &str,
     path: &std::path::Path,
-    reason: &str,
+    refused: &dux_core::worktree_ops::ClaimRefused,
 ) -> crate::answer::Answer {
-    let reason = reason.trim_end_matches('.');
-    let tail = if reason.contains("; try again") || reason.contains("Try again") {
-        format!(": {reason}.")
-    } else {
-        format!(": {reason}. Try again once it has finished.")
-    };
     crate::answer::Answer::prose(
         dux_core::answer::Reason::InTheWay,
-        dux_core::prose::Prose::new()
-            .text(format!("Could not {what} "))
-            .name(dux_core::home_path::shorten_home(path))
-            .text(tail),
+        refused.prose(what, path),
     )
 }
 
@@ -1907,5 +1898,101 @@ mod tests {
         drop(first);
         assert!(matches!(cache.claim_at("k", later), Claimed::Taking));
         drop(second);
+    }
+
+    #[tokio::test]
+    async fn claim_destructive_refusal_never_repeats_the_path_or_doubles_instructions() {
+        use axum::response::IntoResponse;
+        use dux_core::worktree_ops::{ClaimRefused, OverlappingOperation, WorktreeOpKind, WorktreeOps};
+
+        async fn answer_message(
+            target: &std::path::Path,
+            refused: &ClaimRefused,
+        ) -> String {
+            let response = claim_destructive_refusal("delete", target, refused).into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            body["message"].as_str().unwrap().to_string()
+        }
+
+        let target = std::path::PathBuf::from("/tmp/wt/same-target");
+        let parent = std::path::PathBuf::from("/tmp/wt");
+
+        // 1. Live claim refusal against an announced removal on the exact same path.
+        let ops = WorktreeOps::new();
+        let _removal = ops.announce_removal(&target);
+        let refused = ops
+            .claim_for_destructive_as(&target, Duration::ZERO, "a delete")
+            .unwrap_err();
+        let msg = answer_message(&target, &refused).await;
+        assert_eq!(msg.matches("/tmp/wt/same-target").count(), 1, "{msg}");
+        assert_eq!(msg.to_lowercase().matches("try again").count(), 1, "{msg}");
+
+        // 2. Live claim refusal against an active holder inside the target.
+        let ops_hold = WorktreeOps::new();
+        let _hold = ops_hold
+            .hold(target.join("sub"), WorktreeOpKind::GitChange)
+            .unwrap();
+        let refused = ops_hold
+            .claim_for_destructive_as(&target, Duration::ZERO, "a delete")
+            .unwrap_err();
+        let msg = answer_message(&target, &refused).await;
+        assert_eq!(msg.matches("/tmp/wt/same-target").count(), 1, "{msg}");
+        assert_eq!(msg.to_lowercase().matches("try again").count(), 1, "{msg}");
+
+        // 3. Every ClaimRefused variant (including OverlappingWaitExpired, which
+        // carries its own instruction by type, never by string search).
+        let cases = [
+            ClaimRefused::CoveredByRemoval {
+                by: None,
+                covering: Some(parent.clone()),
+            },
+            ClaimRefused::CoveredByRemoval {
+                by: Some("an editor delete or move"),
+                covering: None,
+            },
+            ClaimRefused::CoveredByRemoval {
+                by: Some("an editor delete or move"),
+                covering: Some(parent.clone()),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Removal(parent.clone()),
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Destructive {
+                    by: "an editor delete or move",
+                    path: None,
+                },
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Destructive {
+                    by: "an editor delete or move",
+                    path: Some(parent.clone()),
+                },
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Other,
+                wait: Duration::from_secs(5),
+            },
+        ];
+        for refused in cases {
+            let msg = answer_message(&target, &refused).await;
+            assert_eq!(
+                msg.matches("/tmp/wt/same-target").count(),
+                1,
+                "{refused:?} => {msg}"
+            );
+            assert_eq!(
+                msg.to_lowercase().matches("try again").count(),
+                1,
+                "{refused:?} => {msg}"
+            );
+        }
     }
 }

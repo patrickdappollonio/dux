@@ -145,6 +145,198 @@ fn capitalize(text: &str) -> String {
 
 impl std::error::Error for HoldRefused {}
 
+/// What older removal or destructive claim overlapped a newer destructive claim
+/// after its wait expired.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OverlappingOperation {
+    /// An older worktree removal covering a different path.
+    Removal(PathBuf),
+    /// An older destructive file operation; `path` is `None` when it is the same
+    /// path as the refused claim so sentences never name that path twice.
+    Destructive {
+        /// What the older operation is ("a changes-pane delete", etc.).
+        by: &'static str,
+        /// The overlapping path when it differs from the refused claim's path.
+        path: Option<PathBuf>,
+    },
+    /// The overlap cleared right as the wait expired, so no holder could be named.
+    Other,
+}
+
+/// Why a destructive claim on a folder was refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClaimRefused {
+    /// A removal or destructive operation covers the claimed path or an ancestor.
+    CoveredByRemoval {
+        /// What is running, or `None` for a worktree removal.
+        by: Option<&'static str>,
+        /// The covering path when it differs from the claimed path; `None` when
+        /// they name the same folder so sentences never repeat it.
+        covering: Option<PathBuf>,
+    },
+    /// Active operations are running inside the claimed folder.
+    HoldersRunning {
+        /// Human description of the active holders.
+        holders: String,
+    },
+    /// An overlapping older removal or destructive claim outlasted `wait`.
+    OverlappingWaitExpired {
+        /// What is still running.
+        overlap: OverlappingOperation,
+        /// How long the claim waited.
+        wait: Duration,
+    },
+}
+
+impl ClaimRefused {
+    /// The refusal sentence for a destructive operation `what` on `target`,
+    /// carrying every named path as a chip, naming no path twice, and appending
+    /// a next-step instruction once from the variant.
+    pub fn prose(&self, what: &str, target: &Path) -> crate::prose::Prose {
+        let mut prose = crate::prose::Prose::new()
+            .text(format!("Could not {what} "))
+            .name(crate::home_path::shorten_home(target))
+            .text(": ");
+        match self {
+            Self::CoveredByRemoval {
+                by: None,
+                covering: None,
+            } => {
+                prose.push_text("dux is already removing it. Try again once it has finished.");
+            }
+            Self::CoveredByRemoval {
+                by: None,
+                covering: Some(cov),
+            } => {
+                prose.push_text("dux is removing the worktree at ");
+                prose.push_name(crate::home_path::shorten_home(cov));
+                prose.push_text(". Try again once it has finished.");
+            }
+            Self::CoveredByRemoval {
+                by: Some(by),
+                covering: None,
+            } => {
+                prose.push_text(format!(
+                    "{by} is already running on it. Try again once it has finished."
+                ));
+            }
+            Self::CoveredByRemoval {
+                by: Some(by),
+                covering: Some(cov),
+            } => {
+                prose.push_text(format!("{by} of "));
+                prose.push_name(crate::home_path::shorten_home(cov));
+                prose.push_text(" is running. Try again once it has finished.");
+            }
+            Self::HoldersRunning { holders } => {
+                prose.push_text(format!(
+                    "{holders} is running in it. Try again once it has finished."
+                ));
+            }
+            Self::OverlappingWaitExpired { overlap, wait } => {
+                let secs = wait.as_secs();
+                match overlap {
+                    OverlappingOperation::Removal(path) => {
+                        prose.push_text("dux is still removing the worktree at ");
+                        prose.push_name(crate::home_path::shorten_home(path));
+                        prose.push_text(format!(
+                            " after {secs} seconds; try again once it has finished."
+                        ));
+                    }
+                    OverlappingOperation::Destructive { by, path: None } => {
+                        prose.push_text(format!(
+                            "{by} is still running on it after {secs} seconds; try again once it \
+                             has finished."
+                        ));
+                    }
+                    OverlappingOperation::Destructive {
+                        by,
+                        path: Some(path),
+                    } => {
+                        prose.push_text(format!("{by} of "));
+                        prose.push_name(crate::home_path::shorten_home(path));
+                        prose.push_text(format!(
+                            " is still running after {secs} seconds; try again once it has \
+                             finished."
+                        ));
+                    }
+                    OverlappingOperation::Other => {
+                        prose.push_text(format!(
+                            "another delete or removal there is still running after {secs} \
+                             seconds; try again once it has finished."
+                        ));
+                    }
+                }
+            }
+        }
+        prose
+    }
+}
+
+impl std::fmt::Display for ClaimRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CoveredByRemoval {
+                by: None,
+                covering: None,
+            } => f.write_str("dux is already removing it"),
+            Self::CoveredByRemoval {
+                by: None,
+                covering: Some(cov),
+            } => write!(
+                f,
+                "dux is removing the worktree at {}",
+                crate::home_path::shorten_home(cov)
+            ),
+            Self::CoveredByRemoval {
+                by: Some(by),
+                covering: None,
+            } => write!(f, "{by} is already running on it"),
+            Self::CoveredByRemoval {
+                by: Some(by),
+                covering: Some(cov),
+            } => write!(
+                f,
+                "{by} of {} is running",
+                crate::home_path::shorten_home(cov)
+            ),
+            Self::HoldersRunning { holders } => write!(f, "{holders} is running in it"),
+            Self::OverlappingWaitExpired { overlap, wait } => {
+                let secs = wait.as_secs();
+                match overlap {
+                    OverlappingOperation::Removal(path) => write!(
+                        f,
+                        "dux is still removing the worktree at {} after {secs} seconds; try again \
+                         once it has finished",
+                        crate::home_path::shorten_home(path)
+                    ),
+                    OverlappingOperation::Destructive { by, path: None } => write!(
+                        f,
+                        "{by} is still running on it after {secs} seconds; try again once it has \
+                         finished"
+                    ),
+                    OverlappingOperation::Destructive {
+                        by,
+                        path: Some(path),
+                    } => write!(
+                        f,
+                        "{by} of {} is still running after {secs} seconds; try again once it has \
+                         finished",
+                        crate::home_path::shorten_home(path)
+                    ),
+                    OverlappingOperation::Other => write!(
+                        f,
+                        "another delete or removal there is still running after {secs} seconds; \
+                         try again once it has finished"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for ClaimRefused {}
+
 /// What a finished removal reports to the removals that joined it.
 pub(crate) type RemovalResult = Result<RemovedBranches, String>;
 
@@ -272,19 +464,17 @@ impl State {
         })
     }
 
-    /// What an older removal or destructive claim overlapping `path` is, in
-    /// words, when one is (see [`Self::overlapping_older`]).
-    fn overlapping_older_described(&self, path: &Spelled, id: u64) -> Option<String> {
+    /// What an older removal or destructive claim overlapping `path` is, when
+    /// one is (see [`Self::overlapping_older`]).
+    fn overlapping_older_kind(&self, path: &Spelled, id: u64) -> Option<OverlappingOperation> {
+        let short_path = crate::home_path::shorten_home(&path.lexical);
         self.paths.values().find_map(|entry| {
             if entry.removal.as_ref().is_some_and(|removal| {
                 removal.id < id
                     && !entry.spelled.same(path)
                     && (entry.spelled.contains(path) || path.contains(&entry.spelled))
             }) {
-                return Some(format!(
-                    "dux is still removing the worktree at {}",
-                    crate::home_path::shorten_home(&entry.spelled.lexical)
-                ));
+                return Some(OverlappingOperation::Removal(entry.spelled.lexical.clone()));
             }
             entry
                 .destructive
@@ -293,10 +483,12 @@ impl State {
                     *claim < id && (claimed.contains(path) || path.contains(claimed))
                 })
                 .map(|(_, by, claimed)| {
-                    format!(
-                        "{by} of {} is still running",
-                        crate::home_path::shorten_home(&claimed.lexical)
-                    )
+                    let same = claimed.same(path)
+                        || crate::home_path::shorten_home(&claimed.lexical) == short_path;
+                    OverlappingOperation::Destructive {
+                        by,
+                        path: (!same).then(|| claimed.lexical.clone()),
+                    }
                 })
         })
     }
@@ -304,7 +496,7 @@ impl State {
     /// Whether an older removal or destructive claim overlaps `path` (a claim on
     /// the same folder counts); nested removals never run git at once.
     fn overlapping_older(&self, path: &Spelled, id: u64) -> bool {
-        self.overlapping_older_described(path, id).is_some()
+        self.overlapping_older_kind(path, id).is_some()
     }
 
     /// Every operation holding `path` or any folder inside it, under any
@@ -652,7 +844,7 @@ impl WorktreeOps {
     pub fn claim_for_destructive(
         &self,
         path: impl AsRef<Path>,
-    ) -> Result<DestructiveClaim, String> {
+    ) -> Result<DestructiveClaim, ClaimRefused> {
         self.claim_for_destructive_within(path, DESTRUCTIVE_CLAIM_WAIT)
     }
 
@@ -669,7 +861,7 @@ impl WorktreeOps {
         path: impl AsRef<Path>,
         wait: Duration,
         by: &'static str,
-    ) -> Result<DestructiveClaim, String> {
+    ) -> Result<DestructiveClaim, ClaimRefused> {
         self.claim_destructive(path.as_ref(), wait, by)
     }
 
@@ -680,7 +872,7 @@ impl WorktreeOps {
         &self,
         path: impl AsRef<Path>,
         wait: Duration,
-    ) -> Result<DestructiveClaim, String> {
+    ) -> Result<DestructiveClaim, ClaimRefused> {
         self.claim_destructive(path.as_ref(), wait, "a delete or move")
     }
 
@@ -689,7 +881,7 @@ impl WorktreeOps {
         path: &Path,
         wait: Duration,
         by: &'static str,
-    ) -> Result<DestructiveClaim, String> {
+    ) -> Result<DestructiveClaim, ClaimRefused> {
         // A claim on a link covers the link alone: deleting or moving one
         // leaves its target where it is.
         let mut spelled = Spelled::of(path);
@@ -698,15 +890,12 @@ impl WorktreeOps {
         let claim = {
             let mut state = self.lock();
             if let Some(covering) = state.removal_covering(&spelled) {
-                return Err(match covering.by {
-                    None => format!(
-                        "dux is removing the worktree at {}",
-                        crate::home_path::shorten_home(&covering.path)
-                    ),
-                    Some(by) => format!(
-                        "{by} of {} is running",
-                        crate::home_path::shorten_home(&covering.path)
-                    ),
+                let same = Spelled::of(&covering.path).same(&spelled)
+                    || crate::home_path::shorten_home(&covering.path)
+                        == crate::home_path::shorten_home(path);
+                return Err(ClaimRefused::CoveredByRemoval {
+                    by: covering.by,
+                    covering: (!same).then_some(covering.path),
                 });
             }
             let id = state.mint();
@@ -722,17 +911,16 @@ impl WorktreeOps {
         };
         let holders = self.lock().kinds_within(&claim.spelled);
         if !holders.is_empty() {
-            return Err(format!("{} is running in it", describe_holders(&holders)));
+            return Err(ClaimRefused::HoldersRunning {
+                holders: describe_holders(&holders),
+            });
         }
         if !self.wait_for_older_overlapping(&claim.spelled, claim.id, wait) {
-            let what = self
+            let overlap = self
                 .lock()
-                .overlapping_older_described(&claim.spelled, claim.id)
-                .unwrap_or_else(|| "another delete or removal there is still running".to_string());
-            return Err(format!(
-                "{what} after {} seconds; try again once it has finished",
-                wait.as_secs()
-            ));
+                .overlapping_older_kind(&claim.spelled, claim.id)
+                .unwrap_or(OverlappingOperation::Other);
+            return Err(ClaimRefused::OverlappingWaitExpired { overlap, wait });
         }
         Ok(claim)
     }
@@ -1110,7 +1298,8 @@ mod tests {
         assert!(!sentence.contains("removing the worktree"), "{sentence}");
         let claimed = ops
             .claim_for_destructive_within("/work/folder/inner", Duration::ZERO)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(claimed.contains("an editor delete or move of"), "{claimed}");
     }
 
@@ -1144,7 +1333,7 @@ mod tests {
         let Err(refused) = ops.claim_for_destructive("/work/folder") else {
             panic!("a folder something is running in cannot be claimed");
         };
-        assert!(refused.contains("running in it"), "{refused}");
+        assert!(refused.to_string().contains("running in it"), "{refused}");
         drop(hold);
     }
     use crate::model::BranchKeptReason;

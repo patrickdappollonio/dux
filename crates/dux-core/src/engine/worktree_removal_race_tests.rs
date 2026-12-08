@@ -1079,7 +1079,7 @@ fn the_last_look_keeps_a_folder_something_new_runs_in() {
     let _ = sleeper.wait();
     let occupant = occupant.expect("the folder is occupied");
     assert!(
-        occupant.contains("sleep") || occupant.contains("sh"),
+        occupant.as_str().contains("sleep") || occupant.as_str().contains("sh"),
         "{occupant}"
     );
 
