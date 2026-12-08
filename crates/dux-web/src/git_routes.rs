@@ -1713,7 +1713,7 @@ mod tests {
     /// layout would reach a browser that may be on another machine entirely.
     ///
     /// The directory itself stays: a worktree that is gone is its own verdict,
-    /// refused with a 409 before classify runs, and the engine's background
+    /// refused with 422 refused before classify runs, and the engine's background
     /// pollers reach that verdict on their own schedule, so deleting it made
     /// the status this test reads depend on which got there first.
     #[tokio::test]
@@ -2382,7 +2382,7 @@ mod tests {
     }
 
     /// A folder holding nothing but a repository has nothing to stage, since
-    /// the repository is left out: the route refuses it as a refusal (400,
+    /// the repository is left out: the route refuses it (422 refused,
     /// with the sentence), not as a git failure, and stages nothing.
     #[tokio::test]
     async fn staging_a_folder_that_holds_only_a_repository_is_refused() {
@@ -2425,7 +2425,7 @@ mod tests {
 
     /// In a batch, a folder holding nothing but a repository is refused on its
     /// own, with its sentence, and the rest of the batch is staged; a batch of
-    /// nothing else is a 400 carrying that sentence.
+    /// nothing else is 422 refused carrying that sentence.
     #[tokio::test]
     async fn a_batch_stage_refuses_a_repositories_only_folder_and_stages_the_rest() {
         let (tmp, app, _state) = router_with_session_and_state().await;
