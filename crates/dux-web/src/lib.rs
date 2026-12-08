@@ -17,6 +17,8 @@
 //! runs `cargo tree -p dux-web` and fails if any TUI-only crate appears.
 
 pub mod answer;
+#[cfg(test)]
+mod answer_contract_tests;
 pub mod auth;
 pub mod background;
 pub mod bootstrap;

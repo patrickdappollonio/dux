@@ -808,9 +808,8 @@ fn optional_semaphore(limit: u32) -> Option<Arc<tokio::sync::Semaphore>> {
     }
 }
 
-/// Every route of the inner app behind the REST mutation check, the auth layer
-/// and the access log, with `state` attached.
-fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
+/// Every route registered on the server, before layers or fallbacks.
+fn registered_routes(state: &AppState, extra_gated: Router<AppState>) -> Router<AppState> {
     // Every route sits behind the auth layer added below; a test can inject a probe
     // route through `extra_gated`.
     Router::new()
@@ -843,7 +842,7 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .merge(crate::project_reads::routes())
         .merge(crate::startup_logs::routes())
         .merge(crate::terminal_actions::routes())
-        .merge(crate::file_drop_routes::routes(&state))
+        .merge(crate::file_drop_routes::routes(state))
         .merge(crate::tab_actions::routes())
         .merge(crate::operation_routes::routes())
         .merge(crate::server_inspect_routes::routes())
@@ -853,6 +852,12 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .merge(crate::auth::routes::routes())
         .merge(extra_gated)
         .route("/healthz", get(|| async { "ok" }))
+}
+
+/// Every route of the inner app behind the REST mutation check, the auth layer
+/// and the access log, with `state` attached.
+fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
+    registered_routes(&state, extra_gated)
         .fallback(crate::control_socket::fallback)
         .method_not_allowed_fallback(crate::control_socket::method_not_allowed)
         .layer(middleware::from_fn(crate::row_asker::identify))
@@ -878,6 +883,27 @@ pub fn build_app(
     extra_gated: Router<AppState>,
     params: RouterParams,
 ) -> Router {
+    let (router, _) = build_app_with_routes(engine, extra_gated, params);
+    router
+}
+
+/// [`build_app`], also returning the bare registered routes before layers and fallbacks
+/// so contract tests can discover every path and method from the router itself.
+#[cfg(test)]
+pub(crate) fn build_app_and_routes(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Router) {
+    let (app, raw) = build_app_with_routes(engine, extra_gated, params);
+    (app, raw.expect("raw routes captured in test builds"))
+}
+
+fn build_app_with_routes(
+    engine: EngineHandle,
+    extra_gated: Router<AppState>,
+    params: RouterParams,
+) -> (Router, Option<Router>) {
     warn_about_zero_connection_caps(&params);
     // `ChangesService::new` spawns its supervised poller, so this must run inside a
     // tokio runtime context.
@@ -970,12 +996,16 @@ pub fn build_app(
         detect_editors: Arc::clone(&params.detect_editors),
     };
 
+    #[cfg(test)]
+    let raw_routes = Some(registered_routes(&state, extra_gated.clone()).with_state(state.clone()));
+    #[cfg(not(test))]
+    let raw_routes = None;
     let router = gated_routes(state, extra_gated);
 
     // Host allowlist, outermost so it runs before the access log; active when any bound
     // address or configured host exists.
     let host_rules = !params.bound_ips.is_empty() || !params.configured_hosts.is_empty();
-    {
+    let app = {
         // Rule 4 reads the live limits' set rather than the list handed in, so a
         // config reload rewrites `allowed_hosts` under this router.
         let mut allowlist = crate::host_guard::HostAllowlist::new(
@@ -1002,7 +1032,8 @@ pub fn build_app(
             .layer(middleware::from_fn(
                 crate::control_socket::control_socket_routes,
             ))
-    }
+    };
+    (app, raw_routes)
 }
 
 /// Per-request access-log middleware: print `method path status latencyms` after the
