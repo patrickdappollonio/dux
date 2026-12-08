@@ -891,6 +891,9 @@ pub enum WorkerEvent {
         session_id: String,
         /// What happened to each branch, or the refusal/error sentence.
         result: Result<crate::engine::RemovedBranches, crate::status_text::StatusText>,
+        /// For a project-deletion cascade member that kept its folder, the
+        /// reason and whether it already instructs the user what to do next.
+        kept_reason: Option<crate::engine::KeptReason>,
     },
     /// A worktree removal found operations still running in the worktree and
     /// is waiting for them. `waiting_for` names them ("a pull and a push").

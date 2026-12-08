@@ -9129,6 +9129,7 @@ mod tests {
                 result: Ok(dux_core::engine::RemovedBranches::Deleted(
                     dux_core::git::RemoveResult::default(),
                 )),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9177,6 +9178,7 @@ mod tests {
             .send(WorkerEvent::WorktreeRemoveCompleted {
                 session_id: "s1".to_string(),
                 result: Err("git refused".into()),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9294,6 +9296,7 @@ mod tests {
                 result: Ok(dux_core::engine::RemovedBranches::Deleted(
                     dux_core::git::RemoveResult::default(),
                 )),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9338,6 +9341,7 @@ mod tests {
                 result: Ok(dux_core::engine::RemovedBranches::Deleted(
                     dux_core::git::RemoveResult::default(),
                 )),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9386,6 +9390,7 @@ mod tests {
                 result: Ok(dux_core::engine::RemovedBranches::Deleted(
                     dux_core::git::RemoveResult::default(),
                 )),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9513,6 +9518,7 @@ mod tests {
             .send(WorkerEvent::WorktreeRemoveCompleted {
                 session_id: "s1".to_string(),
                 result: Err("fatal: not a git repository".into()),
+                kept_reason: None,
             })
             .expect("channel send");
         app.drain_events();
@@ -9598,6 +9604,7 @@ mod tests {
                 .send(WorkerEvent::WorktreeRemoveCompleted {
                     session_id: "s1".to_string(),
                     result: Err(message.into()),
+                    kept_reason: None,
                 })
                 .expect("channel send");
             app.drain_events();
@@ -9650,6 +9657,7 @@ mod tests {
                             initial_branch: None,
                         },
                     )),
+                    kept_reason: None,
                 })
                 .expect("channel send");
             app.drain_events();

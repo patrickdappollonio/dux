@@ -330,11 +330,17 @@ fn agent_delete_refusal_chips_terminal_agent_and_folder_when_terminal_occupies_w
             let _ = engine.dispatch_deferred_worktree_removal(removal);
         }
         match engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result })
-                if session_id == "s-victim" =>
-            {
+            Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                session_id,
+                result,
+                kept_reason,
+            }) if session_id == "s-victim" => {
                 let reaction = engine.process_worker_event(
-                    crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result },
+                    crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                        session_id,
+                        result,
+                        kept_reason,
+                    },
                 );
                 let crate::engine::EventReaction::WorktreeRemoveFailed { message, .. } = reaction
                 else {

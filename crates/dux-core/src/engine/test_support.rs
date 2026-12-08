@@ -420,11 +420,13 @@ pub(crate) fn delete_through_pipeline(
                     Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                         session_id: done,
                         result,
+                        kept_reason,
                     }) if done == session_id => {
                         engine.process_worker_event(
                             crate::worker::WorkerEvent::WorktreeRemoveCompleted {
                                 session_id: done,
                                 result: result.clone(),
+                                kept_reason,
                             },
                         );
                         return match result {
