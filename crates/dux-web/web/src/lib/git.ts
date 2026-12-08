@@ -129,14 +129,14 @@ export interface DiscardManyFailure {
   path: string
   message: string
   said?: Prose
-  retryable?: boolean
-  changedFile?: boolean
+  error?: unknown
 }
 
 export interface DiscardManyStopped {
   message: string
   said?: Prose
   unsent: number
+  error?: unknown
 }
 
 function discardStoppedFrom(err: Error, unsent: number): DiscardManyStopped {
@@ -144,20 +144,16 @@ function discardStoppedFrom(err: Error, unsent: number): DiscardManyStopped {
     message: err.message,
     ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
     unsent,
+    error: err,
   }
 }
 
 function discardFailureFrom(path: string, err: unknown): DiscardManyFailure {
-  const retryable =
-    err instanceof ReplyError && err.reason === "in-the-way" && err.retryAfter !== null
-  const changedFile =
-    err instanceof ReplyError && err.reason === "changed" && err.subject === "file"
   return {
     path,
     message: err instanceof Error ? err.message : "discard failed",
     ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
-    ...(retryable ? { retryable: true } : {}),
-    ...(changedFile ? { changedFile: true } : {}),
+    error: err,
   }
 }
 

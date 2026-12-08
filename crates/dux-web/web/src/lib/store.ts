@@ -22,7 +22,7 @@ import {
   sanitizeAgentName,
 } from "./agentName"
 import { cloneDirName, GITHUB_COM_ONLY } from "./cloneDirName"
-import { git } from "./git"
+import { type DiscardManyFailure, type DiscardManyStopped, git } from "./git"
 import {
   type CreateProjectBody,
   projectsApi,
@@ -132,6 +132,7 @@ import { formatRegularCount } from "./formatRegularCount"
 import {
   chip,
   endProse,
+  joinProse,
   type Prose,
   type ProseName,
   type ProseSegment,
@@ -5249,22 +5250,197 @@ export function closeDiscard(): void {
   setState({ discardTarget: null })
 }
 
+function discardWhat(row: ChangedFileView | undefined, plain: boolean): string {
+  if (plain) return row !== undefined && isFolderRow(row) ? "delete the folder" : "delete the file"
+  return row === undefined || row.kind === undefined ? "discard the changes" : "delete the folder"
+}
+
+function discardTargets(sessionId: string, path: string): GoneTargets {
+  return {
+    session: agentNamed(sessionId),
+    file: prose`The file ${chip(path)}`,
+    folder: prose`The folder ${chip(path)}`,
+  }
+}
+
+function classifyDiscardError(
+  sessionId: string,
+  e: unknown,
+  what: string,
+  targets: GoneTargets,
+): { answer: ConfirmAnswer; reconcile: boolean } {
+  if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
+    return { answer: { kind: "gone", message: confirmSentence(e, what) }, reconcile: true }
+  }
+  if (e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null) {
+    return {
+      answer: {
+        kind: "refused",
+        message: confirmSentence(e, what),
+        notice: "warning",
+        retryable: true,
+      },
+      reconcile: false,
+    }
+  }
+  const answer = refusedChange(e, what, targets)
+  const reconcile =
+    (answer.kind === "gone" &&
+      e instanceof ReplyError &&
+      (e.subject === "file" || e.subject === "folder")) ||
+    mayHaveBeenMade(e)
+  return { answer, reconcile }
+}
+
+function noticeKey(notice: Notice): string {
+  return typeof notice === "string" ? notice : proseText(notice)
+}
+
+function noticeAsProse(notice: Notice): Prose {
+  return typeof notice === "string" ? [notice] : notice
+}
+
+function uniqueNotices(notices: readonly Notice[]): Notice[] {
+  const seen = new Set<string>()
+  const unique: Notice[] = []
+  for (const notice of notices) {
+    const key = noticeKey(notice)
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(notice)
+  }
+  return unique
+}
+
+function answerMessage(answer: ConfirmAnswer): Notice | null {
+  switch (answer.kind) {
+    case "gone":
+      return answer.message
+    case "attached":
+    case "refused":
+      return answer.message
+    case "went":
+    case "unanswered":
+      return null
+  }
+}
+
+/** Turns a multi-file discard's failed or stopped requests into the same
+ * `ConfirmAnswer` and reconcile flag that single-file `discardFile` uses. */
+export function discardManyFailureAnswer(
+  sessionId: string,
+  params: {
+    paths: readonly string[]
+    rows: readonly ChangedFileView[]
+    plainFolder: boolean
+    failed: readonly DiscardManyFailure[]
+    stopped?: DiscardManyStopped
+  },
+): { answer: ConfirmAnswer; reconcile: boolean; uniqueReasons: Notice[] } {
+  const { paths, rows, plainFolder, failed, stopped } = params
+  const byPath = new Map(rows.map((row) => [row.path, row]))
+  const batchWhat =
+    paths.length === 1
+      ? discardWhat(byPath.get(paths[0]!), plainFolder)
+      : plainFolder
+        ? "delete the files"
+        : "discard the files"
+
+  const outcomes: Array<{ answer: ConfirmAnswer; reconcile: boolean }> = []
+  for (const entry of failed) {
+    if (entry.error !== undefined) {
+      outcomes.push(
+        classifyDiscardError(
+          sessionId,
+          entry.error,
+          batchWhat,
+          discardTargets(sessionId, entry.path),
+        ),
+      )
+    } else {
+      outcomes.push({
+        answer: { kind: "refused", message: entry.said ?? entry.message, notice: "error" },
+        reconcile: false,
+      })
+    }
+  }
+  if (stopped !== undefined) {
+    if (stopped.error !== undefined) {
+      outcomes.push(
+        classifyDiscardError(
+          sessionId,
+          stopped.error,
+          batchWhat,
+          { session: agentNamed(sessionId) },
+        ),
+      )
+    } else {
+      outcomes.push({
+        answer: { kind: "refused", message: stopped.said ?? stopped.message, notice: "error" },
+        reconcile: false,
+      })
+    }
+  }
+
+  const reconcile = outcomes.some((o) => o.reconcile)
+  const messages = outcomes
+    .map((o) => answerMessage(o.answer))
+    .filter((m): m is Notice => m !== null)
+  const uniqueReasons = uniqueNotices(messages)
+
+  if (outcomes.length === 0) return { answer: { kind: "went" }, reconcile, uniqueReasons }
+  if (outcomes.length === 1) return { answer: outcomes[0]!.answer, reconcile, uniqueReasons }
+
+  if (outcomes.every((o) => o.answer.kind === "gone")) {
+    const message: Notice | null =
+      uniqueReasons.length === 0
+        ? null
+        : uniqueReasons.length === 1
+          ? uniqueReasons[0]!
+          : joinProse(
+              uniqueReasons.map((reason) => endProse(noticeAsProse(reason))),
+              " ",
+            )
+    return { answer: { kind: "gone", message }, reconcile, uniqueReasons }
+  }
+
+  const failedCount = failed.length + (stopped?.unsent ?? 0)
+  const message: Notice =
+    uniqueReasons.length <= 1
+      ? (uniqueReasons[0] ?? "Could not discard the selected files.")
+      : joinProse(
+          [
+            [`${formatRegularCount(failedCount, "file")} could not be discarded.`],
+            ...uniqueReasons.map((reason) => endProse(noticeAsProse(reason))),
+          ],
+          " ",
+        )
+  const allRetryable = outcomes.every(
+    (o) => o.answer.kind === "refused" && o.answer.retryable === true,
+  )
+  const allWarning = outcomes.every(
+    (o) =>
+      o.answer.kind === "gone" ||
+      (o.answer.kind === "refused" && o.answer.notice === "warning"),
+  )
+  return {
+    answer: {
+      kind: "refused",
+      message,
+      notice: allWarning ? "warning" : "error",
+      ...(allRetryable ? { retryable: true } : {}),
+    },
+    reconcile,
+    uniqueReasons,
+  }
+}
+
 /** Discards working-tree changes for `row` (or deletes in a dux-created plain folder) and confirms with a toast. */
 export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const plain = session !== undefined && isPlainFolderChanges(session.workspace)
-  const targets: GoneTargets = {
-    session: agentNamed(sessionId),
-    file: prose`The file ${chip(row.path)}`,
-    folder: prose`The folder ${chip(row.path)}`,
-  }
-  const what = plain
-    ? isFolderRow(row)
-      ? "delete the folder"
-      : "delete the file"
-    : row.kind === undefined
-      ? "discard the changes"
-      : "delete the folder"
+  const targets = discardTargets(sessionId, row.path)
+  const what = discardWhat(row, plain)
   const request = plain
     ? git.discardPlain(sessionId, row.path).then(() => {
         refreshExpandedParents(sessionId, "unstaged", [row.path])
@@ -5277,19 +5453,9 @@ export function discardFile(sessionId: string, row: ChangedFileView): Promise<Co
   return request.then(
     (): ConfirmAnswer => ({ kind: "went" }),
     (e: unknown): ConfirmAnswer => {
-      if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
-        void reconcileChanges(sessionId)
-        return { kind: "gone", message: confirmSentence(e, what) }
-      }
-      if (e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null) {
-        return {
-          kind: "refused",
-          message: confirmSentence(e, what),
-          notice: "warning",
-          retryable: true,
-        }
-      }
-      return refusedChange(e, what, targets)
+      const { answer, reconcile } = classifyDiscardError(sessionId, e, what, targets)
+      if (reconcile) void reconcileChanges(sessionId)
+      return answer
     },
   )
 }

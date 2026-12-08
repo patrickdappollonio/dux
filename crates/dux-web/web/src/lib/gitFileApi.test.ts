@@ -483,7 +483,11 @@ describe("discardMany", () => {
     const result = await git.discardMany("s1", ["locked.txt", "ok.txt"], {})
     expect(result.done).toEqual(["ok.txt"])
     expect(result.failed).toEqual([
-      { path: "locked.txt", message: "Unstage the file first." },
+      expect.objectContaining({
+        path: "locked.txt",
+        message: "Unstage the file first.",
+        error: expect.any(GitRequestError),
+      }),
     ])
   })
 
@@ -509,13 +513,16 @@ describe("discardMany", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(result.done).toEqual(["a.txt"])
     expect(result.failed).toEqual([])
-    expect(result.stopped).toEqual({
-      message: "This agent is being driven from Firefox on Linux right now.",
-      unsent: 2,
-    })
+    expect(result.stopped).toEqual(
+      expect.objectContaining({
+        message: "This agent is being driven from Firefox on Linux right now.",
+        unsent: 2,
+        error: expect.any(GitRequestError),
+      }),
+    )
   })
 
-  it("carries dux's structured prose with chips and retryable flag on driven and other refusals", async () => {
+  it("carries the ReplyError and structured prose with chips on driven and other refusals", async () => {
     const driven: import("./prose").Prose = [
       "Cannot delete this folder because ",
       chip("Firefox on Linux"),
@@ -524,11 +531,14 @@ describe("discardMany", () => {
     fetchMock.mockResolvedValueOnce(duxAnswer(423, { "x-dux-reason": "driven" }, driven))
     const stoppedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
     expect(stoppedResult.done).toEqual([])
-    expect(stoppedResult.stopped).toEqual({
-      message: "Cannot delete this folder because Firefox on Linux is driving the agent.",
-      said: driven,
-      unsent: 2,
-    })
+    expect(stoppedResult.stopped).toEqual(
+      expect.objectContaining({
+        message: "Cannot delete this folder because Firefox on Linux is driving the agent.",
+        said: driven,
+        unsent: 2,
+      }),
+    )
+    expect(stoppedResult.stopped?.error).toBeInstanceOf(GitRequestError)
 
     const locked: import("./prose").Prose = [
       "Could not discard ",
@@ -545,17 +555,18 @@ describe("discardMany", () => {
     const failedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
     expect(failedResult.done).toEqual([])
     expect(failedResult.failed).toEqual([
-      {
+      expect.objectContaining({
         path: "a.txt",
         message: "Could not discard a.txt. Git's lock .git/index.lock is held by another git process.",
         said: locked,
-        retryable: true,
-      },
-      {
+        error: expect.objectContaining({ reason: "in-the-way", retryAfter: 2 }),
+      }),
+      expect.objectContaining({
         path: "b.txt",
         message: "Unstage b.txt before discarding it.",
         said: refused,
-      },
+        error: expect.objectContaining({ reason: "refused" }),
+      }),
     ])
   })
 })

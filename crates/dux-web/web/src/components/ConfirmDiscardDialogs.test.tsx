@@ -427,6 +427,54 @@ describe("the single discard dialog", () => {
       ).toBe(true),
     )
   })
+
+  it("warns in the dialog and reconciles the pane when no answer comes for a single-file discard", async () => {
+    let rejectDiscard: (e: unknown) => void = () => {}
+    discard.mockImplementationOnce(realGit.git.discard)
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/v1/sessions/s1/git/discard")) {
+        return new Promise<Response>((_, reject) => {
+          rejectDiscard = reject
+        })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
+        return new Response("", { status: 200 })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/changes")) {
+        return new Response(JSON.stringify({ rev: 2, staged: [], unstaged: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const { selectSession } = await import("@/lib/store")
+    selectSession("s1")
+
+    openOn("notes.md")
+    const button = screen.getByRole("button", { name: "Discard" })
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"))
+
+    rejectDiscard(new TypeError("Failed to fetch"))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe(
+      "dux did not answer, so it is not known whether it could discard the changes. Look before trying again.",
+    )
+    expect(alert.className).toContain("border-dux-warning")
+    expect(alert.className).not.toContain("border-destructive")
+    expect(screen.queryByText("Try again in a moment")).toBeNull()
+    expect(closeDiscard).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
+        ),
+      ).toBe(true),
+    )
+  })
 })
 
 describe("bare repositories inside a folder", () => {

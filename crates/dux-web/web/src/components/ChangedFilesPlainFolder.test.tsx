@@ -13,11 +13,13 @@ import type * as React from "react"
 
 import type { ChangesSlice, DuxState } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
-import { proseText } from "@/lib/prose"
+import { chip, proseText, type Prose } from "@/lib/prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 const forceRefreshChanges = vi.fn(() => Promise.resolve())
+const reconcileChanges = vi.fn(() => Promise.resolve())
 const openEditor = vi.fn()
 const toggleChangesPane = vi.fn()
 const openDiscard = vi.fn()
@@ -44,6 +46,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     useDuxSelector: <T,>(select: (state: DuxState) => T): T =>
       useSyncExternalStore(subscribe, () => select(mockState)),
     forceRefreshChanges: () => forceRefreshChanges(),
+    reconcileChanges: (...args: unknown[]) => reconcileChanges(...args),
     openEditor: (...args: unknown[]) => openEditor(...args),
     toggleChangesPane: (...args: unknown[]) => toggleChangesPane(...args),
     openDiscard: (...args: unknown[]) => openDiscard(...args),
@@ -78,6 +81,7 @@ vi.mock("@/lib/changesApi", async (importOriginal) => {
 })
 
 const notifySuccess = vi.fn()
+const notifyWarning = vi.fn()
 const notifyError = vi.fn()
 const notifyInfo = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
@@ -85,6 +89,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
   return {
     ...actual,
     notifySuccess: (...args: unknown[]) => notifySuccess(...args),
+    notifyWarning: (...args: unknown[]) => notifyWarning(...args),
     notifyError: (...args: unknown[]) => notifyError(...args),
     notifyInfo: (...args: unknown[]) => notifyInfo(...args),
   }
@@ -353,6 +358,53 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
     const toast = proseText(notifySuccess.mock.calls[0]![0])
     expect(toast).toBe("Deleted 2 files from disk.")
+  })
+
+  it("closes a plain-folder multi-file discard as gone and reconciles on 404 unknown/file", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardPlainMany = discardPlainMany.getMockImplementation()
+    discardPlainMany.mockImplementation((id, paths) => realGit.git.discardPlainMany(id, paths))
+    const prevFetch = globalThis.fetch
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+    reconcileChanges.mockClear()
+    notifyWarning.mockClear()
+    notifyError.mockClear()
+
+    try {
+      mockState = plainFolderState([makeFile("plan.md", 5), makeFile("report.csv", 12)])
+      render(<ChangedFiles />)
+      fireEvent.click(screen.getByLabelText("Select plan.md"))
+      fireEvent.click(screen.getByLabelText("Select report.csv"))
+      fireEvent.click(screen.getByRole("button", { name: "2 selected" }))
+      fireEvent.click(within(await screen.findByRole("menu")).getByText("Discard 2…"))
+      const dialog = await screen.findByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      let releaseFirst: (resp: Response) => void = () => {}
+      fetchStub
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (releaseFirst = resolve)))
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Gone."]),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      releaseFirst(duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Gone."]))
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(reconcileChanges).toHaveBeenCalledWith("made")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).toHaveBeenCalledTimes(1)
+      const goneNotice = notifyWarning.mock.calls[0]![0] as Prose
+      expect(proseText(goneNotice)).toBe(
+        "The file plan.md no longer exists, so nothing was done. The file report.csv no longer exists, so nothing was done.",
+      )
+      expect(goneNotice).toContainEqual(chip("plan.md"))
+      expect(goneNotice).toContainEqual(chip("report.csv"))
+    } finally {
+      vi.stubGlobal("fetch", prevFetch)
+      if (prevDiscardPlainMany) discardPlainMany.mockImplementation(prevDiscardPlainMany)
+    }
   })
 
   it("single-file and single-folder discard dialogs use plain-folder wording with name chips", () => {

@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
@@ -203,20 +203,30 @@ export function ConfirmDiscardFilesDialog({
   const body = sentences.join(" ")
   const dialogOpen = open && changed === null
   const vanished = targets.length + leftOut.length === 0
-  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(
-    dialogOpen && !vanished,
-    dialogOpen ? sessionId : null,
-  )
+  const waitOpen = dialogOpen && !vanished
+  const waitTarget = dialogOpen ? sessionId : null
+  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(waitOpen, waitTarget)
+  const [warningRefusal, setWarningRefusal] = useState(false)
+  const openingKey = waitOpen ? waitTarget : null
+  const openingRef = useRef(openingKey)
+  useEffect(() => {
+    openingRef.current = openingKey
+  }, [openingKey])
 
   async function handleConfirm() {
     const nextPaths = targets.map((f) => f.path)
     const confirmations = Object.fromEntries(
       targets.flatMap((f) => (f.kind ? [[f.path, discardConfirmation(f)]] : [])),
     )
+    const sentFor = openingKey
+    setWarningRefusal(false)
     if (
       await confirm(async () => {
-        const answer = await onConfirm(nextPaths, confirmations)
-        return answer ?? { kind: "went" }
+        const answer = (await onConfirm(nextPaths, confirmations)) ?? { kind: "went" }
+        if (openingRef.current === sentFor) {
+          setWarningRefusal(answer.kind === "refused" && answer.notice === "warning")
+        }
+        return answer
       })
     ) {
       onCancel()
@@ -265,12 +275,12 @@ export function ConfirmDiscardFilesDialog({
           </>
         )}
       </p>
-      {refusal !== null && refusalRetryable ? (
+      {refusal !== null && (refusalRetryable || warningRefusal) ? (
         <Notice
           shape="box"
           tone="warning"
           icon={TriangleAlert}
-          title="Try again in a moment"
+          title={refusalRetryable ? "Try again in a moment" : undefined}
           announce="alert"
         >
           {typeof refusal === "string" ? refusal : renderProse(refusal)}

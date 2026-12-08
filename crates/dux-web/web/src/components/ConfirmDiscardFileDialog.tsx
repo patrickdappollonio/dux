@@ -3,7 +3,7 @@ import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { Notice } from "@/components/Notice"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
-import { useEffect } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { isPlainFolderChanges } from "@/lib/agentWorkspace"
 import { useExpansions } from "@/lib/changesExpansion"
@@ -49,15 +49,32 @@ export function ConfirmDiscardFileDialog() {
         })
       : null
 
-  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(
-    discardTarget !== null && live !== undefined,
-    discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`,
-  )
+  const targetKey = discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`
+  const isOpen = discardTarget !== null && live !== undefined
+  const { pending, refusal, refusalRetryable, confirm } = useConfirmWait(isOpen, targetKey)
+  const [warningRefusal, setWarningRefusal] = useState(false)
+  const openingKey = isOpen ? targetKey : null
+  const openingRef = useRef(openingKey)
+  useEffect(() => {
+    openingRef.current = openingKey
+  }, [openingKey])
 
   async function handleConfirm() {
     if (!discardTarget) return
     const { sessionId, row: confirmed } = discardTarget
-    if (await confirm(() => discardFile(sessionId, confirmed))) closeDiscard()
+    const sentFor = openingKey
+    setWarningRefusal(false)
+    if (
+      await confirm(async () => {
+        const answer = await discardFile(sessionId, confirmed)
+        if (openingRef.current === sentFor) {
+          setWarningRefusal(answer.kind === "refused" && answer.notice === "warning")
+        }
+        return answer
+      })
+    ) {
+      closeDiscard()
+    }
   }
 
   return (
@@ -77,12 +94,12 @@ export function ConfirmDiscardFileDialog() {
       }}
     >
       <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
-      {refusal !== null && refusalRetryable ? (
+      {refusal !== null && (refusalRetryable || warningRefusal) ? (
         <Notice
           shape="box"
           tone="warning"
           icon={TriangleAlert}
-          title="Try again in a moment"
+          title={refusalRetryable ? "Try again in a moment" : undefined}
           announce="alert"
         >
           {typeof refusal === "string" ? refusal : renderProse(refusal)}

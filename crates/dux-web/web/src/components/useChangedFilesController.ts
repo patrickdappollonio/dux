@@ -19,8 +19,8 @@ import {
   type DiscardManyStopped,
 } from "@/lib/git"
 import { ReplyError, errorNotice } from "@/lib/jsonRequest"
-import { notifyError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notify"
-import { chip, joinProse, prose, type Prose } from "@/lib/prose"
+import { notifyError, notifyInfo, notifySuccess, notifyWarning, type Notice } from "@/lib/notify"
+import { chip, endProse, joinProse, prose, type Prose } from "@/lib/prose"
 import {
   bulkLeftOutNotice,
   discardLeftOutReason,
@@ -31,7 +31,12 @@ import {
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
 import { discardActsOn, stageActsOn } from "@/lib/changedFiles"
-import { reconcileChanges, type ChangesSlice, type ConfirmAnswer } from "@/lib/store"
+import {
+  discardManyFailureAnswer,
+  reconcileChanges,
+  type ChangesSlice,
+  type ConfirmAnswer,
+} from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 
 export type ChangesBulkVerb = "stage" | "unstage"
@@ -200,6 +205,7 @@ function discardResultToast(
   },
   rows: readonly ChangedFileView[],
   plainFolder: boolean,
+  uniqueReasons: readonly Notice[] = [],
 ): void {
   // Fallback for paths already gone from the listing: describe as a plain file.
   const byPath = new Map(rows.map((row) => [row.path, row]))
@@ -229,6 +235,19 @@ function discardResultToast(
   }
   if (result.failed.length === 0) {
     notifySuccess(outcome())
+    return
+  }
+  if (uniqueReasons.length > 0) {
+    const reasons = joinProse(
+      uniqueReasons.map((reason) => endProse(typeof reason === "string" ? [reason] : reason)),
+      " ",
+    )
+    notifyWarning(
+      prose`${outcome()} ${formatRegularCount(
+        result.failed.length,
+        "row",
+      )} could not be discarded. ${reasons}`,
+    )
     return
   }
   const first = result.failed[0]!
@@ -328,31 +347,30 @@ async function runDiscardTransaction({
     ? await git.discardPlainMany(sessionId, paths)
     : await git.discardMany(sessionId, paths, confirmations)
   if (result.done.length === 0) {
-    if (result.failed.some((entry) => entry.changedFile === true)) {
-      void reconcileChanges(sessionId)
-    }
-    if (result.stopped) {
-      return {
-        kind: "refused",
-        message: result.stopped.said ?? result.stopped.message,
-        notice: "error",
-      }
-    }
-    const first = result.failed[0]
-    if (first !== undefined) {
-      return {
-        kind: "refused",
-        message: first.said ?? first.message,
-        notice: first.retryable === true ? "warning" : "error",
-        ...(first.retryable === true ? { retryable: true } : {}),
-      }
-    }
-    return { kind: "went" }
+    const { answer, reconcile } = discardManyFailureAnswer(sessionId, {
+      paths,
+      rows,
+      plainFolder,
+      failed: result.failed,
+      stopped: result.stopped,
+    })
+    if (reconcile) void reconcileChanges(sessionId)
+    return answer
   }
+  const partialFailure =
+    result.failed.length > 0
+      ? discardManyFailureAnswer(sessionId, {
+          paths: result.failed.map((entry) => entry.path),
+          rows,
+          plainFolder,
+          failed: result.failed,
+        })
+      : null
+  if (partialFailure?.reconcile) void reconcileChanges(sessionId)
   // On early stop, uncheck only completed rows so unsent ones stay selected.
   dropActed("unstaged", result.stopped ? result.done : paths)
   refreshExpandedParents(sessionId, "unstaged", result.done)
-  discardResultToast(result, rows, plainFolder)
+  discardResultToast(result, rows, plainFolder, partialFailure?.uniqueReasons)
   const notice = result.stopped === undefined ? bulkLeftOutNotice(leftOut) : null
   if (notice) notifyInfo(notice)
   return { kind: "went" }

@@ -2086,6 +2086,112 @@ describe("the multi-file discard confirm", () => {
       if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
     }
   })
+
+  it("warns and reconciles on unanswered multi-file discard, tells gone files as gone, and lists distinct reasons once", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardMany = discardMany.getMockImplementation()
+    discardMany.mockImplementation((id, paths, confirmations) =>
+      realGit.git.discardMany(id, paths, confirmations as never),
+    )
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      mockState = withFiles([], [["a.ts", "M"], ["b.ts", "M"], ["c.ts", "M"]])
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("b.ts")
+      check("c.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 3…" }))
+      const dialog = screen.getByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      // 1) No answer on all requests: warning box (not red), says not known + look before trying again, reconciles.
+      let rejectFirst: (e: unknown) => void = () => {}
+      fetchStub
+        .mockImplementationOnce(() => new Promise<Response>((_, reject) => (rejectFirst = reject)))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      rejectFirst(new TypeError("Failed to fetch"))
+
+      const unsureText =
+        "dux did not answer, so it is not known whether it could discard the files. Look before trying again."
+      const warningAlert = await within(dialog).findByRole("alert")
+      expect(warningAlert.textContent).toBe(unsureText)
+      expect(warningAlert.className).toContain("border-dux-warning")
+      expect(warningAlert.className).not.toContain("border-destructive")
+      expect(within(dialog).queryByText("Try again in a moment")).toBeNull()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+
+      // 2) Three files fail with two distinct reasons: says how many and shows each distinct reason once with chips.
+      reconcileChanges.mockClear()
+      const unstageA: Prose = ["Unstage ", chip("a.ts"), " before discarding it."]
+      const lockHeld: Prose = [
+        "Git's lock ",
+        chip(".git/index.lock"),
+        " is held by another git process.",
+      ]
+      fetchStub
+        .mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, unstageA))
+        .mockResolvedValueOnce(
+          duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, lockHeld),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, lockHeld),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() =>
+        expect(within(dialog).getByRole("alert").textContent).toBe(
+          "3 files could not be discarded. Unstage a.ts before discarding it. Git's lock .git/index.lock is held by another git process.",
+        ),
+      )
+      const refusalAlert = within(dialog).getByRole("alert")
+      expect(
+        within(refusalAlert)
+          .getAllByText("a.ts")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(
+        within(refusalAlert)
+          .getAllByText(".git/index.lock")
+          .filter((el) => el.closest("code") !== null),
+      ).toHaveLength(1)
+      expect(screen.getByRole("dialog")).toBeTruthy()
+
+      // 3) Every file is gone (404 unknown/file): closes dialog, warns with gone sentences + chips, reconciles.
+      reconcileChanges.mockClear()
+      fetchStub
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).toHaveBeenCalledTimes(1)
+      const goneNotice = notifyWarning.mock.calls[0]![0] as Prose
+      expect(proseText(goneNotice)).toBe(
+        "The file a.ts no longer exists, so nothing was done. The file b.ts no longer exists, so nothing was done. The file c.ts no longer exists, so nothing was done.",
+      )
+      expect(goneNotice).toContainEqual(chip("a.ts"))
+      expect(goneNotice).toContainEqual(chip("b.ts"))
+      expect(goneNotice).toContainEqual(chip("c.ts"))
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
+    }
+  })
 })
 
 // Each file group, and the pane header above them, carries an aggregate recap:
