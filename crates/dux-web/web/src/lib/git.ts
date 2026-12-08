@@ -59,12 +59,12 @@ export interface DiscardConfirmation {
   files?: number
 }
 
-// Batch stage/unstage result; `reasons` holds server explanations for per-path refusals,
-// while other refused paths had already left the target section.
+// Batch stage/unstage result; `said` carries dux's own chips sentence on a partial batch.
 export interface BatchResult extends LeftOut {
   done: string[]
   refused: string[]
   reasons?: Record<string, string>
+  said?: string | Prose
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -111,7 +111,10 @@ async function postBatchGit(
   if (outcome.taken) return jsonBodyOr(outcome, refusal)
   if (outcome.kind === "partly-done" && outcome.stopped?.done.includes("paths")) {
     const partial = readBatchResult(outcome.body)
-    if (partial !== null) return partial
+    if (partial !== null) {
+      const said = answerRead(outcome).said
+      return said !== null ? { ...partial, said } : partial
+    }
   }
   throw refusal(outcome)
 }

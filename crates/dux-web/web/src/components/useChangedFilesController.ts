@@ -164,24 +164,29 @@ function bulkResultToast(
     if (notice) notifyInfo(notice)
     return
   }
+  if (result.said !== undefined) {
+    const said: Prose = typeof result.said === "string" ? [result.said] : result.said
+    const parts: Prose[] = [said]
+    if (notice) parts.push([notice])
+    notifyWarning(joinProse(parts, " "))
+    return
+  }
   const done = selectedFileCount(new Set(result.done), rows)
   const reasons = result.reasons ?? {}
   const gone = result.refused.filter((path) => reasons[path] === undefined)
-  const explained = result.refused.flatMap((path) => reasons[path] ?? [])
+  const refused = result.refused.filter((path) => reasons[path] !== undefined)
   const parts: Prose[] = [prose`${formatRegularCount(done, "file")} ${past}.`]
   if (gone.length > 0) {
     parts.push(
       prose`${formatRegularCount(gone.length, "file")} had already left the list, starting with ${chip(gone[0]!)}.`,
     )
   }
-  if (explained.length > 0) {
-    parts.push([explained[0]!])
-    if (explained.length > 1) {
-      const more = explained.length - 1
-      parts.push(prose`${more} more ${more === 1 ? "row was" : "rows were"} refused too.`)
-    }
+  if (refused.length > 0) {
+    parts.push(
+      prose`${formatRegularCount(refused.length, "file")} could not be ${past}, starting with ${chip(refused[0]!)}.`,
+    )
   }
-  if (notice) parts.push(Array.isArray(notice) ? notice : [notice])
+  if (notice) parts.push([notice])
   notifyWarning(joinProse(parts, " "))
 }
 
@@ -288,6 +293,9 @@ async function runBulkTransaction({
       if (error.reason === "in-the-way") {
         notifyWarning(notice)
         return false
+      }
+      if (error.kind === "failed" || error.unsure) {
+        void reconcileChanges(sessionId)
       }
       notifyError(notice)
       return false

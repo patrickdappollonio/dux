@@ -1175,16 +1175,21 @@ describe("the changes pane's multi-select", () => {
     expect(notice).toContainEqual(chip("b.ts"))
   })
 
-  // A path the server refused for a reason of its own (a folder holding only
-  // repositories) is explained with the server's sentence, not as a path that
-  // left the list.
-  it("says why the server refused a path in a bulk stage", async () => {
-    const reason =
+  // A partial batch uses dux's own chips sentence (never plain-string reasons)
+  // and keeps the refused name as a chip even when no sentence arrived.
+  it("keeps the refused path as a chip in a partial bulk stage instead of splicing plain reasons", async () => {
+    const plainReason =
       'There is nothing in "b.ts/" to stage: it holds only repositories of their own.'
+    const duxSaid: Prose = [
+      "Staged 1 file, but could not stage ",
+      chip("b.ts"),
+      ". Refresh the changes to see what remains.",
+    ]
     stageMany.mockResolvedValueOnce({
       done: ["a.ts"],
       refused: ["b.ts"],
-      reasons: { "b.ts": reason },
+      reasons: { "b.ts": plainReason },
+      said: duxSaid,
     })
     render(<ChangedFiles />)
     check("a.ts")
@@ -1193,9 +1198,25 @@ describe("the changes pane's multi-select", () => {
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
     await act(() => stageMany.mock.results[0]!.value as Promise<unknown>)
 
-    expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toBe(
-      `1 file staged. ${reason}`,
-    )
+    expect(notifyWarning.mock.calls[0]![0]).toEqual(duxSaid)
+    expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).not.toContain(plainReason)
+
+    // Without a server sentence, the fallback still uses a chip and never splices plain reasons.
+    notifyWarning.mockClear()
+    stageMany.mockResolvedValueOnce({
+      done: ["a.ts"],
+      refused: ["b.ts"],
+      reasons: { "b.ts": plainReason },
+    })
+    check("a.ts")
+    check("b.ts")
+    fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+    await act(() => stageMany.mock.results[1]!.value as Promise<unknown>)
+
+    const fallback = notifyWarning.mock.calls[0]![0] as Prose
+    expect(proseText(fallback)).toBe("1 file staged. 1 file could not be staged, starting with b.ts.")
+    expect(fallback).toContainEqual(chip("b.ts"))
+    expect(proseText(fallback)).not.toContain(plainReason)
   })
 
   it("keeps the selection and releases busy state after a bulk request error", async () => {
@@ -1228,15 +1249,21 @@ describe("the changes pane's multi-select", () => {
     vi.stubGlobal("fetch", fetchStub)
 
     try {
-      // 1) Partial batch: 422 refused with x-dux-done: paths -> warning once + reconcileChanges, never error or success.
+      // 1) Partial batch: 422 refused with x-dux-done: paths -> warning once using dux's sentence with chips + reconcileChanges, never plain reasons or error/success.
+      const partialSentence: Prose = [
+        "Staged 1 file, but could not stage ",
+        chip("b.ts"),
+        ". Refresh the changes to see what remains.",
+      ]
       fetchStub.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             error: "refused",
-            message: "Staged 1 file, but could not stage b.ts.",
+            message: proseText(partialSentence),
+            segments: partialSentence,
             done: ["a.ts"],
             refused: ["b.ts"],
-            reasons: { "b.ts": "There is nothing in b.ts to stage." },
+            reasons: { "b.ts": 'There is nothing in "b.ts/" to stage.' },
           }),
           {
             status: 422,
@@ -1253,10 +1280,10 @@ describe("the changes pane's multi-select", () => {
       check("b.ts")
       fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
       await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
-      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain("1 file staged.")
-      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain(
-        "There is nothing in b.ts to stage.",
-      )
+      const partialNotice = notifyWarning.mock.calls[0]![0] as Prose
+      expect(partialNotice).toEqual(partialSentence)
+      expect(partialNotice).toContainEqual(chip("b.ts"))
+      expect(proseText(partialNotice)).not.toContain('There is nothing in "b.ts/"')
       expect(notifyError).not.toHaveBeenCalled()
       expect(notifySuccess).not.toHaveBeenCalled()
       expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
@@ -1303,15 +1330,21 @@ describe("the changes pane's multi-select", () => {
       await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
       expect(notifyError).toHaveBeenCalledWith(tooLarge)
 
-      // 5) Partial unstage: 422 refused with x-dux-done: paths -> warning once + reconcileChanges.
+      // 5) Partial unstage: 422 refused with x-dux-done: paths -> warning once using dux's chips + reconcileChanges.
       notifyWarning.mockClear()
       notifyError.mockClear()
       reconcileChanges.mockClear()
+      const partialUnstage: Prose = [
+        "Unstaged 1 file, but could not unstage ",
+        chip("other.ts"),
+        ". Refresh the changes to see what remains.",
+      ]
       fetchStub.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             error: "refused",
-            message: "Unstaged 1 file, but could not unstage other.ts.",
+            message: proseText(partialUnstage),
+            segments: partialUnstage,
             done: ["staged.ts"],
             refused: ["other.ts"],
           }),
@@ -1328,10 +1361,58 @@ describe("the changes pane's multi-select", () => {
       check("staged.ts")
       fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Unstage 1" }))
       await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
-      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain("1 file unstaged.")
+      expect(notifyWarning.mock.calls[0]![0]).toEqual(partialUnstage)
       expect(notifyError).not.toHaveBeenCalled()
       expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
     } finally {
+      if (prevStageMany) stageMany.mockImplementation(prevStageMany)
+      if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
+    }
+  })
+
+  it("reconciles the pane after a batch that failed in git or whose answer never came", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageMany = stageMany.getMockImplementation()
+    const prevUnstageMany = unstageMany.getMockImplementation()
+    stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
+    unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+
+      // 1) 500 failed in git: refreshes the pane so files git staged before failing show as staged.
+      const gitFailed: Prose = ["Could not stage the files: git exited with status 128."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(500, { "x-dux-reason": "failed" }, gitFailed))
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(gitFailed)
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 2) 503 no-answer: server did not answer, so state is unknown and pane refreshes.
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      const noAnswer: Prose = ["dux's engine did not answer. Look at the changes before trying again."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(503, { "x-dux-reason": "no-answer" }, noAnswer))
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(noAnswer)
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 3) Network drop (answer never came): pane refreshes.
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      fetchStub.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      check("staged.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Unstage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+    } finally {
+      vi.unstubAllGlobals()
       if (prevStageMany) stageMany.mockImplementation(prevStageMany)
       if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
     }

@@ -339,12 +339,18 @@ describe("the batch stage and unstage clients", () => {
     expect(result).toEqual({ done: ["a.txt"], refused: ["gone.txt"] })
   })
 
-  it("reads a 422 refused partial batch with x-dux-done: paths as a BatchResult instead of throwing", async () => {
+  it("reads a 422 refused partial batch with x-dux-done: paths as a BatchResult carrying dux's chips instead of throwing", async () => {
+    const partialProse = [
+      "Staged 1 file, but could not stage ",
+      chip("only"),
+      ". Refresh the changes to see what remains.",
+    ]
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           error: "refused",
           message: "Staged 1 file, but could not stage only. Refresh the changes to see what remains.",
+          segments: partialProse,
           done: ["a.txt"],
           refused: ["only"],
           reasons: { only: "There is nothing in only/ to stage." },
@@ -366,6 +372,7 @@ describe("the batch stage and unstage clients", () => {
       done: ["a.txt"],
       refused: ["only"],
       reasons: { only: "There is nothing in only/ to stage." },
+      said: partialProse,
       left_out_repositories: 0,
       left_out_worktrees: 0,
     })
