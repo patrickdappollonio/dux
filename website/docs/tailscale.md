@@ -235,8 +235,8 @@ configuration at all. The `dux server` banner lists that URL beside the listener
 addresses, and so do the addresses the terminal UI shows while it serves.
 
 - **Only this machine's name.** Another machine on the same tailnet, a subdomain of this
-  name, or any other `.ts.net` name still gets a plain `403` reading *"this dux server
-  does not serve the requested host"*.
+  name, or any other `.ts.net` name still gets a `403` (`forbidden`) reading *"This dux server
+  does not serve the requested host. Add it to [server] allowed_hosts if it should."*.
 - **It follows a rename.** dux reads the name again every five seconds or so, on `"yes"`
   as well as `"auto"`, so renaming the machine or the whole tailnet moves it with no
   restart: the new name starts working and the old one stops.
@@ -410,7 +410,7 @@ so all of them change with it, certificate included. dux follows on its own, but
 and codes you scanned earlier point at the old name: scan again. If the old answer lingers
 in a DNS cache, flush it (`resolvectl flush-caches` on Linux with systemd-resolved).
 
-**A `403` reading *"this dux server does not serve the requested host"*.** The mode is
+**A `403` reading *"This dux server does not serve the requested host."*.** The mode is
 `"no"`, the name belongs to another machine, dux has not read the name yet (on `"auto"` it
 does within seconds of starting), the last look at Tailscale failed, or a Tailscale Funnel
 route is on while no password is set (see [Tailscale Funnel](#tailscale-funnel)).
