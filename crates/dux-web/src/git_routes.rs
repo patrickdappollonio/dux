@@ -395,9 +395,14 @@ fn git_error_response(
     canonical: Option<&Path>,
 ) -> RouteRejection {
     if let Some(refusal) = e.downcast_ref::<dux_core::git::Refusal>() {
-        return Answer::prose(Reason::Refused, refusal.redacted(worktree, canonical))
-            .into_response()
-            .into();
+        let prose = refusal.redacted(worktree, canonical);
+        let answer = match refusal.kind() {
+            dux_core::git::RefusalKind::Refused => Answer::prose(Reason::Refused, prose),
+            dux_core::git::RefusalKind::Changed => {
+                Answer::prose(Reason::Changed, prose).subject(Subject::File)
+            }
+        };
+        return answer.into_response().into();
     }
     if let Some(index_locked) = e.downcast_ref::<dux_core::git::IndexLocked>() {
         dux_core::logger::warn(&format!("[web] could not {action}: {e:#}"));
@@ -473,7 +478,7 @@ where
     }
 }
 
-/// [`run_git`] for an operation whose destructive clearance returns structured prose.
+/// [`run_git`] for an operation whose destructive clearance returns a reason and structured prose.
 async fn run_git_with_clearance<F, T>(
     action: &'static str,
     worktree: &Path,
@@ -482,7 +487,7 @@ async fn run_git_with_clearance<F, T>(
     op: F,
 ) -> Result<T, RouteRejection>
 where
-    F: FnOnce(&mut Option<Prose>) -> anyhow::Result<T> + Send + 'static,
+    F: FnOnce(&mut Option<(Reason, Prose)>) -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
     let worktree = worktree.to_path_buf();
@@ -490,18 +495,18 @@ where
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
         let _turn = turn;
-        let mut refused_prose = None;
-        let res = op(&mut refused_prose);
-        res.map_err(|e| (e, refused_prose, std::fs::canonicalize(&wt).ok()))
+        let mut refused = None;
+        let res = op(&mut refused);
+        res.map_err(|e| (e, refused, std::fs::canonicalize(&wt).ok()))
     })
     .await
     {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err((e, refused_prose, _)))
+        Ok(Err((e, refused, _)))
             if e.downcast_ref::<dux_core::destructive::Refused>().is_some() =>
         {
-            let answer = match refused_prose {
-                Some(prose) => Answer::prose(Reason::InTheWay, prose),
+            let answer = match refused {
+                Some((reason, prose)) => Answer::prose(reason, prose),
                 None => Answer::new(Reason::InTheWay, e.to_string()),
             };
             Err(answer.into_response().into())
@@ -645,7 +650,7 @@ fn clear_discard_target<'a>(
     check: &'a dux_core::destructive::DestructiveCheck,
     claim: Option<&'a dux_core::worktree_ops::DestructiveClaim>,
     target: &Path,
-    refused_prose: &mut Option<Prose>,
+    refused: &mut Option<(Reason, Prose)>,
 ) -> Result<dux_core::destructive::Cleared<'a>, dux_core::destructive::Refused> {
     let Some(claim) = claim else {
         let prose = Prose::new()
@@ -656,12 +661,12 @@ fn clear_discard_target<'a>(
                  from its row.",
             );
         let plain = prose.plain();
-        *refused_prose = Some(prose);
+        *refused = Some((Reason::Refused, prose));
         return Err(dux_core::destructive::Refused(plain));
     };
     check.clear_prose(&[claim], "delete").map_err(|prose| {
         let plain = prose.plain();
-        *refused_prose = Some(prose);
+        *refused = Some((Reason::InTheWay, prose));
         dux_core::destructive::Refused(plain)
     })
 }
@@ -2337,16 +2342,19 @@ mod tests {
         std::fs::write(worktree.join("scratch/a.js"), "a\n").unwrap();
         run_git(&worktree.join("scratch"), &["init", "-q"]);
 
-        for body in [
-            r#"{"path":"scratch","kind":"directory","files":1}"#,
-            r#"{"path":"scratch"}"#,
+        for (body, expected) in [
+            (
+                r#"{"path":"scratch","kind":"directory","files":1}"#,
+                StatusCode::CONFLICT,
+            ),
+            (r#"{"path":"scratch"}"#, StatusCode::UNPROCESSABLE_ENTITY),
         ] {
             let resp = app
                 .clone()
                 .oneshot(json_req("POST", "/api/v1/sessions/s1/git/discard", body))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(resp.status(), expected, "{body}");
             assert!(worktree.join("scratch/.git").exists(), "{body}");
         }
         let resp = app
@@ -2807,16 +2815,22 @@ mod tests {
             std::fs::write(worktree.join(format!("out/{name}.js")), "x\n").unwrap();
         }
 
-        for body in [
-            r#"{"path":"out","kind":"directory","files":3}"#,
-            r#"{"path":"out","kind":"directory"}"#,
+        for (body, expected) in [
+            (
+                r#"{"path":"out","kind":"directory","files":3}"#,
+                StatusCode::CONFLICT,
+            ),
+            (
+                r#"{"path":"out","kind":"directory"}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
         ] {
             let resp = app
                 .clone()
                 .oneshot(json_req("POST", "/api/v1/sessions/s1/git/discard", body))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(resp.status(), expected, "{body}");
             assert!(worktree.join("out/e.js").exists(), "{body}");
         }
         let resp = app
@@ -2903,13 +2917,16 @@ mod tests {
         std::fs::create_dir_all(worktree.join("x")).unwrap();
         std::fs::write(worktree.join("x/a.txt"), "a\n").unwrap();
 
-        for body in [r#"{"path":"x","kind":"file"}"#, r#"{"path":"x"}"#] {
+        for (body, expected) in [
+            (r#"{"path":"x","kind":"file"}"#, StatusCode::CONFLICT),
+            (r#"{"path":"x"}"#, StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
             let resp = app
                 .clone()
                 .oneshot(json_req("POST", "/api/v1/sessions/s1/git/discard", body))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(resp.status(), expected, "{body}");
             assert!(worktree.join("x/a.txt").exists(), "{body}");
         }
         let resp = app
@@ -3785,5 +3802,112 @@ mod tests {
                 .is_some_and(|m| m.contains("lint check failed on f.txt")),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn discard_refusals_carry_their_own_status_subject_and_prose() {
+        let (tmp, app, state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        let uri = "/api/v1/sessions/s1/git/discard";
+
+        // 1. "… changed since you looked" answers 409 changed with x-dux-subject: file.
+        std::fs::create_dir_all(worktree.join("dir_changed")).unwrap();
+        std::fs::write(worktree.join("dir_changed/a.txt"), "a\n").unwrap();
+        let (status, headers, body) = post_answer(
+            &app,
+            uri,
+            r#"{"path":"dir_changed","kind":"file"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("changed"), "{body}");
+        assert_eq!(hdr(&headers, "x-dux-subject"), Some("file"), "{body}");
+        assert_eq!(body["error"], "changed", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("changed since you looked")),
+            "{body}"
+        );
+
+        // 2. Nothing confirming a target as a folder answers 422 refused (never 409 in-the-way).
+        let target = worktree.join("dir_changed");
+        let check = state.engine.destructive_check(target.clone()).await.unwrap();
+        let hold = state
+            .engine
+            .worktree_ops()
+            .hold(&worktree, dux_core::worktree_ops::WorktreeOpKind::GitChange)
+            .unwrap();
+        let turn = dux_core::changes_lane::ticket(&worktree).wait();
+        let err = run_git_with_clearance(
+            "discard the file's changes",
+            &worktree,
+            hold,
+            turn,
+            move |refused| {
+                clear_discard_target(&check, None, &target, refused)?;
+                Ok(())
+            },
+        )
+        .await
+        .expect_err("unconfirmed folder must be refused");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(hdr(resp.headers(), "x-dux-reason"), Some("refused"));
+
+        // 3. A path resolving outside the worktree is 422 refused with a full sentence,
+        // the path as a chip, no quotes, and never wrapped inside another sentence.
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+        std::os::unix::fs::symlink(&outside, worktree.join("escape_dir")).unwrap();
+        let wt_clone = worktree.clone();
+        let hold = state
+            .engine
+            .worktree_ops()
+            .hold(&worktree, dux_core::worktree_ops::WorktreeOpKind::GitChange)
+            .unwrap();
+        let turn = dux_core::changes_lane::ticket(&worktree).wait();
+        let err = super::run_git(
+            "discard the file's changes",
+            &worktree,
+            hold,
+            turn,
+            move || {
+                dux_core::git::discard_confirmed(
+                    &wt_clone,
+                    "escape_dir/secret.txt",
+                    dux_core::git::FileTracking::Untracked,
+                    Some(dux_core::git::ConfirmedEntry::File),
+                    || Err(dux_core::destructive::Refused("unused".into())),
+                )
+            },
+        )
+        .await
+        .expect_err("path resolving outside must be refused");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(hdr(resp.headers(), "x-dux-reason"), Some("refused"));
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let msg = body["message"].as_str().unwrap();
+        assert!(
+            msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+            "expected full sentence: {body}"
+        );
+        assert!(!msg.contains('"'), "must not quote path: {body}");
+        assert!(
+            !msg.contains("refusing to delete") && !msg.contains("Fix the error"),
+            "must not embed a raw error inside another sentence: {body}"
+        );
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segs| segs.iter().any(|s| s["name"] == "escape_dir/secret.txt")),
+            "expected path chip in {body}"
+        );
+        assert!(outside.join("secret.txt").exists());
     }
 }

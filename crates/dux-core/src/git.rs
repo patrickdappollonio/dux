@@ -6090,32 +6090,62 @@ pub enum ConfirmedEntry {
     Repository,
 }
 
+/// Why a git action was refused on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// Refused on its merits (`422 refused`).
+    Refused,
+    /// The target on disk changed since the client last read it (`409 changed`,
+    /// subject `file`).
+    Changed,
+}
+
 /// A git action refused on purpose, with prose that says why: a delete of an
 /// entry that is no longer what the user confirmed, or a folder action that would
-/// do nothing. A route answers it as `422 refused`.
+/// do nothing.
 #[derive(Debug)]
-pub struct Refusal(crate::prose::Prose);
+pub struct Refusal {
+    kind: RefusalKind,
+    prose: crate::prose::Prose,
+}
 
 impl Refusal {
-    /// Build a refusal from structured prose.
+    /// Build a refusal on its merits (`422 refused`) from structured prose.
     pub fn prose(prose: crate::prose::Prose) -> Self {
-        Self(prose)
+        Self {
+            kind: RefusalKind::Refused,
+            prose,
+        }
+    }
+
+    /// Build a refusal because the target changed since the client looked
+    /// (`409 changed`, subject `file`).
+    pub fn changed(prose: crate::prose::Prose) -> Self {
+        Self {
+            kind: RefusalKind::Changed,
+            prose,
+        }
+    }
+
+    /// Whether this refusal is on its merits or because the target changed.
+    pub fn kind(&self) -> RefusalKind {
+        self.kind
     }
 
     /// The structured prose carrying this refusal's sentence and name chips.
     pub fn as_prose(&self) -> &crate::prose::Prose {
-        &self.0
+        &self.prose
     }
 
     /// The prose segments of this refusal with `worktree` redacted out.
     pub fn redacted(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
-        redact_prose(&self.0, worktree, canonical)
+        redact_prose(&self.prose, worktree, canonical)
     }
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.plain())
+        f.write_str(&self.prose.plain())
     }
 }
 
@@ -6265,7 +6295,7 @@ pub fn discard_confirmed<'c>(
         confirmed,
         Some(ConfirmedEntry::Folder { .. } | ConfirmedEntry::Repository)
     ) {
-        return Err(anyhow::Error::new(Refusal::prose(
+        return Err(anyhow::Error::new(Refusal::changed(
             crate::prose::Prose::new()
                 .text("Entry ")
                 .name(file_path)
@@ -6340,9 +6370,14 @@ fn refuse_root_or_git(
         _ => false,
     };
     if lands_on_root || lands_in_git {
-        return Err(anyhow!(
-            "refusing to discard {file_path:?}: it resolves to the worktree itself or into .git"
-        ));
+        return Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Cannot discard ")
+                .name(file_path)
+                .text(" because it resolves to this working copy itself or inside its ")
+                .name(".git")
+                .text(" directory. Nothing was discarded."),
+        )));
     }
     Ok((root, entry))
 }
@@ -6372,14 +6407,17 @@ fn discard_untracked<'c>(
     // worktree; a link at the end is not followed, so deleting it removes the link.
     let inside = matches!((root, entry), (Some(root), Some(entry)) if entry.starts_with(root));
     if !inside {
-        return Err(anyhow!(
-            "refusing to delete \"{file_path}\": it resolves outside the worktree"
-        ));
+        return Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Cannot delete ")
+                .name(file_path)
+                .text(" because it resolves outside this working copy. Nothing was deleted."),
+        )));
     }
     // `symlink_metadata`, so a link to a directory is removed as the link.
     let meta = fs::symlink_metadata(&full)?;
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal::prose(
+        anyhow::Error::new(Refusal::changed(
             crate::prose::Prose::new()
                 .text("Folder ")
                 .name(format!("{file_path}/"))
@@ -6428,7 +6466,7 @@ fn delete_untracked_directory<'c>(
 ) -> Result<usize> {
     let full = worktree_path.join(file_path);
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal::prose(
+        anyhow::Error::new(Refusal::changed(
             crate::prose::Prose::new()
                 .text("Folder ")
                 .name(format!("{file_path}/"))
@@ -6485,7 +6523,7 @@ fn delete_untracked_directory<'c>(
             let inside = refuse_empty_untracked_folder(worktree_path, file_path)?;
             let going = inside.deletable_files().count();
             if going > promised {
-                return Err(anyhow::Error::new(Refusal::prose(
+                return Err(anyhow::Error::new(Refusal::changed(
                     crate::prose::Prose::new()
                         .text("Folder ")
                         .name(format!("{file_path}/"))
