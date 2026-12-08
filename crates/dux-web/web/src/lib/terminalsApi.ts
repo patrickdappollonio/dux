@@ -1,14 +1,8 @@
 // REST client for terminal lifecycle (PTY bytes use the dedicated socket).
 
 import { forceConnectedQuery } from "./attached"
-import {
-  type AnswerRead,
-  ReplyError,
-  answerRead,
-  createJsonRequest,
-  refusedReplyError,
-} from "./jsonRequest"
-import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
+import { type Accepted, acceptedOr, send } from "./reply"
 
 export class TerminalsApiError extends ReplyError {
   constructor(message: string, status: number, read: AnswerRead) {
@@ -30,17 +24,9 @@ const request = createJsonRequest(
 
 /** The error a close's reply is read as when dux did not take it, or took it
  * under a record that has already failed. */
-function closeError(outcome: Outcome<unknown>): Error {
-  return refusedReplyError(
-    outcome,
-    (failed) =>
-      new TerminalsApiError(
-        failed.message,
-        unansweredOutcome(failed) ? 0 : failed.reply.status,
-        answerRead(failed),
-      ),
-  )
-}
+const closeError = refusalAs(
+  (message, status, read) => new TerminalsApiError(message, status, read),
+)
 
 /** Sends a close dux answers with what it did or the record that follows it,
  * whose end dux's status tells. */

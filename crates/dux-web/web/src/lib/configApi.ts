@@ -2,7 +2,7 @@
 // back to this client, and the server emits `config.changed` on success.
 
 import { ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
-import { type Outcome, jsonBodyOr, send, statedMessage, unansweredOutcome } from "./reply"
+import { type Outcome, jsonBodyOr, send, statedMessage } from "./reply"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
 
@@ -29,8 +29,7 @@ function asSetChanged(outcome: Outcome<unknown>): Error {
 
 // A refusal keeps what the reader read, dux's names as chips among it.
 function asReplyError(outcome: Outcome<unknown>): Error {
-  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
-  return new ReplyError(outcome.message, status, answerRead(outcome))
+  return new ReplyError(outcome.message, outcome.reply.status, answerRead(outcome))
 }
 
 /** What became of a change dux took: written; still being written, whose end

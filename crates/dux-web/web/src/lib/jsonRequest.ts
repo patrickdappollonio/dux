@@ -160,6 +160,16 @@ export function refusedReplyError(
   return toError(outcome)
 }
 
+/** For an API module that builds its own error from the reply's sentence,
+ * status and read: the error a refused reply is read as, by `refusedReplyError`'s
+ * rules. */
+export function refusalAs(
+  build: (message: string, status: number, read: AnswerRead) => Error,
+): (outcome: Outcome<unknown>) => Error {
+  return (outcome) =>
+    refusedReplyError(outcome, (failed) => build(failed.message, failed.reply.status, answerRead(failed)))
+}
+
 type RequestErrorFactory = (
   message: string,
   status: number,
@@ -175,11 +185,9 @@ export interface RequestOptions {
 
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
-  return refusedReplyError(outcome, (failed) => {
-    const read = answerRead(failed)
-    if (unansweredOutcome(failed)) return createError(failed.message, 0, "", read)
-    return createError(failed.message, failed.reply.status, failed.reply.text, read)
-  })
+  return refusedReplyError(outcome, (failed) =>
+    createError(failed.message, failed.reply.status, failed.reply.text, answerRead(failed)),
+  )
 }
 
 export function createJsonRequest(createError: RequestErrorFactory) {
