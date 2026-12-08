@@ -47,6 +47,7 @@ import {
   sidebarWidthToPx,
 } from "@/lib/sidebarResize"
 import {
+  isWorkspaceUnreachable,
   openNewLauncher,
   selectSession,
   selectTerminal,
@@ -507,6 +508,7 @@ function SidebarDragEdge({
 export function AppSidebar() {
   const dux = useDux()
   const { spine, bootstrap, selectedTarget, changes } = dux
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   const sessions = spine?.sessions ?? []
   const projects = spine?.projects ?? []
   const { projectName } = partitionProjects(spine?.sidebar, projects, sessions)
@@ -651,15 +653,21 @@ export function AppSidebar() {
         />
       </SidebarContent>
 
-      <SidebarFooter>
+      <SidebarFooter
+        className={
+          workspaceUnreachable ? "group-data-[collapsible=icon]:hidden" : undefined
+        }
+      >
         <div className="flex flex-col items-stretch gap-2 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center">
           <LauncherCorner className="group-data-[collapsible=icon]:hidden" />
           {/* Shown on the rail only, where the launcher corner is folded away. */}
-          <div className="hidden flex-none group-data-[collapsible=icon]:flex">
-            <ActionButton purpose="primary" icon={Plus} iconOnly onClick={openNewLauncher}>
-              New…
-            </ActionButton>
-          </div>
+          {workspaceUnreachable ? null : (
+            <div className="hidden flex-none group-data-[collapsible=icon]:flex">
+              <ActionButton purpose="primary" icon={Plus} iconOnly onClick={openNewLauncher}>
+                New…
+              </ActionButton>
+            </div>
+          )}
         </div>
       </SidebarFooter>
       <SidebarResizeHandle

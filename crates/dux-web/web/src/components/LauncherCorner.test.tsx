@@ -211,7 +211,7 @@ describe("LauncherCorner", () => {
     expect(entry("New agent from PR…")).toBeUndefined()
   })
 
-  it("offers nothing while the initial workspace read has failed, then returns once the workspace arrives", () => {
+  it("says dux cannot be reached where the New control was while the initial workspace read has failed, then returns once the workspace arrives", () => {
     state.current = {
       bootstrap: { gh_available: true },
       spine: null,
@@ -220,9 +220,11 @@ describe("LauncherCorner", () => {
     const { rerender } = render(<LauncherCorner />)
     expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
     expect(screen.queryByRole("button", { name: "More ways to start" })).toBeNull()
+    expect(screen.getByText(/dux cannot be reached/i)).toBeTruthy()
 
     seed()
     rerender(<LauncherCorner />)
+    expect(screen.queryByText(/dux cannot be reached/i)).toBeNull()
     expect(screen.getByRole("button", { name: "New agent…" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "More ways to start" })).toBeTruthy()
   })

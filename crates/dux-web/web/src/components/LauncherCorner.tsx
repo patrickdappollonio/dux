@@ -20,6 +20,7 @@ import {
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
 import { openAgentTerminalPicker, type DuxState, useDuxSelector } from "@/lib/store"
+import { cn } from "@/lib/utils"
 
 const NO_AGENTS_REASON =
   "There are no agents yet. Create an agent first, then open a terminal for it."
@@ -44,7 +45,13 @@ export function LauncherCorner({ className }: { className?: string }) {
       ? NO_AGENTS_REASON
       : null,
   )
-  if (workspaceUnreachable) return null
+  if (workspaceUnreachable) {
+    return (
+      <p className={cn("text-xs text-muted-foreground", className)}>
+        dux cannot be reached right now.
+      </p>
+    )
+  }
   return (
     // Desktop `size="sm"` (28px tall) is under the 40px floor because no control
     // sits above or below this footer; phone/coarse pointers expand to 40px.

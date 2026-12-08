@@ -2271,3 +2271,26 @@ describe("MobileShell flap show/hide", () => {
     expect(screen.getByRole("button", { name: "Show actions" })).toBeTruthy()
   })
 })
+
+describe("MobileShell home bottom bar while the initial workspace read has failed", () => {
+  it("says dux cannot be reached in the bottom bar and leaves no empty bordered strip", () => {
+    mockState = makeState({
+      spine: null,
+      workspaceError: "dux's engine could not be reached. Try again in a moment.",
+      mobileScreen: "home",
+    })
+    const { container, rerender } = render(<MobileShell />)
+    expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
+    const bottomBar = container.querySelector(".border-t")!
+    expect(bottomBar).toBeTruthy()
+    expect(bottomBar.textContent?.trim()).toMatch(/dux cannot be reached/i)
+
+    mockState = makeState({
+      spine: makeSessionSpine(1),
+      workspaceError: null,
+      mobileScreen: "home",
+    })
+    rerender(<MobileShell />)
+    expect(screen.getByRole("button", { name: /New agent/ })).toBeTruthy()
+  })
+})

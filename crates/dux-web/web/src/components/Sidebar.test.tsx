@@ -39,6 +39,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   return {
     ...actual,
     useDux: () => mockState,
+    useDuxSelector: <T,>(select: (state: DuxState) => T): T => select(mockState),
     addTab: addTabMock,
     selectSession: selectSessionMock,
     selectTerminal: selectTerminalMock,
@@ -2440,5 +2441,36 @@ describe("AppSidebar collapsed rail provider mark", () => {
     const rail = screen.getByTestId("collapsed-agent-rail")
     expect(rail.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
     expect(rail.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+})
+
+describe("AppSidebar while the initial workspace read has failed", () => {
+  it("withholds the collapsed rail New button and says dux cannot be reached in the footer", () => {
+    mockState = makeState({
+      spine: null,
+      workspaceError: "dux's engine could not be reached. Try again in a moment.",
+    })
+    const { container, rerender } = render(
+      <SidebarProvider>
+        <AppSidebar />
+      </SidebarProvider>,
+    )
+    expect(screen.queryByRole("button", { name: "New…" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
+    const footer = container.querySelector('[data-slot="sidebar-footer"]')!
+    expect(footer.textContent).toMatch(/dux cannot be reached/i)
+    expect(footer.className).toContain("group-data-[collapsible=icon]:hidden")
+
+    mockState = makeState({
+      spine: makeSessionSpine(1),
+      workspaceError: null,
+    })
+    rerender(
+      <SidebarProvider>
+        <AppSidebar />
+      </SidebarProvider>,
+    )
+    expect(screen.getByRole("button", { name: "New…" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: /New agent/ })).toBeTruthy()
   })
 })

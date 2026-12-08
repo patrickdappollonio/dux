@@ -7646,12 +7646,19 @@ export function setAgentSearch(query: string): void {
   setState({ agentSearch: query })
 }
 
+/** True when the initial workspace read failed and no workspace snapshot has arrived yet. */
+export function isWorkspaceUnreachable(s: DuxState): boolean {
+  return s.spine === null && (s.workspaceError ?? null) !== null
+}
+
 export function openNewLauncher(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({ newLauncherOpen: true, newLauncherStep: "list" })
 }
 
 /** Opens the New dialog directly on the agent-picking step for creating a session terminal. */
 export function openAgentTerminalPicker(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({ newLauncherOpen: true, newLauncherStep: "pick-agent" })
 }
 

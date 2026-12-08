@@ -231,10 +231,17 @@ describe("workspace read failures", () => {
     await vi.waitFor(() => expect(mod.getSnapshot().workspaceError).toEqual(engineDown))
     expect(mod.getSnapshot().spine).toBeNull()
 
+    mod.openNewLauncher()
+    expect(mod.getSnapshot().newLauncherOpen).toBe(false)
+
     workspaceMode = "ok"
     mod.eventsSocket.onEvent({ event: "workspace", workspace: SPINE } as never)
     await vi.waitFor(() => expect(mod.getSnapshot().spine).not.toBeNull())
     expect(mod.getSnapshot().workspaceError).toBeNull()
+
+    mod.openNewLauncher()
+    expect(mod.getSnapshot().newLauncherOpen).toBe(true)
+    mod.closeNewLauncher()
   })
 
   it("keeps a workspace already on screen when a later workspace fetch answers 503 no-answer", async () => {
