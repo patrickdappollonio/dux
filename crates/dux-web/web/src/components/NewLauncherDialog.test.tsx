@@ -14,22 +14,26 @@ const { calls, spy, state } = vi.hoisted(() => {
       )
   return { calls, spy, state: { current: {} as Record<string, unknown> } }
 })
-vi.mock("@/lib/store", async (importOriginal) => ({
-  sessionActiveElsewhere: (await importOriginal<typeof import("@/lib/store")>())
-    .sessionActiveElsewhere,
-  rowDriverLabel: (await importOriginal<typeof import("@/lib/store")>()).rowDriverLabel,
-  useDux: () => state.current,
-  useDuxSelector: <T,>(select: (s: unknown) => T): T => select(state.current),
-  closeNewLauncher: spy("closeNewLauncher"),
-  createTerminal: spy("createTerminal"),
-  createStandaloneTerminal: spy("createStandaloneTerminal"),
-  openNewAgentPicker: spy("openNewAgentPicker"),
-  openCreateAgentFromPr: spy("openCreateAgentFromPr"),
-  openStandaloneAgentPicker: spy("openStandaloneAgentPicker"),
-  openAddProject: spy("openAddProject"),
-  openAddProjectForInit: spy("openAddProjectForInit"),
-  openCloneProject: spy("openCloneProject"),
-}))
+vi.mock("@/lib/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store")>()
+  return {
+    sessionActiveElsewhere: actual.sessionActiveElsewhere,
+    rowDriverLabel: actual.rowDriverLabel,
+    isWorkspaceUnreachable: actual.isWorkspaceUnreachable,
+    WORKSPACE_UNREACHABLE_REASON: actual.WORKSPACE_UNREACHABLE_REASON,
+    useDux: () => state.current,
+    useDuxSelector: <T,>(select: (s: unknown) => T): T => select(state.current),
+    closeNewLauncher: spy("closeNewLauncher"),
+    createTerminal: spy("createTerminal"),
+    createStandaloneTerminal: spy("createStandaloneTerminal"),
+    openNewAgentPicker: spy("openNewAgentPicker"),
+    openCreateAgentFromPr: spy("openCreateAgentFromPr"),
+    openStandaloneAgentPicker: spy("openStandaloneAgentPicker"),
+    openAddProject: spy("openAddProject"),
+    openAddProjectForInit: spy("openAddProjectForInit"),
+    openCloneProject: spy("openCloneProject"),
+  }
+})
 
 import { NewLauncherDialog } from "@/components/NewLauncherDialog"
 import { agentRowKey, registerPaneCover } from "@/lib/paneCover"
@@ -132,6 +136,37 @@ describe("NewLauncherDialog", () => {
     expect(document.activeElement).toBe(row("New standalone agent"))
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" })
     expect(document.activeElement).toBe(row("Initialize a repository"))
+  })
+
+  it("disables every create row with the shared reason when the workspace read fails while open", async () => {
+    const { WORKSPACE_UNREACHABLE_REASON } = await import("@/lib/store")
+    state.current = {
+      newLauncherOpen: true,
+      newLauncherStep: "list",
+      bootstrap: { gh_available: true },
+      spine: null,
+      workspaceError: null,
+    }
+    const { rerender } = render(<NewLauncherDialog />)
+    const launcherRows = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-launcher-row]"))
+    expect(launcherRows().length).toBeGreaterThan(0)
+    expect(launcherRows().every((button) => !button.disabled)).toBe(true)
+
+    state.current = {
+      ...state.current,
+      workspaceError: "dux's engine is not running.",
+    }
+    rerender(<NewLauncherDialog />)
+
+    const rowsAfter = launcherRows()
+    expect(rowsAfter.length).toBeGreaterThan(0)
+    for (const button of rowsAfter) {
+      expect(button.disabled).toBe(true)
+      expect(button.textContent).toContain(WORKSPACE_UNREACHABLE_REASON)
+    }
+    fireEvent.click(rowsAfter[0]!)
+    expect(calls).toEqual([])
   })
 })
 

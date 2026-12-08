@@ -7944,7 +7944,9 @@ export function setAgentSearch(query: string): void {
 }
 
 /** True when the initial workspace read failed and no workspace snapshot has arrived yet. */
-export function isWorkspaceUnreachable(s: DuxState): boolean {
+export function isWorkspaceUnreachable(
+  s: Pick<DuxState, "spine"> & { workspaceError?: DuxState["workspaceError"] },
+): boolean {
   return s.spine === null && (s.workspaceError ?? null) !== null
 }
 

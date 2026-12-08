@@ -19,19 +19,21 @@ import {
 } from "@/lib/creationMenus"
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
-import { openAgentTerminalPicker, type DuxState, useDuxSelector } from "@/lib/store"
+import {
+  WORKSPACE_UNREACHABLE_REASON,
+  isWorkspaceUnreachable,
+  openAgentTerminalPicker,
+  useDuxSelector,
+} from "@/lib/store"
 import { cn } from "@/lib/utils"
 
 const NO_AGENTS_REASON =
   "There are no agents yet. Create an agent first, then open a terminal for it."
 
-const selectWorkspaceUnreachable = (state: DuxState): boolean =>
-  state.spine === null && (state.workspaceError ?? null) !== null
-
 /** Split creation button shared by the desktop sidebar footer and mobile hub bar;
  * backed by the New dialog's model and subscribed only to its gating inputs. */
 export function LauncherCorner({ className }: { className?: string }) {
-  const workspaceUnreachable = useDuxSelector(selectWorkspaceUnreachable)
+  const workspaceUnreachable = useDuxSelector(isWorkspaceUnreachable)
   const ghAvailable = useDuxSelector(selectGhAvailable)
   const projectCount = useDuxSelector(selectProjectCount)
   const agentCount = useDuxSelector(selectAgentCount)
@@ -48,7 +50,7 @@ export function LauncherCorner({ className }: { className?: string }) {
   if (workspaceUnreachable) {
     return (
       <p className={cn("text-xs text-muted-foreground", className)}>
-        dux cannot be reached right now.
+        {WORKSPACE_UNREACHABLE_REASON}
       </p>
     )
   }

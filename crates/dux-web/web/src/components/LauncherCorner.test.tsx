@@ -14,17 +14,22 @@ const { calls, spy, state } = vi.hoisted(() => {
       )
   return { calls, spy, state: { current: {} as Record<string, unknown> } }
 })
-vi.mock("@/lib/store", () => ({
-  useDuxSelector: (select: (s: unknown) => unknown) => select(state.current),
-  openAgentTerminalPicker: spy("openAgentTerminalPicker"),
-  createStandaloneTerminal: spy("createStandaloneTerminal"),
-  openNewAgentPicker: spy("openNewAgentPicker"),
-  openCreateAgentFromPr: spy("openCreateAgentFromPr"),
-  openStandaloneAgentPicker: spy("openStandaloneAgentPicker"),
-  openAddProject: spy("openAddProject"),
-  openAddProjectForInit: spy("openAddProjectForInit"),
-  openCloneProject: spy("openCloneProject"),
-}))
+vi.mock("@/lib/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store")>()
+  return {
+    WORKSPACE_UNREACHABLE_REASON: actual.WORKSPACE_UNREACHABLE_REASON,
+    isWorkspaceUnreachable: actual.isWorkspaceUnreachable,
+    useDuxSelector: (select: (s: unknown) => unknown) => select(state.current),
+    openAgentTerminalPicker: spy("openAgentTerminalPicker"),
+    createStandaloneTerminal: spy("createStandaloneTerminal"),
+    openNewAgentPicker: spy("openNewAgentPicker"),
+    openCreateAgentFromPr: spy("openCreateAgentFromPr"),
+    openStandaloneAgentPicker: spy("openStandaloneAgentPicker"),
+    openAddProject: spy("openAddProject"),
+    openAddProjectForInit: spy("openAddProjectForInit"),
+    openCloneProject: spy("openCloneProject"),
+  }
+})
 
 import { LauncherCorner } from "@/components/LauncherCorner"
 
@@ -211,7 +216,8 @@ describe("LauncherCorner", () => {
     expect(entry("New agent from PR…")).toBeUndefined()
   })
 
-  it("says dux cannot be reached where the New control was while the initial workspace read has failed, then returns once the workspace arrives", () => {
+  it("says dux cannot be reached where the New control was while the initial workspace read has failed, then returns once the workspace arrives", async () => {
+    const { WORKSPACE_UNREACHABLE_REASON } = await import("@/lib/store")
     state.current = {
       bootstrap: { gh_available: true },
       spine: null,
@@ -220,11 +226,11 @@ describe("LauncherCorner", () => {
     const { rerender } = render(<LauncherCorner />)
     expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
     expect(screen.queryByRole("button", { name: "More ways to start" })).toBeNull()
-    expect(screen.getByText(/dux cannot be reached/i)).toBeTruthy()
+    expect(screen.getByText(WORKSPACE_UNREACHABLE_REASON)).toBeTruthy()
 
     seed()
     rerender(<LauncherCorner />)
-    expect(screen.queryByText(/dux cannot be reached/i)).toBeNull()
+    expect(screen.queryByText(WORKSPACE_UNREACHABLE_REASON)).toBeNull()
     expect(screen.getByRole("button", { name: "New agent…" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "More ways to start" })).toBeTruthy()
   })

@@ -15,13 +15,16 @@ import {
 } from "lucide-react"
 
 import {
+  WORKSPACE_UNREACHABLE_REASON,
   createStandaloneTerminal,
+  isWorkspaceUnreachable,
   openAddProject,
   openAddProjectForInit,
   openCloneProject,
   openCreateAgentFromPr,
   openNewAgentPicker,
   openStandaloneAgentPicker,
+  type DuxState,
 } from "@/lib/store"
 
 export interface CreationMenuAction {
@@ -163,6 +166,7 @@ export interface NewLauncherRow {
   /** What a disabled row is waiting for: a project, which its group's lead
    *  sentence names, or an agent, which nothing says yet. Null when enabled. */
   waitingFor: "project" | "agent" | null
+  disabledReason: string | null
   action: NewLauncherAction
 }
 
@@ -240,13 +244,17 @@ export function newLauncherModel(ctx: {
   ghAvailable: boolean
   projectCount: number | null
   agentCount: number | null
+  workspaceUnreachable?: boolean
 }): NewLauncherGroup[] {
-  const noProjects = ctx.projectCount === 0
-  const noAgents = ctx.agentCount === 0
+  const unreachable = ctx.workspaceUnreachable === true
+  const noProjects = !unreachable && ctx.projectCount === 0
+  const noAgents = !unreachable && ctx.agentCount === 0
+  const unreachableReason = unreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const row = (entry: CreationMenuAction): NewLauncherRow => {
     const copy = LAUNCHER_COPY[entry.id]
     if (!copy) throw new Error(`New dialog has no words for ${entry.id}`)
     const opensStep = entry.title.endsWith("…")
+    const needsProject = noProjects && NEEDS_A_PROJECT.has(entry.id)
     return {
       id: entry.id,
       ...copy,
@@ -254,8 +262,9 @@ export function newLauncherModel(ctx: {
       menuTitle: opensStep ? `${copy.title}…` : copy.title,
       icon: entry.icon,
       opensStep,
-      disabled: noProjects && NEEDS_A_PROJECT.has(entry.id),
-      waitingFor: noProjects && NEEDS_A_PROJECT.has(entry.id) ? "project" : null,
+      disabled: unreachable || needsProject,
+      waitingFor: needsProject ? "project" : null,
+      disabledReason: unreachableReason,
       action: { kind: "run", run: entry.run },
     }
   }
@@ -288,8 +297,9 @@ export function newLauncherModel(ctx: {
         summary: "Open a command line in an agent's copy of the code.",
         icon: SquareTerminal,
         opensStep: true,
-        disabled: noAgents,
+        disabled: unreachable || noAgents,
         waitingFor: noAgents ? "agent" : null,
+        disabledReason: unreachableReason,
         action: { kind: "pick-agent" },
       },
       ...terminalItems.map(row),
@@ -309,7 +319,8 @@ export function newLauncherModel(ctx: {
 
 interface LauncherState {
   bootstrap: { gh_available?: boolean } | null
-  spine: { projects: unknown[]; sessions: unknown[] } | null
+  spine: DuxState["spine"]
+  workspaceError?: DuxState["workspaceError"]
 }
 
 // Primitive selectors so `useDuxSelector` callers re-render only when a count or flag changes.
@@ -327,6 +338,7 @@ export function newLauncherContext(
     ghAvailable: selectGhAvailable(state),
     projectCount: selectProjectCount(state),
     agentCount: selectAgentCount(state),
+    workspaceUnreachable: isWorkspaceUnreachable(state),
   }
 }
 
