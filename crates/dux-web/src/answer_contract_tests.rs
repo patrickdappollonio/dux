@@ -1361,6 +1361,159 @@ async fn a_route_added_without_the_scheme_fails_the_walk() {
     );
 }
 
+#[tokio::test]
+async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes() {
+    #[derive(serde::Deserialize)]
+    struct ProbeBody {
+        name: String,
+    }
+
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+
+    let extra = Router::<AppState>::new()
+        .route(
+            "/api/v1/probe-json-bare/{id}",
+            post(
+                |crate::rest_common::DuxJson(body): crate::rest_common::DuxJson<ProbeBody>| async move {
+                    let _ = body.name;
+                    (StatusCode::NOT_FOUND, "unknown session").into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/v1/probe-json-scheme/{id}",
+            post(
+                |crate::rest_common::DuxJson(body): crate::rest_common::DuxJson<ProbeBody>| async move {
+                    let _ = body.name;
+                    crate::answer::unknown(Subject::Session).into_response()
+                },
+            ),
+        );
+
+    let (app, raw_routes) = build_app_and_routes_unchecked(handle, extra, test_params());
+    let routes = discover_routes(&raw_routes).await;
+
+    let bare_route: Vec<(Method, String)> = routes
+        .iter()
+        .filter(|(_, p)| p == "/api/v1/probe-json-bare/{id}")
+        .cloned()
+        .collect();
+    assert_eq!(bare_route.len(), 1, "bare probe route must be discovered");
+    let bare_bodies: &[RouteBody] = &[(
+        "POST",
+        "/api/v1/probe-json-bare/{id}",
+        BodySpec::json(r#"{"name":"probe"}"#),
+    )];
+
+    for (shape, transport) in [
+        (RequestShape::UnknownId, Transport::Http),
+        (RequestShape::UnknownId, Transport::ControlSocket),
+        (RequestShape::ValidForStopped, Transport::Http),
+        (RequestShape::ValidForStopped, Transport::ControlSocket),
+    ] {
+        let violations = walk_routes(&app, &bare_route, bare_bodies, shape, transport).await;
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("/api/v1/probe-json-bare/{id}")
+                && violations[0].contains("lacks"),
+            "{violations:?}"
+        );
+    }
+
+    let scheme_route: Vec<(Method, String)> = routes
+        .iter()
+        .filter(|(_, p)| p == "/api/v1/probe-json-scheme/{id}")
+        .cloned()
+        .collect();
+    assert_eq!(
+        scheme_route.len(),
+        1,
+        "scheme probe route must be discovered"
+    );
+    let scheme_bodies: &[RouteBody] = &[(
+        "POST",
+        "/api/v1/probe-json-scheme/{id}",
+        BodySpec::json(r#"{"name":"probe"}"#),
+    )];
+
+    for (shape, transport) in [
+        (RequestShape::UnknownId, Transport::Http),
+        (RequestShape::UnknownId, Transport::ControlSocket),
+        (RequestShape::ValidForStopped, Transport::Http),
+        (RequestShape::ValidForStopped, Transport::ControlSocket),
+    ] {
+        let violations = walk_routes(&app, &scheme_route, scheme_bodies, shape, transport).await;
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    // Missing from body table -> fails naming the route and what to add.
+    let missing = walk_routes(
+        &app,
+        &scheme_route,
+        &[],
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].contains("POST /api/v1/probe-json-scheme/{id}")
+            && missing[0].contains("missing from ROUTE_BODIES"),
+        "{missing:?}"
+    );
+
+    // Wrong method in body table -> fails naming both the missing POST and unserved PUT.
+    let wrong_method_bodies: &[RouteBody] = &[(
+        "PUT",
+        "/api/v1/probe-json-scheme/{id}",
+        BodySpec::json(r#"{"name":"probe"}"#),
+    )];
+    let wrong_method = walk_routes(
+        &app,
+        &scheme_route,
+        wrong_method_bodies,
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+    assert_eq!(wrong_method.len(), 2, "{wrong_method:?}");
+    assert!(
+        wrong_method
+            .iter()
+            .any(|v| v.contains("POST /api/v1/probe-json-scheme/{id}") && v.contains("missing")),
+        "{wrong_method:?}"
+    );
+    assert!(
+        wrong_method
+            .iter()
+            .any(|v| v.contains("PUT /api/v1/probe-json-scheme/{id}") && v.contains("not served")),
+        "{wrong_method:?}"
+    );
+
+    // Body rejected by DuxJson -> fails instead of stopping silently at validation.
+    let bad_body: &[RouteBody] = &[(
+        "POST",
+        "/api/v1/probe-json-scheme/{id}",
+        BodySpec::json("{}"),
+    )];
+    let rejected = walk_routes(
+        &app,
+        &scheme_route,
+        bad_body,
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(
+        rejected[0].contains("/api/v1/probe-json-scheme/{id}")
+            && rejected[0].contains("400 Bad Request invalid"),
+        "{rejected:?}"
+    );
+}
+
 // ── Source scan keeping non-2xx StatusCode:: inside answer.rs and auth/ ──────
 
 const ALLOWED_STATUS_CONSTS: &[&str] = &[
