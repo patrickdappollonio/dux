@@ -241,11 +241,15 @@ async fn admit_drop(
     }
 }
 
-/// Maximum bytes discarded from a refused drop: `file_drop_max_bytes`, or the default
-/// when `0` switches file drop off and leaves no configured size cap.
+/// Small fixed drain cap when file drop is switched off (`file_drop_max_bytes == 0`):
+/// keeps tiny refused uploads from tearing down the connection without draining up to 100 MiB.
+const SWITCHED_OFF_DRAIN_BYTES: usize = 8 * 1024;
+
+/// Maximum bytes discarded from a refused drop: `file_drop_max_bytes`, or
+/// [`SWITCHED_OFF_DRAIN_BYTES`] when `0` switches file drop off.
 fn drain_limit(max_bytes: usize) -> usize {
     match max_bytes {
-        0 => dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES,
+        0 => SWITCHED_OFF_DRAIN_BYTES,
         configured => configured,
     }
 }
@@ -3080,5 +3084,127 @@ mod tests {
         assert_route_drop_refusals_are_clauses().await;
         assert_dir_drop_refusals_are_clauses().await;
         assert_save_and_blocking_drop_refusals_are_clauses().await;
+    }
+
+    #[tokio::test]
+    async fn draining_a_refused_drop_when_switched_off_uses_a_small_fixed_cap() {
+        use futures_util::StreamExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let (_tmp, _wt, app) = router_with_limits(0, 4);
+
+        // Streamed upload when file drop is off must stop well short of the stream size
+        // (and nowhere near the 100 MiB default).
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&bytes_read);
+        let chunks = futures_util::stream::iter(0..64).map(move |_| {
+            counter.fetch_add(4096, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 4096]))
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=s1-slot&filename=shot.png")
+                    .body(axum::body::Body::from_stream(chunks))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
+        let read = bytes_read.load(Ordering::SeqCst);
+        assert!(
+            read <= 16 * 1024 + 4096,
+            "switched-off drain must stay within a small fixed cap, not 100 MiB; read {read} bytes"
+        );
+
+        // Declared large body when file drop is off must not be polled at all.
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&polled);
+        let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&[b'x'; 512]))
+        }));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/file-drop?pty=s1-slot&filename=shot.png")
+                    .header(axum::http::header::CONTENT_LENGTH, "1048576")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "switched-off refusal with a 1 MiB Content-Length must read nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_driven_drop_refusal_reads_as_a_clause() {
+        let world = drop_world().await;
+        let driver_page =
+            dux_core::pty_owners::PageId::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let pty_conn = 42u64;
+        world
+            .handle
+            .attachments()
+            .attach_terminal(
+                None,
+                "driver-conn",
+                dux_core::attachments::ConnectionFacts {
+                    surface: dux_core::attachments::Surface::Browser,
+                    device: Some("Safari on macOS".to_string()),
+                    address: None,
+                    verified: true,
+                    events: false,
+                    browser: None,
+                },
+                dux_core::attachments::Target {
+                    kind: dux_core::attachments::TargetKind::Tab,
+                    id: "s1-slot".to_string(),
+                    agent: Some("s1".to_string()),
+                },
+                dux_core::attachments::TerminalSocket {
+                    heard: dux_core::attachments::Heard::now(),
+                    pty_conn,
+                    page: Some(driver_page),
+                },
+            )
+            .unwrap();
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            pty_conn,
+            "Safari on macOS",
+        );
+
+        let resp = world
+            .app
+            .clone()
+            .oneshot(drop_req("pty=s1-slot&filename=shot.png", b"x".to_vec()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("driven")
+        );
+        let msg = extract_drop_message(resp).await;
+        assert!(msg.contains("Safari on macOS"), "got: {msg}");
+        assert_drop_clause("device-driven drop", &msg);
     }
 }

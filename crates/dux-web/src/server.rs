@@ -129,6 +129,25 @@ impl AppState {
     pub(crate) fn give_input_to(&self, pty_id: &str, conn_id: u64) {
         let _ = self.pty_size_owners.claim(pty_id, conn_id);
     }
+
+    /// Place `pty_id` in `row` and hand driving of it to `conn_id` from `device`, for tests.
+    #[cfg(test)]
+    pub(crate) fn drive_row(
+        &self,
+        pty_id: &str,
+        row: dux_core::pty_owners::RowKey,
+        conn_id: u64,
+        device: &str,
+    ) {
+        self.pty_size_owners.join_row(pty_id, row);
+        let _ = self.pty_size_owners.claim_for_resize(
+            pty_id,
+            conn_id,
+            dux_core::pty_owners::ResizeIntent::Plain,
+            Some(device),
+            |_| {},
+        );
+    }
 }
 
 /// Maximum size of a single inbound WebSocket MESSAGE, 16 MiB rather than tungstenite's
