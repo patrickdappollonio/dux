@@ -937,7 +937,11 @@ pub(crate) fn standalone_processes_keep_in(
         .into_iter()
         .map(|folder| crate::home_path::shorten_home(&folder))
         .collect();
-    let started_refs: Vec<&str> = started_in.iter().map(String::as_str).collect();
+    let other_folders: Vec<&str> = started_in
+        .iter()
+        .map(String::as_str)
+        .filter(|folder| *folder != short_folder)
+        .collect();
     let (some, are, them) = if running.len() == 1 {
         ("a process", "is", "it")
     } else {
@@ -952,7 +956,11 @@ pub(crate) fn standalone_processes_keep_in(
                 .text(format!(
                     " was kept: {some} that a standalone agent started in "
                 ));
-            prose.push_names(&started_refs);
+            if other_folders.is_empty() {
+                prose.push_text("it");
+            } else {
+                prose.push_names(&other_folders);
+            }
             prose.push_text(format!(
                 " {are} still running ({described}). dux never ends a standalone agent's \
                  processes; stop {them}, then remove the worktree from the worktree manager."
@@ -962,7 +970,11 @@ pub(crate) fn standalone_processes_keep_in(
         RemovalPlace::CreatedFolder => {
             let mut prose = crate::prose::Prose::new()
                 .text(format!("{some} that a standalone agent started in "));
-            prose.push_names(&started_refs);
+            if other_folders.is_empty() {
+                prose.push_text("it");
+            } else {
+                prose.push_names(&other_folders);
+            }
             prose.push_text(format!(
                 " {are} still running ({described}), and dux never ends a standalone agent's \
                  processes; stop {them} first"
@@ -13258,7 +13270,7 @@ mod tests {
             .expect("agent-delete kept worktree must carry prose segments");
         assert!(
             segments.contains(&ProseSegment::Name {
-                name: short,
+                name: short.clone(),
                 quoted: false,
             }),
             "folder must be a chip segment: {segments:?}"
@@ -13269,6 +13281,11 @@ mod tests {
                 quoted: true,
             }),
             "occupant name must be a chip segment: {segments:?}"
+        );
+        assert_eq!(
+            final_text.message().matches(&short).count(),
+            1,
+            "same-folder occupant must name the folder once: {final_text}"
         );
     }
 }

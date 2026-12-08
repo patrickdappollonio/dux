@@ -1162,6 +1162,11 @@ async fn occupied_worktree_and_leftover_deletes_return_occupant_and_folder_chips
         wt_segments.contains(&serde_json::json!({ "name": "solo-wt", "quoted": true })),
         "occupant name must be a chip: {wt_segments:?}"
     );
+    let wt_msg = wt_json["message"].as_str().expect("message");
+    assert!(
+        !wt_msg.contains("Try again once it has stopped"),
+        "agent occupant must not append stop instruction: {wt_msg}"
+    );
 
     // 2. Leftover folder POST delete on occupied folder.
     let resp = reqwest::Client::new()
@@ -1194,5 +1199,11 @@ async fn occupied_worktree_and_leftover_deletes_return_occupant_and_folder_chips
     assert!(
         lo_segments.contains(&serde_json::json!({ "name": "solo-lo", "quoted": true })),
         "occupant name must be a chip: {lo_segments:?}"
+    );
+    let lo_msg = lo_json["message"].as_str().expect("message");
+    assert_eq!(lo_msg.matches(&lo_short).count(), 1, "{lo_msg}");
+    assert!(
+        !lo_msg.contains("Try again once it has stopped"),
+        "standalone agent occupant must not append stop instruction: {lo_msg}"
     );
 }

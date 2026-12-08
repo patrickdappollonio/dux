@@ -821,19 +821,28 @@ impl Occupant {
                 directory,
                 standalone: true,
                 ..
-            } => crate::status_text![
-                "Kept the worktree at ",
-                n(worktree.to_string()),
-                ": standalone agent ",
-                q(label.clone()),
-                " runs in ",
-                n(crate::home_path::shorten_home(std::path::Path::new(
-                    directory
-                ))),
-                ", inside it, and dux never removes a standalone agent's folder or stops it to \
-                 make way. Delete that agent, or move its folder out of the worktree, then \
-                 remove the worktree from the worktree manager."
-            ],
+            } => {
+                let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+                let mut text = crate::status_text![
+                    "Kept the worktree at ",
+                    n(worktree.to_string()),
+                    ": standalone agent ",
+                    q(label.clone()),
+                    " runs in "
+                ];
+                if dir == worktree {
+                    text.push("it");
+                } else {
+                    text.push_name(dir);
+                    text.push(", inside it");
+                }
+                text.push(
+                    ", and dux never removes a standalone agent's folder or stops it to make way. \
+                     Delete that agent, or move its folder out of the worktree, then remove the \
+                     worktree from the worktree manager.",
+                );
+                text
+            }
             Occupant::Agent {
                 label,
                 directory,
@@ -859,16 +868,28 @@ impl Occupant {
                 " started working in it while this agent was shutting down. Remove it from \
                  the worktree manager if you still want it gone."
             ],
-            Occupant::Project { name, path } => crate::status_text![
-                "Kept the worktree at ",
-                n(worktree.to_string()),
-                ": project ",
-                q(name.clone()),
-                " has its repository at ",
-                n(crate::home_path::shorten_home(std::path::Path::new(path))),
-                ", inside it, and removing the worktree would delete that repository too. \
-                 Remove the project from dux first."
-            ],
+            Occupant::Project { name, path } => {
+                let dir = crate::home_path::shorten_home(std::path::Path::new(path));
+                let mut text = crate::status_text![
+                    "Kept the worktree at ",
+                    n(worktree.to_string()),
+                    ": project ",
+                    q(name.clone()),
+                    " has its repository "
+                ];
+                if dir == worktree {
+                    text.push("here");
+                } else {
+                    text.push("at ");
+                    text.push_name(dir);
+                    text.push(", inside it");
+                }
+                text.push(
+                    ", and removing the worktree would delete that repository too. Remove the \
+                     project from dux first.",
+                );
+                text
+            }
             Occupant::BeingCreated => crate::status_text![
                 "Kept the worktree at ",
                 n(worktree.to_string()),

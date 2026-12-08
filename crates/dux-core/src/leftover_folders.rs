@@ -1033,13 +1033,21 @@ pub fn leftover_removal_report(
             n(path),
             " is already being deleted."
         ]),
-        LeftoverRemovalOutcome::Busy { reason } => warning(crate::status_text![
-            "Nothing was deleted from ",
-            n(crate::home_path::shorten_home(Path::new(path))),
-            ": ",
-            crate::engine::strip_trailing_period(reason.prose()),
-            ". Try again once it has stopped."
-        ]),
+        LeftoverRemovalOutcome::Busy { reason } => {
+            let mut text = crate::status_text![
+                "Nothing was deleted from ",
+                n(crate::home_path::shorten_home(Path::new(path))),
+                ": ",
+                crate::engine::strip_trailing_period(reason.prose())
+            ];
+            match reason {
+                crate::engine::KeptReason::AlreadyInstructs(_) => text.push("."),
+                crate::engine::KeptReason::NeedsInstruction(_) => {
+                    text.push(". Try again once it has stopped.");
+                }
+            }
+            warning(text)
+        }
         LeftoverRemovalOutcome::StillThere {
             leftovers,
             more,
@@ -1886,6 +1894,25 @@ mod tests {
                 quoted: true,
             }),
             "occupant name must be a chip segment: {segments:?}"
+        );
+        let plain = report.message.message();
+        assert_eq!(plain.matches(&short).count(), 1, "{plain}");
+        assert!(
+            !plain.contains("Try again once it has stopped"),
+            "standalone agent occupant already instructs: {plain}"
+        );
+
+        let process_outcome = LeftoverRemovalOutcome::Busy {
+            reason: crate::engine::KeptReason::NeedsInstruction("a terminal open in it".into()),
+        };
+        let process_report = leftover_removal_report(&path, &process_outcome);
+        assert!(
+            process_report
+                .message
+                .message()
+                .contains("Try again once it has stopped."),
+            "process occupant needs stop instruction: {}",
+            process_report.message
         );
     }
 

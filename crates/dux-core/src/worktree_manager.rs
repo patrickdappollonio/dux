@@ -354,10 +354,13 @@ pub fn outcome_refusal_prose(
                 .name(crate::home_path::shorten_home(Path::new(requested_path)))
                 .text(": ")
                 .then(crate::engine::strip_trailing_period(reason.prose()));
-            Some(prose.text(
-                ". Try again once it has stopped (close that terminal, or wait for the deleted \
-                 agent to finish stopping).",
-            ))
+            Some(match reason {
+                crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+                crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
+                    ". Try again once it has stopped (close that terminal, or wait for the \
+                     deleted agent to finish stopping).",
+                ),
+            })
         }
         RemovalOutcome::BeingRemoved => Some(
             crate::prose::Prose::new()
@@ -1252,6 +1255,66 @@ mod tests {
             }),
             "occupant name must be a chip segment: {:?}",
             prose.segments()
+        );
+    }
+
+    #[test]
+    fn outcome_refusal_prose_names_folder_once_and_gives_one_fitting_instruction() {
+        let folder = Path::new("/tmp/wt/x");
+        let project_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Project {
+                name: "p".into(),
+                path: "/tmp/wt/x".into(),
+            }
+            .reason_for(folder),
+        };
+        let project_sentence = outcome_refusal_prose("/tmp/wt/x", &project_busy)
+            .expect("busy refusal")
+            .plain();
+        assert_eq!(
+            project_sentence.matches("/tmp/wt/x").count(),
+            1,
+            "{project_sentence}"
+        );
+        assert!(
+            !project_sentence.contains("Try again once it has stopped"),
+            "project occupant already instructs: {project_sentence}"
+        );
+        let path_pos = project_sentence.find("/tmp/wt/x").expect("path present");
+        if let Some(here_pos) = project_sentence.find("here") {
+            assert!(
+                path_pos < here_pos,
+                "must never say 'here' before naming the path: {project_sentence}"
+            );
+        }
+
+        let agent_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Agent {
+                id: "a1".into(),
+                label: "a".into(),
+                directory: "/tmp/wt/x/sub".into(),
+                standalone: false,
+                exact: false,
+            }
+            .reason_for(folder),
+        };
+        let agent_sentence = outcome_refusal_prose("/tmp/wt/x", &agent_busy)
+            .expect("busy refusal")
+            .plain();
+        assert!(
+            !agent_sentence.contains("Try again once it has stopped"),
+            "agent occupant already instructs: {agent_sentence}"
+        );
+
+        let process_busy = RemovalOutcome::Busy {
+            reason: crate::engine::Occupant::Process("a terminal open in it").reason_for(folder),
+        };
+        let process_sentence = outcome_refusal_prose("/tmp/wt/x", &process_busy)
+            .expect("busy refusal")
+            .plain();
+        assert!(
+            process_sentence.contains("Try again once it has stopped"),
+            "process occupant needs stop instruction: {process_sentence}"
         );
     }
 }
