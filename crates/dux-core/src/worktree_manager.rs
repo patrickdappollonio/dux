@@ -322,6 +322,16 @@ impl std::fmt::Display for RemovalError {
 
 impl std::error::Error for RemovalError {}
 
+/// How a person sees which worktrees the manager lists now, which a refusal
+/// for a folder it no longer manages tells them to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListAgain {
+    /// The web dialog, whose list is refreshed in place.
+    Refresh,
+    /// The terminal UI's manager, which is reopened.
+    Reopen,
+}
+
 /// The refusal sentence for a worktree-manager removal that did not remove the
 /// worktree, built once with every path and occupant name as a chip so both
 /// surfaces render the same sentence. `None` when the worktree was removed.
@@ -329,15 +339,26 @@ pub fn outcome_refusal_prose(
     requested_path: &str,
     outcome: &RemovalOutcome,
 ) -> Option<crate::prose::Prose> {
+    outcome_refusal_prose_listing(requested_path, outcome, ListAgain::Refresh)
+}
+
+/// [`outcome_refusal_prose`], telling the person to see the current list the
+/// way `list_again` says.
+pub fn outcome_refusal_prose_listing(
+    requested_path: &str,
+    outcome: &RemovalOutcome,
+    list_again: ListAgain,
+) -> Option<crate::prose::Prose> {
     match outcome {
         RemovalOutcome::NotManaged => Some(
             crate::prose::Prose::new()
                 .text("Nothing was removed: ")
                 .name(requested_path)
-                .text(
-                    " is not a managed worktree of this project. Refresh the worktree list to \
-                     see what exists now.",
-                ),
+                .text(" is not a managed worktree of this project. ")
+                .text(match list_again {
+                    ListAgain::Refresh => "Refresh the worktree list to see what exists now.",
+                    ListAgain::Reopen => "Reopen the worktree manager to see the current list.",
+                }),
         ),
         RemovalOutcome::Attached => Some(
             crate::prose::Prose::new()
