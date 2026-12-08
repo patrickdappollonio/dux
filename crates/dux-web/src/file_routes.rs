@@ -1958,29 +1958,6 @@ enum OpenInEditorError {
     },
 }
 
-#[cfg(test)]
-tokio::task_local! {
-    static DETECTED_EDITORS_OVERRIDE: Vec<dux_core::editor::DetectedEditor>;
-}
-
-#[cfg(test)]
-pub(crate) async fn with_no_installed_editors<F: std::future::Future>(f: F) -> F::Output {
-    DETECTED_EDITORS_OVERRIDE.scope(Vec::new(), f).await
-}
-
-#[cfg(test)]
-async fn with_detected_editors<F: std::future::Future>(
-    editors: Vec<dux_core::editor::DetectedEditor>,
-    f: F,
-) -> F::Output {
-    DETECTED_EDITORS_OVERRIDE.scope(editors, f).await
-}
-
-#[cfg(test)]
-fn detected_editors_override() -> Option<Vec<dux_core::editor::DetectedEditor>> {
-    DETECTED_EDITORS_OVERRIDE.try_with(Clone::clone).ok()
-}
-
 fn editor_spawn_unrunnable(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
@@ -2081,8 +2058,7 @@ async fn open_in_editor<R: EditorRoot>(
     let path = op.path;
     let path_for_err = path.clone();
     let requested = op.editor;
-    #[cfg(test)]
-    let editors_override = detected_editors_override();
+    let detect_editors = std::sync::Arc::clone(&state.detect_editors);
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
     let result =
@@ -2097,11 +2073,7 @@ async fn open_in_editor<R: EditorRoot>(
                     }
                     Err(e) => return Err(OpenInEditorError::Path(anyhow::Error::new(e))),
                 }
-                #[cfg(test)]
-                let editors =
-                    editors_override.unwrap_or_else(dux_core::editor::detect_installed_editors);
-                #[cfg(not(test))]
-                let editors = dux_core::editor::detect_installed_editors();
+                let editors = (detect_editors)();
                 let requested_editor = requested.is_some();
                 let choice = match requested {
                     Some(name) => {
@@ -2445,9 +2417,11 @@ mod tests {
             router_with_session_through(|handle| handle)
         }
 
-        /// [`router_with_session`] with the engine handle passed through `wrap`.
-        fn router_with_session_through(
+        /// [`router_with_session`] with the engine handle passed through `wrap`
+        /// and custom [`crate::server::RouterParams`].
+        fn router_with_session_params(
             wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+            params: crate::server::RouterParams,
         ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().to_path_buf();
@@ -2477,8 +2451,25 @@ mod tests {
             }
             let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
             let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-            let app = crate::server::router(wrap(handle));
+            let app = crate::server::build_app(wrap(handle), axum::Router::new(), params);
             (tmp, wt, app)
+        }
+
+        /// [`router_with_session`] with the engine handle passed through `wrap`.
+        fn router_with_session_through(
+            wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+            router_with_session_params(wrap, crate::server::RouterParams::plain_http())
+        }
+
+        fn router_with_editors(
+            editors: std::sync::Arc<std::sync::Mutex<Vec<dux_core::editor::DetectedEditor>>>,
+        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+            router_with_session_params(
+                |handle| handle,
+                crate::server::RouterParams::plain_http()
+                    .with_editor_detector(move || editors.lock().unwrap().clone()),
+            )
         }
 
         /// A delete whose occupancy check the engine takes and never answers is
@@ -3737,15 +3728,15 @@ mod tests {
                 Some("editor")
             );
 
-            let resp = crate::file_routes::with_no_installed_editors(async {
-                app.oneshot(json_req(
+            let (_tmp_empty, _wt_empty, empty_app) =
+                router_with_editors(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+            let resp = empty_app
+                .oneshot(json_req(
                     "/api/v1/sessions/s1/files/open-in-editor",
                     &serde_json::json!({ "path": "hello.txt" }),
                 ))
                 .await
-                .unwrap()
-            })
-            .await;
+                .unwrap();
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),
@@ -3758,24 +3749,23 @@ mod tests {
         async fn open_in_editor_answers_422_when_editor_program_is_missing_or_unrunnable() {
             use std::os::unix::fs::PermissionsExt;
 
-            let (tmp, _wt, app) = router_with_session();
+            let editors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (tmp, _wt, app) = router_with_editors(std::sync::Arc::clone(&editors));
             let missing_cmd = tmp.path().join("no-such-dir").join("true");
-            let missing_editor = dux_core::editor::DetectedEditor {
+            *editors.lock().unwrap() = vec![dux_core::editor::DetectedEditor {
                 kind: dux_core::editor::EditorKind::Zed,
                 label: "Zed",
                 config_key: "zed",
                 command: missing_cmd.to_string_lossy().into_owned(),
-            };
-            let resp = crate::file_routes::with_detected_editors(vec![missing_editor], async {
-                app.clone()
-                    .oneshot(json_req(
-                        "/api/v1/sessions/s1/files/open-in-editor",
-                        &serde_json::json!({ "path": "hello.txt", "editor": "zed" }),
-                    ))
-                    .await
-                    .unwrap()
-            })
-            .await;
+            }];
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt", "editor": "zed" }),
+                ))
+                .await
+                .unwrap();
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),
@@ -3798,21 +3788,19 @@ mod tests {
             let non_exec = tmp.path().join("true");
             std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let unrunnable_editor = dux_core::editor::DetectedEditor {
+            *editors.lock().unwrap() = vec![dux_core::editor::DetectedEditor {
                 kind: dux_core::editor::EditorKind::VsCode,
                 label: "VS Code",
                 config_key: "vscode",
                 command: non_exec.to_string_lossy().into_owned(),
-            };
-            let resp = crate::file_routes::with_detected_editors(vec![unrunnable_editor], async {
-                app.oneshot(json_req(
+            }];
+            let resp = app
+                .oneshot(json_req(
                     "/api/v1/sessions/s1/files/open-in-editor",
                     &serde_json::json!({ "path": "hello.txt", "editor": "vscode" }),
                 ))
                 .await
-                .unwrap()
-            })
-            .await;
+                .unwrap();
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),

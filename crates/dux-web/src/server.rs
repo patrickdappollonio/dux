@@ -105,7 +105,13 @@ pub struct AppState {
     /// Flips to `true` when the core serving this router starts handing the
     /// engine to the next one; a long operation wait then answers at once.
     pub(crate) hand_over: Arc<tokio::sync::watch::Sender<bool>>,
+    /// Supplies installed editors for `/files/open-in-editor`.
+    pub(crate) detect_editors: EditorDetector,
 }
+
+/// Detector closure behind `/files/open-in-editor`.
+pub(crate) type EditorDetector =
+    Arc<dyn Fn() -> Vec<dux_core::editor::DetectedEditor> + Send + Sync>;
 
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -401,6 +407,8 @@ pub struct RouterParams {
     /// The hand-over signal of the core that serves this router (see
     /// [`AppState::hand_over`]). A router nobody hands over gets its own.
     pub(crate) hand_over: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    /// Detector closure for `/files/open-in-editor`.
+    pub(crate) detect_editors: EditorDetector,
 }
 
 impl std::fmt::Debug for RouterParams {
@@ -467,6 +475,7 @@ impl RouterParams {
             ownership_publisher: None,
             connections_gauge: None,
             hand_over: None,
+            detect_editors: Arc::new(dux_core::editor::detect_installed_editors),
         }
     }
 
@@ -504,6 +513,17 @@ impl RouterParams {
     #[must_use]
     pub fn with_release_notes_api_base(mut self, base: impl Into<String>) -> Self {
         self.release_notes_api_base = base.into();
+        self
+    }
+
+    /// Supply the editor detector `/files/open-in-editor` asks; defaults to
+    /// [`dux_core::editor::detect_installed_editors`].
+    #[must_use]
+    pub fn with_editor_detector(
+        mut self,
+        detector: impl Fn() -> Vec<dux_core::editor::DetectedEditor> + Send + Sync + 'static,
+    ) -> Self {
+        self.detect_editors = Arc::new(detector);
         self
     }
 
@@ -946,6 +966,7 @@ pub fn build_app(
             .hand_over
             .clone()
             .unwrap_or_else(|| Arc::new(tokio::sync::watch::Sender::new(false))),
+        detect_editors: Arc::clone(&params.detect_editors),
     };
 
     let router = gated_routes(state, extra_gated);
