@@ -6081,15 +6081,20 @@ export function closeGlobalEnv(): void {
 // The keys of the writes whose failure this page told the person itself: dux's
 // status for the same write is not shown again.
 const toldHere = new Set<string>()
-const TOLD_HERE_LIMIT = 20
+const REMEMBERED_KEY_LIMIT = 20
+
+/** Adds `key` to `keys`; a full set first forgets its oldest key. */
+function rememberKey(keys: Set<string>, key: string): void {
+  if (!keys.has(key) && keys.size >= REMEMBERED_KEY_LIMIT) {
+    keys.delete(keys.values().next().value as string)
+  }
+  keys.add(key)
+}
 
 /** Takes away dux's status for a write whose record `operation` names, and
  * keeps its end from showing, since the caller tells what became of it. */
 function tellingOperation(operation: string): void {
-  if (!toldHere.has(operation) && toldHere.size >= TOLD_HERE_LIMIT) {
-    toldHere.delete(toldHere.values().next().value as string)
-  }
-  toldHere.add(operation)
+  rememberKey(toldHere, operation)
   dismissNotification(operation)
 }
 
@@ -7926,7 +7931,7 @@ function forgottenCreateAnswer(
 }
 
 function noReplyCame(e: ReplyError): boolean {
-  return e.reason === "network" || e.reason === "timeout" || e.reason === "aborted"
+  return isUnansweredReason(e.reason)
 }
 
 /** True when what dux answered a create leaves it unknown whether the thing
@@ -8254,10 +8259,7 @@ function askReviewCopy(event: EventsServerMessage): "opened" | "notice" | null {
   if (pending.late && state.createAgentTarget !== null && !createFormStillHolds(pending.sent)) {
     return "notice"
   }
-  if (event.key) {
-    if (askedKeys.size >= 20) askedKeys.clear()
-    askedKeys.add(event.key)
-  }
+  if (event.key) rememberKey(askedKeys, event.key)
   dismissNotification(event.key ?? ANON_TOAST_ID)
   setState({
     createAgentTarget: { kind: "pr", projectId: pending.projectId },

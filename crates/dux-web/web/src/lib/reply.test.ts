@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   REASON_KINDS,
   SUBJECTS,
+  isUnansweredReason,
   readReply,
   send,
 } from "./reply"
@@ -316,6 +317,16 @@ function hangUntilAborted(_path: string, init: RequestInit): Promise<Response> {
     })
   })
 }
+
+describe("the reasons that mean no reply came", () => {
+  it.each(["timeout", "network", "aborted", "unbuilt"] as const)("lists %s", (reason) => {
+    expect(isUnansweredReason(reason)).toBe(true)
+  })
+
+  it.each(["unavailable", "no-answer", "not-sent", null] as const)("does not list %s", (reason) => {
+    expect(isUnansweredReason(reason)).toBe(false)
+  })
+})
 
 describe("send", () => {
   it("resolves a body that cannot be turned into JSON as a request that was not sent", async () => {

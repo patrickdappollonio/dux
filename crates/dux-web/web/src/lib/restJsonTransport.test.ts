@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { setConnectionId } from "./connection"
+import { type ReplyError, isServerNoAnswer } from "./jsonRequest"
 import { PAGE_HEADER, pageSeatId } from "./pageSeat"
 import { ProjectsApiError, projectsApi } from "./projectsApi"
 import { SessionsApiError, sessionsApi } from "./sessionsApi"
@@ -127,7 +128,8 @@ describe.each(clients)("$name JSON transport", (client) => {
     const unbuilt =
       "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
     expect(error).toBeInstanceOf(client.ErrorType)
-    expect(error).toMatchObject({ message: unbuilt, status: 0, unsure: false })
+    expect(error).toMatchObject({ message: unbuilt, status: 0, said: unbuilt, unsure: false })
+    expect(isServerNoAnswer(error as ReplyError)).toBe(false)
   })
 
   it("parses a successful JSON response", async () => {

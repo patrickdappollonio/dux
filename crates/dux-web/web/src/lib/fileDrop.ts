@@ -3,7 +3,7 @@
 
 import { formatBytes } from "./formatStats"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
-import type { Reason, Unanswered } from "./reply"
+import { isUnansweredReason, type Reason, type Unanswered } from "./reply"
 import { singleQuoted } from "./shellQuote"
 
 /// How many file names one toast spells out before it points at the folder
@@ -85,11 +85,7 @@ export function dropRefusalReason(reply: DropRefusal): string | Prose {
       "the server was busy with other uploads, so it was not saved; try the drop again in a moment"
     )
   }
-  if (
-    reply.reason === "network" ||
-    reply.reason === "timeout" ||
-    reply.reason === "aborted"
-  ) {
+  if (isUnansweredReason(reply.reason)) {
     return reply.message.trim() || "the server could not be reached"
   }
   if (said !== null) return said

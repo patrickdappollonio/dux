@@ -702,7 +702,8 @@ export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
   return outcome.kind === "no-answer" && outcome.reply.status === 0
 }
 
-/** True when a `no-answer` reason is a client-side non-reply (timeout, network drop, or abort). */
+/** True when no reply came, whatever the reason: the request timed out, the
+ * network failed, the caller cancelled it, or it was never sent. */
 export function isUnansweredReason(reason: Reason | Unanswered | null): reason is Unanswered {
-  return reason === "timeout" || reason === "network" || reason === "aborted"
+  return reason === "timeout" || reason === "network" || reason === "aborted" || reason === "unbuilt"
 }

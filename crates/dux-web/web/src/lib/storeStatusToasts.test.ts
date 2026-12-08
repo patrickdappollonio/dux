@@ -921,4 +921,52 @@ describe("a create that asks for a review copy", () => {
     expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "pr", projectId: "p1" })
     expect(mod.getSnapshot().createAgentReviewCopy).not.toBeNull()
   })
+
+  it("forgets only the oldest question once 20 are remembered, so the others are not asked twice", async () => {
+    const mod = await loadStoreWithBootstrap()
+    const { toast } = await import("sonner")
+
+    for (let n = 1; n <= 21; n += 1) {
+      mod.openCreateAgentFromPr("p1")
+      mod.setCreateAgentPrInput(`#${n}`)
+      mod.setCreateAgentDraft(`review-${n}`)
+      mod.submitNameDialog(`review-${n}`)
+      await vi.waitFor(() => expect(createBodies()).toHaveLength(n))
+    }
+    createBodies().forEach((body, i) => {
+      mod.eventsSocket.onEvent(refusal(body.ask_id, `op-${i + 1}`))
+    })
+    expect(mod.getSnapshot().createAgentReviewCopy).not.toBeNull()
+
+    // A replay of a question still remembered is not a toast over the dialog.
+    mod.eventsSocket.onEvent({ ...refusal("", "op-2"), ask: undefined })
+    expect(toast.error).not.toHaveBeenCalled()
+    // The oldest was forgotten, so its replay is an ordinary error toast.
+    mod.eventsSocket.onEvent({ ...refusal("", "op-1"), ask: undefined })
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
 })
+
+describe("a change whose body this browser could not put together", () => {
+  const UNBUILT =
+    "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
+  const unwritable = {
+    toJSON() {
+      throw new Error("could not write")
+    },
+  }
+
+  it.each([
+    ["the provider change", (m: StoreModule) => m.changeAgentProvider("s1", unwritable as never)],
+    ["the base branch change", (m: StoreModule) => m.changeBaseBranch("p1", unwritable as never)],
+  ] as const)("%s tells the dialog it was not sent, that nothing changed, and to reload", async (_, act) => {
+    const mod = await loadStore()
+    const answer = await act(mod)
+    expect(answer).toMatchObject({ kind: "refused", notice: "error" })
+    expect(proseOrText(answer.kind === "refused" ? answer.message : null)).toBe(UNBUILT)
+  })
+})
+
+function proseOrText(message: unknown): string {
+  return typeof message === "string" ? message : renderToStaticMarkup(createElement(Fragment, null, renderProse(message as Prose)))
+}

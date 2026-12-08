@@ -25,8 +25,8 @@ export interface AnswerRead {
   /** The operation record the answer names, or null. */
   operation: string | null
   /** dux's own sentence, with its names as chips when dux sent them, or the
-   * app's own for a request it could not send; null when the reply carried no
-   * sentence or no reply came. */
+   * app's own for a request it could not put together; null when the reply
+   * carried no sentence or no reply came. */
   said: string | Prose | null
   /** True when no answer says whether the change was made. */
   unsure: boolean
@@ -63,6 +63,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
 }
 
 function saidIn(outcome: Outcome<unknown>): string | Prose | null {
+  if (outcome.reason === "unbuilt") return outcome.prose
   if (outcome.reply.status === 0) return null
   const stated = statedMessage(outcome)
   if (stated !== null) return outcome.message === stated ? outcome.prose : stated
