@@ -3275,12 +3275,11 @@ mod tests {
         let mut plain_session = app.engine.sessions[0].clone();
         plain_session.id = "s-plain".to_string();
         plain_session.slot_tab_id = "s-plain-slot".to_string();
-        plain_session.workspace = dux_core::model::AgentWorkspace::Folder(
-            dux_core::model::FolderWorkspace {
+        plain_session.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
                 folder_path: plain_root.to_string_lossy().into_owned(),
                 origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
-            },
-        );
+            });
         app.engine.sessions.push(plain_session);
         let _ = app
             .engine

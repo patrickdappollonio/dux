@@ -184,8 +184,10 @@ pub(crate) fn removal_wait_expired_message(
             waited.as_secs()
         ))
         .name(crate::home_path::shorten_home(path))
-        .text(" to finish and it had not, so the worktree was kept. Remove it from the worktree \
-               manager once that is done, or raise ")
+        .text(
+            " to finish and it had not, so the worktree was kept. Remove it from the worktree \
+               manager once that is done, or raise ",
+        )
         .name("removal_wait_seconds")
         .text(" in ")
         .name("config.toml")

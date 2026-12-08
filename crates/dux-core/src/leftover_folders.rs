@@ -1033,21 +1033,7 @@ pub fn leftover_removal_report(
             n(path),
             " is already being deleted."
         ]),
-        LeftoverRemovalOutcome::Busy { reason } => {
-            let mut text = crate::status_text![
-                "Nothing was deleted from ",
-                n(crate::home_path::shorten_home(Path::new(path))),
-                ": ",
-                crate::engine::strip_trailing_period(reason.prose())
-            ];
-            match reason {
-                crate::engine::KeptReason::AlreadyInstructs(_) => text.push("."),
-                crate::engine::KeptReason::NeedsInstruction(_) => {
-                    text.push(". Try again once it has stopped.");
-                }
-            }
-            warning(text)
-        }
+        LeftoverRemovalOutcome::Busy { reason } => warning(busy_leftover_message(path, reason)),
         LeftoverRemovalOutcome::StillThere {
             leftovers,
             more,
@@ -1067,6 +1053,25 @@ pub fn leftover_removal_report(
             branches,
         ),
     }
+}
+
+fn busy_leftover_message(
+    path: &str,
+    reason: &crate::engine::KeptReason,
+) -> crate::status_text::StatusText {
+    let mut text = crate::status_text![
+        "Nothing was deleted from ",
+        n(crate::home_path::shorten_home(Path::new(path))),
+        ": ",
+        crate::engine::strip_trailing_period(reason.prose())
+    ];
+    match reason {
+        crate::engine::KeptReason::AlreadyInstructs(_) => text.push("."),
+        crate::engine::KeptReason::NeedsInstruction(_) => {
+            text.push(". Try again once it has stopped.");
+        }
+    }
+    text
 }
 
 fn still_there_message(

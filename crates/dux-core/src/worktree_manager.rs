@@ -609,11 +609,7 @@ impl AdmittedRemoval {
         let requested_text = worktree.to_string_lossy().into_owned();
         if let Err(error) = end_processes_left_in(&registry, &processes, &worktree, &requested_text)
         {
-            let lease_err = match &error {
-                RemovalError::InTheWay(prose) => crate::status_text::StatusText::from(prose.clone()),
-                _ => crate::status_text::StatusText::plain(error.to_string()),
-            };
-            lease.finish(Err(lease_err));
+            lease.finish(Err(removal_error_status(&error)));
             return Err(error);
         }
         let look = || {
@@ -636,29 +632,24 @@ impl AdmittedRemoval {
             )
             .map_err(|reason| RemovalError::InTheWay(in_the_way_prose(&worktree, &reason)))
         };
+        let branch_removal = if delete_branch {
+            BranchRemoval::Delete
+        } else {
+            BranchRemoval::Keep
+        };
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(
-                    &project,
-                    &paths,
-                    &[],
-                    &worktree,
-                    if delete_branch {
-                        BranchRemoval::Delete
-                    } else {
-                        BranchRemoval::Keep
-                    },
-                )
-                .map_err(|err| {
-                    crate::leftover_folders::record_if_leftover(
-                        &paths.sessions_db_path,
-                        Path::new(&project.path),
-                        &project.id,
-                        None,
-                        err,
-                    )
-                })
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, branch_removal)
+                    .map_err(|err| {
+                        crate::leftover_folders::record_if_leftover(
+                            &paths.sessions_db_path,
+                            Path::new(&project.path),
+                            &project.id,
+                            None,
+                            err,
+                        )
+                    })
             },
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
@@ -667,6 +658,13 @@ impl AdmittedRemoval {
         );
         lease.finish(lease_outcome(&outcome));
         outcome
+    }
+}
+
+fn removal_error_status(error: &RemovalError) -> crate::status_text::StatusText {
+    match error {
+        RemovalError::InTheWay(prose) => crate::status_text::StatusText::from(prose.clone()),
+        _ => crate::status_text::StatusText::plain(error.to_string()),
     }
 }
 

@@ -1069,13 +1069,16 @@ mod tests {
     #[test]
     fn non_dux_server_error_on_a_change_uses_full_sentences_for_html_empty_and_short_bodies() {
         let (_fake, addr) = FakeDux::tcp(|seen| match seen.path.as_str() {
-            "/api/v1/auth/status" => {
-                Reply::json(200, r#"{"password_set":false,"required_here":false,"signed_in":false}"#)
-            }
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":false,"required_here":false,"signed_in":false}"#,
+            ),
             "/api/v1/build" => Reply::json(200, BUILD),
-            path if path.starts_with("/api/v1/change-html") => {
-                Reply::with_headers(502, &[], "<html><body><h1>502 Bad Gateway</h1></body></html>")
-            }
+            path if path.starts_with("/api/v1/change-html") => Reply::with_headers(
+                502,
+                &[],
+                "<html><body><h1>502 Bad Gateway</h1></body></html>",
+            ),
             path if path.starts_with("/api/v1/change-empty") => Reply::with_headers(504, &[], ""),
             path if path.starts_with("/api/v1/change-short") => {
                 Reply::with_headers(500, &[], "upstream timed out")

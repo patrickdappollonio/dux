@@ -776,7 +776,10 @@ mod tests {
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
             !app.status.text().contains("op-cfg-1")
-                && app.status.text().contains("still being written to config.toml"),
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
             "settle_guarded must route ConfigWrite InTheWay through set_engine_error: {}",
             app.status.text()
         );
@@ -792,10 +795,7 @@ mod tests {
                 ),
             )),
         );
-        let (_, _, status_text) = app
-            .status
-            .most_recent_tui_status()
-            .expect("refusal status");
+        let (_, _, status_text) = app.status.most_recent_tui_status().expect("refusal status");
         let prose = status_text.prose().expect("prose segments");
         assert!(
             prose

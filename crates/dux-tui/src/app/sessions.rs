@@ -13536,17 +13536,24 @@ mod tests {
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
             !app.status.text().contains("op-cfg-term")
-                && app.status.text().contains("still being written to config.toml"),
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
             "do_delete_terminal must route InTheWay through set_engine_error: {}",
             app.status.text()
         );
 
-        app.status.set(now, None, crate::statusline::StatusTone::Info, "");
+        app.status
+            .set(now, None, crate::statusline::StatusTone::Info, "");
         assert!(app.do_delete_terminal_row(&row_id).is_none());
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
             !app.status.text().contains("op-cfg-term")
-                && app.status.text().contains("still being written to config.toml"),
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
             "do_delete_terminal_row must route InTheWay through set_engine_error: {}",
             app.status.text()
         );

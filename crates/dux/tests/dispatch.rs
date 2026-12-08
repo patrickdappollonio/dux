@@ -919,10 +919,7 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
     let stderr = run.stderr();
     let second_line = stderr.lines().nth(1).expect("second line");
     assert_eq!(second_line.matches("box").count(), 1, "{second_line}");
-    assert!(
-        !second_line.contains("It ends on its own"),
-        "{second_line}"
-    );
+    assert!(!second_line.contains("It ends on its own"), "{second_line}");
     assert_eq!(run.stdout(), "Signed in to box.\n");
 }
 
@@ -1054,7 +1051,12 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
         assert_eq!(run.code(), want_code, "{name}: {}", run.stderr());
         assert_eq!(run.stdout(), "", "{name}");
         assert!(!run.stderr().contains(".."), "{name}: {}", run.stderr());
-        assert_eq!(run.stderr().matches(name).count(), 1, "{name}: {}", run.stderr());
+        assert_eq!(
+            run.stderr().matches(name).count(),
+            1,
+            "{name}: {}",
+            run.stderr()
+        );
         assert!(
             !run.stderr().contains("It ends on its own"),
             "{name}: {}",

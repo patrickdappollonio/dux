@@ -1083,12 +1083,12 @@ pub(crate) fn occupant_after_wait(
             }
         };
         if !alive.is_empty() {
-            return Some(KeptReason::NeedsInstruction(crate::prose::Prose::new().text(
-                format!(
+            return Some(KeptReason::NeedsInstruction(
+                crate::prose::Prose::new().text(format!(
                     "something dux started there after the delete is running in it ({})",
                     crate::process_sessions::describe(&alive)
-                ),
-            )));
+                )),
+            ));
         }
     }
     // Where every process dux follows is standing NOW: a shell that was
@@ -1208,12 +1208,12 @@ pub(crate) fn wait_then_last_look_in(
             RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
                 crate::engine::removal::removal_wait_expired_message(lease.path(), wait, &still),
             ),
-            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(
-                crate::prose::Prose::new().text(format!(
+            RemovalPlace::CreatedFolder => {
+                KeptReason::NeedsInstruction(crate::prose::Prose::new().text(format!(
                     "dux waited {} seconds for {still} in it to finish and it had not",
                     wait.as_secs()
-                )),
-            ),
+                )))
+            }
         });
     }
     // A removal of a folder around this one, or inside it, never runs at the
@@ -1233,12 +1233,12 @@ pub(crate) fn wait_then_last_look_in(
                         wait.as_secs()
                     )),
             ),
-            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(
-                crate::prose::Prose::new().text(format!(
+            RemovalPlace::CreatedFolder => {
+                KeptReason::NeedsInstruction(crate::prose::Prose::new().text(format!(
                     "a removal of a folder around or inside it was still running after {}s",
                     wait.as_secs()
-                )),
-            ),
+                )))
+            }
         });
     }
     // A spawn that began before the claim registers its session in a
@@ -4090,8 +4090,8 @@ impl Engine {
         self.removal_coordination.labels.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
         // deletion's single final rather than as a delete of its own.
-        if let Some(reaction) =
-            self.cascade_removal_completed(&session_id, result.as_ref().err().map(StatusText::message))
+        if let Some(reaction) = self
+            .cascade_removal_completed(&session_id, result.as_ref().err().map(StatusText::message))
         {
             return reaction;
         }
@@ -13237,11 +13237,7 @@ mod tests {
         let short = crate::home_path::shorten_home(&folder);
 
         let mut deleted = sample_session("s-del", "p1", "gone");
-        deleted
-            .workspace
-            .as_managed_mut()
-            .unwrap()
-            .worktree_path = folder_str.clone();
+        deleted.workspace.as_managed_mut().unwrap().worktree_path = folder_str.clone();
         let mut occupant =
             crate::engine::test_support::sample_standalone_session("s-occ", &folder_str);
         occupant.title = Some("solo".to_string());
@@ -13262,7 +13258,10 @@ mod tests {
             .expect("WorktreeRemoveCompleted queued");
         let reaction = engine.process_worker_event(event);
         let EventReaction::WorktreeRemoveFailed { message, .. } = reaction else {
-            panic!("expected WorktreeRemoveFailed, got {}", reaction_kind(&reaction));
+            panic!(
+                "expected WorktreeRemoveFailed, got {}",
+                reaction_kind(&reaction)
+            );
         };
         let final_text = crate::wire::delete_session_failure_message(None, &message);
         let segments = final_text

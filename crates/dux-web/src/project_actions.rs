@@ -543,7 +543,8 @@ async fn patch_project(
     }
 
     let settings: Vec<&'static str> = steps.iter().map(|(setting, ..)| *setting).collect();
-    let fields: Vec<dux_core::answer::DonePart> = steps.iter().map(|(_, field, _)| *field).collect();
+    let fields: Vec<dux_core::answer::DonePart> =
+        steps.iter().map(|(_, field, _)| *field).collect();
     let field_names: Vec<String> = fields
         .iter()
         .map(|field| field.token().to_string())
