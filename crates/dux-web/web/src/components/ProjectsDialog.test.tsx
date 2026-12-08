@@ -16,12 +16,13 @@ import type { Spine } from "@/lib/types"
 // Journeys through the Projects list with the REAL store and the real dialogs:
 // only the HTTP boundary (fetch) is stubbed, and the spine is overlaid on the
 // store's own state because it normally arrives over the events socket.
-let spine: Spine
+let spine: Spine | null
+let workspaceError: string | null = null
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   return {
     ...actual,
-    useDux: (): DuxState => ({ ...actual.useDux(), spine }),
+    useDux: (): DuxState => ({ ...actual.useDux(), spine, workspaceError }),
   }
 })
 
@@ -185,6 +186,7 @@ function listIsOpen(): boolean {
 beforeEach(() => {
   installBootStubs()
   fetchCalls = []
+  workspaceError = null
   seedSpine()
 })
 
@@ -231,6 +233,18 @@ describe("ProjectsDialog", () => {
     expect(
       screen.queryByRole("button", { name: "Add standalone agent…" }),
     ).toBeNull()
+  })
+
+  it("disables Add a new project with a readable reason while the workspace could not be read", async () => {
+    spine = null
+    workspaceError = "dux's engine is not running."
+    openList()
+    const add = screen.getByRole("button", { name: "Add a new project…" }) as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    // Tapping the disabled wrapper reveals the reason without opening Add project.
+    fireEvent.click(add.parentElement!)
+    expect((await screen.findAllByText("dux cannot be reached right now.")).length).toBeGreaterThan(0)
+    expect(store.getSnapshot().addProjectOpen).toBe(false)
   })
 
   it("lists an agent-less project and an orphaned group beside the rest", () => {

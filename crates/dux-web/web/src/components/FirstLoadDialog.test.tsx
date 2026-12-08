@@ -222,6 +222,25 @@ describe("FirstLoadDialog", () => {
       expect(openAddProject).toHaveBeenCalledOnce()
     })
 
+    it("disables Add a project with a readable reason and keeps the welcome screen open while the workspace could not be read", async () => {
+      seed({ screen: "welcome" })
+      mockState = {
+        ...mockState,
+        spine: null,
+        workspaceError: "dux's engine is not running.",
+      } as DuxState
+      render(<FirstLoadDialog />)
+
+      const add = within(footer()).getByRole("button", {
+        name: /add a project/i,
+      }) as HTMLButtonElement
+      expect(add.disabled).toBe(true)
+      fireEvent.click(add.parentElement!)
+      expect((await screen.findAllByText("dux cannot be reached right now.")).length).toBeGreaterThan(0)
+      expect(closeFirstLoad).not.toHaveBeenCalled()
+      expect(openAddProject).not.toHaveBeenCalled()
+    })
+
     it("links the secondary button to the server-projected website and shows the destination", () => {
       seed({ screen: "welcome" })
       render(<FirstLoadDialog />)

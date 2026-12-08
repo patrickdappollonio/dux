@@ -7959,6 +7959,9 @@ export function isWorkspaceUnreachable(s: DuxState): boolean {
   return s.spine === null && (s.workspaceError ?? null) !== null
 }
 
+/** Readable reason shown on creation controls that stay visible while dux cannot be reached. */
+export const WORKSPACE_UNREACHABLE_REASON = "dux cannot be reached right now."
+
 export function openNewLauncher(): void {
   if (isWorkspaceUnreachable(state)) return
   setState({ newLauncherOpen: true, newLauncherStep: "list" })
