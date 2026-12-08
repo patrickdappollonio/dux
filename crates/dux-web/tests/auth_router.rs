@@ -384,6 +384,10 @@ impl Answer {
             .and_then(|v| v.to_str().ok())
     }
 
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
     fn set_cookie(&self) -> String {
         self.headers.get("set-cookie").map_or_default(|v| {
             v.to_str()
@@ -1330,10 +1334,13 @@ async fn a_password_the_file_stops_is_refused_in_a_sentence() {
             Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": PASSWORD })),
         )
         .await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert_eq!(
-        refused.error().as_deref(),
-        Some("password_refused_by_config"),
+        (refused.status, refused.reason(), refused.error().as_deref()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("refused"),
+            Some("password_refused_by_config")
+        ),
         "{}",
         refused.body
     );
@@ -1620,8 +1627,18 @@ async fn a_password_stored_beside_old_problems_is_said_not_to_be_in_force() {
         )
         .await;
     assert_eq!(
-        (answer.status, answer.error().as_deref()),
-        (StatusCode::CONFLICT, Some("password_not_in_force")),
+        (
+            answer.status,
+            answer.reason(),
+            answer.header(dux_core::client::stated::DONE_HEADER),
+            answer.error().as_deref()
+        ),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("refused"),
+            Some("file"),
+            Some("password_not_in_force")
+        ),
         "{}",
         answer.body
     );
@@ -1662,8 +1679,18 @@ async fn not_in_force_is_decided_by_the_surface_serving_the_request() {
     std::fs::write(tui.tmp.path().join("config.toml"), broken_env).unwrap();
     let answer = tui.send(THIS_MACHINE, first_password()).await;
     assert_eq!(
-        (answer.status, answer.error().as_deref()),
-        (StatusCode::CONFLICT, Some("password_not_in_force")),
+        (
+            answer.status,
+            answer.reason(),
+            answer.header(dux_core::client::stated::DONE_HEADER),
+            answer.error().as_deref()
+        ),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("refused"),
+            Some("file"),
+            Some("password_not_in_force")
+        ),
         "{}",
         answer.body
     );
@@ -3958,4 +3985,287 @@ async fn a_broken_auth_section_refuses_protected_routes_with_auth_config_invalid
     assert_eq!(net.reason(), Some("auth-config-invalid"));
     assert_eq!(net.error().as_deref(), Some("auth_config_invalid"));
     assert!(net.json().get("detail").is_none(), "{}", net.body);
+}
+
+#[tokio::test]
+async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
+    // No password set -> 422 refused on both login and cli-login.
+    let open = Dux::start("");
+    for path in ["/api/v1/auth/login", "/api/v1/auth/cli-login"] {
+        let no_pw = open
+            .send(
+                NETWORK,
+                Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
+            )
+            .await;
+        assert_eq!(
+            (no_pw.status, no_pw.reason(), no_pw.error().as_deref()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused"),
+                Some("no_password")
+            ),
+            "{path}: {}",
+            no_pw.body
+        );
+    }
+
+    // First password not allowed from network -> 403 forbidden.
+    let not_here = open
+        .send(
+            NETWORK,
+            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": PASSWORD })),
+        )
+        .await;
+    assert_eq!(
+        (
+            not_here.status,
+            not_here.reason(),
+            not_here.error().as_deref()
+        ),
+        (
+            StatusCode::FORBIDDEN,
+            Some("forbidden"),
+            Some("first_password_not_here")
+        ),
+        "{}",
+        not_here.body
+    );
+
+    // Malformed body, too-long password, too-short password -> 400 invalid.
+    let bad = open
+        .send_with_body(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/login"),
+            Some(Body::from("{not json")),
+        )
+        .await;
+    assert_eq!(
+        (bad.status, bad.reason(), bad.error().as_deref()),
+        (StatusCode::BAD_REQUEST, Some("invalid"), Some("bad_request")),
+        "{}",
+        bad.body
+    );
+    let long_pw = open
+        .login(THIS_MACHINE, &"a".repeat(2000))
+        .await;
+    assert_eq!(
+        (long_pw.status, long_pw.reason(), long_pw.error().as_deref()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("invalid"),
+            Some("password_too_long")
+        ),
+        "{}",
+        long_pw.body
+    );
+    let short_pw = open
+        .send(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": "short" })),
+        )
+        .await;
+    assert_eq!(
+        (
+            short_pw.status,
+            short_pw.reason(),
+            short_pw.error().as_deref()
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("invalid"),
+            Some("password_too_short")
+        ),
+        "{}",
+        short_pw.body
+    );
+
+    // Wrong password -> 401 wrong-password; immediate retry -> 429 rate-limited + Retry-After.
+    let guarded = Dux::with_password("failed_login_delay_seconds = 5\nmax_failed_logins = 2");
+    let wrong = guarded.cli_login(NETWORK, "wrong password").await;
+    assert_eq!(
+        (wrong.status, wrong.reason(), wrong.error().as_deref()),
+        (
+            StatusCode::UNAUTHORIZED,
+            Some("wrong-password"),
+            Some("wrong_password")
+        ),
+        "{}",
+        wrong.body
+    );
+    let limited = guarded.cli_login(NETWORK, "wrong password").await;
+    assert_eq!(
+        (limited.status, limited.reason(), limited.error().as_deref()),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Some("rate-limited"),
+            Some("rate_limited")
+        ),
+        "{}",
+        limited.body
+    );
+    assert!(
+        limited
+            .header("retry-after")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|s| s >= 1),
+        "{:?}",
+        limited.headers
+    );
+
+    // Wrong current password -> 403 forbidden.
+    let cookie = guarded.signed_in(THIS_MACHINE).await;
+    let wrong_cur = guarded
+        .send(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/password")
+                .cookie(&cookie)
+                .json(json!({ "current": "not right", "new": OTHER_PASSWORD })),
+        )
+        .await;
+    assert_eq!(
+        (
+            wrong_cur.status,
+            wrong_cur.reason(),
+            wrong_cur.error().as_deref()
+        ),
+        (
+            StatusCode::FORBIDDEN,
+            Some("forbidden"),
+            Some("wrong_current_password")
+        ),
+        "{}",
+        wrong_cur.body
+    );
+
+    // Password changed meanwhile on disk -> 409 changed, subject password.
+    let fresh = Dux::with_password("");
+    let cookie = fresh.signed_in(THIS_MACHINE).await;
+    std::fs::write(
+        fresh.tmp.path().join("config.toml"),
+        format!("[server.auth]\npassword_hash = \"{}\"\n", hash_of(OTHER_PASSWORD)),
+    )
+    .unwrap();
+    let changed = fresh
+        .send(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/password")
+                .cookie(&cookie)
+                .json(json!({ "current": PASSWORD, "new": "quartz meadow velvet lantern orbit" })),
+        )
+        .await;
+    assert_eq!(
+        (
+            changed.status,
+            changed.reason(),
+            changed.header(dux_core::answer::SUBJECT_HEADER),
+            changed.error().as_deref()
+        ),
+        (
+            StatusCode::CONFLICT,
+            Some("changed"),
+            Some("password"),
+            Some("password_changed")
+        ),
+        "{}",
+        changed.body
+    );
+
+    // Write failure -> 500 failed.
+    let unwriteable = Dux::start("");
+    let cfg_path = unwriteable.tmp.path().join("config.toml");
+    std::fs::remove_file(&cfg_path).unwrap();
+    std::fs::create_dir(&cfg_path).unwrap();
+    let failed = unwriteable
+        .send(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/dismiss-no-auth-warning"),
+        )
+        .await;
+    assert_eq!(
+        (failed.status, failed.reason(), failed.error().as_deref()),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Some("failed"),
+            Some("internal")
+        ),
+        "{}",
+        failed.body
+    );
+}
+
+#[tokio::test]
+async fn sign_in_with_a_broken_auth_section_answers_503_auth_config_invalid() {
+    for (label, broken) in [
+        (
+            "empty hash and zero idle",
+            dux_core::config::ServerAuthConfig {
+                session_idle_seconds: 0,
+                ..dux_core::config::ServerAuthConfig::default()
+            },
+        ),
+        (
+            "invalid hash",
+            dux_core::config::ServerAuthConfig {
+                password_hash: "not-a-valid-phc-hash".to_string(),
+                ..dux_core::config::ServerAuthConfig::default()
+            },
+        ),
+        (
+            "valid hash and zero idle",
+            dux_core::config::ServerAuthConfig {
+                password_hash: hash_of(PASSWORD),
+                session_idle_seconds: 0,
+                ..dux_core::config::ServerAuthConfig::default()
+            },
+        ),
+    ] {
+        let dux = Dux::start("");
+        dux.handle.live_limits().auth().store(&broken, None);
+        for path in ["/api/v1/auth/login", "/api/v1/auth/cli-login"] {
+            let local = dux
+                .send(
+                    THIS_MACHINE,
+                    Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
+                )
+                .await;
+            assert_eq!(
+                (local.status, local.reason(), local.error().as_deref()),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some("auth-config-invalid"),
+                    Some("auth_config_invalid")
+                ),
+                "{label} {path} local: {}",
+                local.body
+            );
+            assert!(
+                local.json()["detail"].as_str().is_some(),
+                "{label} {path} local detail: {}",
+                local.body
+            );
+
+            let net = dux
+                .send(
+                    NETWORK,
+                    Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
+                )
+                .await;
+            assert_eq!(
+                (net.status, net.reason(), net.error().as_deref()),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some("auth-config-invalid"),
+                    Some("auth_config_invalid")
+                ),
+                "{label} {path} net: {}",
+                net.body
+            );
+            assert!(
+                net.json().get("detail").is_none(),
+                "{label} {path} net hides detail: {}",
+                net.body
+            );
+        }
+    }
 }
