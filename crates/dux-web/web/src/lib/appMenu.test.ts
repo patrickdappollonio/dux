@@ -214,6 +214,39 @@ describe("appMenuModel", () => {
     expect(ids(false)).not.toContain("new-agent-from-pr")
   })
 
+  it("omits agent, terminal, and project creation entries while the workspace is unreachable, keeping the rest", () => {
+    const entries = appMenuModel({ ...ctx, workspaceUnreachable: true })
+    const allIds = walk(entries).map((e) => e.id)
+    for (const forbidden of [
+      "new-agent",
+      "add-project",
+      "new-agent-plain",
+      "new-agent-from-pr",
+      "new-agent-from-worktree",
+      "new-standalone-agent",
+      "new-standalone-terminal",
+      "add-project-picker",
+      "clone-repository",
+      "init-repository",
+    ]) {
+      expect(allIds).not.toContain(forbidden)
+    }
+    expect(entries.map((e) => [e.kind, e.id])).toEqual([
+      ["item", "projects"],
+      ["separator", "sep-create"],
+      ["item", "preferences"],
+      ["item", "layout-phone"],
+      ["separator", "sep-preferences"],
+      ["submenu", "sort-agents"],
+      ["submenu", "configuration"],
+      ["separator", "sep-agents"],
+      ["item", "task-manager"],
+      ["separator", "sep-about"],
+      ["item", "welcome-screen"],
+      ["item", "release-notes"],
+    ])
+  })
+
   it("titles every entry that opens a dialog or confirms with a trailing ellipsis", () => {
     const titleOf = (id: string) =>
       walk(appMenuModel(ctx)).find((e) => e.id === id && e.kind !== "separator") as

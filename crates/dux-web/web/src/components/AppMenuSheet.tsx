@@ -73,16 +73,23 @@ export function AppMenuSheet({
     if (!open) setDrilled(null)
   }
 
-  const { bootstrap } = useDux()
+  const { bootstrap, spine, workspaceError } = useDux()
   const ghAvailable = bootstrap?.gh_available ?? false
   const githubIntegrationEnabled = bootstrap?.github_integration ?? false
   const canSignOut = hasSessionToEnd(useAuthPhase())
+  const workspaceUnreachable = spine === null && (workspaceError ?? null) !== null
   const layout = {
     shown: useIsMobile() ? ("phone" as const) : ("computer" as const),
     choice: useLayoutChoice(),
   }
 
-  const model = appMenuModel({ ghAvailable, githubIntegrationEnabled, canSignOut, layout })
+  const model = appMenuModel({
+    ghAvailable,
+    githubIntegrationEnabled,
+    canSignOut,
+    layout,
+    workspaceUnreachable,
+  })
   const submenu = drilled ? findSubmenu(model, drilled) : null
   const entries = submenu ? submenu.entries : model
   const title = submenu ? submenu.title : "Menu"

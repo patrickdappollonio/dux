@@ -6222,6 +6222,7 @@ let shortcutsSeq = 0
 
 /** Opens the standalone-agent folder picker (skips git inspection, unlike add-project). */
 export function openStandaloneAgentPicker(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     standaloneAgentPickerOpen: true,
     standaloneProjectShortcuts: null,
@@ -6283,6 +6284,7 @@ export function createStandaloneAgentInNewFolder(
 }
 
 export function openAddProject(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     addProjectOpen: true,
     addProjectIntent: "add",
@@ -6294,6 +6296,7 @@ export function openAddProject(): void {
 }
 
 export function openAddProjectForInit(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     addProjectOpen: true,
     addProjectIntent: "init",
@@ -6382,6 +6385,7 @@ export interface ClonePullRequestInit {
 }
 
 export function openCloneProject(pull?: ClonePullRequestInit): void {
+  if (isWorkspaceUnreachable(state)) return
   // PR agents name their worktree after the PR head branch rather than a random pet name.
   const randomize = pull ? false : (state.bootstrap?.randomize_agent_names_by_default ?? false)
   const openId = ++cloneOpenSeq
@@ -7285,6 +7289,7 @@ function requestAgentName(): void {
 }
 
 function openNameDialog(target: CreateAgentTarget): void {
+  if (isWorkspaceUnreachable(state)) return
   // Never pre-check randomize in PR mode, where a pet name would override the PR branch.
   const randomize =
     target.kind !== "pr" &&
@@ -7814,6 +7819,7 @@ export function openNewAgentPicker(
   intent: DuxState["newAgentPickerIntent"] = "new",
   onlyIds: string[] | null = null,
 ): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     newAgentPickerOpen: true,
     newAgentPickerIntent: intent,

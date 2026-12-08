@@ -11,6 +11,8 @@ const openAddProjectForInit = vi.fn()
 const openCloneProject = vi.fn()
 const createStandaloneTerminal = vi.fn()
 let ghAvailable = true
+let mockSpine: unknown = {}
+let mockWorkspaceError: unknown = null
 vi.mock("@/lib/store", async (importOriginal) => ({
   // The real store underneath, because the browser's Back reaches the sheet
   // through it.
@@ -32,6 +34,8 @@ vi.mock("@/lib/store", async (importOriginal) => ({
   createStandaloneTerminal: () => createStandaloneTerminal(),
   useDux: () => ({
     bootstrap: { gh_available: ghAvailable, github_integration: true },
+    spine: mockSpine,
+    workspaceError: mockWorkspaceError,
   }),
 }))
 let authPhase: import("@/lib/authGate").AuthPhase = { kind: "open", status: null }
@@ -65,6 +69,20 @@ describe("AppMenuSheet", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     ghAvailable = true
+    mockSpine = {}
+    mockWorkspaceError = null
+  })
+
+  it("hides creation submenus while the workspace has never been read, keeping other entries", () => {
+    mockSpine = null
+    mockWorkspaceError = "dux's engine could not be reached."
+    render(<Harness />)
+    const rendered = screen.getAllByRole("menuitem").map((e) => e.textContent)
+    expect(rendered).not.toContain("New")
+    expect(rendered).not.toContain("Add project")
+    expect(rendered).toContain("Projects…")
+    expect(rendered).toContain("Preferences…")
+    expect(rendered).toContain("What's new…")
   })
 
   // THE ANTI-DRIFT TEST. Both presentations render from one model, so the mobile
