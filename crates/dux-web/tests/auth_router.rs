@@ -4229,6 +4229,15 @@ async fn sign_in_with_a_broken_auth_section_answers_503_auth_config_invalid() {
     }
 }
 
+fn assert_auth_config_invalid(reply: &Answer) {
+    assert_refusal(
+        reply,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "auth-config-invalid",
+        "auth_config_invalid",
+    );
+}
+
 #[tokio::test]
 async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the_attempt() {
     let second_network = Arrival::Tcp {
@@ -4256,20 +4265,8 @@ async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the
 
     // Multiple wrong-password attempts while broken answer 503 and must not be counted.
     for _ in 0..3 {
-        let login = dux.login(NETWORK, "wrong password").await;
-        assert_refusal(
-            &login,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "auth-config-invalid",
-            "auth_config_invalid",
-        );
-        let cli = dux.cli_login(second_network, "wrong password").await;
-        assert_refusal(
-            &cli,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "auth-config-invalid",
-            "auth_config_invalid",
-        );
+        assert_auth_config_invalid(&dux.login(NETWORK, "wrong password").await);
+        assert_auth_config_invalid(&dux.cli_login(second_network, "wrong password").await);
     }
 
     // The right password and even a malformed body answer 503 before parsing or checking.
@@ -4280,12 +4277,7 @@ async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the
                 Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
             )
             .await;
-        assert_refusal(
-            &right,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "auth-config-invalid",
-            "auth_config_invalid",
-        );
+        assert_auth_config_invalid(&right);
         assert!(right.set_cookie().is_empty(), "{path}: {}", right.body);
         assert!(
             right.json().get("token").is_none(),
@@ -4300,12 +4292,7 @@ async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the
                 Some(Body::from("{not json")),
             )
             .await;
-        assert_refusal(
-            &malformed,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "auth-config-invalid",
-            "auth_config_invalid",
-        );
+        assert_auth_config_invalid(&malformed);
     }
 
     // Restore a valid section: neither address was delayed or banned by the attempts above.
@@ -4332,12 +4319,7 @@ async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the
                 Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
             )
             .await;
-        assert_refusal(
-            &while_delayed,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "auth-config-invalid",
-            "auth_config_invalid",
-        );
+        assert_auth_config_invalid(&while_delayed);
     }
 
     // Restoring confirms the delay window was genuinely active the whole time.

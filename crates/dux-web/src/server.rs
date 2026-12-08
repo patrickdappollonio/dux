@@ -1296,7 +1296,7 @@ struct PtyBeatFrame {
 /// Map a WebSocket upgrade rejection into the answer scheme, keeping 426 when
 /// the connection itself cannot be upgraded.
 pub(crate) fn ws_upgrade_rejection(
-    rejection: axum::extract::ws::rejection::WebSocketUpgradeRejection,
+    rejection: &axum::extract::ws::rejection::WebSocketUpgradeRejection,
 ) -> Response {
     let sentence = format!(
         "Invalid WebSocket upgrade request: {}.",
@@ -1331,7 +1331,7 @@ impl<S: Send + Sync> FromRequestParts<S> for WebSocketUpgrade {
         AxumWebSocketUpgrade::from_request_parts(parts, state)
             .await
             .map(Self)
-            .map_err(ws_upgrade_rejection)
+            .map_err(|rejection| ws_upgrade_rejection(&rejection))
     }
 }
 
@@ -8840,6 +8840,30 @@ mod tests {
         }
     }
 
+    fn assert_invalid_ws_reply(
+        label: &str,
+        want_status: u16,
+        (status, headers, body): (u16, std::collections::HashMap<String, String>, String),
+    ) {
+        assert_eq!(status, want_status, "{label}: {body}");
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .map(String::as_str),
+            Some("invalid"),
+            "{label}: {headers:?}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{label}: {e}: {body}"));
+        assert_eq!(json["error"], "invalid", "{label}: {json}");
+        assert!(
+            json["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty() && m.ends_with('.')),
+            "{label}: {json}"
+        );
+    }
+
     #[tokio::test]
     async fn malformed_ws_upgrades_answer_400_invalid_and_non_upgradable_keeps_426() {
         let tmp = tempfile::tempdir().unwrap();
@@ -8855,36 +8879,10 @@ mod tests {
             "/ws/sessions/s1/tabs/tab1/pty",
         ];
 
-        let check_scheme = |label: &str,
-                            want_status: u16,
-                            (status, headers, body): (
-            u16,
-            std::collections::HashMap<String, String>,
-            String,
-        )| {
-            assert_eq!(status, want_status, "{label}: {body}");
-            assert_eq!(
-                headers
-                    .get(dux_core::answer::REASON_HEADER)
-                    .map(String::as_str),
-                Some("invalid"),
-                "{label}: {headers:?}"
-            );
-            let json: serde_json::Value =
-                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{label}: {e}: {body}"));
-            assert_eq!(json["error"], "invalid", "{label}: {json}");
-            assert!(
-                json["message"]
-                    .as_str()
-                    .is_some_and(|m| !m.is_empty() && m.ends_with('.')),
-                "{label}: {json}"
-            );
-        };
-
         // Missing Upgrade / Connection headers on every WebSocket route -> 400 invalid.
         for path in all_routes {
             let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n");
-            check_scheme(
+            assert_invalid_ws_reply(
                 &format!("no upgrade {path}"),
                 400,
                 raw_http_reply(addr, &req).await,
@@ -8902,7 +8900,7 @@ mod tests {
             "/ws/sessions/%FF/tabs/tab1/pty",
             "/ws/sessions/s1/tabs/%FF/pty",
         ] {
-            check_scheme(
+            assert_invalid_ws_reply(
                 &format!("bad path {path}"),
                 400,
                 raw_ws_refusal(addr, path, None).await,
@@ -8910,20 +8908,22 @@ mod tests {
         }
 
         // HTTP/1.0 connection cannot be upgraded -> keeps 426 Upgrade Required with x-dux-reason: invalid.
-        for path in all_routes {
-            let req = format!(
+        let http10_upgrade = |host: SocketAddr, path: &str| {
+            format!(
                 "GET {path} HTTP/1.0\r\n\
-                 Host: {addr}\r\n\
+                 Host: {host}\r\n\
                  Upgrade: websocket\r\n\
                  Connection: Upgrade\r\n\
                  Sec-WebSocket-Version: 13\r\n\
                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
                  \r\n"
-            );
-            check_scheme(
+            )
+        };
+        for path in all_routes {
+            assert_invalid_ws_reply(
                 &format!("http1.0 {path}"),
                 426,
-                raw_http_reply(addr, &req).await,
+                raw_http_reply(addr, &http10_upgrade(addr, path)).await,
             );
         }
 
@@ -8938,19 +8938,10 @@ mod tests {
             None,
         );
         let blocked_addr = serve_on_tcp(router(blocked_handle)).await;
-        let http10_blocked = format!(
-            "GET /ws/events HTTP/1.0\r\n\
-             Host: {blocked_addr}\r\n\
-             Upgrade: websocket\r\n\
-             Connection: Upgrade\r\n\
-             Sec-WebSocket-Version: 13\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             \r\n"
-        );
-        check_scheme(
+        assert_invalid_ws_reply(
             "auth close_upgrade http1.0",
             426,
-            raw_http_reply(blocked_addr, &http10_blocked).await,
+            raw_http_reply(blocked_addr, &http10_upgrade(blocked_addr, "/ws/events")).await,
         );
         let malformed_blocked = format!(
             "GET /ws/events HTTP/1.1\r\n\
@@ -8960,7 +8951,7 @@ mod tests {
              Sec-WebSocket-Version: 13\r\n\
              \r\n"
         );
-        check_scheme(
+        assert_invalid_ws_reply(
             "auth close_upgrade missing key",
             400,
             raw_http_reply(blocked_addr, &malformed_blocked).await,

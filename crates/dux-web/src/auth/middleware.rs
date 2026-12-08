@@ -151,7 +151,7 @@ async fn close_upgrade(request: Request, code: u16) -> Response {
                     .await;
             })
             .into_response(),
-        Err(rejection) => crate::server::ws_upgrade_rejection(rejection),
+        Err(rejection) => crate::server::ws_upgrade_rejection(&rejection),
     }
 }
 
