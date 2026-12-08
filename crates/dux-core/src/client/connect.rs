@@ -1751,12 +1751,6 @@ mod tests {
     #[test]
     fn non_dux_answers_are_full_sentences_naming_target_and_status() {
         let remote_client = client_of(Some("work"));
-        let local_client = Client {
-            transport: Box::new(UnixTransport::new("/nonexistent/dux.sock")),
-            token: None,
-            target: TargetLabel::Local,
-            remote: None,
-        };
 
         for (body, quoted) in [
             ("Not Found", Some("\"Not Found\".")),
@@ -1776,49 +1770,6 @@ mod tests {
                 err.message
             );
         }
-
-        let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
-        assert_eq!(local_404.exit, Exit::Failed, "{}", local_404.message);
-        assert_eq!(
-            local_404.message,
-            "This machine's dux answered with HTTP status 404 and no dux reason; it may be an \
-             older dux. It said: \"Not Found\". Update and restart dux, then try again."
-        );
-        for (status, exit, message) in [
-            (
-                500,
-                Exit::Failed,
-                "This machine's dux answered with HTTP status 500. Check its log for why, then \
-                 try again.",
-            ),
-            (
-                502,
-                Exit::NotRunning,
-                "This machine's dux does not answer: HTTP status 502. Check that it is running, \
-                 then try again.",
-            ),
-            (
-                503,
-                Exit::NotRunning,
-                "This machine's dux does not answer: HTTP status 503. Check that it is running, \
-                 then try again.",
-            ),
-            (
-                504,
-                Exit::NotRunning,
-                "This machine's dux does not answer: HTTP status 504. Check that it is running, \
-                 then try again.",
-            ),
-        ] {
-            let error = local_client.refusal(&answered(status, &[], ""));
-            assert_eq!((error.exit, error.message.as_str()), (exit, message));
-        }
-        let said = local_client.refusal(&answered(500, &[], "busy"));
-        assert_eq!(
-            said.message,
-            "This machine's dux answered with HTTP status 500. It said: \"busy\". Check its log \
-             for why, then try again."
-        );
 
         for (status, body, want_exit, want_quote) in [
             (200, "<html>hello</html>", Exit::Failed, None),
@@ -1868,6 +1819,58 @@ mod tests {
                 None,
             );
         }
+    }
+
+    #[test]
+    fn local_reasonless_answers_say_what_to_do_next() {
+        let local_client = Client {
+            transport: Box::new(UnixTransport::new("/nonexistent/dux.sock")),
+            token: None,
+            target: TargetLabel::Local,
+            remote: None,
+        };
+        let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
+        assert_eq!(local_404.exit, Exit::Failed, "{}", local_404.message);
+        assert_eq!(
+            local_404.message,
+            "This machine's dux answered with HTTP status 404 and no dux reason; it may be an \
+             older dux. It said: \"Not Found\". Update and restart dux, then try again."
+        );
+        for (status, exit, message) in [
+            (
+                500,
+                Exit::Failed,
+                "This machine's dux answered with HTTP status 500. Check its log for why, then \
+                 try again.",
+            ),
+            (
+                502,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 502. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                503,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 503. Check that it is running, \
+                 then try again.",
+            ),
+            (
+                504,
+                Exit::NotRunning,
+                "This machine's dux does not answer: HTTP status 504. Check that it is running, \
+                 then try again.",
+            ),
+        ] {
+            let error = local_client.refusal(&answered(status, &[], ""));
+            assert_eq!((error.exit, error.message.as_str()), (exit, message));
+        }
+        let said = local_client.refusal(&answered(500, &[], "busy"));
+        assert_eq!(
+            said.message,
+            "This machine's dux answered with HTTP status 500. It said: \"busy\". Check its log \
+             for why, then try again."
+        );
     }
 
     #[test]

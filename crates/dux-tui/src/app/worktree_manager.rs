@@ -342,13 +342,14 @@ impl App {
             }
             Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket)) => ticket,
         };
-        let busy = match ticket.waiting_for() {
-            Some(waiting) => dux_core::status_text![
+        let busy = if let Some(waiting) = ticket.waiting_for() {
+            dux_core::status_text![
                 "Removing the worktree at ",
                 n(failure_path),
                 format!(": waiting for {waiting} in it to finish first...")
-            ],
-            None => dux_core::status_text!["Removing the worktree at ", n(failure_path), "..."],
+            ]
+        } else {
+            dux_core::status_text!["Removing the worktree at ", n(failure_path), "..."]
         };
         let op = dux_core::engine::status_op(busy)
             .on_success(outcome_final)
