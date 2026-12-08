@@ -4076,37 +4076,38 @@ pub struct KeptBranch {
     pub provenance: Option<crate::model::BranchProvenance>,
 }
 
-/// `a`, `a and b`, `a, b and c`.
-fn and_list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => (*only).to_string(),
-        [head @ .., last] => format!("{} and {last}", head.join(", ")),
-    }
-}
-
-impl std::fmt::Display for LeftoverWorktreeFolder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let path = crate::home_path::shorten_home(&self.path);
-        write!(f, "something kept writing into {path}")?;
+impl LeftoverWorktreeFolder {
+    /// The sentence for a worktree git unregistered whose folder stayed on disk,
+    /// with the folder, leftovers, branches and commands as chips.
+    pub fn prose(&self) -> crate::prose::Prose {
+        let mut prose = crate::prose::Prose::new()
+            .text("Something kept writing into ")
+            .name(crate::home_path::shorten_home(&self.path));
         if !self.leftovers.is_empty() {
-            write!(f, " ({}", self.leftovers.join(", "))?;
+            prose.push_text(" (");
             if self.more > 0 {
-                write!(f, " and {} more", self.more)?;
+                for (index, name) in self.leftovers.iter().enumerate() {
+                    if index > 0 {
+                        prose.push_text(", ");
+                    }
+                    prose.push_name(name);
+                }
+                prose.push_text(format!(" and {} more", self.more));
+            } else {
+                let names: Vec<&str> = self.leftovers.iter().map(String::as_str).collect();
+                prose.push_names(&names);
             }
-            write!(f, ")")?;
+            prose.push_text(")");
         }
         if self.in_manager {
-            write!(
-                f,
+            prose.push_text(
                 ", so the folder is still there. Stop it, then delete the folder from the \
-                 project's worktree manager."
-            )?;
+                 project's worktree manager.",
+            );
         } else {
-            write!(
-                f,
-                ", so the folder is still there. Stop it, then delete the folder yourself."
-            )?;
+            prose.push_text(
+                ", so the folder is still there. Stop it, then delete the folder yourself.",
+            );
         }
         let kept: Vec<&str> = self
             .kept_branches
@@ -4120,34 +4121,40 @@ impl std::fmt::Display for LeftoverWorktreeFolder {
             } else {
                 ("Branches", "were", "them")
             };
-            write!(
-                f,
-                " {noun} {} {verb} kept because the folder is still on disk; ",
-                and_list(&kept)
-            )?;
+            prose.push_text(format!(" {noun} "));
+            prose.push_names(&kept);
+            prose.push_text(format!(
+                " {verb} kept because the folder is still on disk; "
+            ));
             if self.in_manager {
-                write!(
-                    f,
+                prose.push_text(format!(
                     "the worktree manager can delete {pronoun} with the folder."
-                )?;
+                ));
             } else {
-                write!(
-                    f,
-                    "delete {pronoun} with git branch -D once the folder is gone."
-                )?;
+                prose.push_text(format!("delete {pronoun} with "));
+                prose.push_name("git branch -D");
+                prose.push_text(" once the folder is gone.");
             }
         }
         for name in &self.gone_branches {
-            write!(f, " Branch {name} was already gone.")?;
+            prose.push_text(" Branch ");
+            prose.push_name(name);
+            prose.push_text(" was already gone.");
         }
-        for (name, reason) in &self.unchecked_branches {
-            write!(
-                f,
-                " git could not check branch {name} ({reason}), so it was kept; delete it \
-                 with git branch -D once the folder is gone."
-            )?;
+        for (name, _) in &self.unchecked_branches {
+            prose.push_text(" Git could not check branch ");
+            prose.push_name(name);
+            prose.push_text(", so it was kept; delete it with ");
+            prose.push_name(branch_delete_command(name));
+            prose.push_text(" once the folder is gone.");
         }
-        Ok(())
+        prose
+    }
+}
+
+impl std::fmt::Display for LeftoverWorktreeFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.prose().plain())
     }
 }
 
@@ -7440,8 +7447,11 @@ pub(crate) const AGENT_NAME_RULE: &str = "An agent name must be a name git accep
 
 /// The sentence a create refuses an invalid agent name with, the same for a
 /// managed agent and a standalone one.
-pub fn invalid_agent_name_refusal(name: &str) -> String {
-    format!("Invalid agent name \"{name}\". {AGENT_NAME_RULE}")
+pub fn invalid_agent_name_refusal(name: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Invalid agent name ")
+        .name(name)
+        .text(format!(". {AGENT_NAME_RULE}"))
 }
 
 /// A random two-word name joined by a dash, as a new agent's default name.
@@ -11455,7 +11465,7 @@ mod tests {
         };
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat (.astro/collections, dist and 3 more), \
+            "Something kept writing into /work/wt-feat (.astro/collections, dist and 3 more), \
              so the folder is still there. Stop it, then delete the folder from the project's \
              worktree manager. Branch feat was kept because the folder is still on disk; the \
              worktree manager can delete it with the folder."
@@ -11471,7 +11481,7 @@ mod tests {
         leftover.gone_branches.push("gone".to_string());
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat, so the folder is still there. \
+            "Something kept writing into /work/wt-feat, so the folder is still there. \
              Stop it, then delete the folder yourself. Branches feat and feat-old were kept \
              because the folder is still on disk; delete them with git branch -D once the \
              folder is gone. Branch gone was already gone."
@@ -11498,10 +11508,10 @@ mod tests {
         };
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat, so the folder is still there. Stop it, \
-             then delete the folder from the project's worktree manager. git could not check \
-             branch feat (fatal: bad object), so it was kept; delete it with git branch -D once \
-             the folder is gone."
+            "Something kept writing into /work/wt-feat, so the folder is still there. Stop it, \
+             then delete the folder from the project's worktree manager. Git could not check \
+             branch feat, so it was kept; delete it with git branch -D 'feat' once the folder is \
+             gone."
         );
         let not_a_repo = tempfile::tempdir().unwrap();
         assert!(resolve_branch_oid(not_a_repo.path(), "feat").is_err());

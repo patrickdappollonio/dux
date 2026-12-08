@@ -604,8 +604,8 @@ mod tests {
                                {"name":"older","provenance":"created"}],
              "undeletable":[{"name":"held","why":"checked_out","path":"/wt/app/feat"}],
              "branch_provenance":"created","left_by":"agent","offers_delete":true,"in_use":null},
-            {"path":"/wt/app/gone","folder_present":false,"branches":["was","were"],
-             "branch_origins":[{"name":"was","provenance":null},{"name":"were","provenance":null}],
+            {"path":"/wt/app/gone","folder_present":false,"branches":["stale","were"],
+             "branch_origins":[{"name":"stale","provenance":null},{"name":"were","provenance":null}],
              "undeletable":[],"branch_provenance":null,"left_by":"manager","offers_delete":true},
             {"path":"/wt/app/theirs","folder_present":true,"branches":["mine"],
              "branch_origins":[{"name":"mine","provenance":"attached"}],
@@ -815,7 +815,7 @@ mod tests {
             assert!(row.contains(cell), "{cell}: {table}");
         }
         for (line, origin) in [
-            (2, "was: not recorded, were: not recorded"),
+            (2, "stale: not recorded, were: not recorded"),
             (3, "mine: existed before its agent"),
             (4, "ours: created by dux, pre: existed before its agent"),
             (5, "made: created by dux, kept: not recorded"),
@@ -890,12 +890,12 @@ mod tests {
             c,
             "app",
             "gone",
-            &LeftoverBranches::Named(vec!["was".to_string()]),
+            &LeftoverBranches::Named(vec!["stale".to_string()]),
         )
         .unwrap();
         assert_eq!(
             gone.question,
-            "Delete branch was (dux does not know its origin), keep branch were (dux does not \
+            "Delete branch stale (dux does not know its origin), keep branch were (dux does not \
              know its origin), and clear the left-over folder at /wt/app/gone, which is already \
              gone from disk, from project app"
         );
@@ -938,10 +938,10 @@ mod tests {
         let unrecorded = leftovers_rm(c, "app", "gone", &LeftoverBranches::Deletable).unwrap();
         assert_eq!(
             unrecorded.question,
-            "Keep branches was (dux does not know its origin; --delete-branch was deletes it too) \
-             and were (dux does not know its origin; --delete-branch were deletes it too), and \
-             clear the left-over folder at /wt/app/gone, which is already gone from disk, from \
-             project app"
+            "Keep branches stale (dux does not know its origin; --delete-branch stale deletes it \
+             too) and were (dux does not know its origin; --delete-branch were deletes it too), \
+             and clear the left-over folder at /wt/app/gone, which is already gone from disk, \
+             from project app"
         );
         assert_eq!(changes(&dux), Vec::new());
     }
@@ -1202,19 +1202,19 @@ mod tests {
         let gone_ok = dux(|_| {
             Reply::json(
                 200,
-                r#"{"removed":false,"warning":false,"message":"The left-over folder at /wt/app/gone was already gone. Deleted its branch was."}"#,
+                r#"{"removed":false,"warning":false,"message":"The left-over folder at /wt/app/gone was already gone. Deleted its branch stale."}"#,
             )
         });
         let planned_gone = leftovers_rm(
             &gone_ok.client,
             "app",
             "gone",
-            &LeftoverBranches::Named(vec!["was".to_string()]),
+            &LeftoverBranches::Named(vec!["stale".to_string()]),
         )
         .unwrap();
         assert_eq!(
             perform_leftover_removal(&gone_ok.client, &planned_gone).unwrap(),
-            "The left-over folder at /wt/app/gone was already gone. Deleted its branch was.\n"
+            "The left-over folder at /wt/app/gone was already gone. Deleted its branch stale.\n"
         );
     }
 
@@ -1267,17 +1267,17 @@ mod tests {
                 "500 failed still there",
                 500,
                 "failed",
-                &[(DONE_HEADER, "folder")],
-                "dux could not delete everything in /wt/app/old (lock): permission denied.",
+                &[(DONE_HEADER, "folder-partly")],
+                "Could not delete everything in /wt/app/old (lock). Stop whatever is still writing there, then delete the folder again; dux's log has the details.",
                 Exit::Failed,
-                "could not delete everything",
+                "Could not delete everything",
             ),
             reason_case(
                 "500 failed unreadable",
                 500,
                 "failed",
                 &[],
-                "Nothing was deleted: dux could not read /wt/app/old (permission denied).",
+                "Nothing was deleted: could not read /wt/app/old. Check its permissions and try again; dux's log has the details.",
                 Exit::Failed,
                 "could not read",
             ),

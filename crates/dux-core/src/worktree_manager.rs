@@ -322,30 +322,22 @@ impl std::fmt::Display for RemovalError {
 
 impl std::error::Error for RemovalError {}
 
-/// `a`, `a and b`, `a, b and c`, each as a name chip.
-fn push_prose_names(prose: &mut crate::prose::Prose, names: &[&str]) {
-    for (index, name) in names.iter().enumerate() {
-        if index > 0 {
-            prose.push_text(if index + 1 == names.len() {
-                " and "
-            } else {
-                ", "
-            });
-        }
-        prose.push_name(*name);
-    }
-}
-
 /// The sentence for a worktree kept because something held or occupied it,
 /// starting with a capital and carrying the folder as a chip.
 fn in_the_way_prose(worktree: &Path, reason: &str) -> crate::prose::Prose {
     let reason = reason.trim_end_matches('.');
+    let already_instructs = reason.contains("; try again")
+        || reason.contains("; make it ")
+        || reason.contains("; close it");
+    let tail = if already_instructs {
+        format!(" was kept: {reason}.")
+    } else {
+        format!(" was kept: {reason}. Remove it from the worktree manager once that has finished.")
+    };
     crate::prose::Prose::new()
         .text("The worktree at ")
         .name(crate::home_path::shorten_home(worktree))
-        .text(format!(
-            " was kept: {reason}. Remove it from the worktree manager once that has finished."
-        ))
+        .text(tail)
 }
 
 /// The sentence when operations in `worktree` outlasted `waited`, carrying the
@@ -404,7 +396,7 @@ fn standalone_processes_in_the_way_prose(
         .text(format!(
             " was kept: {some} that a standalone agent started in "
         ));
-    push_prose_names(&mut prose, &started_in_refs);
+    prose.push_names(&started_in_refs);
     prose.push_text(format!(
         " {are} still running ({described}). dux never ends a standalone agent's processes; stop \
          {them}, then remove the worktree from the worktree manager."
@@ -415,67 +407,7 @@ fn standalone_processes_in_the_way_prose(
 /// The sentence for a worktree git unregistered whose folder stayed on disk,
 /// with the folder, leftovers, branches and commands as chips.
 pub fn leftover_folder_prose(leftover: &git::LeftoverWorktreeFolder) -> crate::prose::Prose {
-    let mut prose = crate::prose::Prose::new()
-        .text("Something kept writing into ")
-        .name(crate::home_path::shorten_home(&leftover.path));
-    if !leftover.leftovers.is_empty() {
-        prose.push_text(" (");
-        let names: Vec<&str> = leftover.leftovers.iter().map(String::as_str).collect();
-        push_prose_names(&mut prose, &names);
-        if leftover.more > 0 {
-            prose.push_text(format!(" and {} more", leftover.more));
-        }
-        prose.push_text(")");
-    }
-    if leftover.in_manager {
-        prose.push_text(
-            ", so the folder is still there. Stop it, then delete the folder from the project's \
-             worktree manager.",
-        );
-    } else {
-        prose
-            .push_text(", so the folder is still there. Stop it, then delete the folder yourself.");
-    }
-    let kept: Vec<&str> = leftover
-        .kept_branches
-        .iter()
-        .filter(|b| b.oid.is_some())
-        .map(|b| b.name.as_str())
-        .collect();
-    if !kept.is_empty() {
-        let (noun, verb, pronoun) = if kept.len() == 1 {
-            ("Branch", "was", "it")
-        } else {
-            ("Branches", "were", "them")
-        };
-        prose.push_text(format!(" {noun} "));
-        push_prose_names(&mut prose, &kept);
-        prose.push_text(format!(
-            " {verb} kept because the folder is still on disk; "
-        ));
-        if leftover.in_manager {
-            prose.push_text(format!(
-                "the worktree manager can delete {pronoun} with the folder."
-            ));
-        } else {
-            prose.push_text(format!("delete {pronoun} with "));
-            prose.push_name("git branch -D");
-            prose.push_text(" once the folder is gone.");
-        }
-    }
-    for name in &leftover.gone_branches {
-        prose.push_text(" Branch ");
-        prose.push_name(name);
-        prose.push_text(" was already gone.");
-    }
-    for (name, _) in &leftover.unchecked_branches {
-        prose.push_text(" Git could not check branch ");
-        prose.push_name(name);
-        prose.push_text(", so it was kept; delete it with ");
-        prose.push_name(git::branch_delete_command(name));
-        prose.push_text(" once the folder is gone.");
-    }
-    prose
+    leftover.prose()
 }
 
 /// The answer a removal gives at once for a classification it cannot act on, or
@@ -1110,6 +1042,45 @@ mod tests {
             refused.message.contains("git branch -D 'free'"),
             "the report names the way out: {}",
             refused.message
+        );
+    }
+
+    #[test]
+    fn leftover_folder_prose_matches_display_and_in_the_way_gives_one_instruction() {
+        let leftover = git::LeftoverWorktreeFolder {
+            path: PathBuf::from("/tmp/wt/stuck"),
+            leftovers: vec!["a".into(), "b".into()],
+            more: 1,
+            in_manager: true,
+            kept_branches: vec![git::KeptBranch {
+                name: "feat".into(),
+                oid: Some("1234567".into()),
+                provenance: None,
+            }],
+            gone_branches: vec!["old".into()],
+            unchecked_branches: vec![("chk".into(), "raw git err".into())],
+            git_error: "dir not empty".into(),
+        };
+        assert_eq!(leftover_folder_prose(&leftover).plain(), leftover.to_string());
+        assert!(!leftover.to_string().contains("raw git err"));
+
+        let already_instructed = in_the_way_prose(
+            Path::new("/tmp/wt/stuck"),
+            "another delete is still running after 5 seconds; try again once it has finished",
+        )
+        .plain();
+        assert!(
+            !already_instructed.contains("Remove it from the worktree manager"),
+            "must not append a second instruction: {already_instructed}"
+        );
+        let plain_reason = in_the_way_prose(
+            Path::new("/tmp/wt/stuck"),
+            "a git change of /tmp/wt/stuck is running",
+        )
+        .plain();
+        assert!(
+            plain_reason.contains("Remove it from the worktree manager once that has finished."),
+            "{plain_reason}"
         );
     }
 }

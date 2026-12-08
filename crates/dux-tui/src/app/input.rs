@@ -29356,7 +29356,7 @@ cyan = "#00ffff"
         );
         assert_eq!(
             app.status.text(),
-            dux_core::git::invalid_agent_name_refusal("notes-for-q3/")
+            dux_core::git::invalid_agent_name_refusal("notes-for-q3/").plain()
         );
 
         app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))

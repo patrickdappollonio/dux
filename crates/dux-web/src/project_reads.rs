@@ -1572,7 +1572,7 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed"),
                 None,
-                Some("folder"),
+                Some("folder-partly"),
             ),
         ];
         assert_leftover_cases(cases).await;
@@ -1756,7 +1756,7 @@ fn leftover_outcome_response(
         LeftoverRemovalOutcome::StillThere {
             leftovers, more, ..
         } => Answer::status_text(Reason::Failed, report.message)
-            .done(["folder"])
+            .done(["folder-partly"])
             .data("leftovers", leftovers)
             .data("more", more)
             .into_response(),

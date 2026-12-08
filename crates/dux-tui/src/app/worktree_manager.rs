@@ -350,12 +350,40 @@ impl App {
         let op = dux_core::engine::status_op(busy)
             .on_success(outcome_final)
             .on_failure(move |error: &dux_core::worktree_manager::RemovalError| {
-                dux_core::engine::Final::error(format!(
-                    "Could not remove the worktree at {failure_path}: {error}"
-                ))
+                worktree_removal_error_final(&failure_path, error)
             });
         let reaction = self.engine.spawn_status_op(op, move || ticket.run());
         self.apply_reaction(reaction);
+    }
+}
+
+/// The final for a manager removal failure, sharing the worktree-manager prose
+/// directly instead of wrapping a full sentence after a colon.
+fn worktree_removal_error_final(
+    failure_path: &str,
+    error: &dux_core::worktree_manager::RemovalError,
+) -> dux_core::engine::Final {
+    use dux_core::worktree_manager::RemovalError;
+    match error {
+        RemovalError::InTheWay(prose) => dux_core::engine::Final::error(prose.clone()),
+        RemovalError::LeftoverFolder(leftover) => {
+            dux_core::logger::warn(&format!(
+                "worktree removal left folder behind at {failure_path}: {leftover} ({})",
+                leftover.git_error
+            ));
+            dux_core::engine::Final::error(leftover.prose())
+        }
+        RemovalError::Failed(message) => {
+            dux_core::logger::warn(&format!(
+                "could not remove worktree {failure_path}: {message}"
+            ));
+            dux_core::engine::Final::error(
+                dux_core::prose::Prose::new()
+                    .text("Could not remove the worktree at ")
+                    .name(failure_path)
+                    .text(". Check the repository and try again; dux's log has the details."),
+            )
+        }
     }
 }
 
@@ -1497,10 +1525,10 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         app.resolve_confirm_delete_worktree(ConfirmAnswer::Confirm);
-        let message = wait_for_status(&mut app, "something kept writing");
+        let message = wait_for_status(&mut app, "Something kept writing");
         // Restore the mode whatever happens next, so the fixture can be cleaned.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(message.contains("something kept writing"), "{message}");
+        assert!(message.contains("Something kept writing"), "{message}");
         assert!(worktree.exists(), "git could not empty the folder");
         assert!(branch_exists(&repo, "free"), "the branch is kept with it");
 
@@ -1539,5 +1567,52 @@ mod tests {
             crate::app::render::delete_worktree_checkbox_label(Some("feature-x")),
             "Also delete the branch feature-x"
         );
+    }
+
+    #[test]
+    fn worktree_removal_error_final_avoids_double_path_and_capital_after_colon() {
+        use dux_core::engine::Final;
+        use dux_core::worktree_manager::RemovalError;
+        let text_of = |f: Final| match f {
+            Final::Message { text, .. } => text,
+            Final::Clear => panic!("expected Final::Message"),
+        };
+        let path = "/tmp/wt/stuck";
+        let in_the_way = worktree_removal_error_final(
+            path,
+            &RemovalError::InTheWay(
+                dux_core::prose::Prose::new()
+                    .text("The worktree at ")
+                    .name(path)
+                    .text(" was kept: a git change is running. Try again once it has finished."),
+            ),
+        );
+        let in_the_way_msg = text_of(in_the_way);
+        assert_eq!(in_the_way_msg.matches(path).count(), 1, "{in_the_way_msg}");
+        assert!(!in_the_way_msg.contains(": The "), "{in_the_way_msg}");
+
+        let leftover = dux_core::git::LeftoverWorktreeFolder {
+            path: std::path::PathBuf::from(path),
+            leftovers: vec!["lock".into()],
+            more: 0,
+            git_error: "dir not empty".into(),
+            kept_branches: Vec::new(),
+            gone_branches: Vec::new(),
+            unchecked_branches: Vec::new(),
+            in_manager: true,
+        };
+        let leftover_final = worktree_removal_error_final(
+            path,
+            &RemovalError::LeftoverFolder(Box::new(leftover.clone())),
+        );
+        assert_eq!(
+            text_of(leftover_final),
+            dux_core::worktree_manager::leftover_folder_prose(&leftover).plain()
+        );
+
+        let failed = worktree_removal_error_final(path, &RemovalError::Failed("fatal: bad".into()));
+        let failed_msg = text_of(failed);
+        assert_eq!(failed_msg.matches(path).count(), 1, "{failed_msg}");
+        assert!(!failed_msg.contains("fatal: bad"), "{failed_msg}");
     }
 }

@@ -6327,9 +6327,8 @@ impl App {
         );
     }
 
-    pub(crate) fn set_error(&mut self, message: impl Into<String>) {
-        self.status
-            .set(Instant::now(), None, StatusTone::Error, message);
+    pub(crate) fn set_error(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
+        self.set_status_text(StatusTone::Error, message.into());
     }
 
     /// Put an engine refusal on the status line; an in-the-way config write is

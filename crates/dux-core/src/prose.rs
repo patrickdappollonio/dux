@@ -105,6 +105,20 @@ impl Prose {
         });
     }
 
+    /// Appends `a`, `a and b`, or `a, b and c`, each as an unquoted name chip.
+    pub fn push_names(&mut self, names: &[&str]) {
+        for (index, name) in names.iter().enumerate() {
+            if index > 0 {
+                self.push_text(if index + 1 == names.len() {
+                    " and "
+                } else {
+                    ", "
+                });
+            }
+            self.push_name(*name);
+        }
+    }
+
     /// The segments, in order.
     pub fn segments(&self) -> &[ProseSegment] {
         &self.segments
