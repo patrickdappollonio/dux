@@ -312,7 +312,7 @@ pub fn perform_worktree_removal(
     })?;
     if reply.status != 200 {
         return Err(client
-            .server_error(&reply)
+            .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
     let removed: Removed = client.parse(&reply)?;
@@ -572,7 +572,7 @@ pub fn perform_leftover_removal(
     })?;
     if reply.status != 200 {
         return Err(client
-            .server_error(&reply)
+            .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
     let deleted: Deleted = client.parse(&reply)?;
@@ -1176,6 +1176,22 @@ mod tests {
                 want_exit: Exit::Unknown,
                 want_snippet: "server error 500",
             },
+            AnswerCase {
+                label: "201 unexpected success status",
+                status: 201,
+                headers: vec![],
+                body: "{}".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
+            },
+            AnswerCase {
+                label: "204 unexpected success status",
+                status: 204,
+                headers: vec![],
+                body: String::new(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
+            },
             reason_case(
                 "503 not-sent",
                 503,
@@ -1295,6 +1311,22 @@ mod tests {
                 body: "upstream error".into(),
                 want_exit: Exit::Unknown,
                 want_snippet: "server error 500",
+            },
+            AnswerCase {
+                label: "201 unexpected success status",
+                status: 201,
+                headers: vec![],
+                body: "{}".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
+            },
+            AnswerCase {
+                label: "204 unexpected success status",
+                status: 204,
+                headers: vec![],
+                body: String::new(),
+                want_exit: Exit::Unknown,
+                want_snippet: "whether it was made is unknown",
             },
             reason_case(
                 "503 not-sent",

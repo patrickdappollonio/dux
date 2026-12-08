@@ -256,6 +256,30 @@ impl Client {
         ))
     }
 
+    /// The unknown outcome for a change that answered with a reasonless 500/502/504
+    /// server error or a 2xx status other than the one this change expects.
+    pub(crate) fn unexpected_change_reply(
+        &self,
+        reply: &super::transport::Response,
+    ) -> Option<CliError> {
+        if let Some(err) = self.server_error(reply) {
+            return Some(err);
+        }
+        if (200..300).contains(&reply.status) {
+            return Some(CliError::new(
+                Exit::Unknown,
+                format!(
+                    "{} answered the change with HTTP status {}, which is not the answer this \
+                     change gets, so whether it was made is unknown.\nCheck before running it \
+                     again.",
+                    self.target(),
+                    reply.status
+                ),
+            ));
+        }
+        None
+    }
+
     /// The record `id` as it stands, without waiting.
     ///
     /// # Errors

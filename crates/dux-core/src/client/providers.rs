@@ -451,7 +451,7 @@ pub fn send(
         ));
     }
     Err(client
-        .server_error(&reply)
+        .unexpected_change_reply(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))
 }
 
@@ -1115,6 +1115,16 @@ mod tests {
                 Reply::json(200, "not json"),
                 Exit::Unknown,
                 "whether it was saved is unknown",
+            ),
+            (
+                Reply::with_headers(201, &[], "{}"),
+                Exit::Unknown,
+                "whether it was made is unknown",
+            ),
+            (
+                Reply::with_headers(204, &[], ""),
+                Exit::Unknown,
+                "whether it was made is unknown",
             ),
         ] {
             let dir = private_dir();
