@@ -525,7 +525,7 @@ pub fn leftovers_rm(
             entry.path
         )
     });
-    let question = capitalized(&match clauses.split_last() {
+    let question = super::sentence_start(&match clauses.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, init)) => format!("{}, and {last}", init.join(", ")),
         None => String::new(),
@@ -544,14 +544,6 @@ fn branch_clause(verb: &str, branches: &[String]) -> Option<String> {
         [one] => Some(format!("{verb} branch {one}")),
         [init @ .., last] => Some(format!("{verb} branches {} and {last}", init.join(", "))),
     }
-}
-
-/// `text` with its first letter in upper case.
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Send a planned left-over folder deletion and print the dux's sentence. The
