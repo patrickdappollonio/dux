@@ -165,7 +165,7 @@ impl DestructiveCheck {
                         &target.path,
                         None,
                     ) {
-                        Ok(occupant) => occupant.map(|occupant| occupant.prose()),
+                        Ok(occupant) => occupant.map(|occupant| occupant.prose_for(&target.path)),
                         Err(message) => Some(crate::prose::Prose::new().text(message)),
                     }
                 })
@@ -366,5 +366,67 @@ mod tests {
             .unwrap();
         let refused = pending.clear(&[&claim], "delete").unwrap_err();
         assert!(refused.0.contains("project \"vendor\""), "{refused}");
+        let short = crate::home_path::shorten_home(&target);
+        assert_eq!(
+            refused.0.matches(&short).count(),
+            1,
+            "same-folder project occupant must name the folder once: {refused}"
+        );
+    }
+
+    #[test]
+    fn same_folder_agent_occupant_names_the_folder_once() {
+        let (mut engine, _tmp) = crate::engine::test_support::test_engine();
+        let target = tempfile::tempdir().unwrap();
+        let target_str = target.path().to_string_lossy().into_owned();
+        let short = crate::home_path::shorten_home(target.path());
+
+        let mut managed = crate::engine::test_support::sample_session("s1", "p1", "a");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = target_str.clone();
+        engine.sessions.push(managed);
+
+        let claim = engine
+            .worktree_ops()
+            .claim_for_destructive(target.path())
+            .unwrap();
+        let refused_now = engine
+            .destructive_check(target.path())
+            .refused_now_prose("delete")
+            .expect("managed agent refuses")
+            .plain();
+        assert_eq!(
+            refused_now.matches(&short).count(),
+            1,
+            "managed agent occupant must name the folder once: {refused_now}"
+        );
+        let refused_clear = engine
+            .destructive_check(target.path())
+            .clear_prose(&[&claim], "delete")
+            .unwrap_err()
+            .plain();
+        assert_eq!(
+            refused_clear.matches(&short).count(),
+            1,
+            "clear_prose for managed agent occupant must name the folder once: {refused_clear}"
+        );
+
+        engine.sessions.clear();
+        let mut standalone = crate::engine::test_support::sample_standalone_session("s2", &target_str);
+        standalone.title = Some("solo".to_string());
+        engine.sessions.push(standalone);
+        let refused_solo = engine
+            .destructive_check(target.path())
+            .clear_prose(&[&claim], "delete")
+            .unwrap_err()
+            .plain();
+        assert_eq!(
+            refused_solo.matches(&short).count(),
+            1,
+            "standalone agent occupant must name the folder once: {refused_solo}"
+        );
     }
 }

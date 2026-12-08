@@ -792,7 +792,7 @@ impl Engine {
                 super::pending_removals::Occupant::Agent { exact: true, .. }
                 | super::pending_removals::Occupant::BeingCreated => RemovalOutcome::Attached,
                 other => RemovalOutcome::Busy {
-                    reason: other.reason(),
+                    reason: other.reason_for(requested).into_text(),
                 },
             };
             return Some(RemovalAdmission::Refused(outcome));
@@ -854,7 +854,7 @@ impl Engine {
             super::pending_removals::StoppingProcesses::Occupy,
         ) {
             return Some(LeftoverAdmission::Refused(LeftoverRemovalOutcome::Busy {
-                reason: occupant.reason(),
+                reason: occupant.reason_for(requested).into_text(),
             }));
         }
         Some(LeftoverAdmission::Admitted(Box::new(

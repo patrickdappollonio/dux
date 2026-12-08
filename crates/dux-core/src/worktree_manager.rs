@@ -537,7 +537,7 @@ impl AdmittedRemoval {
                 match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None)
                 {
                     Ok(None) => None,
-                    Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome())),
+                    Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome(&worktree))),
                     Err(message) => Some(Err(RemovalError::Failed(message))),
                 }
             });

@@ -1212,7 +1212,7 @@ pub(crate) fn wait_then_last_look_in(
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match place {
         RemovalPlace::Worktree => {
-            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, occupant.as_str()))
+            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, &occupant))
         }
         RemovalPlace::CreatedFolder => occupant,
     }
@@ -1299,13 +1299,22 @@ pub(crate) mod removal_steps {
 }
 
 /// The final when the folder turned out to be in use after the removal's
-/// wait: it is kept, whole.
-pub(crate) fn occupied_after_wait_message(worktree_path: &str, occupant: &str) -> String {
-    format!(
-        "the worktree at {} was kept: {occupant}. Remove it from the worktree manager once \
-         that has finished, if you still want it gone.",
-        crate::home_path::shorten_home(std::path::Path::new(worktree_path))
-    )
+/// wait: it is kept, whole. Appends an instruction only when `occupant` lacks one.
+pub(crate) fn occupied_after_wait_message(worktree_path: &str, occupant: &KeptReason) -> String {
+    let short = crate::home_path::shorten_home(std::path::Path::new(worktree_path));
+    match occupant {
+        KeptReason::AlreadyInstructs(text) => {
+            format!(
+                "the worktree at {short} was kept: {}.",
+                text.trim_end_matches('.')
+            )
+        }
+        KeptReason::NeedsInstruction(text) => format!(
+            "the worktree at {short} was kept: {}. Remove it from the worktree manager once \
+             that has finished, if you still want it gone.",
+            text.trim_end_matches('.')
+        ),
+    }
 }
 
 /// Clear a pending removal's row from a worker thread, on a connection of its
@@ -13087,5 +13096,47 @@ mod tests {
                 reaction_kind(&other)
             ),
         }
+    }
+
+    #[test]
+    fn kept_after_wait_for_worktree_gives_one_instruction_and_names_folder_once() {
+        let folder = "/tmp/wt/stuck";
+        let occupant = super::super::pending_removals::Occupant::Agent {
+            id: "a1".into(),
+            label: "a".into(),
+            directory: folder.into(),
+            standalone: false,
+            exact: true,
+        }
+        .reason_for(std::path::Path::new(folder));
+        let kept = kept_after_wait(RemovalPlace::Worktree, folder, occupant).into_text();
+        assert_eq!(
+            kept.matches(folder).count(),
+            1,
+            "worktree kept message must name folder once: {kept}"
+        );
+        assert!(
+            kept.contains("delete that agent first"),
+            "must keep occupant instruction: {kept}"
+        );
+        assert!(
+            !kept.contains("Remove it from the worktree manager"),
+            "must not append a second instruction when occupant already instructs: {kept}"
+        );
+
+        let needs = KeptReason::NeedsInstruction("an agent is being created in it".into());
+        let kept_needs = kept_after_wait(RemovalPlace::Worktree, folder, needs).into_text();
+        assert_eq!(
+            kept_needs.matches(folder).count(),
+            1,
+            "worktree kept message must name folder once: {kept_needs}"
+        );
+        assert_eq!(
+            kept_needs
+                .matches("Remove it from the worktree manager once that has finished")
+                .count(),
+            1,
+            "must append one instruction when occupant lacks one: {kept_needs}"
+        );
     }
 }

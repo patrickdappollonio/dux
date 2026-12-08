@@ -677,7 +677,10 @@ pub(crate) enum Occupant {
 impl Occupant {
     /// What the worktree manager answers: an agent whose own worktree this is
     /// holds it; anything else makes it busy, with what.
-    pub(crate) fn manager_outcome(&self) -> crate::worktree_manager::RemovalOutcome {
+    pub(crate) fn manager_outcome(
+        &self,
+        target_folder: &std::path::Path,
+    ) -> crate::worktree_manager::RemovalOutcome {
         match self {
             Occupant::Agent {
                 exact: true,
@@ -685,7 +688,7 @@ impl Occupant {
                 ..
             } => crate::worktree_manager::RemovalOutcome::Attached,
             other => crate::worktree_manager::RemovalOutcome::Busy {
-                reason: other.reason(),
+                reason: other.reason_for(target_folder).into_text(),
             },
         }
     }
@@ -733,10 +736,10 @@ impl Occupant {
         self.prose().plain()
     }
 
-    /// What is in the way of removing `target_folder`, carrying whether the
-    /// reason already tells the user what to do and omitting `target_folder`
-    /// when the occupant sits directly at it so sentences never name it twice.
-    pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
+    /// What is in the way of removing `target_folder`, as structured prose that
+    /// omits `target_folder` when the occupant sits directly at it so sentences
+    /// never name it twice.
+    pub(crate) fn prose_for(&self, target_folder: &std::path::Path) -> crate::prose::Prose {
         let target_short = crate::home_path::shorten_home(target_folder);
         let folder =
             |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
@@ -748,15 +751,16 @@ impl Occupant {
                 ..
             } => {
                 let dir = folder(directory);
-                let where_it_runs = if dir == target_short {
-                    "in it".to_string()
+                let mut prose = crate::prose::Prose::new()
+                    .text("standalone agent ")
+                    .quoted(label)
+                    .text(" runs in ");
+                if dir == target_short {
+                    prose.push_text("it");
                 } else {
-                    format!("in {dir}")
-                };
-                super::events::KeptReason::AlreadyInstructs(format!(
-                    "standalone agent \"{label}\" runs {where_it_runs}; delete that agent, or move \
-                     its folder out, first"
-                ))
+                    prose.push_name(dir);
+                }
+                prose.text("; delete that agent, or move its folder out, first")
             }
             Occupant::Agent {
                 label,
@@ -765,31 +769,45 @@ impl Occupant {
                 ..
             } => {
                 let dir = folder(directory);
-                let phrase = if dir == target_short {
-                    format!("agent \"{label}\" owns it; delete that agent first")
+                let mut prose = crate::prose::Prose::new().text("agent ").quoted(label);
+                if dir == target_short {
+                    prose.push_text(" owns it");
                 } else {
-                    format!("agent \"{label}\" has its worktree at {dir}; delete that agent first")
-                };
-                super::events::KeptReason::AlreadyInstructs(phrase)
+                    prose.push_text(" has its worktree at ");
+                    prose.push_name(dir);
+                }
+                prose.text("; delete that agent first")
             }
             Occupant::Project { name, path } => {
                 let dir = folder(path);
-                let phrase = if dir == target_short {
-                    format!(
-                        "project \"{name}\" has its repository here; remove the project from dux first"
-                    )
+                let mut prose = crate::prose::Prose::new()
+                    .text("project ")
+                    .quoted(name)
+                    .text(" has its repository ");
+                if dir == target_short {
+                    prose.push_text("here");
                 } else {
-                    format!(
-                        "project \"{name}\" has its repository at {dir}; remove the project from dux first"
-                    )
-                };
+                    prose.push_text("at ");
+                    prose.push_name(dir);
+                }
+                prose.text("; remove the project from dux first")
+            }
+            Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
+            Occupant::Process(what) => crate::prose::Prose::from(*what),
+        }
+    }
+
+    /// What is in the way of removing `target_folder`, carrying whether the
+    /// reason already tells the user what to do and omitting `target_folder`
+    /// when the occupant sits directly at it so sentences never name it twice.
+    pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
+        let phrase = self.prose_for(target_folder).plain();
+        match self {
+            Occupant::Agent { .. } | Occupant::Project { .. } => {
                 super::events::KeptReason::AlreadyInstructs(phrase)
             }
-            Occupant::BeingCreated => super::events::KeptReason::NeedsInstruction(
-                "an agent is being created in it".to_string(),
-            ),
-            Occupant::Process(what) => {
-                super::events::KeptReason::NeedsInstruction((*what).to_string())
+            Occupant::BeingCreated | Occupant::Process(_) => {
+                super::events::KeptReason::NeedsInstruction(phrase)
             }
         }
     }
@@ -915,7 +933,9 @@ impl Engine {
         } else {
             self.folder_occupant(target, None, StoppingProcesses::Occupy)
         };
-        let occupant = occupant.map(|occupant| occupant.prose()).or_else(|| {
+        let occupant = occupant
+            .map(|occupant| occupant.prose_for(target))
+            .or_else(|| {
             // Operations running in a link's target are not in a link
             // removal's way: the target stays.
             if link {
