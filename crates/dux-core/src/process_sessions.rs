@@ -1331,9 +1331,27 @@ pub struct StoredSession {
     /// Its processes still running after an attempt to end them.
     pub survivors: Vec<ProcessIdentity>,
     /// What its processes are called in a sentence, so a refusal after a
-    /// restart still names what is standing in a folder.
-    #[serde(default)]
+    /// restart still names what is standing in a folder. A saved label this
+    /// build cannot read is dropped and the entry kept.
+    #[serde(default, deserialize_with = "readable_label")]
     pub label: Option<crate::prose::Prose>,
+}
+
+fn readable_label<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::prose::Prose>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Readable(Option<crate::prose::Prose>),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    Ok(
+        match <Saved as serde::Deserialize>::deserialize(deserializer)? {
+            Saved::Readable(label) => label,
+            Saved::Unreadable(_) => None,
+        },
+    )
 }
 
 /// The part of the registry a removal of one folder depends on, rebuilt at the
@@ -3421,6 +3439,36 @@ mod tests {
             store.load_process_registry().unwrap(),
             Vec::<StoredSession>::new()
         );
+    }
+
+    /// A record saved with a label this build cannot read (here plain text)
+    /// keeps its entry and loses only the label.
+    #[test]
+    fn a_saved_entry_with_an_unreadable_label_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        let store = crate::storage::SessionStore::open(&db).unwrap();
+        let kept = StoredSession {
+            owner: Some("a1".to_string()),
+            session: session(4242),
+            folder: tmp.path().to_path_buf(),
+            standalone: false,
+            survivors: Vec::new(),
+            label: None,
+        };
+        let mut body = serde_json::to_value(vec![&kept]).unwrap();
+        body[0]["label"] = serde_json::json!("project terminal \"Terminal 2\" of project \"p\"");
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute(
+            "insert into process_registry (id, body) values (1, ?1)",
+            [body.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            store.load_process_registry_strict().unwrap(),
+            vec![kept.clone()]
+        );
+        assert_eq!(store.load_process_registry().unwrap(), vec![kept]);
     }
 
     /// The persisted registry entry carries the session's label, so a
