@@ -145,22 +145,32 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
             }
         )
     ];
+    let needs_count = outcome
+        .failures
+        .iter()
+        .filter(|(_, reason)| matches!(reason, crate::engine::KeptReason::NeedsInstruction(_)))
+        .count();
+    let all_need_instruction = needs_count == outcome.failures.len();
+    let mixed = needs_count > 0 && !all_need_instruction;
     for (index, (path, reason)) in outcome.failures.iter().enumerate() {
         let separator = if index == 0 { "" } else { "; " };
+        let inline_instruction =
+            if mixed && matches!(reason, crate::engine::KeptReason::NeedsInstruction(_)) {
+                "; delete it yourself once nothing is using it"
+            } else {
+                ""
+            };
         text = crate::status_text![
             text,
             separator,
             n(path.clone()),
             " (",
             crate::engine::strip_trailing_period(reason.prose()),
+            inline_instruction,
             ")"
         ];
     }
-    let needs_instruction = outcome
-        .failures
-        .iter()
-        .any(|(_, reason)| matches!(reason, crate::engine::KeptReason::NeedsInstruction(_)));
-    let ending = if needs_instruction {
+    let ending = if all_need_instruction {
         ". Delete each folder yourself once nothing is using it."
     } else {
         "."
@@ -1821,5 +1831,84 @@ mod tests {
             "occupant name must be a chip: {segments:?}"
         );
         assert!(worktree.exists());
+    }
+
+    #[test]
+    fn project_deletion_final_with_mixed_reasons_instructs_only_folders_that_need_it() {
+        use crate::engine::{Final, KeptReason, Occupant};
+        use crate::prose::{Prose, ProseSegment};
+
+        let occupied_reason = Occupant::Agent {
+            id: "a1".into(),
+            label: "solo".into(),
+            directory: "/tmp/wt/occupied/sub".into(),
+            standalone: true,
+            exact: false,
+        }
+        .reason_for(Path::new("/tmp/wt/occupied"));
+        let needs_reason = KeptReason::NeedsInstruction(Prose::from("a terminal open in it"));
+
+        let mixed = ProjectDeletionOutcome {
+            project_name: "demo".into(),
+            agents: 2,
+            failures: vec![
+                ("/tmp/wt/occupied".into(), occupied_reason),
+                ("/tmp/wt/busy".into(), needs_reason.clone()),
+            ],
+            persist_failure: None,
+        };
+        let Final::Message {
+            tone,
+            text,
+            segments,
+            sticky,
+            ..
+        } = project_deletion_final(&mixed)
+        else {
+            panic!("expected Final::Message");
+        };
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(sticky);
+        assert_eq!(
+            text,
+            "Deleted project \"demo\" and its 2 agents, but 2 worktrees could not be removed and \
+             are still on disk: /tmp/wt/occupied (standalone agent \"solo\" runs in \
+             /tmp/wt/occupied/sub; delete that agent, or move its folder out, first); /tmp/wt/busy \
+             (a terminal open in it; delete it yourself once nothing is using it)."
+        );
+        let segments = segments.expect("mixed project deletion final must carry prose segments");
+        for folder in ["/tmp/wt/occupied", "/tmp/wt/busy"] {
+            assert_eq!(
+                segments
+                    .iter()
+                    .filter(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == folder))
+                    .count(),
+                1,
+                "{folder} must be named once as a chip: {segments:?}"
+            );
+        }
+
+        // When every kept folder needs an instruction, the shared closing sentence stays.
+        let all_need = ProjectDeletionOutcome {
+            project_name: "demo".into(),
+            agents: 2,
+            failures: vec![
+                ("/tmp/wt/one".into(), needs_reason),
+                (
+                    "/tmp/wt/two".into(),
+                    KeptReason::NeedsInstruction(Prose::from("permission denied")),
+                ),
+            ],
+            persist_failure: None,
+        };
+        let Final::Message { text: all_text, .. } = project_deletion_final(&all_need) else {
+            panic!("expected Final::Message");
+        };
+        assert_eq!(
+            all_text,
+            "Deleted project \"demo\" and its 2 agents, but 2 worktrees could not be removed and \
+             are still on disk: /tmp/wt/one (a terminal open in it); /tmp/wt/two (permission \
+             denied). Delete each folder yourself once nothing is using it."
+        );
     }
 }
