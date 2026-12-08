@@ -926,6 +926,19 @@ fn a_sign_in_the_remote_already_ended_is_told_apart_from_one_it_ends_now() {
         run.stdout(),
         "The sign-in to already had already ended there, and was forgotten here.\n"
     );
+
+    let saved = dux_core::client::remotes::Remotes::load(&dir).expect("reload saved remotes");
+    assert_eq!(
+        saved.get("ended").expect("ended remote still saved").token,
+        None
+    );
+    assert_eq!(
+        saved
+            .get("already")
+            .expect("already remote still saved")
+            .token,
+        None
+    );
 }
 
 #[test]
