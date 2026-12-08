@@ -4149,7 +4149,11 @@ impl std::fmt::Display for LeftoverWorktreeFolder {
 impl std::error::Error for LeftoverWorktreeFolder {}
 
 /// Appends what is left in a kept folder, ` (a, b and 3 more)`, when anything is.
-pub(crate) fn push_leftover_file_names(prose: &mut crate::prose::Prose, leftovers: &[String], more: usize) {
+pub(crate) fn push_leftover_file_names(
+    prose: &mut crate::prose::Prose,
+    leftovers: &[String],
+    more: usize,
+) {
     if leftovers.is_empty() {
         return;
     }
