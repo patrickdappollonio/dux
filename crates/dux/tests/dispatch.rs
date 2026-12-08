@@ -927,3 +927,96 @@ fn a_sign_in_the_remote_already_ended_is_told_apart_from_one_it_ends_now() {
         "The sign-in to already had already ended there, and was forgotten here.\n"
     );
 }
+
+#[test]
+fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
+    let broken = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (
+            503,
+            &[(dux_core::answer::REASON_HEADER, "auth-config-invalid")],
+            r#"{"error":"auth_config_invalid","detail":"bad hash"}"#,
+        ),
+        _ => (404, &[], "{}"),
+    });
+    let banned = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (
+            403,
+            &[(dux_core::answer::REASON_HEADER, "blocked")],
+            r#"{"error":"blocked"}"#,
+        ),
+        _ => (404, &[], "{}"),
+    });
+    let limited = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (
+            429,
+            &[
+                (dux_core::answer::REASON_HEADER, "rate-limited"),
+                ("retry-after", "7"),
+            ],
+            r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
+        ),
+        _ => (404, &[], "{}"),
+    });
+    let plain = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (500, &[], r#"{"message":"the session store is busy"}"#),
+        _ => (404, &[], "{}"),
+    });
+    let dir = home("remote-logout-refused");
+    std::fs::write(
+        dir.join("remotes.toml"),
+        format!(
+            "[remotes.broken]\nurl = \"http://127.0.0.1:{broken}\"\ntoken = \"T1\"\n\n\
+             [remotes.banned]\nurl = \"http://127.0.0.1:{banned}\"\ntoken = \"T2\"\n\n\
+             [remotes.limited]\nurl = \"http://127.0.0.1:{limited}\"\ntoken = \"T3\"\n\n\
+             [remotes.plain]\nurl = \"http://127.0.0.1:{plain}\"\ntoken = \"T4\"\n"
+        ),
+    )
+    .expect("write the saved remotes");
+
+    for (name, want_code, want_stderr) in [
+        (
+            "broken",
+            1,
+            "Forgot the sign-in to broken here, but could not tell broken to end it: Sign-in is \
+             misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload. \
+             It ends on its own once it goes unused for [server.auth] cli_token_idle_days.\n",
+        ),
+        (
+            "banned",
+            1,
+            "Forgot the sign-in to banned here, but could not tell banned to end it: dux refuses \
+             requests from this address. Remove it from [server.auth] blocked_addresses in \
+             config.toml and reload. It ends on its own once it goes unused for [server.auth] \
+             cli_token_idle_days.\n",
+        ),
+        (
+            "limited",
+            3,
+            "Forgot the sign-in to limited here, but could not tell limited to end it: Too many \
+             sign-in attempts from this address right now. Try again in 7 seconds. It ends on its \
+             own once it goes unused for [server.auth] cli_token_idle_days.\n",
+        ),
+        (
+            "plain",
+            1,
+            "Forgot the sign-in to plain here, but could not tell plain to end it: the session \
+             store is busy. It ends on its own once it goes unused for [server.auth] \
+             cli_token_idle_days.\n",
+        ),
+    ] {
+        let run = dux_in(&dir, &["remote", "logout", name], &[]);
+        assert_eq!(run.code(), want_code, "{name}: {}", run.stderr());
+        assert_eq!(run.stdout(), "", "{name}");
+        assert!(!run.stderr().contains(".."), "{name}: {}", run.stderr());
+        assert_eq!(run.stderr(), want_stderr, "{name}");
+    }
+
+    let saved = dux_core::client::remotes::Remotes::load(&dir).expect("reload saved remotes");
+    for name in ["broken", "banned", "limited", "plain"] {
+        assert_eq!(
+            saved.get(name).expect("remote still saved").token,
+            None,
+            "{name} sign-in should be forgotten locally"
+        );
+    }
+}

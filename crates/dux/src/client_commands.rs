@@ -390,7 +390,7 @@ fn remote_logout(
                 "Forgot the sign-in to {name} here, but could not tell {name} to end it: \
                  {}. It ends on its own once it goes unused for [server.auth] \
                  cli_token_idle_days.",
-                error.message
+                error.message.trim_end().trim_end_matches('.')
             ),
         )),
     }
