@@ -5668,27 +5668,6 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
-    /// [`oneshot_status`]'s request, answering the body instead.
-    async fn oneshot_body(app: &Router, method: &str, uri: &str, body: Option<&str>) -> String {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
-        let body = match body {
-            Some(b) => {
-                builder = builder.header("content-type", "application/json");
-                axum::body::Body::from(b.to_string())
-            }
-            None => axum::body::Body::empty(),
-        };
-        let response = app
-            .clone()
-            .oneshot(builder.body(body).unwrap())
-            .await
-            .unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
     /// Helper: issue a request through the real router and return the status.
     async fn oneshot_status(
         app: &Router,
@@ -5868,7 +5847,7 @@ mod tests {
     /// The session-nested git/file routes reach their handlers: an unknown session
     /// resolves to 404 (auth off so the gate passes). Body-keyed
     /// `/api/v1/git/*` and `/api/v1/file/*` paths do not exist: they fall through
-    /// to the fallback's `{"error":"not_found"}`, never a handler's answer.
+    /// to the fallback's 404 `unknown` / `route` envelope, never a handler's answer.
     #[tokio::test]
     async fn nested_git_and_file_routes_reach_handlers() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -5897,29 +5876,39 @@ mod tests {
             StatusCode::NOT_FOUND,
             "the nested file route must reach the file handler and 404 the unknown session"
         );
-        // Body-keyed paths must not reach the handler (no 404 from it).
-        assert_eq!(
-            oneshot_body(
-                &app,
+        // Body-keyed paths must not reach the handler (they hit the route fallback).
+        for (path, label) in [
+            ("/api/v1/git/stage", "the old body-keyed /api/v1/git/* path must be gone"),
+            ("/api/v1/file/read", "the old body-keyed /api/v1/file/* path must be gone"),
+        ] {
+            let reply = send_as_a_program(
+                app.clone(),
                 "POST",
-                "/api/v1/git/stage",
-                Some(r#"{"session_id":"nope","path":"a.txt"}"#)
+                path,
+                r#"{"session_id":"nope","path":"a.txt"}"#,
             )
-            .await,
-            r#"{"error":"not_found"}"#,
-            "the old body-keyed /api/v1/git/* path must be gone"
-        );
-        assert_eq!(
-            oneshot_body(
-                &app,
-                "POST",
-                "/api/v1/file/read",
-                Some(r#"{"session_id":"nope","path":"a.txt"}"#)
-            )
-            .await,
-            r#"{"error":"not_found"}"#,
-            "the old body-keyed /api/v1/file/* path must be gone"
-        );
+            .await;
+            assert_eq!(reply.status, 404, "{label}");
+            assert_eq!(
+                reply.header(dux_core::answer::REASON_HEADER),
+                Some("unknown"),
+                "{label}"
+            );
+            assert_eq!(
+                reply.header(dux_core::answer::SUBJECT_HEADER),
+                Some("route"),
+                "{label}"
+            );
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "error": "unknown",
+                    "message": "That address is not one dux answers.",
+                }),
+                "{label}"
+            );
+        }
     }
 
     /// The literal `/reorder` segment does not collide with `:id` (a reorder with a

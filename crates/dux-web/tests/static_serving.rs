@@ -302,12 +302,29 @@ async fn missing_hashed_asset_and_unknown_api_path_return_404_not_spa_fallback()
         let (_tmp, app) = test_router();
         let resp = get(app, path).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER).as_deref(),
+            Some("unknown"),
+            "{path}"
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER).as_deref(),
+            Some("route"),
+            "{path}"
+        );
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|e| panic!("{path}: {e}: {}", String::from_utf8_lossy(&bytes)));
-        assert_eq!(body, serde_json::json!({"error": "not_found"}), "{path}");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "unknown",
+                "message": "That address is not one dux answers.",
+            }),
+            "{path}"
+        );
     }
 }
 
