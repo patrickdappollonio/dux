@@ -476,49 +476,7 @@ impl Engine {
                 },
             );
         }
-        let mut pending = HashSet::new();
-        let mut paths = HashMap::new();
-        for session_id in &session_ids {
-            let path = self
-                .sessions
-                .iter()
-                .find(|session| &session.id == session_id)
-                .map_or_default(|session| session.directory().to_string());
-            // Mark as a cascade member before starting the removal so even an
-            // immediate occupancy refusal formats a reason-only failure for
-            // this project deletion instead of pointing at a deleted manager.
-            self.removal_coordination
-                .cascade_members
-                .insert(session_id.clone(), project_id.to_string());
-            // `None` for the branch: the dialog asks about the project, not each
-            // agent's branch, so the provenance default keeps a user's `develop`.
-            match self.begin_delete_session(
-                session_id,
-                crate::engine::WorktreeOnDelete::Remove,
-                None,
-            ) {
-                BeginDeleteSessionOutcome::AsyncStarted { .. } => {
-                    pending.insert(session_id.clone());
-                    paths.insert(session_id.clone(), path);
-                }
-                BeginDeleteSessionOutcome::Inline { .. } | BeginDeleteSessionOutcome::NotFound => {
-                    self.removal_coordination.cascade_members.remove(session_id);
-                }
-                other => {
-                    self.removal_coordination.cascade_members.remove(session_id);
-                    crate::logger::warn(&format!(
-                        "project delete {project_id}: agent {session_id} was not routed through \
-                         a worktree removal ({other:?}); its record goes with the project"
-                    ));
-                }
-            }
-            // Out of memory now, before the next agent is asked about: two
-            // agents sharing one worktree each see the other as a sibling until
-            // it is gone, and then neither would remove it. The rows go with
-            // the project's records below, in one transaction.
-            self.finish_delete_session_memory(session_id);
-            self.closing_sessions.remove(session_id);
-        }
+        let (pending, paths) = self.start_cascade_agent_deletions(project_id, &session_ids);
         let records_failure = self
             .session_store
             .remove_project_records(project_id)
@@ -557,6 +515,50 @@ impl Engine {
         }
         reactions.extend(self.finish_project_deletion_if_done(project_id));
         reactions
+    }
+
+    fn start_cascade_agent_deletions(
+        &mut self,
+        project_id: &str,
+        session_ids: &[String],
+    ) -> (HashSet<String>, HashMap<String, String>) {
+        let mut pending = HashSet::new();
+        let mut paths = HashMap::new();
+        for session_id in session_ids {
+            let path = self
+                .sessions
+                .iter()
+                .find(|session| &session.id == session_id)
+                .map_or_default(|session| session.directory().to_string());
+            // Mark as a cascade member first so immediate occupancy refusals use cascade wording.
+            self.removal_coordination
+                .cascade_members
+                .insert(session_id.clone(), project_id.to_string());
+            match self.begin_delete_session(
+                session_id,
+                crate::engine::WorktreeOnDelete::Remove,
+                None,
+            ) {
+                BeginDeleteSessionOutcome::AsyncStarted { .. } => {
+                    pending.insert(session_id.clone());
+                    paths.insert(session_id.clone(), path);
+                }
+                BeginDeleteSessionOutcome::Inline { .. } | BeginDeleteSessionOutcome::NotFound => {
+                    self.removal_coordination.cascade_members.remove(session_id);
+                }
+                other => {
+                    self.removal_coordination.cascade_members.remove(session_id);
+                    crate::logger::warn(&format!(
+                        "project delete {project_id}: agent {session_id} was not routed through \
+                         a worktree removal ({other:?}); its record goes with the project"
+                    ));
+                }
+            }
+            // Remove each agent from memory before the next so shared worktrees are not blocked.
+            self.finish_delete_session_memory(session_id);
+            self.closing_sessions.remove(session_id);
+        }
+        (pending, paths)
     }
 
     /// Save the project list without the project being deleted.
@@ -1800,9 +1802,7 @@ mod tests {
             final_status.message
         );
         assert!(
-            !final_status
-                .message
-                .contains("Delete each folder yourself"),
+            !final_status.message.contains("Delete each folder yourself"),
             "must not append a second instruction when the occupant reason already instructs: {}",
             final_status.message
         );

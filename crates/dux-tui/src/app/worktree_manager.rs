@@ -1740,23 +1740,26 @@ mod tests {
             )
         };
 
-        let (not_managed_msg, not_managed_segs) =
-            inspect(worktree_removal_final(&raw_path, &RemovalOutcome::NotManaged));
+        let assert_short_chip = |label: &str, segs: &[ProseSegment]| {
+            assert!(
+                segs.contains(&ProseSegment::Name {
+                    name: short.clone(),
+                    quoted: false,
+                }),
+                "{label} must chip the shortened path: {segs:?}"
+            );
+        };
+
+        let (not_managed_msg, not_managed_segs) = inspect(worktree_removal_final(
+            &raw_path,
+            &RemovalOutcome::NotManaged,
+        ));
         assert!(
-            !not_managed_msg.to_ascii_lowercase().contains("refresh"),
-            "TUI has no refresh action: {not_managed_msg}"
+            !not_managed_msg.to_ascii_lowercase().contains("refresh")
+                && not_managed_msg.contains("Reopen the worktree manager"),
+            "NotManaged must tell the person to reopen, not refresh: {not_managed_msg}"
         );
-        assert!(
-            not_managed_msg.contains("Reopen the worktree manager"),
-            "must tell the person what they can do in the TUI: {not_managed_msg}"
-        );
-        assert!(
-            not_managed_segs.contains(&ProseSegment::Name {
-                name: short.clone(),
-                quoted: false,
-            }),
-            "NotManaged must chip the shortened path: {not_managed_segs:?}"
-        );
+        assert_short_chip("NotManaged", &not_managed_segs);
 
         let (attached_msg, attached_segs) =
             inspect(worktree_removal_final(&raw_path, &RemovalOutcome::Attached));
@@ -1764,70 +1767,43 @@ mod tests {
             attached_msg.contains("Deleting a managed agent removes its worktree"),
             "Attached must explain that deleting a managed agent removes its worktree: {attached_msg}"
         );
-        assert!(
-            attached_segs.contains(&ProseSegment::Name {
-                name: short.clone(),
-                quoted: false,
-            }),
-            "Attached must chip the shortened path: {attached_segs:?}"
-        );
+        assert_short_chip("Attached", &attached_segs);
 
-        let (_being_msg, being_segs) = inspect(worktree_removal_final(
-            &raw_path,
-            &RemovalOutcome::BeingRemoved,
-        ));
-        assert!(
-            being_segs.contains(&ProseSegment::Name {
-                name: short.clone(),
-                quoted: false,
-            }),
-            "BeingRemoved must chip the shortened path: {being_segs:?}"
-        );
-
-        let (_busy_msg, busy_segs) = inspect(worktree_removal_final(
-            &raw_path,
-            &RemovalOutcome::Busy {
-                reason: KeptReason::NeedsInstruction(Prose::from("a terminal open in it")),
-            },
-        ));
-        assert!(
-            busy_segs.contains(&ProseSegment::Name {
-                name: short.clone(),
-                quoted: false,
-            }),
-            "Busy must chip the shortened path: {busy_segs:?}"
-        );
-
-        let (_failed_msg, failed_segs) = inspect(worktree_removal_error_final(
-            &raw_path,
-            &RemovalError::Failed("fatal: locked".into()),
-        ));
-        assert!(
-            failed_segs.contains(&ProseSegment::Name {
-                name: short.clone(),
-                quoted: false,
-            }),
-            "Failed must chip the shortened path: {failed_segs:?}"
-        );
+        for (label, final_msg) in [
+            (
+                "BeingRemoved",
+                worktree_removal_final(&raw_path, &RemovalOutcome::BeingRemoved),
+            ),
+            (
+                "Busy",
+                worktree_removal_final(
+                    &raw_path,
+                    &RemovalOutcome::Busy {
+                        reason: KeptReason::NeedsInstruction(Prose::from("a terminal open in it")),
+                    },
+                ),
+            ),
+            (
+                "Failed",
+                worktree_removal_error_final(
+                    &raw_path,
+                    &RemovalError::Failed("fatal: locked".into()),
+                ),
+            ),
+        ] {
+            let (_, segs) = inspect(final_msg);
+            assert_short_chip(label, &segs);
+        }
 
         let (not_leftover_msg, not_leftover_segs) = inspect(leftover_removal_final(
             &raw_path,
             &LeftoverRemovalOutcome::NotLeftover,
         ));
         assert!(
-            !not_leftover_msg.to_ascii_lowercase().contains("refresh"),
-            "TUI leftover refusal must not name refresh: {not_leftover_msg}"
+            !not_leftover_msg.to_ascii_lowercase().contains("refresh")
+                && not_leftover_msg.contains("Reopen the worktree manager"),
+            "NotLeftover must tell the person to reopen, not refresh: {not_leftover_msg}"
         );
-        assert!(
-            not_leftover_msg.contains("Reopen the worktree manager"),
-            "TUI leftover refusal must tell the person to reopen the worktree manager: {not_leftover_msg}"
-        );
-        assert!(
-            not_leftover_segs.contains(&ProseSegment::Name {
-                name: short,
-                quoted: false,
-            }),
-            "NotLeftover must chip the shortened path: {not_leftover_segs:?}"
-        );
+        assert_short_chip("NotLeftover", &not_leftover_segs);
     }
 }

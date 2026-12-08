@@ -42928,10 +42928,7 @@ cyan = "#00ffff"
 
         app.set_engine_error_or(
             &anyhow::Error::new(dux_core::git::Refusal::prose(
-                Prose::new()
-                    .text("Cannot discard ")
-                    .name("a.txt")
-                    .text("."),
+                Prose::new().text("Cannot discard ").name("a.txt").text("."),
             )),
             |err| format!("Discard failed: {err}").into(),
         );

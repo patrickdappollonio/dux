@@ -459,10 +459,7 @@ impl Client {
             return CliError::new(Exit::Failed, sentence);
         }
         if matches!(reply.status, 502..=504) {
-            return CliError::new(
-                Exit::NotRunning,
-                reasonless_unavailable(subject, reply),
-            );
+            return CliError::new(Exit::NotRunning, reasonless_unavailable(subject, reply));
         }
         CliError::new(Exit::Failed, reasonless_sentence(subject, reply))
     }
@@ -1749,65 +1746,57 @@ mod tests {
     fn local_dux_sentences_capitalize_end_with_period_and_say_what_to_do_next() {
         let dir = tempfile::tempdir().unwrap();
         let mut idx = 0usize;
-        let mut local_reply =
-            |status: u16, headers: Vec<(&'static str, String)>, body: String| {
-                idx += 1;
-                let path = dir.path().join(format!("s{idx}.sock"));
-                let fake =
-                    FakeDux::unix(&path, move |_| Reply::with_headers(status, &headers, &body));
-                (
-                    fake,
-                    Client {
-                        transport: Box::new(UnixTransport::new(path)),
-                        token: None,
-                        target: TargetLabel::Local,
-                        remote: None,
-                    },
-                )
-            };
-        let assert_local_sentence = |label: &str, err: &CliError| {
+        let mut local_reply = |status: u16, headers: Vec<(&'static str, String)>, body: String| {
+            idx += 1;
+            let path = dir.path().join(format!("s{idx}.sock"));
+            let fake = FakeDux::unix(&path, move |_| Reply::with_headers(status, &headers, &body));
+            (
+                fake,
+                Client {
+                    transport: Box::new(UnixTransport::new(path)),
+                    token: None,
+                    target: TargetLabel::Local,
+                    remote: None,
+                },
+            )
+        };
+        let assert_local_sentence = |label: &str, err: &CliError, next_step: &str| {
             assert!(
-                err.message.starts_with("This machine's dux "),
-                "{label}: must start with capitalized 'This machine's dux ': {}",
-                err.message
-            );
-            assert!(
-                err.message.ends_with('.'),
-                "{label}: must end with a full stop: {}",
+                err.message.starts_with("This machine's dux ")
+                    && err.message.ends_with('.')
+                    && err.message.contains(next_step),
+                "{label}: expected capitalized local dux sentence ending in '.' with {next_step:?}: {}",
                 err.message
             );
         };
 
-        // 1. check_api mismatch
         let (_f1, c1) = local_reply(200, vec![], r#"{"version":"0.1.0","api":99}"#.into());
-        let api_err = c1.check_api().unwrap_err();
-        assert_local_sentence("check_api", &api_err);
-        assert!(api_err.message.contains("run the same dux version"), "{}", api_err.message);
+        assert_local_sentence(
+            "check_api",
+            &c1.check_api().unwrap_err(),
+            "run the same dux version",
+        );
 
-        // 2. operation unknown
+        let unknown_op_headers = || {
+            vec![
+                (crate::answer::REASON_HEADER, "unknown".into()),
+                (crate::answer::SUBJECT_HEADER, "operation".into()),
+            ]
+        };
         let (_f2, c2) = local_reply(
             404,
-            vec![
-                (crate::answer::REASON_HEADER, "unknown".into()),
-                (crate::answer::SUBJECT_HEADER, "operation".into()),
-            ],
+            unknown_op_headers(),
             r#"{"message":"Unknown operation."}"#.into(),
         );
-        let op_err = c2.operation("op-1").unwrap_err();
-        assert_local_sentence("operation unknown", &op_err);
-        assert!(
-            op_err.message.contains("Check "),
-            "operation unknown must say what to do next: {}",
-            op_err.message
+        assert_local_sentence(
+            "operation unknown",
+            &c2.operation("op-1").unwrap_err(),
+            "Check ",
         );
 
-        // 3. wait unknown
         let (_f3, c3) = local_reply(
             404,
-            vec![
-                (crate::answer::REASON_HEADER, "unknown".into()),
-                (crate::answer::SUBJECT_HEADER, "operation".into()),
-            ],
+            unknown_op_headers(),
             r#"{"message":"Unknown operation."}"#.into(),
         );
         let record = crate::client::wait::OperationRecord {
@@ -1820,48 +1809,28 @@ mod tests {
             parts: Vec::new(),
             reason: None,
         };
-        let wait_err = c3.wait(record, std::time::Duration::from_secs(5)).unwrap_err();
-        assert_local_sentence("wait unknown", &wait_err);
-        assert!(
-            wait_err.message.contains("Check "),
-            "wait unknown must say what to do next: {}",
-            wait_err.message
+        assert_local_sentence(
+            "wait unknown",
+            &c3.wait(record, std::time::Duration::from_secs(5))
+                .unwrap_err(),
+            "Check ",
         );
 
-        // 4. server_inspect log stream ended
         let (_f4, c4) = local_reply(200, vec![], String::new());
-        let ended_err = crate::client::server_inspect::follow_or_file(
-            &c4,
-            None,
-            10,
-            &mut |_| std::ops::ControlFlow::Continue(()),
-        )
+        let ended_err = crate::client::server_inspect::follow_or_file(&c4, None, 10, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        })
         .unwrap_err();
-        assert_local_sentence("log_follow ended", &ended_err);
-        assert!(
-            ended_err.message.contains("run the command again"),
-            "{}",
-            ended_err.message
-        );
+        assert_local_sentence("log_follow ended", &ended_err, "run the command again");
 
-        // 5. server_inspect oversized log line
-        let big = "a".repeat(1024 * 1024 + 8);
-        let (_f5, c5) = local_reply(200, vec![], big);
-        let oversized_err = crate::client::server_inspect::follow_or_file(
-            &c5,
-            None,
-            10,
-            &mut |_| std::ops::ControlFlow::Continue(()),
-        )
-        .unwrap_err();
-        assert_local_sentence("log_follow oversized", &oversized_err);
-        assert!(
-            oversized_err.message.contains("log file"),
-            "oversized log line must say what to do next: {}",
-            oversized_err.message
-        );
+        let (_f5, c5) = local_reply(200, vec![], "a".repeat(1024 * 1024 + 8));
+        let oversized_err =
+            crate::client::server_inspect::follow_or_file(&c5, None, 10, &mut |_| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap_err();
+        assert_local_sentence("log_follow oversized", &oversized_err, "log file");
 
-        // 6. workspace::wait_for_the_write missing operation header
         let (_f6, c6) = local_reply(202, vec![], "{}".into());
         let missing_op = crate::client::workspace::wait_for_the_write(
             &c6,
@@ -1869,9 +1838,8 @@ mod tests {
             std::time::Duration::from_secs(1),
         )
         .unwrap_err();
-        assert_local_sentence("wait_for_the_write", &missing_op);
+        assert_local_sentence("wait_for_the_write", &missing_op, "Check ");
 
-        // 7. remote 404 with no reason also says what to do next
         let remote_404 = client_of(Some("work")).refusal(&answered(404, &[], "Not Found"));
         assert!(
             remote_404.message.contains("Check ") && remote_404.message.ends_with('.'),

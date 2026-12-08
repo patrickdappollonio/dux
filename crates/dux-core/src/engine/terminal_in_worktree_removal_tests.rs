@@ -313,10 +313,7 @@ fn agent_delete_refusal_chips_terminal_agent_and_folder_when_terminal_occupies_w
         .push(sample_project("p1", repo.to_str().unwrap()));
     let wt_delete = agent_worktree(&mut engine, tmp.path(), &repo, "victim");
     let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
-    let helper_label = engine
-        .session_by_id("s-helper")
-        .unwrap()
-        .display_label();
+    let helper_label = engine.session_by_id("s-helper").unwrap().display_label();
 
     let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &wt_delete);
     assert!(matches!(
@@ -377,10 +374,7 @@ fn worktree_manager_refusal_chips_terminal_agent_and_folder_when_terminal_occupi
     let project_name = project.name.clone();
     engine.projects.push(project);
     let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
-    let helper_label = engine
-        .session_by_id("s-helper")
-        .unwrap()
-        .display_label();
+    let helper_label = engine.session_by_id("s-helper").unwrap().display_label();
     let wt_free = engine
         .paths
         .worktrees_root
@@ -430,10 +424,7 @@ fn leftover_folder_refusal_chips_terminal_agent_and_folder_when_terminal_occupie
     let project_name = project.name.clone();
     engine.projects.push(project);
     let _wt_other = agent_worktree(&mut engine, tmp.path(), &repo, "helper");
-    let helper_label = engine
-        .session_by_id("s-helper")
-        .unwrap()
-        .display_label();
+    let helper_label = engine.session_by_id("s-helper").unwrap().display_label();
     let leftover = engine
         .paths
         .worktrees_root
@@ -537,10 +528,12 @@ fn standalone_processes_keep_in_worktree_and_subfolder_names_both_places() {
         "must keep 'it' alongside the subfolder when processes started in both: {plain}"
     );
     assert!(
-        prose.segments().contains(&crate::prose::ProseSegment::Name {
-            name: short_sub,
-            quoted: false,
-        }),
+        prose
+            .segments()
+            .contains(&crate::prose::ProseSegment::Name {
+                name: short_sub,
+                quoted: false,
+            }),
         "subfolder must be a chip: {:?}",
         prose.segments()
     );

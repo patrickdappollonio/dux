@@ -772,10 +772,48 @@ pub(crate) fn perform_deferred_removal(
     .map_err(|reason| StatusText::from(reason.into_prose()))
 }
 
-/// [`perform_deferred_removal`], worded for `place`: [`RemovalPlace::Worktree`]
-/// produces a standalone sentence pointing at the worktree manager, while
-/// [`RemovalPlace::CreatedFolder`] produces the reason alone for a caller that
-/// names the folder once around it (such as a project deletion).
+/// Wait on another removal already running for the same worktree.
+fn join_existing_removal(
+    join: crate::worktree_ops::RemovalJoin,
+    wait: std::time::Duration,
+    place: RemovalPlace,
+) -> Result<RemovedBranches, KeptReason> {
+    let path = join.path().to_path_buf();
+    match join.wait(wait.saturating_mul(2) + std::time::Duration::from_secs(60)) {
+        Some(Ok(branches)) => Ok(branches),
+        Some(Err(status)) => Err(KeptReason::NeedsInstruction(
+            status
+                .prose()
+                .cloned()
+                .unwrap_or_else(|| crate::prose::Prose::from(status.message())),
+        )),
+        None => Err(match place {
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
+                crate::prose::Prose::new()
+                    .text("another removal of the worktree at ")
+                    .name(crate::home_path::shorten_home(&path))
+                    .text(" is still running; check the worktree manager once it finishes"),
+            ),
+            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                "another removal of it is still running",
+            )),
+        }),
+    }
+}
+
+fn classify_removal_error(place: RemovalPlace, err: &anyhow::Error) -> KeptReason {
+    match (
+        place,
+        err.downcast_ref::<crate::git::LeftoverWorktreeFolder>(),
+    ) {
+        (RemovalPlace::CreatedFolder, Some(leftover)) => {
+            KeptReason::AlreadyInstructs(leftover_reason_without_path(leftover))
+        }
+        _ => KeptReason::NeedsInstruction(crate::prose::Prose::from(format!("{err:#}").as_str())),
+    }
+}
+
+/// [`perform_deferred_removal`], worded for `place`.
 pub(crate) fn perform_deferred_removal_in(
     session_id: &str,
     project_path: &str,
@@ -799,7 +837,8 @@ pub(crate) fn perform_deferred_removal_in(
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // A standalone agent's processes are never ended; while any run in
         // the worktree, it is kept, before anything else is ended.
-        if let Some(message) = standalone_processes_keep_in(&registry, &managed.worktree_path, place)
+        if let Some(message) =
+            standalone_processes_keep_in(&registry, &managed.worktree_path, place)
         {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
@@ -814,42 +853,16 @@ pub(crate) fn perform_deferred_removal_in(
             }
             return Err(KeptReason::AlreadyInstructs(message));
         }
-        // Nothing dux started for the agent may still run in the worktree when
-        // git starts deleting it, or the removal is half-done.
         let processes_ended =
             end_agent_processes_before_removal(processes, &registry, &managed.worktree_path)
-                .map_err(|msg| KeptReason::NeedsInstruction(crate::prose::Prose::from(msg.as_str())));
+                .map_err(|msg| {
+                    KeptReason::NeedsInstruction(crate::prose::Prose::from(msg.as_str()))
+                });
         let leading = match claim {
             crate::worktree_ops::RemovalClaim::Lead(leading) => lease.insert(leading),
-            // Another removal of this worktree is already running: take its
-            // outcome rather than run git a second time.
             crate::worktree_ops::RemovalClaim::Join(join) => {
                 processes_ended?;
-                let path = join.path().to_path_buf();
-                return match join.wait(wait.saturating_mul(2) + std::time::Duration::from_secs(60))
-                {
-                    Some(Ok(branches)) => Ok(branches),
-                    Some(Err(status)) => Err(KeptReason::NeedsInstruction(
-                        status
-                            .prose()
-                            .cloned()
-                            .unwrap_or_else(|| crate::prose::Prose::from(status.message())),
-                    )),
-                    None => Err(match place {
-                        RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
-                            crate::prose::Prose::new()
-                                .text("another removal of the worktree at ")
-                                .name(crate::home_path::shorten_home(&path))
-                                .text(
-                                    " is still running; check the worktree manager once it \
-                                     finishes",
-                                ),
-                        ),
-                        RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(
-                            crate::prose::Prose::from("another removal of it is still running"),
-                        ),
-                    }),
-                };
+                return join_existing_removal(join, wait, place);
             }
         };
         processes_ended?;
@@ -884,8 +897,6 @@ pub(crate) fn perform_deferred_removal_in(
             look,
             || {
                 remove_by_current_names(project_path, managed, leading, branches).map_err(|err| {
-                    // A folder git let go of but could not delete is listed by the
-                    // project's worktree manager from here on.
                     crate::leftover_folders::record_if_leftover(
                         &db_path,
                         std::path::Path::new(project_path),
@@ -895,14 +906,7 @@ pub(crate) fn perform_deferred_removal_in(
                     )
                 })
             },
-            |err| match (place, err.downcast_ref::<crate::git::LeftoverWorktreeFolder>()) {
-                (RemovalPlace::CreatedFolder, Some(leftover)) => {
-                    KeptReason::AlreadyInstructs(leftover_reason_without_path(leftover))
-                }
-                _ => KeptReason::NeedsInstruction(crate::prose::Prose::from(
-                    format!("{err:#}").as_str(),
-                )),
-            },
+            |err| classify_removal_error(place, &err),
         )
     }))
     .unwrap_or_else(|payload| {
@@ -926,7 +930,9 @@ pub(crate) fn perform_deferred_removal_in(
 
 /// Reason-only prose for a worktree folder git unregistered but could not empty,
 /// without repeating the folder's path or pointing at a deleted project's manager.
-fn leftover_reason_without_path(leftover: &crate::git::LeftoverWorktreeFolder) -> crate::prose::Prose {
+fn leftover_reason_without_path(
+    leftover: &crate::git::LeftoverWorktreeFolder,
+) -> crate::prose::Prose {
     let mut prose = crate::prose::Prose::new().text("something kept writing into it");
     if !leftover.leftovers.is_empty() {
         prose.push_text(" (");
@@ -1380,9 +1386,8 @@ fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> K
     }
 }
 
-/// Run `remove` right after `look` (a full [`wait_then_last_look_in`]), and when git
-/// refuses in a way worth retrying, pause and look again before the one retry.
-/// Blocking.
+/// Run `remove` after `look` ([`wait_then_last_look_in`]), pausing and checking
+/// again before one retry on a retryable git refusal. Blocking.
 #[cfg(test)]
 pub(crate) fn remove_after_last_look<T>(
     look: impl Fn() -> Result<(), StatusText>,
@@ -3432,6 +3437,50 @@ impl Engine {
         }
     }
 
+    fn deferred_removal_occupant(
+        &self,
+        session_id: &str,
+        worktree_path: &str,
+        place: RemovalPlace,
+    ) -> Option<(StatusText, Option<KeptReason>)> {
+        match place {
+            RemovalPlace::CreatedFolder => {
+                let folder = std::path::Path::new(worktree_path);
+                self.folder_occupant(
+                    folder,
+                    Some(session_id),
+                    super::pending_removals::StoppingProcesses::Ended,
+                )
+                .map(|occupant| {
+                    let reason = occupant.reason_for(folder);
+                    (StatusText::from(reason.prose().clone()), Some(reason))
+                })
+            }
+            RemovalPlace::Worktree => self
+                .worktree_occupied_message(session_id, worktree_path)
+                .map(|message| (message, None)),
+        }
+    }
+
+    fn report_unstarted_removal_worker(
+        &self,
+        session_id: String,
+        db_path: &std::path::Path,
+        err: &std::io::Error,
+    ) {
+        let message = format!("Could not start background worker: {err}");
+        crate::logger::error(&message);
+        forget_pending_removal_in(db_path, &session_id);
+        self.process_registry.unwatch_pending(&session_id);
+        let _ = self
+            .worker_tx
+            .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                session_id,
+                result: Err(StatusText::plain(message)),
+                kept_reason: None,
+            });
+    }
+
     /// Spawn the worker that removes a deleted agent's worktree, now that its PTY
     /// has been reaped, so files are never removed from under a running process.
     /// Returns the busy message so the caller can mint its keyed status op.
@@ -3448,29 +3497,21 @@ impl Engine {
             processes,
         } = req;
         let worktree_path = managed.worktree_path.clone();
-        let cascade = self
+        let place = if self
             .removal_coordination
             .cascade_members
-            .contains_key(&session_id);
+            .contains_key(&session_id)
+        {
+            RemovalPlace::CreatedFolder
+        } else {
+            RemovalPlace::Worktree
+        };
         // Re-check occupancy: the removal was planned when the delete began and
         // runs seconds later, and another agent can occupy the directory in that
         // window. Keeping it is the safe direction to be wrong in.
-        let occupied = if cascade {
-            let folder = std::path::Path::new(&worktree_path);
-            self.folder_occupant(
-                folder,
-                Some(&session_id),
-                super::pending_removals::StoppingProcesses::Ended,
-            )
-            .map(|occupant| {
-                let reason = occupant.reason_for(folder);
-                (StatusText::from(reason.prose().clone()), Some(reason))
-            })
-        } else {
-            self.worktree_occupied_message(&session_id, &worktree_path)
-                .map(|message| (message, None))
-        };
-        if let Some((message, kept_reason)) = occupied {
+        if let Some((message, kept_reason)) =
+            self.deferred_removal_occupant(&session_id, &worktree_path, place)
+        {
             logger::warn(&message);
             // Withdraw the announcement, forget the recorded request, and answer
             // the delete's spinner rather than leave it to time out.
@@ -3517,11 +3558,6 @@ impl Engine {
         let unwatch = self.process_registry.clone();
         let db_path = self.paths.sessions_db_path.clone();
         let unstarted = (session_id.clone(), db_path.clone());
-        let place = if cascade {
-            RemovalPlace::CreatedFolder
-        } else {
-            RemovalPlace::Worktree
-        };
         let spawned = super::spawn_worker::spawn_engine_thread("dux-worktree-remove", move || {
             let outcome = perform_deferred_removal_in(
                 &session_id,
@@ -3543,7 +3579,7 @@ impl Engine {
                 Ok(branches) => (Ok(branches), None),
                 Err(reason) => (
                     Err(StatusText::from(reason.prose().clone())),
-                    cascade.then_some(reason),
+                    (place == RemovalPlace::CreatedFolder).then_some(reason),
                 ),
             };
             // Finished either way: a failure has told the user what is left, and
@@ -3557,21 +3593,7 @@ impl Engine {
             });
         });
         if let Err(err) = self.track_removal_worker(spawned) {
-            // The claim went with the closure and nothing ran, so end the
-            // removal as a failed worker would: forget the row and report behind
-            // the busy, keeping the agent so the user can retry.
-            let (session_id, db_path) = unstarted;
-            let message = format!("Could not start background worker: {err}");
-            crate::logger::error(&message);
-            forget_pending_removal_in(&db_path, &session_id);
-            self.process_registry.unwatch_pending(&session_id);
-            let _ = self
-                .worker_tx
-                .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
-                    session_id,
-                    result: Err(StatusText::plain(message)),
-                    kept_reason: None,
-                });
+            self.report_unstarted_removal_worker(unstarted.0, &unstarted.1, &err);
         }
         busy_message
     }
@@ -4212,7 +4234,7 @@ impl Engine {
         &mut self,
         session_id: String,
         result: Result<RemovedBranches, StatusText>,
-        kept_reason: Option<KeptReason>,
+        kept_reason: Option<&KeptReason>,
     ) -> EventReaction {
         self.pending_deletions.remove(&session_id);
         self.closing_sessions.remove(&session_id);
@@ -4222,7 +4244,7 @@ impl Engine {
         self.removal_coordination.labels.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
         // deletion's single final rather than as a delete of its own.
-        let cascade_failure = match (&result, &kept_reason) {
+        let cascade_failure = match (&result, kept_reason) {
             (Ok(_), _) => None,
             (Err(_), Some(reason)) => Some(reason.clone()),
             (Err(message), None) => Some(KeptReason::NeedsInstruction(
@@ -5652,7 +5674,7 @@ impl Engine {
                 session_id,
                 result,
                 kept_reason,
-            } => self.process_worktree_remove_completed(session_id, result, kept_reason),
+            } => self.process_worktree_remove_completed(session_id, result, kept_reason.as_ref()),
             WorkerEvent::WorktreeRemoveWaiting {
                 session_id,
                 waiting_for,
