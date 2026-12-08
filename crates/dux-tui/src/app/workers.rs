@@ -936,6 +936,7 @@ impl App {
         let StatusUpdate {
             tone,
             message,
+            segments,
             key,
             quiet_on,
             ask,
@@ -995,7 +996,15 @@ impl App {
         }
         // Info entries auto-clear; Busy persists until replaced; warnings and
         // errors persist until the next status.
-        self.status.set(Instant::now(), key, tone, message);
+        let text = dux_core::status_text::StatusText::from_parts(message, segments);
+        self.status.set_scoped(
+            Instant::now(),
+            key,
+            tone,
+            text,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
+        );
     }
 
     fn apply_add_project_after_branch_checkout(
@@ -2200,8 +2209,16 @@ impl App {
             dux_core::engine::Final::Message { quiet_on, .. } if quiet_on.tui => {
                 self.status.retire_newest_busy();
             }
-            dux_core::engine::Final::Message { tone, text, .. } => {
-                self.status.set(std::time::Instant::now(), None, tone, text);
+            dux_core::engine::Final::Message {
+                tone,
+                text,
+                segments,
+                ..
+            } => {
+                self.set_status_text(
+                    tone,
+                    dux_core::status_text::StatusText::from_parts(text, segments),
+                );
             }
             // Nothing to say, so the only job is taking the spinner down: an empty
             // unkeyed message would leave a keyed spinner up until the timeout.

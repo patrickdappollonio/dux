@@ -1556,6 +1556,17 @@ impl KeyedStatusController {
         Some((winner.tone, text))
     }
 
+    /// TUI projection keeping structured prose segments when present, with the
+    /// spinner separated so names inside `Busy` statuses render as chips too.
+    pub fn most_recent_tui_status(
+        &self,
+    ) -> Option<(StatusTone, Option<&'static str>, StatusText)> {
+        let winner = self.most_recent_entry()?;
+        let spinner = (winner.tone == StatusTone::Busy).then(|| spinner_frame_for(winner.since));
+        let text = StatusText::from_parts(winner.message.clone(), winner.segments.clone());
+        Some((winner.tone, spinner, text))
+    }
+
     /// The tone of the status on the line, or `Info` when nothing is open.
     pub fn tone(&self) -> StatusTone {
         self.most_recent_tui().map_or(StatusTone::Info, |(t, _)| t)

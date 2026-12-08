@@ -2225,12 +2225,8 @@ impl App {
             .buffer_mut()
             .set_style(frame_area, Style::default().bg(self.theme.app_bg));
 
-        let status_tui = self.status.most_recent_tui();
-        let status_text = status_tui
-            .as_ref()
-            .map_or(String::new(), |(_, t)| t.clone());
-        let status_lines = status_footer_lines(
-            &status_text,
+        let status_lines = status_footer_lines_for_width(
+            self.status_tui_display_width(),
             frame_area.width,
             self.status_countdown(frame_area.width)
                 .map_or(0, |countdown| countdown.columns),
@@ -5855,7 +5851,6 @@ impl App {
             .render(hints_area, frame.buffer_mut());
 
         let (status_rows, status_bg) = self.footer_status_rows(status_area);
-        // chip-free: the status line is outside the chip rule, names and all.
         Paragraph::new(status_rows)
             .style(Style::default().bg(status_bg))
             .render(status_area, frame.buffer_mut());
@@ -5889,13 +5884,35 @@ impl App {
         fitted_hint_spans(&self.theme, HintTone::Modal, &hints, max_w).spans
     }
 
+    /// The rendered column width of the status line's message (spinner and chip
+    /// padding included), excluding the leading dot prefix and right countdown.
+    fn status_tui_display_width(&self) -> usize {
+        let Some((_, spinner, status_text)) = self.status.most_recent_tui_status() else {
+            return 0;
+        };
+        let spinner_w = spinner.map_or(0, |s| display_width(s) + 1);
+        let body_w = match status_text.prose() {
+            Some(prose) => prose
+                .segments()
+                .iter()
+                .map(|seg| match seg {
+                    dux_core::prose::ProseSegment::Text(text) => display_width(text),
+                    dux_core::prose::ProseSegment::Name { name, .. } => display_width(name) + 2,
+                })
+                .sum(),
+            None => display_width(status_text.message()),
+        };
+        spinner_w + body_w
+    }
+
     /// The status line wrapped to the rows the footer gave it, cut with the mark on its
     /// last row; wrapped here so the cut lands on what is actually shown.
     fn footer_status_rows(&self, status_area: Rect) -> (Vec<Line<'static>>, Color) {
-        let (tone, status_text) = self
-            .status
-            .most_recent_tui()
-            .unwrap_or((StatusTone::Info, String::new()));
+        let (tone, spinner, status_text) = self.status.most_recent_tui_status().unwrap_or((
+            StatusTone::Info,
+            None,
+            dux_core::status_text::StatusText::default(),
+        ));
         let (dot, dot_color) = self.theme.status_dot(tone);
         let (msg_color, status_bg) = match tone {
             StatusTone::Info => (self.theme.status_info_fg, self.theme.status_info_bg),
@@ -5903,11 +5920,23 @@ impl App {
             StatusTone::Warning => (self.theme.warning_fg, self.theme.status_info_bg),
             StatusTone::Error => (self.theme.status_error_fg, self.theme.status_error_bg),
         };
+        let text_style = Style::default().fg(msg_color).bg(status_bg);
         let prefix = format!(" {dot} ");
-        let status_line = Line::from(vec![
-            Span::styled(prefix, Style::default().fg(dot_color).bg(status_bg)),
-            Span::styled(status_text, Style::default().fg(msg_color).bg(status_bg)),
-        ]);
+        let mut spans = vec![Span::styled(
+            prefix,
+            Style::default().fg(dot_color).bg(status_bg),
+        )];
+        if let Some(spinner) = spinner {
+            spans.push(Span::styled(format!("{spinner} "), text_style));
+        }
+        match status_text.prose() {
+            Some(prose) => spans.extend(prose_spans(prose, text_style, &self.theme)),
+            None => spans.push(Span::styled(
+                status_text.message().to_string(),
+                text_style,
+            )),
+        }
+        let status_line = Line::from(spans);
         let rows = usize::from(status_area.height);
         let countdown = self.status_countdown(status_area.width);
         // The countdown keeps its columns on every row, so the message wraps and
@@ -14985,12 +15014,8 @@ impl App {
 
     fn dim_overlay_area(&self, full: Rect) -> Rect {
         // Keep the statusline (bottom rows) undimmed so errors stay visible.
-        let status_text = self
-            .status
-            .most_recent_tui()
-            .map_or(String::new(), |(_, t)| t);
-        let status_lines = status_footer_lines(
-            &status_text,
+        let status_lines = status_footer_lines_for_width(
+            self.status_tui_display_width(),
             full.width,
             self.status_countdown(full.width)
                 .map_or(0, |countdown| countdown.columns),
@@ -15852,18 +15877,27 @@ fn countdown_columns(label: &str) -> usize {
     display_width(label) + 2
 }
 
-/// The status footer's height: two rows when the text plus its prefix and countdown would
-/// wrap, one otherwise.
-fn status_footer_lines(status_text: &str, width: u16, countdown_columns: usize) -> u16 {
+/// The status footer's height: two rows when the rendered status width plus its
+/// prefix and countdown would wrap, one otherwise.
+fn status_footer_lines_for_width(
+    status_width: usize,
+    width: u16,
+    countdown_columns: usize,
+) -> u16 {
     if width == 0 {
         return 1;
     }
-    let status_text_len = display_width(status_text) + 3 + countdown_columns; // " ● " prefix
+    let status_text_len = status_width + 3 + countdown_columns; // " ● " prefix
     if status_text_len > usize::from(width) {
         2
     } else {
         1
     }
+}
+
+#[cfg(test)]
+fn status_footer_lines(status_text: &str, width: u16, countdown_columns: usize) -> u16 {
+    status_footer_lines_for_width(display_width(status_text), width, countdown_columns)
 }
 
 fn change_base_branch_empty_text(prompt: &crate::app::ChangeBaseBranchPrompt) -> String {

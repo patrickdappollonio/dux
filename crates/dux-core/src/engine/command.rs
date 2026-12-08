@@ -347,11 +347,11 @@ impl Engine {
         let classify = {
             let worktree_path = worktree_path.clone();
             let path = path.clone();
-            move || -> Result<FileTracking, String> {
+            move || -> Result<FileTracking, GitOpError> {
                 let untracked = match untracked {
                     Some(untracked) => untracked,
                     None => crate::git::discard_classify(&worktree_path, &path)
-                        .map_err(|err| format!("{err:#}"))?,
+                        .map_err(GitOpError::from_anyhow)?,
                 };
                 Ok(if untracked {
                     FileTracking::Untracked
@@ -375,8 +375,11 @@ impl Engine {
             .on_success(|message: &crate::status_text::StatusText| {
                 crate::engine::Final::info(message.clone())
             })
-            .on_failure(|error: &String| {
-                crate::engine::Final::error(format!("Discard failed: {error}"))
+            .on_failure(|error: &GitOpError| match error {
+                GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+                GitOpError::Plain(error) => {
+                    crate::engine::Final::error(format!("Discard failed: {error}"))
+                }
             });
             return Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
                 let _hold = hold;
@@ -393,7 +396,7 @@ impl Engine {
                         )))
                     },
                 )
-                .map_err(|err| format!("{err:#}"))?;
+                .map_err(GitOpError::from_anyhow)?;
                 Ok(discard_message(&path, tracking, confirmed)(0))
             }));
         }
@@ -414,7 +417,10 @@ impl Engine {
             .on_success(|message: &crate::status_text::StatusText| {
                 crate::engine::Final::info(message.clone())
             })
-            .on_failure(|error: &String| crate::engine::Final::error(error.clone()));
+            .on_failure(|error: &GitOpError| match error {
+                GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+                GitOpError::Plain(error) => crate::engine::Final::error(error.clone()),
+            });
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             let tracking = classify()?;
@@ -427,7 +433,7 @@ impl Engine {
                 Some(confirmed),
                 || check.clear(&[&claim], "delete"),
             )
-            .map_err(|err| format!("{err:#}"))?;
+            .map_err(GitOpError::from_anyhow)?;
             Ok(discard_message(&path, tracking, confirmed)(went))
         }))
     }
@@ -862,7 +868,7 @@ impl Engine {
                 .on_failure(git_change_failed("stage", &path));
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
-            crate::git::stage_with_report(&worktree_path, &[path]).map_err(|err| format!("{err:#}"))
+            crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from_anyhow)
         }))
     }
 
@@ -883,7 +889,7 @@ impl Engine {
         .on_failure(git_change_failed("unstage", &path));
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
-            crate::git::unstage_file(&worktree_path, &path).map_err(|err| format!("{err:#}"))
+            crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from_anyhow)
         }))
     }
 
@@ -2584,19 +2590,42 @@ fn reorder_in_place<T>(items: &mut Vec<T>, position: impl Fn(&T) -> Option<usize
         .collect();
 }
 
-/// The failure final of a stage or unstage of `path`: what could not be done
-/// and git's own reason.
+/// Failure of a git changes-pane worker: structured prose from a typed refusal
+/// (kept as segments so surfaces draw names as chips), or plain text.
+#[derive(Debug)]
+enum GitOpError {
+    Prose(crate::prose::Prose),
+    Plain(String),
+}
+
+impl GitOpError {
+    fn from_anyhow(err: anyhow::Error) -> Self {
+        if let Some(refusal) = err.downcast_ref::<crate::git::Refusal>() {
+            Self::Prose(refusal.as_prose().clone())
+        } else if let Some(classify) = err.downcast_ref::<crate::git::DiscardClassifyError>() {
+            Self::Prose(classify.as_prose().clone())
+        } else if let Some(segments) = crate::answer::reason_of(&err).segments {
+            Self::Prose(crate::prose::Prose::from_segments(segments))
+        } else {
+            Self::Plain(format!("{err:#}"))
+        }
+    }
+}
+
+/// The failure final of a stage or unstage of `path`: a structured refusal's
+/// own prose, or what could not be done and git's own reason.
 fn git_change_failed(
     verb: &'static str,
     path: &str,
-) -> impl Fn(&String) -> crate::engine::Final + Send + 'static {
+) -> impl Fn(&GitOpError) -> crate::engine::Final + Send + 'static {
     let path = path.to_string();
-    move |error: &String| {
-        crate::engine::Final::error(crate::status_text![
+    move |error: &GitOpError| match error {
+        GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+        GitOpError::Plain(error) => crate::engine::Final::error(crate::status_text![
             format!("Could not {verb} "),
             q(path.clone()),
             format!(": {}.", error.trim().trim_end_matches('.'))
-        ])
+        ]),
     }
 }
 

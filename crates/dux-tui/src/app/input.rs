@@ -2972,10 +2972,14 @@ impl App {
             && file.kind == dux_core::model::ChangedFileKind::LinkedWorktree
         {
             let path = file.path.clone();
-            self.set_error(format!(
-                "\"{path}/\" is a worktree of this same repository; staging it would record a \
-                 link to it, not its files. Manage it from the worktree manager."
-            ));
+            self.set_error(
+                dux_core::prose::Prose::new()
+                    .name(format!("{path}/"))
+                    .text(
+                        " is a worktree of this same repository; staging it would record a link \
+                         to it, not its files. Manage it from the worktree manager.",
+                    ),
+            );
             return Ok(());
         }
         if file.is_folder() {
@@ -2990,7 +2994,7 @@ impl App {
                 (op, &folder.kind)
                 && contents.file_count == 0
             {
-                self.set_info(git::nothing_in_folder(
+                self.set_info(git::nothing_in_folder_prose(
                     &folder.path,
                     contents.nested_repositories,
                     contents.linked_worktrees,
@@ -3049,7 +3053,7 @@ impl App {
             dux_core::model::ChangedFileKind::Directory(contents)
                 if contents.deletable_files() == 0 =>
             {
-                self.set_info(git::nothing_in_folder(
+                self.set_info(git::nothing_in_folder_prose(
                     &file.path,
                     contents.nested_repositories + contents.bare_repositories.len(),
                     contents.linked_worktrees,
@@ -3059,10 +3063,14 @@ impl App {
             }
             dux_core::model::ChangedFileKind::LinkedWorktree => {
                 let path = file.path.clone();
-                self.set_error(format!(
-                    "\"{path}/\" is a worktree of this same repository, not a repository of its \
-                     own; remove it from the worktree manager so git forgets it too."
-                ));
+                self.set_error(
+                    dux_core::prose::Prose::new()
+                        .name(format!("{path}/"))
+                        .text(
+                            " is a worktree of this same repository, not a repository of its own; \
+                             remove it from the worktree manager so git forgets it too.",
+                        ),
+                );
                 return;
             }
             dux_core::model::ChangedFileKind::File
@@ -10060,7 +10068,13 @@ impl App {
             };
             match self.row_discard_file(&session_id, worktree, file_path) {
                 Some(Ok(reaction)) => self.apply_reaction(reaction),
-                Some(Err(e)) => self.set_error(format!("Discard failed: {e}")),
+                Some(Err(e)) => {
+                    if let Some(segments) = dux_core::answer::reason_of(&e).segments {
+                        self.set_error(dux_core::prose::Prose::from_segments(segments));
+                    } else {
+                        self.set_error(format!("Discard failed: {e}"));
+                    }
+                }
                 None => {}
             }
         }

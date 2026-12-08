@@ -1088,7 +1088,14 @@ pub(crate) struct PendingFolderOp {
     pub(crate) repository: bool,
     pub(crate) status_key: String,
     /// What the operation did, or why it could not.
-    pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, String>>,
+    pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, FolderOpError>>,
+}
+
+/// Failure of a whole-folder worker: structured prose from a typed refusal
+/// (kept as segments so names render as chips), or plain text.
+pub(crate) enum FolderOpError {
+    Prose(dux_core::prose::Prose),
+    Plain(String),
 }
 
 /// A permanent plain-folder discard running on a worker thread.
@@ -6194,9 +6201,8 @@ impl App {
         self.tab_drag = None;
     }
 
-    pub(crate) fn set_info(&mut self, message: impl Into<String>) {
-        self.status
-            .set(Instant::now(), None, StatusTone::Info, message);
+    pub(crate) fn set_info(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
+        self.set_status_text(StatusTone::Info, message.into());
     }
 
     /// Put a UI hint on the status line, keyed under one key so a newer hint replaces the older in
@@ -6310,8 +6316,8 @@ impl App {
         generation
     }
 
-    /// Put `text` on the status line in `tone`, keeping the names it was built with as names,
-    /// where [`Self::set_info`] and [`Self::set_error`] keep only the words.
+    /// Put `text` on the status line in `tone`, keeping any prose segments it
+    /// carries so the status bar renders every name as a chip.
     pub(crate) fn set_status_text(
         &mut self,
         tone: StatusTone,
@@ -6337,6 +6343,12 @@ impl App {
         if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
             let sentence = self.engine.terminal_refusal(in_the_way);
             self.set_error(sentence);
+        } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {
+            self.set_error(refusal.as_prose().clone());
+        } else if let Some(classify) = error.downcast_ref::<dux_core::git::DiscardClassifyError>() {
+            self.set_error(classify.as_prose().clone());
+        } else if let Some(segments) = dux_core::answer::reason_of(error).segments {
+            self.set_error(dux_core::prose::Prose::from_segments(segments));
         } else {
             self.set_error(format!("{error:#}"));
         }

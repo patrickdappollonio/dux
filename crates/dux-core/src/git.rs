@@ -6098,6 +6098,11 @@ impl Refusal {
         Self(prose)
     }
 
+    /// The structured prose carrying this refusal's sentence and name chips.
+    pub fn as_prose(&self) -> &crate::prose::Prose {
+        &self.0
+    }
+
     /// The prose segments of this refusal with `worktree` redacted out.
     pub fn redacted(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
         redact_prose(&self.0, worktree, canonical)
@@ -6121,6 +6126,15 @@ pub enum DiscardClassifyError {
     NotChanged(crate::prose::Prose),
     /// Discarding is refused on its merits (e.g. staged-only or inside a nested `.git`).
     Refused(crate::prose::Prose),
+}
+
+impl DiscardClassifyError {
+    /// The structured prose carrying this refusal's sentence and name chips.
+    pub fn as_prose(&self) -> &crate::prose::Prose {
+        match self {
+            Self::InvalidPath(p) | Self::NotChanged(p) | Self::Refused(p) => p,
+        }
+    }
 }
 
 impl std::fmt::Display for DiscardClassifyError {
