@@ -315,24 +315,27 @@ pub struct KeyItem {
 ///
 /// Fails when the terminal UI's key bindings are not available in this process
 /// or when `[keys]` in `raw` cannot be read.
-pub fn keys(raw: &str) -> Result<Vec<KeyItem>, String> {
+pub fn keys(raw: &str) -> Result<Vec<KeyItem>, crate::prose::Prose> {
     keys_with(raw, crate::config::resolve_terminal_ui_keys)
 }
 
 fn keys_with(
     raw: &str,
     resolve: impl Fn(&str) -> Result<toml::Table, crate::config::TerminalUiKeysError>,
-) -> Result<Vec<KeyItem>, String> {
+) -> Result<Vec<KeyItem>, crate::prose::Prose> {
     let err = |why: crate::config::TerminalUiKeysError| match why {
-        crate::config::TerminalUiKeysError::NotInstalled => {
-            "The terminal UI's key bindings are not available in this process. Run \"dux keys ls\" \
-             from the dux binary, or open the terminal UI's help overlay to see them."
-                .to_string()
-        }
-        crate::config::TerminalUiKeysError::Unreadable => {
-            "The [keys] in config.toml could not be read; run \"dux config get keys\" to see why."
-                .to_string()
-        }
+        crate::config::TerminalUiKeysError::NotInstalled => crate::prose::Prose::new().text(
+            "The terminal UI's key bindings are not available in this process. Open the terminal \
+             UI's help overlay to see them.",
+        ),
+        crate::config::TerminalUiKeysError::Unreadable => crate::prose::Prose::new()
+            .text("The ")
+            .name("[keys]")
+            .text(" in ")
+            .name("config.toml")
+            .text(" could not be read; run ")
+            .name("dux config get keys")
+            .text(" to see why."),
     };
     let used = resolve(raw).map_err(err)?;
     let defaults = resolve("").map_err(err)?;
@@ -609,19 +612,30 @@ mod tests {
     #[test]
     fn keys_without_terminal_ui_resolver_says_bindings_are_unavailable_and_does_not_blame_config_file()
      {
+        use crate::prose::ProseSegment;
+
         for raw in ["", "[keys]\nquit = [\"q\"]\n"] {
-            let err = keys(raw).expect_err("without installed resolver, keys() must fail");
+            let prose = keys(raw).expect_err("without installed resolver, keys() must fail");
+            let err = prose.plain();
             assert!(
                 err.contains("not available in this process"),
                 "must say bindings are unavailable in this process: {err}"
             );
             assert!(
-                err.contains("dux keys ls") && err.contains("help overlay"),
+                !err.contains("dux keys ls"),
+                "must not send the person to a command that reads the same unavailable route: {err}"
+            );
+            assert!(
+                err.contains("help overlay"),
                 "must say what the person can do: {err}"
             );
             assert!(
                 !err.contains("config.toml") && !err.contains("dux config get keys"),
                 "must not blame a valid config file: {err}"
+            );
+            assert!(
+                !err.contains('"'),
+                "must not wrap any command in quotes: {err}"
             );
             assert!(
                 err.chars().next().is_some_and(char::is_uppercase) && err.ends_with('.'),
@@ -632,9 +646,23 @@ mod tests {
             Err(crate::config::TerminalUiKeysError::Unreadable)
         })
         .expect_err("unreadable [keys] must fail");
+        let unreadable_plain = unreadable.plain();
         assert!(
-            unreadable.contains("config.toml") && unreadable.contains("dux config get keys"),
-            "malformed [keys] should point at config.toml: {unreadable}"
+            unreadable_plain.contains("config.toml")
+                && unreadable_plain.contains("dux config get keys"),
+            "malformed [keys] should point at config.toml: {unreadable_plain}"
+        );
+        assert!(
+            !unreadable_plain.contains("\"dux config get keys\""),
+            "command must be a chip, not in quotes: {unreadable_plain}"
+        );
+        assert!(
+            unreadable.segments().contains(&ProseSegment::Name {
+                name: "dux config get keys".into(),
+                quoted: false,
+            }),
+            "command must be a chip segment: {:?}",
+            unreadable.segments()
         );
     }
 }
