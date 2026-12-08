@@ -1937,13 +1937,21 @@ remote. Macros, providers, keys, themes and env read and edit config.toml when
 dux is stopped, and `dux server logs` reads server.log. These commands end with
 these exit codes:
   0  success
-  1  the change failed, or what was named does not exist
-  2  the command line is wrong
+  1  the change failed or partly failed, what was named does not exist, the
+     password is wrong, this address is banned, or `[server.auth]` is broken
+     on the server
+  2  the command line is wrong: a bad flag, a name two things share, an
+     unknown remote
   3  refused: dux understood the request and did not do it; the sentence it
      printed says why and what to do next
-  4  dux isn't running, or does not answer
-  5  the remote asks for its password; sign in with `dux remote login`
-  6  the outcome is unknown: the wait ran out, and the change keeps running"
+  4  dux isn't running, or does not answer (including a read, sign-in or
+     sign-out answered 502, 503 or 504 with no dux reason, or a change
+     answered 503 with no dux reason)
+  5  the remote asks for its password and this machine needs a sign-in there
+     (none saved, or the saved one ended); sign in with `dux remote login`
+  6  the outcome is unknown: the wait ran out and the change keeps running,
+     or a change was sent and its answer was lost or was a server error
+     (including a 502 or 504 with no dux reason)"
         );
     }
 
