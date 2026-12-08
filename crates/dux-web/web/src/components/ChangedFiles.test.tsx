@@ -18,7 +18,6 @@ import type { ChangesSlice, DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW } from "@/lib/hoverReveal"
 import { duxAnswer } from "@/test/duxAnswer"
 import { stubMatchMedia, type MatchMediaStub } from "@/test/matchMedia"
-import { toastText } from "@/test/toastText"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 
 // The Changes pane's "Refresh changes" item has exactly one job that a reader
