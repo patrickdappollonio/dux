@@ -1076,7 +1076,12 @@ async fn rest_mutation_origin_check(request: Request, next: Next) -> Response {
         && !crate::auth::provenance::over_control_socket(&request)
         && !same_origin_allowed(request.headers())
     {
-        return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
+        return crate::answer::Answer::new(
+            dux_core::answer::Reason::Forbidden,
+            "Cross-origin request rejected. Send the request from the same host, or forward the \
+             original Host header.",
+        )
+        .into_response();
     }
     next.run(request).await
 }
@@ -8385,6 +8390,22 @@ mod tests {
             StatusCode::FORBIDDEN,
             "cross-origin POST must be rejected"
         );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("forbidden")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&bytes)));
+        assert_eq!(body["error"], "forbidden", "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m.ends_with('.')),
+            "{body}"
+        );
     }
 
     /// A POST with `Origin: null` (sandboxed iframe / data: document) is always
@@ -8416,6 +8437,18 @@ mod tests {
             StatusCode::FORBIDDEN,
             "Origin: null must be treated as cross-origin and rejected"
         );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("forbidden")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&bytes)));
+        assert_eq!(body["error"], "forbidden", "{body}");
     }
 
     /// A POST with NO `Origin` header reaches the handler (non-browser client).

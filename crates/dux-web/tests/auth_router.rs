@@ -378,6 +378,12 @@ impl Answer {
         self.json()["error"].as_str().map(str::to_string)
     }
 
+    fn reason(&self) -> Option<&str> {
+        self.headers
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok())
+    }
+
     fn set_cookie(&self) -> String {
         self.headers.get("set-cookie").map_or_default(|v| {
             v.to_str()
@@ -399,8 +405,12 @@ impl Answer {
 
 fn assert_auth_required(answer: &Answer, what: &str) {
     assert_eq!(
-        (answer.status, answer.error().as_deref()),
-        (StatusCode::UNAUTHORIZED, Some("auth_required")),
+        (answer.status, answer.reason(), answer.error().as_deref()),
+        (
+            StatusCode::UNAUTHORIZED,
+            Some("auth-required"),
+            Some("auth_required")
+        ),
         "{what}: {}",
         answer.body
     );
@@ -3878,6 +3888,7 @@ async fn a_blocked_page_load_gets_html_and_everything_else_json() {
             .send(NETWORK, Req::new(Method::GET, "/").header(name, value))
             .await;
         assert_eq!(page.status, StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(page.reason(), Some("blocked"), "{name}");
         let kind = page
             .headers
             .get("content-type")
@@ -3919,8 +3930,32 @@ async fn a_blocked_page_load_gets_html_and_everything_else_json() {
         )
         .await;
     assert_eq!(api.status, StatusCode::FORBIDDEN);
+    assert_eq!(api.reason(), Some("blocked"), "{}", api.body);
     assert_eq!(api.error().as_deref(), Some("blocked"), "{}", api.body);
     // An asset is refused as JSON too: a blocked address is refused everything.
     let asset = dux.get(NETWORK, "/favicon.png").await;
+    assert_eq!(asset.reason(), Some("blocked"), "{}", asset.body);
     assert_eq!(asset.error().as_deref(), Some("blocked"), "{}", asset.body);
+}
+
+#[tokio::test]
+async fn a_broken_auth_section_refuses_protected_routes_with_auth_config_invalid() {
+    let dux = Dux::start("");
+    let broken = dux_core::config::ServerAuthConfig {
+        session_idle_seconds: 0,
+        ..dux_core::config::ServerAuthConfig::default()
+    };
+    dux.handle.live_limits().auth().store(&broken, None);
+
+    let local = dux.get(THIS_MACHINE, "/api/v1/projects").await;
+    assert_eq!(local.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(local.reason(), Some("auth-config-invalid"));
+    assert_eq!(local.error().as_deref(), Some("auth_config_invalid"));
+    assert!(local.json()["detail"].as_str().is_some(), "{}", local.body);
+
+    let net = dux.get(NETWORK, "/api/v1/projects").await;
+    assert_eq!(net.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(net.reason(), Some("auth-config-invalid"));
+    assert_eq!(net.error().as_deref(), Some("auth_config_invalid"));
+    assert!(net.json().get("detail").is_none(), "{}", net.body);
 }
