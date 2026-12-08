@@ -936,19 +936,19 @@ impl Engine {
         let occupant = occupant
             .map(|occupant| occupant.prose_for(target))
             .or_else(|| {
-            // Operations running in a link's target are not in a link
-            // removal's way: the target stays.
-            if link {
-                return None;
-            }
-            let holders = self.removal_coordination.ops.holders(target);
-            (!holders.is_empty()).then(|| {
-                crate::prose::Prose::new().text(format!(
-                    "{} is running in it",
-                    crate::worktree_ops::describe_holders(&holders)
-                ))
-            })
-        });
+                // Operations running in a link's target are not in a link
+                // removal's way: the target stays.
+                if link {
+                    return None;
+                }
+                let holders = self.removal_coordination.ops.holders(target);
+                (!holders.is_empty()).then(|| {
+                    crate::prose::Prose::new().text(format!(
+                        "{} is running in it",
+                        crate::worktree_ops::describe_holders(&holders)
+                    ))
+                })
+            });
         let sessions = if link {
             self.process_registry
                 .sessions_matching(|folder| recorded_at_or_through_link(target, folder))

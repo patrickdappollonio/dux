@@ -621,10 +621,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::LOCKED);
         assert_eq!(header(&headers, REASON_HEADER), Some("driven"));
-        assert_eq!(
-            header(&headers, DONE_HEADER),
-            Some("title")
-        );
+        assert_eq!(header(&headers, DONE_HEADER), Some("title"));
         assert!(
             header(&headers, "content-type").is_some_and(|kind| kind.starts_with("text/plain")),
             "{headers:?}"

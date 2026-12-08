@@ -605,7 +605,8 @@ mod tests {
     }
 
     #[test]
-    fn keys_without_terminal_ui_resolver_says_bindings_are_unavailable_and_does_not_blame_config_file() {
+    fn keys_without_terminal_ui_resolver_says_bindings_are_unavailable_and_does_not_blame_config_file()
+     {
         for raw in ["", "[keys]\nquit = [\"q\"]\n"] {
             let err = keys(raw).expect_err("without installed resolver, keys() must fail");
             assert!(

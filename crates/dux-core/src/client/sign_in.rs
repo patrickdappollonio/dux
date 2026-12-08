@@ -670,8 +670,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_string()))
                 .collect();
-            let (_fake, addr) =
-                FakeDux::tcp(move |_| Reply::with_headers(status, &owned, body));
+            let (_fake, addr) = FakeDux::tcp(move |_| Reply::with_headers(status, &owned, body));
             let remote = Remote {
                 url: format!("http://{addr}"),
                 insecure: false,
@@ -956,7 +955,9 @@ mod tests {
             assert_eq!(err.exit, Exit::NotRunning, "look {status}: {}", err.message);
             assert_eq!(
                 err.message,
-                format!("work (http://{addr}) does not answer: HTTP status {status}. It said: \"proxy\".")
+                format!(
+                    "work (http://{addr}) does not answer: HTTP status {status}. It said: \"proxy\"."
+                )
             );
         }
     }

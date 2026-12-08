@@ -415,7 +415,8 @@ mod tests {
         );
 
         engine.sessions.clear();
-        let mut standalone = crate::engine::test_support::sample_standalone_session("s2", &target_str);
+        let mut standalone =
+            crate::engine::test_support::sample_standalone_session("s2", &target_str);
         standalone.title = Some("solo".to_string());
         engine.sessions.push(standalone);
         let refused_solo = engine

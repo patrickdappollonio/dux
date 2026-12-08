@@ -318,9 +318,7 @@ impl DonePart {
         match self {
             DonePart::Title => "the name",
             DonePart::Provider => "the provider",
-            DonePart::AutoReopen | DonePart::AutoReopenAgents => {
-                "the startup auto-reopen setting"
-            }
+            DonePart::AutoReopen | DonePart::AutoReopenAgents => "the startup auto-reopen setting",
             DonePart::StartupCommand => "the startup command",
             DonePart::Env => "the environment",
             DonePart::Hide => "hiding the pull request",

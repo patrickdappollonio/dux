@@ -155,7 +155,10 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
         CliError::new(
             Exit::Failed,
             append_said(
-                format!("{target} answers, but not as dux (HTTP status {}).", reply.status),
+                format!(
+                    "{target} answers, but not as dux (HTTP status {}).",
+                    reply.status
+                ),
                 reply,
             ),
         )
@@ -1095,8 +1098,18 @@ mod tests {
         for (status, content_type, body, want_quote) in [
             (200, "text/html", "<html><body>hello</body></html>", None),
             (200, "application/json", "{}", None),
-            (404, "text/html", "<html><body>Not Found</body></html>", None),
-            (401, "text/plain", "Unauthorized", Some(" It said: \"Unauthorized\".")),
+            (
+                404,
+                "text/html",
+                "<html><body>Not Found</body></html>",
+                None,
+            ),
+            (
+                401,
+                "text/plain",
+                "Unauthorized",
+                Some(" It said: \"Unauthorized\"."),
+            ),
         ] {
             let (_foreign, addr) = serve(status, content_type, body.to_string());
             let error = connect(&remote(addr, Some("a")), &lock).unwrap_err();
@@ -1309,7 +1322,10 @@ mod tests {
 
         let reply = answered(
             503,
-            &[(REASON_HEADER, "not-sent"), (DONE_HEADER, "undeclared-part")],
+            &[
+                (REASON_HEADER, "not-sent"),
+                (DONE_HEADER, "undeclared-part"),
+            ],
             &envelope("not-sent", "Stopped."),
         );
         let parsed = Answered::read(&reply).expect("parse answered reply");
@@ -1569,7 +1585,11 @@ mod tests {
         ] {
             let err = remote_client.refusal(&answered(404, &[], body));
             assert_eq!(err.exit, Exit::Failed);
-            assert!(err.message.contains("work (http://box:3890)"), "{}", err.message);
+            assert!(
+                err.message.contains("work (http://box:3890)"),
+                "{}",
+                err.message
+            );
             assert!(err.message.contains("HTTP status 404"), "{}", err.message);
             assert!(err.message.ends_with('.'), "{}", err.message);
             assert!(
@@ -1578,7 +1598,11 @@ mod tests {
                 err.message
             );
             if let Some(q) = quoted {
-                assert!(err.message.ends_with(q), "expected quote {q} in: {}", err.message);
+                assert!(
+                    err.message.ends_with(q),
+                    "expected quote {q} in: {}",
+                    err.message
+                );
             } else {
                 assert!(!err.message.contains("It said:"), "{}", err.message);
             }
@@ -1587,8 +1611,16 @@ mod tests {
         // Local control socket 404 never says the address may not be a dux.
         let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
         assert_eq!(local_404.exit, Exit::Failed);
-        assert!(local_404.message.contains("this machine's dux"), "{}", local_404.message);
-        assert!(local_404.message.contains("HTTP status 404"), "{}", local_404.message);
+        assert!(
+            local_404.message.contains("this machine's dux"),
+            "{}",
+            local_404.message
+        );
+        assert!(
+            local_404.message.contains("HTTP status 404"),
+            "{}",
+            local_404.message
+        );
         assert!(local_404.message.ends_with('.'), "{}", local_404.message);
         assert!(
             !local_404.message.contains("the address may not be a dux"),
@@ -1606,16 +1638,34 @@ mod tests {
             (200, "<html>hello</html>", Exit::Failed, None),
             (200, "{}", Exit::Failed, None),
             (404, "<html>Not Found</html>", Exit::Failed, None),
-            (401, "Unauthorized", Exit::Failed, Some("It said: \"Unauthorized\".")),
+            (
+                401,
+                "Unauthorized",
+                Exit::Failed,
+                Some("It said: \"Unauthorized\"."),
+            ),
             (502, "<html>Bad Gateway</html>", Exit::NotRunning, None),
-            (503, "proxy restarting", Exit::NotRunning, Some("It said: \"proxy restarting\".")),
+            (
+                503,
+                "proxy restarting",
+                Exit::NotRunning,
+                Some("It said: \"proxy restarting\"."),
+            ),
         ] {
             let err = read_auth_status("work (http://box:3890)", &answered(status, &[], body))
                 .err()
                 .expect("non-dux auth status must fail");
             assert_eq!(err.exit, want_exit, "{status} {body}: {}", err.message);
-            assert!(err.message.contains("work (http://box:3890)"), "{}", err.message);
-            assert!(err.message.contains(&format!("HTTP status {status}")), "{}", err.message);
+            assert!(
+                err.message.contains("work (http://box:3890)"),
+                "{}",
+                err.message
+            );
+            assert!(
+                err.message.contains(&format!("HTTP status {status}")),
+                "{}",
+                err.message
+            );
             assert!(err.message.ends_with('.'), "{}", err.message);
             if let Some(q) = want_quote {
                 assert!(err.message.ends_with(q), "expected {q} in: {}", err.message);
@@ -1628,9 +1678,21 @@ mod tests {
         for status in [502, 503, 504] {
             let plain = remote_client.refusal(&answered(status, &[], "Bad Gateway"));
             assert_eq!(plain.exit, Exit::NotRunning);
-            assert!(plain.message.contains("work (http://box:3890)"), "{}", plain.message);
-            assert!(plain.message.contains(&format!("HTTP status {status}")), "{}", plain.message);
-            assert!(plain.message.ends_with("It said: \"Bad Gateway\"."), "{}", plain.message);
+            assert!(
+                plain.message.contains("work (http://box:3890)"),
+                "{}",
+                plain.message
+            );
+            assert!(
+                plain.message.contains(&format!("HTTP status {status}")),
+                "{}",
+                plain.message
+            );
+            assert!(
+                plain.message.ends_with("It said: \"Bad Gateway\"."),
+                "{}",
+                plain.message
+            );
 
             let multi = remote_client.refusal(&answered(status, &[], "line 1\nline 2"));
             assert_eq!(multi.exit, Exit::NotRunning);
