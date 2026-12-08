@@ -718,4 +718,26 @@ describe("AddProjectDialog waits for dux", () => {
       expect(errors, c.label).toEqual([])
     }
   })
+
+  it("shows dux's path inspection failure sentence with its path chip inside the dialog", () => {
+    seed({
+      browsePath: "/home/u/broken",
+      projectPathInspection: {
+        path: "/home/u/broken",
+        kind: "repo",
+        repoRoot: null,
+        gitignoreCandidates: [],
+        currentBranch: null,
+        warning: null,
+        hasCommits: true,
+        error: ["dux could not inspect ", chip("/home/u/broken"), ": corrupt HEAD."],
+        loading: false,
+      },
+    })
+    render(<AddProjectDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /use this folder/i }))
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("dux could not inspect /home/u/broken: corrupt HEAD.")
+    expect(alert.querySelector("code")?.textContent).toBe("/home/u/broken")
+  })
 })

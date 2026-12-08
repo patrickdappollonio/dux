@@ -14,6 +14,7 @@ import {
   nextFileDropToastId,
   pasteExceedsAttachmentLimit,
   pastePayload,
+  preDropRefusal,
   tooLongToAttachReason,
   NOT_SENT_SAME_REASON,
 } from "@/lib/fileDrop"
@@ -170,6 +171,17 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
             i > 0
               ? NOT_SENT_SAME_REASON
               : `this ${rowSubject} is active on ${rowDriver() ?? "another device"}, so it was not uploaded. Take over the ${rowSubject} on this device, then try again`,
+        })
+        continue
+      }
+      const maxBytes =
+        live.current.fileDropMaxBytes ?? (live.current.fileDropEnabled ? undefined : 0)
+      const preRefusal = preDropRefusal(file, maxBytes)
+      if (preRefusal !== null) {
+        outcomes.push({
+          kind: "refused",
+          requestedName: file.name,
+          reason: preRefusal,
         })
         continue
       }

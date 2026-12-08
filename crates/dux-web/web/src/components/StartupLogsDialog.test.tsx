@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { holdCloseAnimations } from "@/test/closeAnimation"
@@ -13,12 +13,16 @@ import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 let mockState: DuxState
 const closeStartupLogsSpy = vi.hoisted(() => vi.fn())
+const refreshStartupLogsSpy = vi.hoisted(() => vi.fn())
+const retryStartupLogsSpy = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   return {
     ...actual,
     useDux: () => mockState,
     closeStartupLogs: closeStartupLogsSpy,
+    refreshStartupLogs: refreshStartupLogsSpy,
+    retryStartupLogs: retryStartupLogsSpy,
   }
 })
 
@@ -66,6 +70,8 @@ const ONE_RUN = {
 beforeEach(() => {
   installBootStubsAndMatchMedia()
   closeStartupLogsSpy.mockClear()
+  refreshStartupLogsSpy.mockClear()
+  retryStartupLogsSpy.mockClear()
 })
 
 afterEach(() => {
@@ -123,6 +129,12 @@ describe("StartupLogsDialog", () => {
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toBe("could not read the log directory")
     expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+    expect(alert.parentElement?.className.split(/\s+/)).toEqual([
+      "flex",
+      "h-64",
+      "flex-col",
+      "justify-center",
+    ])
     expect(screen.queryByText("install ok")).toBeNull()
   })
 
@@ -155,6 +167,41 @@ describe("StartupLogsDialog", () => {
     // it off the session list would slam the dialog shut immediately.
     renderOpen({ startupLogsTarget: "p1", startupLogsScope: "project", ...ONE_RUN })
     expect(closeStartupLogsSpy).not.toHaveBeenCalled()
+  })
+
+  it("shows a missing startup log with its name chip and offers Refresh list, not Retry", () => {
+    renderOpen({
+      startupLogsTarget: "s1",
+      startupLogsScope: "agent",
+      ...ONE_RUN,
+      startupLogsError: [
+        "There is no startup command log named ",
+        chip("old.log"),
+        ". Refresh the list to see what exists now.",
+      ],
+      startupLogsErrorKind: "missing",
+    })
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe(
+      "There is no startup command log named old.log. Refresh the list to see what exists now.",
+    )
+    expect(alert.querySelector("code")?.textContent).toBe("old.log")
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }))
+    expect(refreshStartupLogsSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows a passing failure with Retry, never an empty state", () => {
+    renderOpen({
+      startupLogsTarget: "s1",
+      startupLogsScope: "agent",
+      startupLogsError: "dux's engine could not be reached. Try again.",
+      startupLogsErrorKind: "retryable",
+    })
+    expect(screen.getByRole("alert").textContent).toBe("dux's engine could not be reached. Try again.")
+    expect(screen.queryByText(/Run the startup command/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(retryStartupLogsSpy).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
+import { answerRead } from "@/lib/jsonRequest"
+import { chip } from "@/lib/prose"
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
 
@@ -207,5 +209,34 @@ describe("DeleteProjectDialog", () => {
     expect([...warning.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
       "dirty-duck",
     ])
+  })
+
+  it("shows a failed uncommitted-files read with dux's sentence and chips once across agents", async () => {
+    const { SessionsApiError } = await import("@/lib/sessionsApi")
+    const titled = (session: typeof sessionA, title: string) => ({
+      ...session,
+      title,
+    })
+    const engineDown = ["dux's engine is not running for ", chip("duck-pond"), "."]
+    uncommittedFiles.mockRejectedValue(
+      new SessionsApiError("dux's engine is not running for duck-pond.", 503, null, {
+        ...answerRead(null),
+        kind: "no-answer",
+        reason: "not-sent",
+        said: engineDown,
+      }),
+    )
+    seed("p1", [project1], [titled(sessionA, "first-duck"), titled(sessionB, "second-duck")])
+    render(<DeleteProjectDialog />)
+    const text = "dux's engine is not running for duck-pond."
+    const blocks = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll("div.wrap-break-word")].filter(
+        (el) => el.textContent === text,
+      )
+      expect(found.length).toBeGreaterThan(0)
+      return found
+    })
+    expect(blocks).toHaveLength(1)
+    expect([...blocks[0].querySelectorAll("code")].map((c) => c.textContent)).toEqual(["duck-pond"])
   })
 })

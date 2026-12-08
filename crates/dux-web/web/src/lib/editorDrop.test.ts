@@ -599,3 +599,60 @@ describe("swallowMissedFileDrop", () => {
     expect(e.preventDefault).not.toHaveBeenCalled()
   })
 })
+
+describe("performTreeDrop pre-send size and switched-off checks", () => {
+  it("refuses an oversize file before upload and lets other files in the same drop proceed", async () => {
+    const uploaded: string[] = []
+    const finals: DropToast[] = []
+    const big = new File([new Uint8Array(20)], "huge.bin")
+    const small = new File([new Uint8Array(5)], "ok.txt")
+
+    await performTreeDrop(
+      "docs",
+      { files: [big, small], folders: [] },
+      {
+        maxBytes: 10,
+        upload: async (file) => {
+          uploaded.push(file.name)
+          return { saved_name: file.name }
+        },
+        revalidateDirs: vi.fn(),
+        refreshSearchIndex: vi.fn(() => Promise.resolve()),
+        reportBusy: vi.fn(),
+        reportFinal: (t) => finals.push(t),
+      },
+    )
+
+    expect(uploaded).toEqual(["ok.txt"])
+    expect(finals).toHaveLength(1)
+    expect(finals[0].tone).toBe("warning")
+    expect(finals[0].message).toContain("huge.bin")
+    expect(finals[0].message).toContain("10 B")
+    expect(finals[0].message).toContain("[server] file_drop_max_bytes")
+  })
+
+  it("refuses all dropped files before upload when file drop is switched off", async () => {
+    const upload = vi.fn(async (file: File) => ({ saved_name: file.name }))
+    const finals: DropToast[] = []
+
+    await performTreeDrop(
+      "docs",
+      { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")], folders: [] },
+      {
+        maxBytes: 0,
+        upload,
+        revalidateDirs: vi.fn(),
+        refreshSearchIndex: vi.fn(() => Promise.resolve()),
+        reportBusy: vi.fn(),
+        reportFinal: (t) => finals.push(t),
+      },
+    )
+
+    expect(upload).not.toHaveBeenCalled()
+    expect(finals).toHaveLength(1)
+    expect(finals[0].tone).toBe("error")
+    expect(finals[0].message).toContain("a.txt, b.txt")
+    expect(finals[0].message).toContain("switched off")
+    expect(finals[0].message).toContain("[server] file_drop_max_bytes")
+  })
+})

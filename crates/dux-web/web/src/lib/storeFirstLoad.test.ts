@@ -391,7 +391,7 @@ describe("opening a first-load screen on demand", () => {
     expect(dismissCalls).toBe(0)
   })
 
-  it("shows a failed fetch in the dialog AND toasts it, never silently", async () => {
+  it("shows a failed fetch in the dialog alone, with no duplicate toast", async () => {
     notesShouldFail = true
     const mod = await loadStore()
 
@@ -402,8 +402,7 @@ describe("opening a first-load screen on demand", () => {
     const open = mod.getSnapshot().firstLoad
     expect(open?.error).toContain("GitHub is unreachable")
     expect(open?.notes).toBeNull()
-    // Both surfaces: the body explains it even after a toast auto-clears.
-    expect(toastError).toHaveBeenCalledWith("GitHub is unreachable")
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it("drops a late notes reply after the dialog is closed", async () => {

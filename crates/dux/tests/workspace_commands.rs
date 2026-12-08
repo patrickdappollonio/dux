@@ -970,6 +970,17 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     assert!(!Path::new(&deleted).exists());
     assert_eq!(git(repo, &["branch", "--list", "feat-c"]), "");
 
+    let run = ok(dux(root, &["agents", "ls", "--format", "json"], ""));
+    let agents: serde_json::Value =
+        serde_json::from_str(&run.stdout()).expect("agents ls --format json is JSON");
+    let held = agents
+        .as_array()
+        .expect("agents ls --format json is a list")
+        .iter()
+        .find(|agent| agent["name"] == "feat-a")
+        .and_then(|agent| agent["worktree_path"].as_str())
+        .expect("feat-a still has a worktree")
+        .to_string();
     let refused = dux(
         root,
         &["projects", "worktrees", "rm", "hello", "feat-a", "--yes"],
@@ -977,9 +988,10 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     );
     assert_eq!(refused.code(), 3, "{}", refused.stderr());
     assert!(
-        refused
-            .stderr()
-            .starts_with("an agent is working in that directory"),
+        refused.stderr().starts_with(&format!(
+            "An agent is working in {held}, or one is being created on it. Delete that agent first \
+             (deleting a standalone agent leaves its folder in place)."
+        )),
         "{}",
         refused.stderr()
     );
@@ -1017,7 +1029,21 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
         "git emptied a folder with no write permission, which it does only for root, so \
          nothing was left over: run this test as a user other than root"
     );
-    assert_eq!(unfinished.code(), 6, "{}", unfinished.stderr());
+    // The folder stays, so the removal is reported as unfinished and the
+    // branch is kept with it.
+    assert_eq!(unfinished.code(), 1, "{}", unfinished.stderr());
+    assert!(
+        unfinished
+            .stderr()
+            .starts_with("Something kept writing into "),
+        "{}",
+        unfinished.stderr()
+    );
+    assert!(
+        unfinished.stderr().contains("so the folder is still there"),
+        "{}",
+        unfinished.stderr()
+    );
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755))
         .expect("make the folder writable again");
 

@@ -1,6 +1,7 @@
 // HTTP client for Task Manager stats; polled because the event bus carries
 // invalidations only. The server single-flights and caches for 1s.
 
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
 
 export interface ProcessInfoView {
@@ -37,15 +38,11 @@ export interface ResourcesResponse {
   rows: ResourceStatsView[]
 }
 
-// A failed resources fetch. `status` is the HTTP status, 0 for a transport failure with no
-// response, so a caller can tell an engine restart (503) from a network blip.
-export class ResourcesFetchError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
+// A failed resources fetch; carries the reader's kind, reason and sentence.
+export class ResourcesFetchError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead = answerRead(null)) {
+    super(message, status, read)
     this.name = "ResourcesFetchError"
-    this.status = status
   }
 }
 
@@ -59,7 +56,7 @@ export const resourcesApi = {
     if (outcome.kind === "no-answer" && outcome.reason === "aborted") throw outcome.cause
     return jsonBodyOr(
       outcome,
-      (failed) => new ResourcesFetchError(failed.message, failed.reply.status),
+      (failed) => new ResourcesFetchError(failed.message, failed.reply.status, answerRead(failed)),
     )
   },
 }

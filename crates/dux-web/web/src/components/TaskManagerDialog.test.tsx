@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { DuxState } from "@/lib/store"
 import { setLayoutChoice } from "@/lib/shellLayout"
 import { RESOURCE_POLL_INTERVAL_MS, STALE_STATS_THRESHOLD_MS } from "@/lib/resourcePoll"
-import type { ProcessInfoView, ResourceStatsView } from "@/lib/resourcesApi"
+import { ResourcesFetchError, type ProcessInfoView, type ResourceStatsView } from "@/lib/resourcesApi"
+import { answerRead } from "@/lib/jsonRequest"
 import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
 
 // Spy on the store actions the dialog routes stops through, while `useDux` reads
@@ -841,6 +842,77 @@ describe("TaskManagerDialog", () => {
     expect(screen.queryByText(/stalled/i)).toBeNull()
 
     vi.useRealTimers()
+  })
+
+  it("stops presenting old numbers as current right away on 503 not-sent and never shows empty on initial 503", async () => {
+    const engineDown = new ResourcesFetchError("dux's engine is not running.", 503, {
+      ...answerRead(null),
+      kind: "no-answer",
+      reason: "not-sent",
+      said: "dux's engine is not running.",
+    })
+    getResources.mockRejectedValueOnce(engineDown)
+    seed({ spine: { sessions: [] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    expect(await screen.findByText(/dux's engine is not running\./)).toBeTruthy()
+    expect(screen.queryByText(/Updating every/)).toBeNull()
+    expect(screen.queryByText("Nothing is running.")).toBeNull()
+    cleanup()
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    getResources.mockResolvedValueOnce({
+      rows: [
+        duxStat,
+        stat({ id: "s1", kind: "agent", cpu_percent: 3.4, rss_bytes: 402653184, process_count: 7 }),
+        totalStat,
+      ],
+    })
+    seed({ spine: { sessions: [session({ id: "s1", title: "fix-auth" })] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    await vi.waitFor(() => expect(screen.getByText("3.4%")).toBeTruthy())
+    expect(screen.getByText(/Updating every/)).toBeTruthy()
+
+    getResources.mockRejectedValue(engineDown)
+    await vi.advanceTimersByTimeAsync(RESOURCE_POLL_INTERVAL_MS + 100)
+    await vi.waitFor(() => expect(screen.getByText(/dux's engine is not running\./)).toBeTruthy())
+    expect(screen.getByText(/not live numbers/)).toBeTruthy()
+    expect(screen.queryByText(/Updating every/)).toBeNull()
+    // Old sample rows stay on screen rather than vanishing.
+    expect(screen.getByText("3.4%")).toBeTruthy()
+
+    getResources.mockResolvedValue({ rows: [duxStat, totalStat] })
+    await vi.advanceTimersByTimeAsync(RESOURCE_POLL_INTERVAL_MS + 100)
+    await vi.waitFor(() => expect(screen.getByText(/Updating every/)).toBeTruthy())
+    vi.useRealTimers()
+  })
+
+  it("treats any server no-answer reply (including 503 at-capacity) as an immediate poll error, but not a transport drop", async () => {
+    const atCapacity = new ResourcesFetchError("dux is busy right now. Try again in a moment.", 503, {
+      ...answerRead(null),
+      kind: "no-answer",
+      reason: "at-capacity",
+      said: "dux is busy right now. Try again in a moment.",
+    })
+    getResources.mockRejectedValueOnce(atCapacity)
+    seed({ spine: { sessions: [] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    expect(await screen.findByText(/dux is busy right now\. Try again in a moment\./)).toBeTruthy()
+    expect(screen.queryByText(/Updating every/)).toBeNull()
+    expect(screen.queryByText("Nothing is running.")).toBeNull()
+    cleanup()
+
+    const networkDrop = new ResourcesFetchError("Could not reach the server.", 0, {
+      ...answerRead(null),
+      kind: "no-answer",
+      reason: "network",
+      said: null,
+    })
+    getResources.mockRejectedValueOnce(networkDrop)
+    seed({ spine: { sessions: [] } } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+    await vi.waitFor(() => expect(getResources).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText(/Could not reach the server\./)).toBeNull()
+    expect(screen.getByText(/Updating every/)).toBeTruthy()
   })
 
   it("does_not_clamp_cpu_above_one_hundred_percent", async () => {

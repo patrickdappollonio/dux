@@ -28,6 +28,7 @@ import type { ComponentProps, CSSProperties, ReactNode } from "react"
 import { useLayoutEffect, useRef, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
+import { ErrorLine } from "@/components/ErrorLine"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
 import { MatchHighlight } from "@/components/MatchHighlight"
@@ -74,7 +75,7 @@ import {
   sessionSearchMatch,
 } from "@/lib/agentSearch"
 import { changesCountFor } from "@/lib/agentVitals"
-import { proseText } from "@/lib/prose"
+import { proseText, renderProse } from "@/lib/prose"
 import {
   MOUSE_DRAG_ACTIVATION,
   TOUCH_DRAG_ACTIVATION,
@@ -955,6 +956,8 @@ function flatListEmptyState(input: {
 
 function flatAgentListModel(dux: DuxState) {
   const { spine, selectedTarget, agentSearch: rawAgentSearch } = dux
+  const workspaceError = dux.workspaceError ?? null
+  const workspaceUnreachable = spine === null && workspaceError !== null
   const agentSort = agentSortValue(dux)
   const query = rawAgentSearch ?? ""
   const rawSessions = spine?.sessions ?? []
@@ -1018,6 +1021,8 @@ function flatAgentListModel(dux: DuxState) {
     emptyVerbIsAddProject,
     nothing,
     nothingMatches,
+    workspaceError,
+    workspaceUnreachable,
   }
 }
 
@@ -1044,6 +1049,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     emptyVerbIsAddProject,
     nothing,
     nothingMatches,
+    workspaceError,
+    workspaceUnreachable,
   } = flatAgentListModel(dux)
   const agentSearch = query
   const selectedKey = selectedRowKey(selectedTarget, terminals)
@@ -1133,12 +1140,14 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
             </div>
           ) : null}
         </div>
-        <SearchField
-          value={agentSearch}
-          onChange={setAgentSearch}
-          label="Search agents and terminals"
-          {...searchPick.fieldProps}
-        />
+        {workspaceUnreachable ? null : (
+          <SearchField
+            value={agentSearch}
+            onChange={setAgentSearch}
+            label="Search agents and terminals"
+            {...searchPick.fieldProps}
+          />
+        )}
       </div>
 
       <ScrollList
@@ -1148,7 +1157,15 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
         inset="pane"
         scrollerRef={revealRef}
       >
-        {nothing ? (
+        {workspaceUnreachable && workspaceError !== null ? (
+          <div className="py-2">
+            <ErrorLine shape="block">
+              {typeof workspaceError === "string"
+                ? workspaceError
+                : renderProse(workspaceError)}
+            </ErrorLine>
+          </div>
+        ) : nothing ? (
           <EmptyState
             size="section"
             icon={<Bot />}

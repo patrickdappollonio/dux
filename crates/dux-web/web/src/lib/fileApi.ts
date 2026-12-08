@@ -238,6 +238,7 @@ async function postFileOutcome<T>(
   request: FileRequest,
 ): Promise<Outcome<T>> {
   const outcome = await send<T>("POST", path, { change: request === "change", json: body })
+  // Re-throw network failures raw so callers distinguish lost transport from HTTP replies.
   if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
     throw outcome.cause
   }
@@ -287,7 +288,7 @@ export const fileApi = {
   // an invalid path is 400, and a refused path is 422.
   info: (root: EditorRoot, path: string) =>
     postFile<WorktreeEntryInfo>(fileUrl(root, "info"), { path }, "read"),
-  // With `encoding` (WHATWG name), decodes strictly and returns 400 on invalid
+  // With `encoding` (WHATWG name), decodes strictly and returns 422 on invalid
   // bytes instead of inserting replacement characters.
   read: (root: EditorRoot, path: string, encoding?: string | null) =>
     postFile<WorktreeFile>(

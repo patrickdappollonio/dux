@@ -210,6 +210,22 @@ describe("LauncherCorner", () => {
     await openMenu()
     expect(entry("New agent from PR…")).toBeUndefined()
   })
+
+  it("offers nothing while the initial workspace read has failed, then returns once the workspace arrives", () => {
+    state.current = {
+      bootstrap: { gh_available: true },
+      spine: null,
+      workspaceError: "dux's engine could not be reached. Try again in a moment.",
+    }
+    const { rerender } = render(<LauncherCorner />)
+    expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: "More ways to start" })).toBeNull()
+
+    seed()
+    rerender(<LauncherCorner />)
+    expect(screen.getByRole("button", { name: "New agent…" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "More ways to start" })).toBeTruthy()
+  })
   // The sidebar footer and the phone hub's bottom bar, whose menu is a sheet.
   describe.each([
     ["a computer", 1024],

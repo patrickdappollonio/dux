@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react"
 
-import type { DuxState } from "@/lib/store"
+import { chip } from "@/lib/prose"
+import type { ConfirmAnswer, DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
+import { deferred, walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 import { pointerRuleSelector } from "@/test/pointerRule"
 
 // Override `useDux` so the dialog reads our seeded state, and spy the actions a
@@ -15,6 +16,8 @@ let mockState: DuxState
 const openNewAgentPicker = vi.fn()
 const deleteProjectWorktree = vi.fn()
 const deleteLeftoverFolder = vi.fn()
+const closeDeleteWorktree = vi.fn()
+const closeDeleteLeftover = vi.fn()
 const attachWorktree = vi.fn()
 const closeAttachWorktree = vi.fn()
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -25,6 +28,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
     openNewAgentPicker: (...args: unknown[]) => openNewAgentPicker(...args),
     deleteProjectWorktree: (...args: unknown[]) => deleteProjectWorktree(...args),
     deleteLeftoverFolder: (...args: unknown[]) => deleteLeftoverFolder(...args),
+    closeDeleteWorktree: () => closeDeleteWorktree(),
+    closeDeleteLeftover: () => closeDeleteLeftover(),
     attachWorktree: (...args: unknown[]) => attachWorktree(...args),
     closeAttachWorktree: () => closeAttachWorktree(),
   }
@@ -106,8 +111,10 @@ function seed(
 beforeEach(() => {
   installBootStubs()
   openNewAgentPicker.mockClear()
-  deleteProjectWorktree.mockClear()
-  deleteLeftoverFolder.mockClear()
+  deleteProjectWorktree.mockReset().mockResolvedValue({ kind: "went" })
+  deleteLeftoverFolder.mockReset().mockResolvedValue({ kind: "went" })
+  closeDeleteWorktree.mockClear()
+  closeDeleteLeftover.mockClear()
 })
 
 afterEach(() => {
@@ -667,7 +674,29 @@ describe("WorktreesDialog", () => {
   it("still explains an empty project instead of dead-ending", () => {
     seed([])
     render(<WorktreesDialog />)
-    expect(screen.getByText(/no worktrees/i)).toBeTruthy()
+    const empty = screen.getByText(/no worktrees/i)
+    expect(empty).toBeTruthy()
+    expect(empty.parentElement?.className.split(/\s+/)).not.toContain("px-3")
+  })
+
+  it("shows dux's failure sentence with chips instead of an empty list when listing fails", () => {
+    seed([], {
+      attachWorktreeError: ["dux could not list worktrees for ", chip("acme"), ": git failed."],
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("dux could not list worktrees for acme: git failed.")
+    expect(alert.querySelector("code")?.textContent).toBe("acme")
+    expect(screen.queryByText(/no worktrees/i)).toBeNull()
+  })
+
+  it("keeps existing worktrees on screen alongside dux's sentence when a refresh fails", () => {
+    seed([entry({ worktree_path: "/wt/acme-one", branch_name: "acme-one" })], {
+      attachWorktreeError: "dux's engine could not be reached. Try again.",
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.getByRole("button", { name: /acme-one/ })).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toBe("dux's engine could not be reached. Try again.")
   })
 
   describe("left-over folders", () => {
@@ -917,5 +946,85 @@ describe("WorktreesDialog", () => {
       )
       expect(screen.queryByTestId("delete-leftover-confirm")).toBeNull()
     })
+
+    it("loads Delete folder until dux answers, keeps dux's refusal with chips, and closes once it went", async () => {
+      confirmFor(leftover())
+      const held = deferred<ConfirmAnswer>()
+      deleteLeftoverFolder.mockReturnValueOnce(held.promise)
+
+      const button = confirmButton()
+      fireEvent.click(button)
+      expect(button.getAttribute("aria-busy")).toBe("true")
+      expect(branchBox().getAttribute("data-disabled")).not.toBeNull()
+      expect(
+        screen.getAllByRole("button", { name: "Cancel", hidden: true }).every((b) => !b.hasAttribute("disabled")),
+      ).toBe(true)
+      fireEvent.click(button)
+      expect(deleteLeftoverFolder).toHaveBeenCalledTimes(1)
+      expect(closeDeleteLeftover).not.toHaveBeenCalled()
+
+      held.resolve({
+        kind: "refused",
+        message: ["Something is still using ", chip("/wt/acme/stuck"), "."],
+        notice: "error",
+      })
+      const alert = await vi.waitFor(() => {
+        const lines = screen
+          .getAllByRole("alert", { hidden: true })
+          .filter((el) => el.textContent === "Something is still using /wt/acme/stuck.")
+        expect(lines).toHaveLength(1)
+        return lines[0]
+      })
+      expect(alert.querySelector("code")?.textContent).toBe("/wt/acme/stuck")
+      expect(closeDeleteLeftover).not.toHaveBeenCalled()
+      expect(button.getAttribute("aria-busy")).toBeNull()
+
+      deleteLeftoverFolder.mockResolvedValueOnce({ kind: "went" })
+      fireEvent.click(button)
+      await vi.waitFor(() => expect(closeDeleteLeftover).toHaveBeenCalledTimes(1))
+    })
+  })
+
+  it("loads Delete worktree until dux answers, keeps dux's refusal with chips, and closes once it went", async () => {
+    const target = entry({ worktree_path: "/wt/messy", branch_name: "messy", branch: "messy" })
+    seed([target], {
+      deleteWorktreeTarget: { projectId: "p1", entry: target },
+    } as unknown as Partial<DuxState>)
+    render(<WorktreesDialog />)
+
+    const held = deferred<ConfirmAnswer>()
+    deleteProjectWorktree.mockReturnValueOnce(held.promise)
+    const button = screen.getByRole("button", { name: "Delete worktree", hidden: true })
+    const box = screen.getByRole("checkbox", { name: /also delete the branch messy/i, hidden: true })
+    fireEvent.click(box)
+    expect(box.getAttribute("aria-checked")).toBe("false")
+
+    fireEvent.click(button)
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    expect(box.getAttribute("data-disabled")).not.toBeNull()
+    fireEvent.click(button)
+    expect(deleteProjectWorktree).toHaveBeenCalledTimes(1)
+    expect(closeDeleteWorktree).not.toHaveBeenCalled()
+
+    held.resolve({
+      kind: "refused",
+      message: ["An agent is working in ", chip("/wt/messy"), ". Delete that agent first."],
+      notice: "error",
+    })
+    const alert = await vi.waitFor(() => {
+      const lines = screen
+        .getAllByRole("alert", { hidden: true })
+        .filter((el) => el.textContent === "An agent is working in /wt/messy. Delete that agent first.")
+      expect(lines).toHaveLength(1)
+      return lines[0]
+    })
+    expect(alert.querySelector("code")?.textContent).toBe("/wt/messy")
+    expect(closeDeleteWorktree).not.toHaveBeenCalled()
+    expect(box.getAttribute("aria-checked")).toBe("false")
+    expect(button.getAttribute("aria-busy")).toBeNull()
+
+    deleteProjectWorktree.mockResolvedValueOnce({ kind: "went" })
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(closeDeleteWorktree).toHaveBeenCalledTimes(1))
   })
 })

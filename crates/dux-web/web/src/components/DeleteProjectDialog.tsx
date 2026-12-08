@@ -18,9 +18,14 @@ import {
   uncommittedAnswer,
   worktreeFilesNote,
 } from "@/lib/deleteAgent"
+import { errorNotice } from "@/lib/jsonRequest"
 import { sessionsApi } from "@/lib/sessionsApi"
 import { deleteProjectProse } from "@/lib/projectConfirm"
-import { renderProse } from "@/lib/prose"
+import { type Prose, proseText, renderProse } from "@/lib/prose"
+
+type WorktreeFilesState =
+  | { kind: "answer"; answer: UncommittedAnswer }
+  | { kind: "failed"; prose: Prose }
 
 // Advisory per-worktree uncommitted-file notes, re-queried on each open without blocking confirm.
 function useProjectWorktreeNotes(
@@ -33,7 +38,7 @@ function useProjectWorktreeNotes(
   const opening = seen.opening
   const [answers, setAnswers] = useState<{
     opening: number
-    byId: ReadonlyMap<string, UncommittedAnswer>
+    byId: ReadonlyMap<string, WorktreeFilesState>
   }>(() => ({ opening, byId: new Map() }))
   const asked = useRef({ opening, ids: new Set<string>() })
   const live = useRef(true)
@@ -52,11 +57,17 @@ function useProjectWorktreeNotes(
       sessionsApi
         .uncommittedFiles(id)
         .then(
-          (wire) =>
-            uncommittedAnswer(wire.uncommitted_files, wire.uncommitted_files_error),
-          (e: unknown): UncommittedAnswer => ({
-            failed: e instanceof Error ? e.message : String(e),
+          (wire): WorktreeFilesState => ({
+            kind: "answer",
+            answer: uncommittedAnswer(wire.uncommitted_files, wire.uncommitted_files_error),
           }),
+          (e: unknown): WorktreeFilesState => {
+            const notice = errorNotice(e, "dux could not look for uncommitted files.")
+            return {
+              kind: "failed",
+              prose: typeof notice === "string" ? [notice] : notice,
+            }
+          },
         )
         .then((answer) => {
           if (!live.current) return
@@ -71,10 +82,18 @@ function useProjectWorktreeNotes(
         })
     }
   }, [ids, opening])
-  const byId = answers.opening === opening ? answers.byId : new Map<string, UncommittedAnswer>()
+  const byId = answers.opening === opening ? answers.byId : new Map<string, WorktreeFilesState>()
   if (!open) return []
+  const seenFailed = new Set<string>()
   return agents.flatMap((agent) => {
-    const note = worktreeFilesNote(agent.name, byId.get(agent.id) ?? null)
+    const entry = byId.get(agent.id)
+    if (entry?.kind === "failed") {
+      const text = proseText(entry.prose)
+      if (seenFailed.has(text)) return []
+      seenFailed.add(text)
+      return [{ id: agent.id, note: { prose: entry.prose, tone: "failed" as const } }]
+    }
+    const note = worktreeFilesNote(agent.name, entry?.answer ?? null)
     return note === null ? [] : [{ id: agent.id, note }]
   })
 }

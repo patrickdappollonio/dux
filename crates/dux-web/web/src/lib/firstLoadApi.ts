@@ -2,17 +2,15 @@
 // Each request stamps the connection id so the server routes status back to this client.
 
 import type { ReleaseNotesView } from "./bootstrapApi"
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { bodyOr, jsonBodyOr, plainError, send } from "./reply"
 
-/** Thrown by `fetchReleaseNotes` so the caller can toast the server's reason. `status` is the
- * HTTP status, 0 for a transport failure; a 404 (no release for this tag) cannot be retried. */
-export class ReleaseNotesFetchError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
+/** Thrown by `fetchReleaseNotes` with the reader's kind, reason, subject and prose:
+ * `unknown` with subject `release-notes` cannot be retried; `no-answer` may be tried again. */
+export class ReleaseNotesFetchError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead = answerRead(null)) {
+    super(message, status, read)
     this.name = "ReleaseNotesFetchError"
-    this.status = status
   }
 }
 
@@ -37,7 +35,7 @@ export const firstLoadApi = {
     })
     return jsonBodyOr(
       outcome,
-      (failed) => new ReleaseNotesFetchError(failed.message, failed.reply.status),
+      (failed) => new ReleaseNotesFetchError(failed.message, failed.reply.status, answerRead(failed)),
     )
   },
 }

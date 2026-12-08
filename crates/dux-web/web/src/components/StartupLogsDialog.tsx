@@ -1,6 +1,7 @@
 import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
-import { Modal, useHeldWhileClosed } from "@/components/modal"
+import { RetryButton } from "@/components/ui/retry-button"
+import { Modal, useHeldWhileClosed, type ModalAction } from "@/components/modal"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { EmptyState } from "@/components/ui/empty"
 import { FormGroup } from "@/components/ui/form-group"
@@ -13,6 +14,8 @@ import {
 } from "@/components/ui/select"
 import {
   closeStartupLogs,
+  refreshStartupLogs,
+  retryStartupLogs,
   selectStartupLog,
   useDux,
 } from "@/lib/store"
@@ -27,13 +30,23 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
   const startupLogsEntries = useHeldWhileClosed(open, live.startupLogsEntries)
   const startupLogsSelected = useHeldWhileClosed(open, live.startupLogsSelected)
   const startupLogsLoading = useHeldWhileClosed(open, live.startupLogsLoading)
-  const startupLogsError = useHeldWhileClosed(open, live.startupLogsError)
+  const startupLogsError = useHeldWhileClosed(open, live.startupLogsError) ?? null
+  const startupLogsErrorKind = useHeldWhileClosed(open, live.startupLogsErrorKind) ?? null
   const hasLogs = startupLogsEntries.length > 0
 
   return startupLogsError ? (
     // Match the spinner box height so loading, error, and empty states do not jump.
     <div className="flex h-64 flex-col justify-center">
-      <ErrorLine shape="block">{startupLogsError}</ErrorLine>
+      <ErrorLine shape="block">
+        {typeof startupLogsError === "string"
+          ? startupLogsError
+          : renderProse(startupLogsError)}
+      </ErrorLine>
+      {startupLogsErrorKind === "retryable" ? (
+        <div className="mt-3 self-start">
+          <RetryButton onRetry={retryStartupLogs} />
+        </div>
+      ) : null}
     </div>
   ) : !hasLogs && startupLogsLoading ? (
     <div className="flex h-64 items-center justify-center">
@@ -91,6 +104,8 @@ export function StartupLogsDialog() {
   const open = live.startupLogsTarget !== null
   const startupLogsScope = useHeldWhileClosed(open, live.startupLogsScope)
   const startupLogsTarget = useHeldWhileClosed(open, live.startupLogsTarget)
+  const startupLogsError = useHeldWhileClosed(open, live.startupLogsError) ?? null
+  const startupLogsErrorKind = useHeldWhileClosed(open, live.startupLogsErrorKind) ?? null
   const { spine } = live
   const project =
     startupLogsScope === "project"
@@ -106,6 +121,13 @@ export function StartupLogsDialog() {
     project?.name,
     session ? sessionLabel(session) : undefined,
   )
+  const actions: ModalAction[] | undefined =
+    startupLogsTarget !== null &&
+    targetExists &&
+    startupLogsError !== null &&
+    startupLogsErrorKind === "missing"
+      ? [{ label: "Refresh list", tone: "primary", onSelect: refreshStartupLogs }]
+      : undefined
 
   return (
     <Modal
@@ -116,6 +138,7 @@ export function StartupLogsDialog() {
       size="3xl"
       title={renderProse(title)}
       description={description}
+      actions={actions}
     >
       {startupLogsTarget !== null && targetExists ? (
         <StartupLogsBody open={open} emptyMessage={emptyMessage} />
