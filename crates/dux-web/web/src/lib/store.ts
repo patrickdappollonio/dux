@@ -5284,7 +5284,7 @@ export function discardFile(sessionId: string, row: ChangedFileView): Promise<Co
         void reconcileChanges(sessionId)
         return { kind: "gone", message: confirmSentence(e, what) }
       }
-      if (e instanceof ReplyError && (e.kind === "try-again" || e.reason === "in-the-way")) {
+      if (e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null) {
         return {
           kind: "refused",
           message: confirmSentence(e, what),

@@ -282,7 +282,7 @@ export function boxCountFailures(
 // Fits a reason inside parentheses as part of a sentence: lowercases a
 // sentence-starting word and drops a trailing full stop, keeping chips intact.
 function parentheticalReason(reason: string | Prose): Prose {
-  const segments: Prose = typeof reason === "string" ? [reason] : [...reason]
+  const segments: Prose[number][] = typeof reason === "string" ? [reason] : [...reason]
   if (segments.length === 0) return segments
   if (typeof segments[0] === "string") {
     const trimmed = segments[0].trimStart()
