@@ -1637,7 +1637,11 @@ mod tests {
             .expect_err("refused");
         let sentence = refused.to_string();
         assert!(sentence.contains("still being written"), "{sentence}");
-        assert!(crate::operations::is_in_the_way(&sentence), "{sentence}");
+        assert_eq!(
+            crate::answer::reason_of(&refused).reason,
+            crate::answer::Reason::InTheWay,
+            "{sentence}"
+        );
         assert_eq!(stored_startup(&engine, "p1").as_deref(), Some("first"));
         assert!(matches!(
             save_setting(&mut engine, startup_command("p2", "other")),
@@ -1797,8 +1801,9 @@ mod tests {
                 status_op_id: None,
             })
             .expect_err("refused");
-        assert!(
-            crate::operations::is_in_the_way(&refused.to_string()),
+        assert_eq!(
+            crate::answer::reason_of(&refused).reason,
+            crate::answer::Reason::InTheWay,
             "{refused}"
         );
         let saved = next_event(&engine, |e| {
@@ -1842,8 +1847,9 @@ mod tests {
                 ..Default::default()
             }))
             .expect_err("refused");
-        assert!(
-            crate::operations::is_in_the_way(&refused.to_string()),
+        assert_eq!(
+            crate::answer::reason_of(&refused).reason,
+            crate::answer::Reason::InTheWay,
             "{refused}"
         );
         assert!(refused.to_string().contains(&record), "{refused}");

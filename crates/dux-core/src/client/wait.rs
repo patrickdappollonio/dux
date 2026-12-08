@@ -186,15 +186,21 @@ impl Client {
         if let Some(unknown) = self.server_error(&reply) {
             return Err(unknown.into());
         }
+        if (200..300).contains(&reply.status) && reply.status != 202 {
+            return Err(CliError::new(
+                Exit::Unknown,
+                format!(
+                    "{} answered the change without the record it was asked for, so whether it \
+                     was made is unknown.",
+                    self.target()
+                ),
+            )
+            .into());
+        }
         if reply.status != 202 {
             let operation = reply
                 .header(super::stated::OPERATION_HEADER)
-                .map(str::to_string)
-                .or_else(|| {
-                    serde_json::from_slice::<serde_json::Value>(&reply.body)
-                        .ok()
-                        .and_then(|json| json.get("operation")?.as_str().map(str::to_string))
-                });
+                .map(str::to_string);
             return Err(Refused {
                 changed: Client::changed_refusal(&reply),
                 error: self.refusal(&reply),
@@ -257,18 +263,20 @@ impl Client {
     /// Fails when the dux cannot be reached, holds no record `id`, or refuses.
     pub fn operation(&self, id: &str) -> Result<OperationRecord, CliError> {
         let reply = self.send(Request::get(operation_path(id, 0)))?;
-        match reply.status {
-            200 => self.parse(&reply),
-            404 => Err(CliError::new(
+        if reply.status == 200 {
+            return self.parse(&reply);
+        }
+        if is_unknown_operation(&reply) {
+            return Err(CliError::new(
                 Exit::Failed,
                 format!(
                     "{} knows no operation {id}; a finished one is kept for \
                      [server] operation_retention_seconds, and none survive a restart",
                     self.target()
                 ),
-            )),
-            _ => Err(self.refusal(&reply)),
+            ));
         }
+        Err(self.refusal(&reply))
     }
 
     /// Read `record` again by its id until it has an outcome or `timeout` passes, retrying a read
@@ -338,11 +346,11 @@ impl Client {
                         std::thread::sleep(RETRY_PAUSE.min(left));
                     }
                 }
-                Ok(reply) if other && reply.status == 404 => return Ok(record),
-                Ok(reply) if reply.status >= 500 => {
+                Ok(reply) if other && is_unknown_operation(&reply) => return Ok(record),
+                Ok(reply) if should_retry_wait(&reply) => {
                     std::thread::sleep(RETRY_PAUSE.min(left));
                 }
-                Ok(reply) if reply.status == 404 => {
+                Ok(reply) if is_unknown_operation(&reply) => {
                     return Err(CliError::new(
                         Exit::Unknown,
                         format!(
@@ -366,6 +374,25 @@ impl Client {
                 ),
             }
         }
+    }
+}
+
+/// Whether `reply` names an operation record that is not there.
+fn is_unknown_operation(reply: &super::transport::Response) -> bool {
+    super::stated::Answered::read(reply).is_some_and(|answered| {
+        answered.reason == crate::answer::Reason::Unknown
+            && answered.subject == Some(crate::answer::Subject::Operation)
+    })
+}
+
+/// Whether a wait read should retry: `not-sent`, `no-answer`, or a reasonless 5xx.
+fn should_retry_wait(reply: &super::transport::Response) -> bool {
+    match super::stated::Answered::read(reply) {
+        Some(answered) => matches!(
+            answered.reason,
+            crate::answer::Reason::NotSent | crate::answer::Reason::NoAnswer
+        ),
+        None => reply.status >= 500,
     }
 }
 
@@ -804,12 +831,14 @@ mod tests {
         let socket = dir.path().join("dux.sock");
         let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
-            "/api/v1/sessions/a3/reconnect?operation=1" => Reply::json(
+            "/api/v1/sessions/a3/reconnect?operation=1" => Reply::with_headers(
                 423,
+                &[(crate::answer::REASON_HEADER, "driven".to_string())],
                 "This agent is being driven from Firefox on Linux right now.",
             ),
-            "/api/v1/sessions/a2?operation=1" => Reply::json(
+            "/api/v1/sessions/a2?operation=1" => Reply::with_headers(
                 409,
+                &[(crate::answer::REASON_HEADER, "attached".to_string())],
                 r#"{"error":"attached","blockers":[{"surface":"browser","device":null,"address":"192.168.1.5","verified":true,"driving":true,"target":{"kind":"tab","id":"t9","agent":"a2"}}]}"#,
             ),
             "/api/v1/sessions/a4/kill?operation=1" => Reply::with_headers(
@@ -825,9 +854,10 @@ mod tests {
                 ],
                 "Another change is still running here.",
             ),
-            _ => Reply::json(
+            _ => Reply::with_headers(
                 409,
-                r#"{"error":"busy","message":"op-1 is still deleting web"}"#,
+                &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
+                r#"{"error":"in-the-way","message":"op-1 is still deleting web"}"#,
             ),
         });
         let lock_path = dir.path().join("dux.lock");
@@ -908,7 +938,14 @@ mod tests {
             if path.contains("op-7") {
                 Reply::json(200, DONE)
             } else {
-                Reply::json(404, r#"{"error":"unknown_operation"}"#)
+                Reply::with_headers(
+                    404,
+                    &[
+                        (crate::answer::REASON_HEADER, "unknown".to_string()),
+                        (crate::answer::SUBJECT_HEADER, "operation".to_string()),
+                    ],
+                    r#"{"error":"unknown_operation"}"#,
+                )
             }
         });
         let shown = describe(&client.operation("op-7").unwrap());
@@ -949,5 +986,52 @@ mod tests {
         // failing the change.
         std::fs::write(&config, "[cli\n").unwrap();
         assert_eq!(wait_timeout(None, &config), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_200_to_try_change_is_unknown_and_a_reasonless_404_is_not_an_unknown_operation() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            path if path.starts_with("/api/v1/sessions/s1/kill") => Reply::json(200, "{}"),
+            path if path.contains("op-reasonless") => Reply::json(404, "{}"),
+            _ => Reply::with_headers(
+                404,
+                &[
+                    (crate::answer::REASON_HEADER, "unknown".to_string()),
+                    (crate::answer::SUBJECT_HEADER, "operation".to_string()),
+                ],
+                r#"{"error":"unknown","message":"That operation record is not there."}"#,
+            ),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let unexpected = client
+            .try_change(Method::Post, "/api/v1/sessions/s1/kill", None, None)
+            .unwrap_err();
+        assert_eq!(unexpected.error.exit, Exit::Unknown, "{}", unexpected.error);
+
+        let reasonless = client.operation("op-reasonless").unwrap_err();
+        assert_eq!(reasonless.exit, Exit::Failed);
+        assert!(
+            !reasonless.message.contains("knows no operation"),
+            "{}",
+            reasonless.message
+        );
+
+        let unknown = client.operation("op-missing").unwrap_err();
+        assert_eq!(unknown.exit, Exit::Failed);
+        assert!(unknown.message.contains("op-missing"), "{}", unknown.message);
     }
 }

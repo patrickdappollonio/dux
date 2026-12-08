@@ -6356,11 +6356,7 @@ impl App {
 
     /// Show `error` when it is a refusal a person can act on; whether it was.
     pub(crate) fn show_engine_refusal(&mut self, error: &anyhow::Error) -> bool {
-        if error
-            .downcast_ref::<dux_core::operations::InTheWay>()
-            .is_some()
-            || dux_core::operations::is_in_the_way(&format!("{error:#}"))
-        {
+        if dux_core::answer::reason_of(error).reason == dux_core::answer::Reason::InTheWay {
             self.set_engine_error(error);
             true
         } else {

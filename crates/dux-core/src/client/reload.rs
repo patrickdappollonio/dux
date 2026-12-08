@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_running_duxs_own_outcome_is_what_comes_back() {
-        let accepted = || (202, record("running", ""));
+        let accepted = || (202, None, record("running", ""));
         let cases = [
             (
                 accepted(),
@@ -219,8 +219,10 @@ mod tests {
             // for the file or because something else was in the way.
             (
                 (
-                    400,
-                    r#"{"message":"Config writer is busy; please retry."}"#.to_string(),
+                    422,
+                    Some("refused"),
+                    r#"{"error":"refused","message":"Config writer is busy; please retry."}"#
+                        .to_string(),
                 ),
                 String::new(),
                 ReloadAnswer::Refused("Config writer is busy; please retry.".to_string()),
@@ -228,15 +230,27 @@ mod tests {
             (
                 (
                     409,
-                    r#"{"message":"another change is in the way"}"#.to_string(),
+                    Some("in-the-way"),
+                    r#"{"error":"in-the-way","message":"another change is in the way"}"#.to_string(),
                 ),
                 String::new(),
                 ReloadAnswer::InTheWay("another change is in the way".to_string()),
             ),
         ];
-        for (asked, outcome, expected) in cases {
+        for ((status, reason, body), outcome, expected) in cases {
             let dir = private_dir();
-            let (fake, _lock) = running_dux_answering(dir.path(), asked, outcome);
+            let (fake, _lock) = running_dux_replying(
+                dir.path(),
+                move || match reason {
+                    Some(reason) => Reply::with_headers(
+                        status,
+                        &[(crate::answer::REASON_HEADER, reason.to_string())],
+                        &body,
+                    ),
+                    None => Reply::json(status, &body),
+                },
+                outcome,
+            );
             let answer = ask_to_reload(&dir.path().join("dux.lock"), Duration::from_secs(10));
             assert_eq!(answer, expected);
             assert!(
@@ -323,19 +337,31 @@ mod tests {
     /// `dux reload` against the dux `asked` and `outcome` describe, waiting
     /// `wait`.
     fn reload_with(
-        asked: (u16, String),
+        asked: (u16, Option<&'static str>, String),
         outcome: String,
         wait: Option<Duration>,
     ) -> Result<String, CliError> {
         let dir = private_dir();
-        let (_fake, _lock) = running_dux_answering(dir.path(), asked, outcome);
+        let (status, reason, body) = asked;
+        let (_fake, _lock) = running_dux_replying(
+            dir.path(),
+            move || match reason {
+                Some(reason) => Reply::with_headers(
+                    status,
+                    &[(crate::answer::REASON_HEADER, reason.to_string())],
+                    &body,
+                ),
+                None => Reply::json(status, &body),
+            },
+            outcome,
+        );
         let client = connect(&Target::Local, &dir.path().join("dux.lock")).unwrap();
         reload(&client, wait)
     }
 
     #[test]
     fn dux_reload_prints_the_running_duxs_own_outcome_and_exits_by_it() {
-        let accepted = || (202, record("running", ""));
+        let accepted = || (202, None, record("running", ""));
         let wait = Some(Duration::from_secs(10));
         assert_eq!(
             reload_with(
@@ -369,6 +395,7 @@ mod tests {
         let refused = reload_with(
             (
                 409,
+                Some("in-the-way"),
                 r#"{"message":"another change is in the way"}"#.to_string(),
             ),
             String::new(),
@@ -390,7 +417,7 @@ mod tests {
 
     #[test]
     fn dux_reload_not_waited_for_prints_its_id_and_one_the_wait_ran_out_on_is_unknown() {
-        let accepted = || (202, record("running", ""));
+        let accepted = || (202, None, record("running", ""));
         assert_eq!(
             reload_with(accepted(), record("running", ""), None).unwrap(),
             "op-9\n"

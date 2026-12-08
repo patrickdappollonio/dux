@@ -3562,7 +3562,9 @@ mod tests {
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(
-            dux_core::operations::is_in_the_way(body["message"].as_str().unwrap_or_default()),
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("op-rm")),
             "{body}"
         );
     }

@@ -769,8 +769,9 @@ mod tests {
             if seen.path.contains("loose") {
                 Reply::json(500, "worktree removal failed: task panicked")
             } else {
-                Reply::json(
+                Reply::with_headers(
                     409,
+                    &[(crate::answer::REASON_HEADER, "in-the-way".to_string())],
                     "an agent is working in that directory, or one is being created on it; \
                      delete that agent first",
                 )

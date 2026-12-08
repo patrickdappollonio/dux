@@ -252,7 +252,7 @@ pub struct InTheWay {
 /// from the route's answer instead.
 pub const CREATE_IN_FLIGHT_REFUSAL: &str = "An agent is already being created or forked.";
 
-/// How every [`InTheWay`] sentence starts (see [`is_in_the_way`]).
+/// Opening phrase shared by [`InTheWay`] and [`project_change_still_saving`].
 const IN_THE_WAY_LEAD: &str = "Another change is still running here";
 
 impl std::fmt::Display for InTheWay {
@@ -285,11 +285,6 @@ pub(crate) fn project_change_still_saving() -> String {
         "{IN_THE_WAY_LEAD}: an earlier change to this project is still being saved, so dux did \
          not make this one. Try again once dux says that change has ended."
     )
-}
-
-/// Whether an engine error's text is an [`InTheWay`] refusal.
-pub fn is_in_the_way(message: &str) -> bool {
-    message.starts_with(IN_THE_WAY_LEAD)
 }
 
 /// Where a record stands.
