@@ -11,7 +11,7 @@ import {
 } from "./jsonRequest"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
-import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import { type Accepted, type Outcome, acceptedOr, send } from "./reply"
 import type { PrBranchesView, PrKeyView, StartupLogContent, StartupLogsList } from "./types"
 
 // Failed sessions REST call: `body` holds any parsed JSON payload (e.g. the
@@ -126,15 +126,16 @@ const request = createJsonRequest(
 /** The error a change's reply is read as when dux did not take it, or took it
  * under a record that has already failed. */
 function changeError(outcome: Outcome<unknown>): Error {
-  return refusedReplyError(outcome, (failed) => {
-    const status = unansweredOutcome(failed) ? 0 : failed.reply.status
-    return new SessionsApiError(
-      failed.message,
-      status,
-      parseJsonOrNull(failed.reply.text),
-      answerRead(failed),
-    )
-  })
+  return refusedReplyError(
+    outcome,
+    (failed) =>
+      new SessionsApiError(
+        failed.message,
+        failed.reply.status,
+        parseJsonOrNull(failed.reply.text),
+        answerRead(failed),
+      ),
+  )
 }
 
 /** Sends a change dux answers at once with what it made or the record that

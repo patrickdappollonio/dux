@@ -1,7 +1,7 @@
 // HTTP client for Task Manager stats; polled because the event bus carries
 // invalidations only. The server single-flights and caches for 1s.
 
-import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, replyErrorAs } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
 
 export interface ProcessInfoView {
@@ -56,7 +56,7 @@ export const resourcesApi = {
     if (outcome.kind === "no-answer" && outcome.reason === "aborted") throw outcome.cause
     return jsonBodyOr(
       outcome,
-      (failed) => new ResourcesFetchError(failed.message, failed.reply.status, answerRead(failed)),
+      replyErrorAs((message, status, read) => new ResourcesFetchError(message, status, read)),
     )
   },
 }

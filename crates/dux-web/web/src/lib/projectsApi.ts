@@ -1,7 +1,7 @@
 import { forceConnectedQuery } from "./attached"
-import { type AnswerRead, ReplyError, answerRead, createJsonRequest, refusedReplyError } from "./jsonRequest"
+import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { type Accepted, type Outcome, acceptedOr, send, statedMessage, unansweredOutcome } from "./reply"
+import { type Accepted, acceptedOr, send, statedMessage } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   BranchChoiceView,
@@ -63,15 +63,7 @@ export type ProjectSaveTaken =
 async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
   const outcome = await send("PATCH", projectUrl(id), { change: true, json: body, connection: true })
   if (!outcome.taken) {
-    throw refusedReplyError(
-      outcome,
-      (failed) =>
-        new ProjectsApiError(
-          failed.message,
-          unansweredOutcome(failed) ? 0 : failed.reply.status,
-          answerRead(failed),
-        ),
-    )
+    throw changeError(outcome)
   }
   if (outcome.kind === "done") return { kind: "saved" }
   const wroteStoppedField = outcome.record?.state === "succeeded"
@@ -90,7 +82,7 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
   if (outcome.kind === "partly-done") return { kind: "stopped-writing", ...stopped }
   // A record that already failed is a refusal the form keeps open, never a
   // save still being written.
-  if (outcome.kind === "failed") throw refusedReplyError(outcome, changeError)
+  if (outcome.kind === "failed") throw changeError(outcome)
   if (outcome.kind === "running" && outcome.withoutRecord) {
     return { kind: "unrecorded", said: statedMessage(outcome) ?? "" }
   }
@@ -99,17 +91,9 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
 
 /** The error a reply is read as when dux did not take it, or took it under a
  * record that has already failed. */
-function changeError(outcome: Outcome<unknown>): Error {
-  return refusedReplyError(
-    outcome,
-    (failed) =>
-      new ProjectsApiError(
-        failed.message,
-        unansweredOutcome(failed) ? 0 : failed.reply.status,
-        answerRead(failed),
-      ),
-  )
-}
+const changeError = refusalAs(
+  (message, status, read) => new ProjectsApiError(message, status, read),
+)
 
 /** The body of `POST /api/v1/projects`. */
 export interface CreateProjectBody {

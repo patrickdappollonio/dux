@@ -106,15 +106,18 @@ export function isServerNoAnswer(error: ReplyError): boolean {
   return error.kind === "no-answer" && !isUnansweredReason(error.reason)
 }
 
+/** dux's sentence, or null when dux gave none or an empty one. */
+export function spoken(said: string | Prose | null): string | Prose | null {
+  if (said === null) return null
+  return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
+}
+
 /** dux's own sentence (with its names as chips) when `error` carries one,
  * including an attached refusal, else its message or `fallback`. */
 export function errorNotice(error: unknown, fallback: string): string | Prose {
   if (error instanceof ReplyError || error instanceof AttachedReplyError) {
-    const said = error.said
-    if (said !== null) {
-      const text = typeof said === "string" ? said : proseText(said)
-      if (text.trim() !== "") return said
-    }
+    const said = spoken(error.said)
+    if (said !== null) return said
   }
   if (error instanceof Error && error.message.trim() !== "") return error.message
   return fallback
@@ -160,6 +163,21 @@ export function refusedReplyError(
   return toError(outcome)
 }
 
+type ReplyErrorBuilder = (message: string, status: number, read: AnswerRead) => Error
+
+/** For an API module with an error type of its own: builds it from a reply's
+ * sentence, status and read. */
+export function replyErrorAs(build: ReplyErrorBuilder): (outcome: Outcome<unknown>) => Error {
+  return (failed) => build(failed.message, failed.reply.status, answerRead(failed))
+}
+
+/** As `replyErrorAs`, for a request whose refusal can also be a record that
+ * already failed or an attached device, which `refusedReplyError` reads first. */
+export function refusalAs(build: ReplyErrorBuilder): (outcome: Outcome<unknown>) => Error {
+  const toError = replyErrorAs(build)
+  return (outcome) => refusedReplyError(outcome, toError)
+}
+
 type RequestErrorFactory = (
   message: string,
   status: number,
@@ -175,11 +193,9 @@ export interface RequestOptions {
 
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
-  return refusedReplyError(outcome, (failed) => {
-    const read = answerRead(failed)
-    if (unansweredOutcome(failed)) return createError(failed.message, 0, "", read)
-    return createError(failed.message, failed.reply.status, failed.reply.text, read)
-  })
+  return refusedReplyError(outcome, (failed) =>
+    createError(failed.message, failed.reply.status, failed.reply.text, answerRead(failed)),
+  )
 }
 
 export function createJsonRequest(createError: RequestErrorFactory) {

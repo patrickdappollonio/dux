@@ -4,7 +4,7 @@ import type { DropPasteProfile } from "./fileDrop"
 import { type GithubHosts, normalizeGithubHosts } from "./cloneDirName"
 import type { FlatSortKey } from "./flatList"
 import type { MacroView } from "./types"
-import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, replyErrorAs } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
 
 // Mirrors the server's snake_case bootstrap JSON; optional fields may be omitted by older servers.
@@ -161,7 +161,7 @@ export async function fetchBootstrap(): Promise<Bootstrap> {
   const outcome = await send<Bootstrap>("GET", "/api/v1/bootstrap", { change: false })
   const bootstrap = jsonBodyOr(
     outcome,
-    (failed) => new BootstrapFetchError(failed.message, failed.reply.status, answerRead(failed)),
+    replyErrorAs((message, status, read) => new BootstrapFetchError(message, status, read)),
   )
   // Degraded once, here, so nothing downstream meets a kind it cannot read.
   if (bootstrap.github_hosts !== undefined) {

@@ -36,6 +36,7 @@ import {
   ReplyError,
   errorNotice,
   isServerNoAnswer,
+  spoken,
 } from "./jsonRequest"
 import {
   type Accepted,
@@ -6806,12 +6807,6 @@ function checkCloneFolder(form: CloneProjectForm, pr: CloneProjectPr) {
 
 function errorText(e: unknown, fallback: string): string {
   return e instanceof Error && e.message.trim() !== "" ? e.message : fallback
-}
-
-/** dux's sentence, or null when dux gave none or an empty one. */
-function spoken(said: string | Prose | null): string | Prose | null {
-  if (said === null) return null
-  return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
 }
 
 // Re-checks the destination before posting; if folder/review-copy state changed, pauses for confirmation.
