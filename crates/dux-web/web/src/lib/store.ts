@@ -7049,14 +7049,25 @@ export function deleteLeftoverFolder(
       return { kind: "went" }
     },
     (e: unknown): ConfirmAnswer => {
-      refreshWorktreeManager(projectId)
       if (e instanceof ReplyError && e.kind === "partly-done") {
+        if (
+          e.stopped?.done.includes("folder") &&
+          state.attachWorktreeTarget === projectId
+        ) {
+          setState({
+            attachWorktreeLeftovers: state.attachWorktreeLeftovers.filter(
+              (folder) => folder.path !== path,
+            ),
+          })
+        }
+        refreshWorktreeManager(projectId)
         notifyWarning(
           errorNotice(e, "The left-over folder was only partly deleted."),
           { sticky: true },
         )
         return { kind: "went" }
       }
+      refreshWorktreeManager(projectId)
       return refusedChange(e, "delete the left-over folder", {})
     },
   )

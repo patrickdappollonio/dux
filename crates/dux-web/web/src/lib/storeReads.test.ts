@@ -406,12 +406,14 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
         },
         branchRefused,
       )
+    let leftoverDeleteReply: () => Response = () =>
+      duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder-partly" }, partialFolder)
     handler = (url, init) => {
       if (url.includes("/api/v1/projects/p1/worktrees") && init?.method === "DELETE") {
         return worktreeDeleteReply()
       }
       if (url.includes("/api/v1/projects/p1/leftover-folders/delete") && init?.method === "POST") {
-        return duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder" }, partialFolder)
+        return leftoverDeleteReply()
       }
       if (url.includes("/api/v1/projects/p1/worktrees")) {
         listCalls += 1
@@ -481,6 +483,27 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     await mod.deleteLeftoverFolder("p1", "/wt/stuck", [])
     await vi.waitFor(() => expect(listCalls).toBe(4))
     expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"])
+
+    const folderGoneBranchKept = [
+      "Deleted ",
+      chip("/wt/stuck"),
+      ", but kept branch ",
+      chip("stuck"),
+      " because it moved.",
+    ]
+    leftoverDeleteReply = () =>
+      duxAnswer(
+        422,
+        {
+          "x-dux-reason": "refused",
+          "x-dux-done": "folder",
+          "x-dux-field": "delete_branches",
+        },
+        folderGoneBranchKept,
+      )
+    await mod.deleteLeftoverFolder("p1", "/wt/stuck", ["stuck"])
+    await vi.waitFor(() => expect(listCalls).toBe(5))
+    expect(mod.getSnapshot().attachWorktreeLeftovers).toEqual([])
   })
 
   it("openChangeBaseBranch preserves project chips on 500 failed and 422 refused", async () => {

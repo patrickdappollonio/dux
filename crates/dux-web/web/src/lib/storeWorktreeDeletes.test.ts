@@ -329,7 +329,7 @@ describe("deleteLeftoverFolder", () => {
     await vi.waitFor(() => expect(countCalls).toBe(1))
   })
 
-  it("warns once and refreshes when files remain after dux tried to remove the folder (500 x-dux-done: folder)", async () => {
+  it("warns once and refreshes when files remain after dux tried to remove the folder (500 x-dux-done: folder-partly)", async () => {
     const sentence = [
       "Tried to delete ",
       chip("/wt/stuck"),
@@ -338,7 +338,7 @@ describe("deleteLeftoverFolder", () => {
       " and 2 more are still there.",
     ]
     deleteReply = () =>
-      duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder" }, sentence)
+      duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder-partly" }, sentence)
     const mod = await loadStore()
     const answer = await mod.deleteLeftoverFolder("p1", "/wt/stuck", [])
     expect(answer).toEqual({ kind: "went" })
