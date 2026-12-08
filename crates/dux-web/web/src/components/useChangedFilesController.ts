@@ -11,7 +11,13 @@ import {
 import { NO_EXPANSIONS, loadedChildren, type Expansions } from "@/lib/changesTree"
 import { refreshExpandedParents } from "@/lib/changesExpansion"
 import { formatRegularCount } from "@/lib/formatRegularCount"
-import { git, type BatchResult, type DiscardConfirmation } from "@/lib/git"
+import {
+  git,
+  type BatchResult,
+  type DiscardConfirmation,
+  type DiscardManyFailure,
+  type DiscardManyStopped,
+} from "@/lib/git"
 import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import { notifyError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notify"
 import { chip, joinProse, prose, type Prose } from "@/lib/prose"
@@ -25,7 +31,7 @@ import {
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
 import { discardActsOn, stageActsOn } from "@/lib/changedFiles"
-import { reconcileChanges, type ChangesSlice } from "@/lib/store"
+import { reconcileChanges, type ChangesSlice, type ConfirmAnswer } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 
 export type ChangesBulkVerb = "stage" | "unstage"
@@ -184,8 +190,8 @@ function discardResultToast(
     done: string[]
     // The server's count of what each done folder actually took.
     deleted?: Record<string, number>
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
+    failed: DiscardManyFailure[]
+    stopped?: DiscardManyStopped
   },
   rows: readonly ChangedFileView[],
   plainFolder: boolean,
@@ -206,14 +212,13 @@ function discardResultToast(
   const outcome = () =>
     plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, result.deleted)
   if (result.stopped) {
-    const { message, unsent } = result.stopped
+    const { message, said, unsent } = result.stopped
+    const why = said ?? message
     notifyError(
-      result.done.length === 0
-        ? prose`Nothing was discarded. ${message}`
-        : prose`${outcome()} The other ${formatRegularCount(
-            unsent,
-            "row",
-          )} ${unsent === 1 ? "was" : "were"} not discarded. ${message}`,
+      prose`${outcome()} The other ${formatRegularCount(
+        unsent,
+        "row",
+      )} ${unsent === 1 ? "was" : "were"} not discarded. ${why}`,
     )
     return
   }
@@ -221,19 +226,17 @@ function discardResultToast(
     notifySuccess(outcome())
     return
   }
-  if (result.done.length === 0) {
-    notifyError(
-      prose`Nothing was discarded. ${chip(result.failed[0]!.path)}: ${result.failed[0]!.message}`,
-    )
-    return
-  }
+  const first = result.failed[0]!
   notifyWarning(
-    prose`${outcome()} ${formatRegularCount(
-      result.failed.length,
-      "row",
-    )} could not be discarded, starting with ${chip(result.failed[0]!.path)}: ${
-      result.failed[0]!.message
-    }`,
+    first.said
+      ? prose`${outcome()} ${formatRegularCount(
+          result.failed.length,
+          "row",
+        )} could not be discarded: ${first.said}`
+      : prose`${outcome()} ${formatRegularCount(
+          result.failed.length,
+          "row",
+        )} could not be discarded, starting with ${chip(first.path)}: ${first.message}`,
   )
 }
 
@@ -311,15 +314,40 @@ async function runDiscardTransaction({
   rows,
   plainFolder,
   dropActed,
-}: DiscardTransaction): Promise<boolean> {
+  leftOut,
+}: DiscardTransaction & { leftOut: readonly Prose[] }): Promise<ConfirmAnswer> {
   const result = plainFolder
     ? await git.discardPlainMany(sessionId, paths)
     : await git.discardMany(sessionId, paths, confirmations)
+  if (result.done.length === 0) {
+    if (result.failed.some((entry) => entry.changedFile === true)) {
+      void reconcileChanges(sessionId)
+    }
+    if (result.stopped) {
+      return {
+        kind: "refused",
+        message: result.stopped.said ?? result.stopped.message,
+        notice: "error",
+      }
+    }
+    const first = result.failed[0]
+    if (first !== undefined) {
+      return {
+        kind: "refused",
+        message: first.said ?? first.message,
+        notice: first.retryable === true ? "warning" : "error",
+        ...(first.retryable === true ? { retryable: true } : {}),
+      }
+    }
+    return { kind: "went" }
+  }
   // On early stop, uncheck only completed rows so unsent ones stay selected.
   dropActed("unstaged", result.stopped ? result.done : paths)
-  if (result.done.length > 0) refreshExpandedParents(sessionId, "unstaged", result.done)
+  refreshExpandedParents(sessionId, "unstaged", result.done)
   discardResultToast(result, rows, plainFolder)
-  return result.stopped === undefined
+  const notice = result.stopped === undefined ? bulkLeftOutNotice(leftOut) : null
+  if (notice) notifyInfo(notice)
+  return { kind: "went" }
 }
 
 function leftOutReasons(
@@ -467,9 +495,8 @@ export function useChangedFilesController(
   async function runDiscardMany(
     paths: string[],
     confirmations: Readonly<Record<string, DiscardConfirmation>>,
-  ): Promise<void> {
-    setDiscarding(false)
-    if (busy !== null || paths.length === 0) return
+  ): Promise<ConfirmAnswer> {
+    if (busy !== null || paths.length === 0) return { kind: "went" }
     const leftOut = leftOutReasons(
       model.selected.unstaged,
       model.actionable.unstaged,
@@ -477,16 +504,15 @@ export function useChangedFilesController(
     )
     setBusy("discard")
     try {
-      const ran = await runDiscardTransaction({
+      return await runDiscardTransaction({
         sessionId,
         paths,
         confirmations,
         rows: model.actionable.unstaged,
         plainFolder,
         dropActed,
+        leftOut,
       })
-      const notice = ran ? bulkLeftOutNotice(leftOut) : null
-      if (notice) notifyInfo(notice)
     } finally {
       setBusy(null)
     }

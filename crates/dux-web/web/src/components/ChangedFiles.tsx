@@ -2105,7 +2105,7 @@ export const ChangedFiles = memo(function ChangedFiles() {
         paths={discardPaths}
         unstaged={actionable.unstaged}
         onCancel={closeDiscardMany}
-        onConfirm={(paths, confirmations) => void runDiscardMany(paths, confirmations)}
+        onConfirm={(paths, confirmations) => runDiscardMany(paths, confirmations)}
       />
     </>
   )

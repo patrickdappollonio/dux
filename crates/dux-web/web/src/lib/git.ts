@@ -2,6 +2,7 @@
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
 import { type AnswerRead, ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
+import type { Prose } from "./prose"
 import { type Accepted, type Outcome, acceptedOr, bodyOr, jsonBodyOr, send } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
@@ -121,6 +122,42 @@ const gitUrl = (sessionId: string, action: string) =>
 const plainDiscardUrl = (sessionId: string) =>
   `/api/v1/sessions/${encodeURIComponent(sessionId)}/changes/discard`
 
+export interface DiscardManyFailure {
+  path: string
+  message: string
+  said?: Prose
+  retryable?: boolean
+  changedFile?: boolean
+}
+
+export interface DiscardManyStopped {
+  message: string
+  said?: Prose
+  unsent: number
+}
+
+function discardStoppedFrom(err: Error, unsent: number): DiscardManyStopped {
+  return {
+    message: err.message,
+    ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
+    unsent,
+  }
+}
+
+function discardFailureFrom(path: string, err: unknown): DiscardManyFailure {
+  const retryable =
+    err instanceof ReplyError && err.reason === "in-the-way" && err.retryAfter !== null
+  const changedFile =
+    err instanceof ReplyError && err.reason === "changed" && err.subject === "file"
+  return {
+    path,
+    message: err instanceof Error ? err.message : "discard failed",
+    ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
+    ...(retryable ? { retryable: true } : {}),
+    ...(changedFile ? { changedFile: true } : {}),
+  }
+}
+
 export const git = {
   stage: (sessionId: string, path: string) =>
     postGitJson<LeftOut>(gitUrl(sessionId, "stage"), { path }),
@@ -141,12 +178,12 @@ export const git = {
     done: string[]
     // Server-reported deleted file count per completed path.
     deleted: Record<string, number>
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
+    failed: DiscardManyFailure[]
+    stopped?: DiscardManyStopped
   }> => {
     const done: string[] = []
     const deleted: Record<string, number> = {}
-    const failed: { path: string; message: string }[] = []
+    const failed: DiscardManyFailure[] = []
     for (const [index, path] of paths.entries()) {
       try {
         const answer = await postGitJson<{ files_deleted?: number } | undefined>(
@@ -157,13 +194,14 @@ export const git = {
         if (typeof answer?.files_deleted === "number") deleted[path] = answer.files_deleted
       } catch (err) {
         if (isRowDriven(err)) {
-          const stopped = { message: err.message, unsent: paths.length - index }
-          return { done, deleted, failed, stopped }
+          return {
+            done,
+            deleted,
+            failed,
+            stopped: discardStoppedFrom(err, paths.length - index),
+          }
         }
-        failed.push({
-          path,
-          message: err instanceof Error ? err.message : "discard failed",
-        })
+        failed.push(discardFailureFrom(path, err))
       }
     }
     return { done, deleted, failed }
@@ -191,24 +229,24 @@ export const git = {
     paths: string[],
   ): Promise<{
     done: string[]
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
+    failed: DiscardManyFailure[]
+    stopped?: DiscardManyStopped
   }> => {
     const done: string[] = []
-    const failed: { path: string; message: string }[] = []
+    const failed: DiscardManyFailure[] = []
     for (const [index, path] of paths.entries()) {
       try {
         await postGit(plainDiscardUrl(sessionId), { path })
         done.push(path)
       } catch (err) {
         if (isRowDriven(err)) {
-          const stopped = { message: err.message, unsent: paths.length - index }
-          return { done, failed, stopped }
+          return {
+            done,
+            failed,
+            stopped: discardStoppedFrom(err, paths.length - index),
+          }
         }
-        failed.push({
-          path,
-          message: err instanceof Error ? err.message : "discard failed",
-        })
+        failed.push(discardFailureFrom(path, err))
       }
     }
     return { done, failed }

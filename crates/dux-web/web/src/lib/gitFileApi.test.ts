@@ -507,6 +507,50 @@ describe("discardMany", () => {
       unsent: 2,
     })
   })
+
+  it("carries dux's structured prose with chips and retryable flag on driven and other refusals", async () => {
+    const driven: import("./prose").Prose = [
+      "Cannot delete this folder because ",
+      chip("Firefox on Linux"),
+      " is driving the agent.",
+    ]
+    fetchMock.mockResolvedValueOnce(duxAnswer(423, { "x-dux-reason": "driven" }, driven))
+    const stoppedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
+    expect(stoppedResult.done).toEqual([])
+    expect(stoppedResult.stopped).toEqual({
+      message: "Cannot delete this folder because Firefox on Linux is driving the agent.",
+      said: driven,
+      unsent: 2,
+    })
+
+    const locked: import("./prose").Prose = [
+      "Could not discard ",
+      chip("a.txt"),
+      ". Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, locked),
+    )
+    const refused: import("./prose").Prose = ["Unstage ", chip("b.txt"), " before discarding it."]
+    fetchMock.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+    const failedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
+    expect(failedResult.done).toEqual([])
+    expect(failedResult.failed).toEqual([
+      {
+        path: "a.txt",
+        message: "Could not discard a.txt. Git's lock .git/index.lock is held by another git process.",
+        said: locked,
+        retryable: true,
+      },
+      {
+        path: "b.txt",
+        message: "Unstage b.txt before discarding it.",
+        said: refused,
+      },
+    ])
+  })
 })
 
 describe("a git request the network dropped", () => {

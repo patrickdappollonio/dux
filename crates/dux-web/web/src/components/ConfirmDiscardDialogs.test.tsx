@@ -737,9 +737,65 @@ describe("the bulk discard dialog", () => {
         onConfirm={() => {}}
       />,
     )
-    text = dialogText()
-    expect(text).toContain("Delete vendor/lib/?")
-    expect(text).toContain("vendor/lib/ is a repository of its own.")
+    expect(dialogText()).toContain("Delete vendor/lib/?")
+    expect(dialogText()).toContain("vendor/lib/ is a repository of its own.")
     expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy()
+  })
+
+  it("stays open while waiting for dux, shows refusals with chips inside the dialog, and closes only when the discard went", async () => {
+    let settle: (answer: import("@/lib/store").ConfirmAnswer) => void = () => {}
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<import("@/lib/store").ConfirmAnswer>((resolve) => {
+          settle = resolve
+        }),
+    )
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["notes.md", "vendor/lib"]}
+        unstaged={[plain, nested]}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    )
+    const confirmButton = screen.getByRole("button", { name: "Discard" })
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    expect(onCancel).not.toHaveBeenCalled()
+
+    const driven: Prose = [
+      "This agent is being driven from ",
+      chip("Firefox on Linux"),
+      " right now.",
+    ]
+    settle({ kind: "refused", message: driven, notice: "error" })
+    expect(await screen.findByText(/is being driven from/)).toBeTruthy()
+    expect(
+      screen.getAllByText("Firefox on Linux").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(confirmButton.getAttribute("aria-busy")).not.toBe("true")
+    expect(onCancel).not.toHaveBeenCalled()
+
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    const locked: Prose = [
+      "Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process.",
+    ]
+    settle({ kind: "refused", message: locked, notice: "warning", retryable: true })
+    expect(await screen.findByText("Try again in a moment")).toBeTruthy()
+    expect(
+      screen.getAllByText(".git/index.lock").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(onCancel).not.toHaveBeenCalled()
+
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    settle({ kind: "went" })
+    await vi.waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
   })
 })

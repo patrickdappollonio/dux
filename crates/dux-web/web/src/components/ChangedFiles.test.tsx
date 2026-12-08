@@ -1896,7 +1896,7 @@ describe("the multi-file discard confirm", () => {
     expect(notifyError).not.toHaveBeenCalled()
   })
 
-  it("errors once when nothing at all was discarded", async () => {
+  it("keeps the dialog open with the refusal when nothing at all was discarded", async () => {
     discardMany.mockResolvedValueOnce({
       done: [],
       failed: [
@@ -1908,17 +1908,103 @@ describe("the multi-file discard confirm", () => {
     check("a.ts")
     check("gone.ts")
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 2…" }))
+    const dialog = screen.getByRole("dialog")
     fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
+      within(dialog).getByRole("button", {
         name: "Discard",
       }),
     )
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
 
-    expect(notifyError).toHaveBeenCalledTimes(1)
-    expect(toastText(notifyError.mock.calls[0]![0])).toContain("a.ts")
+    expect(within(dialog).getByText("unstage it first")).toBeTruthy()
+    expect(notifyError).not.toHaveBeenCalled()
     expect(notifySuccess).not.toHaveBeenCalled()
     expect(notifyWarning).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+  })
+
+  it("keeps the bulk discard confirmation open until dux answers, shows 423 and other refusals with chips inside the dialog, and closes only when discarded", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardMany = discardMany.getMockImplementation()
+    discardMany.mockImplementation((id, paths, confirmations) =>
+      realGit.git.discardMany(id, paths, confirmations as never),
+    )
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("gone.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 2…" }))
+      const dialog = screen.getByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      // 1) Hold the first answer: confirmation stays open and Confirm is busy.
+      let releaseDriven: (resp: Response) => void = () => {}
+      fetchStub.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseDriven = resolve
+          }),
+      )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      expect(screen.getByRole("dialog")).toBeTruthy()
+
+      // 423 driven refusal with chips: dialog stays open showing dux's sentence and chip,
+      // nothing is toasted, and neither row is unchecked or removed from the list.
+      const driven: Prose = [
+        "This agent is being driven from ",
+        chip("Firefox on Linux"),
+        " right now.",
+      ]
+      releaseDriven(duxAnswer(423, { "x-dux-reason": "driven" }, driven))
+      expect(await within(dialog).findByText(/is being driven from/)).toBeTruthy()
+      expect(
+        within(dialog)
+          .getAllByText("Firefox on Linux")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+      expect(notifySuccess).not.toHaveBeenCalled()
+      expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+      expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+
+      // 2) Another refusal (422 refused with chips): dialog stays open showing dux's sentence and chip.
+      const refused: Prose = ["Unstage ", chip("a.ts"), " before discarding it."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(422, { "x-dux-reason": "refused" }, ["Unstage ", chip("gone.ts"), " before discarding it."]),
+      )
+      fireEvent.click(confirmBtn)
+      expect(await within(dialog).findByText(/before discarding it\./)).toBeTruthy()
+      expect(
+        within(dialog)
+          .getAllByText("a.ts")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+      expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+
+      // 3) Success: dialog closes and confirms once.
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } }),
+      )
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } }),
+      )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(notifySuccess).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
+    }
   })
 })
 
@@ -2723,10 +2809,11 @@ describe("a folded folder row", () => {
       stopped: { message: driven, unsent: 1 },
     })
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: /Discard 28,747/ }))
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard" }))
+    const dialog = screen.getByRole("dialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }))
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
-    expect(notifyError).toHaveBeenCalledTimes(1)
-    expect(toastText(notifyError.mock.calls[0]![0])).toBe(`Nothing was discarded. ${driven}`)
+    expect(within(dialog).getByText(driven)).toBeTruthy()
+    expect(notifyError).not.toHaveBeenCalled()
     expect(notifyInfo).not.toHaveBeenCalled()
     expect(screen.getByLabelText("Select node_modules").getAttribute("aria-checked")).toBe("true")
   })
