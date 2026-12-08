@@ -39,7 +39,7 @@ commands fit together, and examples, see [The command line](/docs/command-line).
 | `3` | refused: dux understood the request and did not do it; the sentence it printed says why and what to do next |
 | `4` | dux isn't running, or does not answer (including a read, sign-in or sign-out answered 502, 503 or 504 with no dux reason, or a change answered 503 with no dux reason) |
 | `5` | the remote asks for its password and this machine needs a sign-in there (none saved, or the saved one ended); sign in with `dux remote login` |
-| `6` | the outcome is unknown: the wait ran out and the change keeps running, or a change was sent and its answer was lost or was a server error (including a 502 or 504 with no dux reason) |
+| `6` | the outcome is unknown: the wait ran out and the change keeps running, or a change was sent and its answer was lost, said dux stopped answering before reporting the outcome, was a 500, 502 or 504 with no dux reason, or was a success answer that is not the one a change gets |
 
 ## `dux`
 

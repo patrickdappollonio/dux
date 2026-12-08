@@ -286,9 +286,10 @@ nothing first.
   has not been stopped: it carries on, and `dux operations show <id>` tells you how it
   ends.
 - A change whose answer is lost (the connection drops after the change was sent), whose
-  answer says dux stopped answering before reporting the outcome, or that is answered with
-  a server error carrying no dux reason (such as from a proxy in front of dux) may or may
-  not have been made, so it also exits 6. Check before running it again.
+  answer says dux stopped answering before reporting the outcome, that is answered with a
+  500, 502 or 504 carrying no dux reason (such as from a proxy in front of dux), or that
+  gets a success answer that is not the one a change gets may or may not have been made,
+  so it also exits 6. Check before running it again.
 
 > [!NOTE]
 > A second `dux agents add` that runs while another agent is still being created waits for
@@ -543,7 +544,7 @@ Scripts can rely on these:
 | `3` | Refused: dux understood the request and did not do it; the sentence it printed says why and what to do next. |
 | `4` | dux isn't running, or does not answer (including a read, sign-in or sign-out answered 502, 503 or 504 with no dux reason, or a change answered 503 with no dux reason). |
 | `5` | The remote asks for its password and this machine needs a sign-in there (none saved, or the saved one ended); sign in with `dux remote login`. |
-| `6` | The outcome is unknown: the wait ran out and the change keeps running, or a change was sent and its answer was lost or was a server error (including a 502 or 504 with no dux reason). |
+| `6` | The outcome is unknown: the wait ran out and the change keeps running, or a change was sent and its answer was lost, said dux stopped answering before reporting the outcome, was a 500, 502 or 504 with no dux reason, or was a success answer that is not the one a change gets. |
 
 Too many sign-in attempts (rate limited) exits 3; a wrong password, a banned address or a
 broken `[server.auth]` on the server exits 1; a 502, 503 or 504 with no dux reason exits 4
