@@ -501,7 +501,7 @@ Run "dux remote login box" to use it.
 ```
 
 `dux remote login box` makes the dux there the one `box` means from now on. If a program
-that isn't dux answers instead, the command says `box (https://…) answers, but not as dux`
+that isn't dux answers instead, the command says `box (https://…) answers, but not as dux (HTTP status 200).`
 rather than printing whatever page it sent back.
 
 > [!WARNING]

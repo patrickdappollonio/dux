@@ -1089,7 +1089,11 @@ mod tests {
                 "Another device is driving agent feat.\nThe command line cannot take over.",
             ),
             (
-                Reply::with_headers(400, &[], "Provider \"mine\" has no command."),
+                Reply::with_headers(
+                    400,
+                    &[(crate::answer::REASON_HEADER, "invalid".to_string())],
+                    "Provider \"mine\" has no command.",
+                ),
                 Exit::Failed,
                 "Provider \"mine\" has no command.",
             ),
