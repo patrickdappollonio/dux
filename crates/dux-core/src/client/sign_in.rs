@@ -171,9 +171,15 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
 /// when given, else from the JSON `error` code, else from the HTTP status.
 fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
     if let Some(answered) = super::stated::Answered::read(reply) {
+        if answered.reason == Reason::AuthRequired {
+            return CliError::new(Exit::Failed, reply_sentence(reply));
+        }
         return refusal_for_reason(target, Some(name), reply, &answered);
     }
     if let Some(reason) = legacy_json_reason(reply) {
+        if reason == Reason::AuthRequired {
+            return CliError::new(Exit::Failed, reply_sentence(reply));
+        }
         return refusal_for_reason(
             target,
             Some(name),
@@ -614,12 +620,13 @@ mod tests {
         let refused_host = "This dux server does not serve the requested host. Add it to \
                             [server] allowed_hosts if it should.";
         let rate = "Too many sign-in attempts from this address right now. Try again in 7 seconds.";
-        let sign_in_needed = "work asks for its password; run \"dux remote login work\"";
+        let auth_required = "A valid sign-in is required.";
 
         #[rustfmt::skip]
         let login_cases: &[RefusalCase] = &[
-            ("signed out (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required"}"#, Exit::PasswordNeeded, sign_in_needed),
-            ("signed out (json code)", 401, &[], r#"{"error":"auth_required"}"#, Exit::PasswordNeeded, sign_in_needed),
+            ("signed out (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required"}"#, Exit::Failed, auth_required),
+            ("signed out with message (reason)", 401, &[(R, "auth-required")], r#"{"error":"auth_required","message":"Proxy sign-in required."}"#, Exit::Failed, "Proxy sign-in required."),
+            ("signed out (json code)", 401, &[], r#"{"error":"auth_required"}"#, Exit::Failed, auth_required),
             ("banned (reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("banned (json code)", 403, &[], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("rate limited (reason)", 429, &[(R, "rate-limited"), ("retry-after", "7")], r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#, Exit::Refused, rate),
