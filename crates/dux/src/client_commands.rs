@@ -1107,6 +1107,15 @@ fn flag_pair_answer(pair: (bool, bool)) -> Option<bool> {
     }
 }
 
+/// What `--force` answers for a stop or a start of an agent.
+fn force_answer(forced: bool) -> workspace::Force {
+    if forced {
+        workspace::Force::Forced
+    } else {
+        workspace::Force::Polite
+    }
+}
+
 pub(crate) fn agents(
     command: AgentsSub,
     selection: &Selection,
@@ -1187,10 +1196,10 @@ pub(crate) fn agents(
             })
         }
         AgentsSub::Stop(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
-            workspace::agents_stop(client, &args.agent, args.force(), force)
+            workspace::agents_stop(client, &args.agent, force_answer(args.force), force)
         }),
         AgentsSub::Start(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
-            workspace::agents_start(client, &args.agent, args.force(), force)
+            workspace::agents_start(client, &args.agent, force_answer(args.force), force)
         }),
         AgentsSub::Recreate(args) => {
             guarded_on_dux(selection, err, &args.guarded, |client, force| {
