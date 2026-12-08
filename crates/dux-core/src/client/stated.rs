@@ -41,8 +41,8 @@ pub struct Answered {
     pub subject: Option<Subject>,
     /// The request field to blame, when one is.
     pub field: Option<String>,
-    /// The request fields or parts applied before the stop.
-    pub done: Vec<String>,
+    /// The declared parts applied before the stop.
+    pub done: Vec<DonePart>,
     /// The request fields after the stop that were never tried.
     pub not_tried: Vec<String>,
     /// The operation record the answer names.
@@ -59,7 +59,10 @@ impl Answered {
             reason,
             subject: reply.header(SUBJECT_HEADER).and_then(Subject::parse),
             field: reply.header(FIELD_HEADER).map(str::to_string),
-            done: header_list(reply, DONE_HEADER),
+            done: header_list(reply, DONE_HEADER)
+                .into_iter()
+                .filter_map(|token| DonePart::parse(&token))
+                .collect(),
             not_tried: header_list(reply, NOT_TRIED_HEADER),
             operation: reply.header(OPERATION_HEADER).map(str::to_string),
             retry_after: reply
@@ -68,9 +71,9 @@ impl Answered {
         })
     }
 
-    /// The non-field [`DonePart`] entries recognised in [`Self::done`].
+    /// The declared [`DonePart`] entries in [`Self::done`].
     pub fn done_parts(&self) -> impl Iterator<Item = DonePart> + '_ {
-        self.done.iter().filter_map(|token| DonePart::parse(token))
+        self.done.iter().copied()
     }
 
     /// The sentence a command prints for a request the engine was never handed
@@ -105,7 +108,7 @@ fn lost_sentence(
     lost: Lost,
     target: &str,
     field: Option<&str>,
-    done: &[String],
+    done: &[DonePart],
     not_tried: &[String],
 ) -> String {
     let mut sentence = match (lost, field) {
@@ -126,7 +129,7 @@ fn lost_sentence(
             format!("{target} could not hand the request to its engine, so nothing was changed.")
         }
     };
-    if let Some(done) = the_fields(done) {
+    if let Some(done) = the_done_parts(done) {
         let _ = write!(sentence, " Already changed before that: {done}.");
     }
     if let Some(not_tried) = the_fields(not_tried) {
@@ -173,10 +176,20 @@ fn field_words(field: &str) -> &str {
     }
 }
 
+/// `the a`, `the a and b`, `the a, b and c` in words; `None` for no parts.
+fn the_done_parts(parts: &[DonePart]) -> Option<String> {
+    let words: Vec<&str> = parts.iter().map(|part| part.words()).collect();
+    join_words(&words)
+}
+
 /// `the a`, `the a and b`, `the a, b and c` in words; `None` for no fields.
 fn the_fields(fields: &[String]) -> Option<String> {
     let words: Vec<&str> = fields.iter().map(|field| field_words(field)).collect();
-    match words.as_slice() {
+    join_words(&words)
+}
+
+fn join_words(words: &[&str]) -> Option<String> {
+    match words {
         [] => None,
         [one] => Some((*one).to_string()),
         [init @ .., last] => Some(format!("{} and {last}", init.join(", "))),

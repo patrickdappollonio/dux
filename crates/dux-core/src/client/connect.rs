@@ -1291,7 +1291,7 @@ mod tests {
                 &envelope("not-sent", "Stopped mid-way."),
             );
             let parsed = Answered::read(&reply).expect("parse answered reply");
-            assert_eq!(parsed.done, vec![token.clone()]);
+            assert_eq!(parsed.done, vec![part]);
             assert_eq!(parsed.done_parts().collect::<Vec<_>>(), vec![part]);
             let error = client.refusal(&reply);
             assert_eq!(
@@ -1300,6 +1300,31 @@ mod tests {
                 "not-sent with x-dux-done={token} must exit Failed (partly done), not NotRunning"
             );
         }
+    }
+
+    #[test]
+    fn an_undeclared_done_word_is_ignored_by_the_command_line() {
+        use crate::answer::REASON_HEADER;
+        use crate::client::stated::{Answered, DONE_HEADER};
+
+        let reply = answered(
+            503,
+            &[(REASON_HEADER, "not-sent"), (DONE_HEADER, "undeclared-part")],
+            &envelope("not-sent", "Stopped."),
+        );
+        let parsed = Answered::read(&reply).expect("parse answered reply");
+        assert!(
+            parsed.done.is_empty(),
+            "undeclared x-dux-done word must not be accepted: {:?}",
+            parsed.done
+        );
+        let error = client_of(Some("work")).refusal(&reply);
+        assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
+        assert!(
+            !error.message.contains("undeclared-part"),
+            "{}",
+            error.message
+        );
     }
 
     /// The remote a client names, the reply's status, headers and body, and the

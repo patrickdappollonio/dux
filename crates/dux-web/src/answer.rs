@@ -6,7 +6,7 @@
 
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use dux_core::answer::{REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
+use dux_core::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 use dux_core::client::stated::{
     ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER,
     OPERATION_HEADER,
@@ -22,7 +22,7 @@ pub struct Answer {
     segments: Option<Vec<ProseSegment>>,
     subject: Option<Subject>,
     field: Option<String>,
-    done: Vec<String>,
+    done: Vec<DonePart>,
     not_tried: Vec<String>,
     operation: Option<String>,
     retry_after: Option<u64>,
@@ -110,14 +110,25 @@ impl Answer {
         self
     }
 
-    /// The request fields or parts applied before the answer's stop.
+    /// The declared parts applied before the answer's stop.
     pub fn done(mut self, done: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.done = done.into_iter().map(Into::into).collect();
-        debug_assert!(
-            self.done.iter().all(|part| header_safe(part)),
-            "{:?} cannot be a header value",
-            self.done
-        );
+        let mut parts = Vec::new();
+        for item in done {
+            let token = item.into();
+            match DonePart::parse(&token) {
+                Some(part) => parts.push(part),
+                None => {
+                    debug_assert!(
+                        false,
+                        "{token:?} is not a declared DonePart in dux_core::answer::DonePart"
+                    );
+                    dux_core::logger::warn(&format!(
+                        "answer x-dux-done entry {token:?} left out: not a declared DonePart"
+                    ));
+                }
+            }
+        }
+        self.done = parts;
         self
     }
 
@@ -203,7 +214,13 @@ impl IntoResponse for Answer {
             headers.push((HeaderName::from_static(FIELD_HEADER), field));
         }
         if !self.done.is_empty() {
-            headers.push((HeaderName::from_static(DONE_HEADER), self.done.join(",")));
+            let joined = self
+                .done
+                .iter()
+                .map(|part| part.token())
+                .collect::<Vec<_>>()
+                .join(",");
+            headers.push((HeaderName::from_static(DONE_HEADER), joined));
         }
         if !self.not_tried.is_empty() {
             headers.push((
@@ -604,12 +621,21 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::LOCKED);
         assert_eq!(header(&headers, REASON_HEADER), Some("driven"));
-        assert_eq!(header(&headers, DONE_HEADER), Some("title"));
+        assert_eq!(
+            header(&headers, DONE_HEADER),
+            Some("title")
+        );
         assert!(
             header(&headers, "content-type").is_some_and(|kind| kind.starts_with("text/plain")),
             "{headers:?}"
         );
         assert_eq!(body, b"This agent is being driven from a phone.");
+    }
+
+    #[test]
+    #[should_panic(expected = "DonePart")]
+    fn an_undeclared_done_word_is_rejected_by_answer_done() {
+        let _ = Answer::new(Reason::Refused, "No.").done(["undeclared-part"]);
     }
 
     #[tokio::test]

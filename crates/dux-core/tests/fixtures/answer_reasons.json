@@ -49,6 +49,14 @@
     "paths"
   ],
   "done_parts": [
+    "title",
+    "provider",
+    "auto_reopen",
+    "auto_reopen_agents",
+    "startup_command",
+    "env",
+    "hide",
+    "show",
     "paths",
     "worktree",
     "mode",

@@ -1,7 +1,7 @@
 //! The words every dux answer that is not a 2xx is told apart by: one
 //! [`Reason`] per answer, carried in [`REASON_HEADER`], which fixes the HTTP
 //! status, a [`Subject`] in [`SUBJECT_HEADER`] where the reason needs one, and
-//! [`DonePart`] for the non-field parts `x-dux-done` names.
+//! [`DonePart`] for every word `x-dux-done` may name.
 //! The engine raises [`Refused`] and [`Failed`]; [`reason_of`] reads the
 //! reason off any engine error.
 //!
@@ -254,10 +254,26 @@ impl Subject {
 }
 
 enum_with_all! {
-/// A non-field part of a multi-step request that took effect before the
-/// request stopped, carried in `x-dux-done` alongside request field names.
+/// A part of a multi-step request that took effect before the request stopped,
+/// carried in `x-dux-done`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DonePart {
+    /// The agent's name.
+    Title,
+    /// The default or agent provider.
+    Provider,
+    /// Whether the agent reopens when dux starts.
+    AutoReopen,
+    /// Whether the project's agents reopen when dux starts.
+    AutoReopenAgents,
+    /// The project's startup command.
+    StartupCommand,
+    /// The project's environment variables.
+    Env,
+    /// Hiding a pull request succeeded in memory before persistence failed.
+    Hide,
+    /// Showing a pull request succeeded in memory before persistence failed.
+    Show,
     /// Some paths in a batch succeeded before the rest were refused.
     Paths,
     /// The worktree was removed before its branch deletion was refused.
@@ -279,6 +295,14 @@ impl DonePart {
     /// The value of `x-dux-done` that names it.
     pub fn token(self) -> &'static str {
         match self {
+            DonePart::Title => "title",
+            DonePart::Provider => "provider",
+            DonePart::AutoReopen => "auto_reopen",
+            DonePart::AutoReopenAgents => "auto_reopen_agents",
+            DonePart::StartupCommand => "startup_command",
+            DonePart::Env => "env",
+            DonePart::Hide => "hide",
+            DonePart::Show => "show",
             DonePart::Paths => "paths",
             DonePart::Worktree => "worktree",
             DonePart::Mode => "mode",
@@ -286,6 +310,28 @@ impl DonePart {
             DonePart::FolderPartly => "folder-partly",
             DonePart::File => "file",
             DonePart::Registration => "registration",
+        }
+    }
+
+    /// How a status sentence names this part in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            DonePart::Title => "the name",
+            DonePart::Provider => "the provider",
+            DonePart::AutoReopen | DonePart::AutoReopenAgents => {
+                "the startup auto-reopen setting"
+            }
+            DonePart::StartupCommand => "the startup command",
+            DonePart::Env => "the environment",
+            DonePart::Hide => "hiding the pull request",
+            DonePart::Show => "showing the pull request",
+            DonePart::Paths => "some paths",
+            DonePart::Worktree => "the worktree",
+            DonePart::Mode => "the Tailscale mode",
+            DonePart::Folder => "the folder",
+            DonePart::FolderPartly => "part of the folder",
+            DonePart::File => "the file",
+            DonePart::Registration => "the worktree registration",
         }
     }
 
@@ -298,6 +344,24 @@ impl DonePart {
 impl From<DonePart> for String {
     fn from(part: DonePart) -> Self {
         part.token().to_string()
+    }
+}
+
+impl PartialEq<str> for DonePart {
+    fn eq(&self, other: &str) -> bool {
+        self.token() == other
+    }
+}
+
+impl PartialEq<&str> for DonePart {
+    fn eq(&self, other: &&str) -> bool {
+        self.token() == *other
+    }
+}
+
+impl PartialEq<String> for DonePart {
+    fn eq(&self, other: &String) -> bool {
+        self.token() == other.as_str()
     }
 }
 
