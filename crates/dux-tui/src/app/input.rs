@@ -9836,7 +9836,10 @@ impl App {
                 self.engine.sync_has_active_processes();
                 self.rebuild_left_items();
                 if let Some(status) = outcome.status {
-                    self.set_info(status.message);
+                    self.set_info(dux_core::status_text::StatusText::from_parts(
+                        status.message,
+                        status.segments,
+                    ));
                 }
             }
             Err(error) => match super::attachment_presence::attached_refusal(error) {

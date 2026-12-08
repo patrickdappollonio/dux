@@ -10591,6 +10591,20 @@ mod tests {
             "{}",
             app.status.text()
         );
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the stopped tab's status");
+        let segments = status_text
+            .segments()
+            .expect("the status keeps its names as chips");
+        assert!(
+            segments.contains(&dux_core::prose::ProseSegment::Name {
+                name: "Claude".to_string(),
+                quoted: false,
+            }),
+            "the tab's provider must be a chip: {segments:?}"
+        );
     }
 
     /// Hold agent `session_id` from another surface: a followed stop, as a
