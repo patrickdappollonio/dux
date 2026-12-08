@@ -3939,7 +3939,7 @@ impl Drop for ClientCountGuard {
 mod tests {
     use super::*;
     use axum::http::StatusCode;
-    use dux_core::client::stated::Stated;
+    use dux_core::client::stated::Answered;
 
     use crate::pty_owners::WriteClaim;
     use crate::test_support::test_engine_handle;
@@ -4245,7 +4245,7 @@ mod tests {
             reply.header("location"),
             Some(format!("/api/v1/operations/{operation}").as_str())
         );
-        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        assert_eq!(Answered::read(&reply), None, "no reason header on 202");
         assert_eq!(
             reply.header(dux_core::client::stated::FIELD_HEADER),
             Some("startup_command")
@@ -4298,7 +4298,7 @@ mod tests {
         drop(held);
         let message = String::from_utf8_lossy(&reply.body).into_owned();
         assert_eq!(reply.status, 202, "{message}");
-        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        assert_eq!(Answered::read(&reply), None, "no reason header on 202");
         let record: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(record["kind"], "project.remove", "{record}");
         assert_eq!(record["state"], "running", "{record}");

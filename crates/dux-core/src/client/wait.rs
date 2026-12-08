@@ -234,7 +234,6 @@ impl Client {
     /// which does not prove nothing changed. A 503 is a dux not taking requests yet.
     pub(crate) fn server_error(&self, reply: &super::transport::Response) -> Option<CliError> {
         if super::stated::Answered::read(reply).is_some()
-            || super::stated::Stated::read(reply).is_some()
             || !matches!(reply.status, 500 | 502 | 504)
         {
             return None;

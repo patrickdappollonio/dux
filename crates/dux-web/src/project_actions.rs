@@ -1493,10 +1493,7 @@ mod tests {
                 .get(name)
                 .map(|value| value.to_str().unwrap().to_string())
         };
-        assert_eq!(
-            header(&resp, dux_core::client::stated::FAILURE_HEADER),
-            None
-        );
+        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), None);
         let record = header(&resp, dux_core::client::stated::OPERATION_HEADER).expect("a record");
         assert_eq!(
             header(&resp, "location"),

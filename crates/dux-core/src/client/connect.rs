@@ -404,8 +404,7 @@ impl Client {
     }
 
     /// The error a non-success reply means: the dux's own sentence, and the
-    /// exit code its reason, else what it stated about the change, else its
-    /// status, calls for.
+    /// exit code its reason, else its status, calls for.
     pub fn refusal(&self, reply: &Response) -> CliError {
         if let Some(answered) = super::stated::Answered::read(reply) {
             return refusal_for_reason(&self.target, self.remote.as_deref(), reply, &answered);
@@ -430,21 +429,6 @@ impl Client {
         }
         if reply.status == 423 {
             return driven(&reply_sentence(reply));
-        }
-        if let Some(stated) = super::stated::Stated::read(reply) {
-            let exit = match stated.failure {
-                super::stated::Failure::NoAnswer | super::stated::Failure::StillWriting => {
-                    Exit::Unknown
-                }
-                super::stated::Failure::InTheWay => Exit::Refused,
-                super::stated::Failure::Refused
-                | super::stated::Failure::HalfSaved
-                | super::stated::Failure::NotSent => Exit::Failed,
-            };
-            let sentence = stated
-                .sentence(&self.target)
-                .unwrap_or_else(|| reply_sentence(reply));
-            return CliError::new(exit, sentence);
         }
         if let Some(sentence) = reasonless_not_found(&self.target, reply) {
             return CliError::new(Exit::Failed, sentence);
@@ -1355,9 +1339,7 @@ mod tests {
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
-        use crate::client::stated::{
-            DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER,
-        };
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER};
         let blocker = serde_json::json!({
             "surface": "browser",
             "device": null,
@@ -1430,14 +1412,6 @@ mod tests {
             (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "A valid sign-in is required.".into()),
             (remote, 409, vec![], attached_body("attached"), Exit::Refused, attached_message.clone()),
             (remote, 423, vec![], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
-            // Answers an older dux gives, which carry x-dux-failure.
-            (remote, 400, vec![(FAILURE, "refused")], "No.".into(), Exit::Failed, "No.".into()),
-            (remote, 500, vec![(FAILURE, "half-saved")], "Half.".into(), Exit::Failed, "Half.".into()),
-            (remote, 503, vec![(FAILURE, "not-sent"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Failed, not_sent.into()),
-            (remote, 503, vec![(FAILURE, "no-answer"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Unknown, no_answer.into()),
-            (remote, 409, vec![(FAILURE, "in-the-way")], "Busy.".into(), Exit::Refused, "Busy.".into()),
-            (remote, 202, vec![(FAILURE, "still-writing")], "Writing.".into(), Exit::Unknown, "Writing.".into()),
-            (remote, 409, vec![(FAILURE, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
             (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
             (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Refused, "Moved.".into()),
             (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
@@ -1489,6 +1463,13 @@ mod tests {
                 "{status} {headers:?} {body}"
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_without_reason_header_ignores_other_headers() {
+        let reply = answered(503, &[("x-dux-other", "no-answer")], "Gone.");
+        let error = client_of(Some("work")).refusal(&reply);
+        assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
     }
 
     #[test]

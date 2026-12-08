@@ -1558,16 +1558,15 @@ fn still_writing(
     reply: &super::transport::Response,
     wait: Duration,
 ) -> Result<String, CliError> {
-    let (stated, record) = wait_for_the_write(client, reply, wait)?;
-    if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
+    let (not_tried, record) = wait_for_the_write(client, reply, wait)?;
+    if record.state == RecordState::Succeeded && not_tried.is_empty() {
         return Ok(format!("{}\n", change.success));
     }
     Err(CliError::new(Exit::Failed, record.message))
 }
 
-/// What a reply that answered "still being written" stated, and the record it
-/// named once that record ended, waited for up to `wait`. The reply is a `202`
-/// holding the record, or one stating `still-writing` in `x-dux-failure`.
+/// The fields never tried and the operation record of a `202` reply for a
+/// write still running, waited for up to `wait`.
 ///
 /// # Errors
 ///
@@ -1576,12 +1575,11 @@ pub(crate) fn wait_for_the_write(
     client: &Client,
     reply: &super::transport::Response,
     wait: Duration,
-) -> Result<(super::stated::Stated, OperationRecord), CliError> {
-    let stated = super::stated::Stated::read(reply)
-        .filter(|stated| stated.failure == super::stated::Failure::StillWriting)
-        .or_else(|| (reply.status == 202).then(|| super::stated::Stated::still_writing(reply)));
-    let operation = reply.header(super::stated::OPERATION_HEADER);
-    let (Some(stated), Some(operation)) = (stated, operation) else {
+) -> Result<(Vec<String>, OperationRecord), CliError> {
+    let operation = (reply.status == 202)
+        .then(|| reply.header(super::stated::OPERATION_HEADER))
+        .flatten();
+    let Some(operation) = operation else {
         return Err(CliError::new(
             Exit::Unknown,
             format!(
@@ -1592,6 +1590,7 @@ pub(crate) fn wait_for_the_write(
             ),
         ));
     };
+    let not_tried = super::stated::not_tried(reply);
     let pending = OperationRecord {
         id: operation.to_string(),
         kind: String::new(),
@@ -1602,7 +1601,7 @@ pub(crate) fn wait_for_the_write(
         parts: Vec::new(),
         reason: None,
     };
-    Ok((stated, client.wait(pending, wait)?))
+    Ok((not_tried, client.wait(pending, wait)?))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
