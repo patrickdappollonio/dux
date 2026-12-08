@@ -13,11 +13,13 @@ import type * as React from "react"
 
 import type { ChangesSlice, DuxState } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
-import { proseText } from "@/lib/prose"
+import { chip, proseText, type Prose } from "@/lib/prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 const forceRefreshChanges = vi.fn(() => Promise.resolve())
+const reconcileChanges = vi.fn(() => Promise.resolve())
 const openEditor = vi.fn()
 const toggleChangesPane = vi.fn()
 const openDiscard = vi.fn()
@@ -44,6 +46,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     useDuxSelector: <T,>(select: (state: DuxState) => T): T =>
       useSyncExternalStore(subscribe, () => select(mockState)),
     forceRefreshChanges: () => forceRefreshChanges(),
+    reconcileChanges: (...args: unknown[]) => reconcileChanges(...args),
     openEditor: (...args: unknown[]) => openEditor(...args),
     toggleChangesPane: (...args: unknown[]) => toggleChangesPane(...args),
     openDiscard: (...args: unknown[]) => openDiscard(...args),
@@ -78,6 +81,7 @@ vi.mock("@/lib/changesApi", async (importOriginal) => {
 })
 
 const notifySuccess = vi.fn()
+const notifyWarning = vi.fn()
 const notifyError = vi.fn()
 const notifyInfo = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
@@ -85,6 +89,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
   return {
     ...actual,
     notifySuccess: (...args: unknown[]) => notifySuccess(...args),
+    notifyWarning: (...args: unknown[]) => notifyWarning(...args),
     notifyError: (...args: unknown[]) => notifyError(...args),
     notifyInfo: (...args: unknown[]) => notifyInfo(...args),
   }
@@ -353,6 +358,52 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
     const toast = proseText(notifySuccess.mock.calls[0]![0])
     expect(toast).toBe("Deleted 2 files from disk.")
+  })
+
+  it("closes a plain-folder multi-file discard as gone and reconciles on 404 unknown/file", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardPlainMany = discardPlainMany.getMockImplementation()
+    discardPlainMany.mockImplementation((id, paths) => realGit.git.discardPlainMany(id, paths))
+    const prevFetch = globalThis.fetch
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+    reconcileChanges.mockClear()
+    notifyWarning.mockClear()
+    notifyError.mockClear()
+
+    try {
+      mockState = plainFolderState([makeFile("plan.md", 5), makeFile("report.csv", 12)])
+      render(<ChangedFiles />)
+      fireEvent.click(screen.getByLabelText("Select plan.md"))
+      fireEvent.click(screen.getByLabelText("Select report.csv"))
+      fireEvent.click(screen.getByRole("button", { name: "2 selected" }))
+      fireEvent.click(within(await screen.findByRole("menu")).getByText("Discard 2…"))
+      const dialog = await screen.findByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      let releaseFirst: (resp: Response) => void = () => {}
+      fetchStub
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (releaseFirst = resolve)))
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Gone."]),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      releaseFirst(duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Gone."]))
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(reconcileChanges).toHaveBeenCalledWith("made")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+      expect(notifySuccess).toHaveBeenCalledTimes(1)
+      const goneNotice = notifySuccess.mock.calls[0]![0] as Prose
+      expect(proseText(goneNotice)).toBe("2 files were no longer there: plan.md and report.csv.")
+      expect(goneNotice).toContainEqual(chip("plan.md"))
+      expect(goneNotice).toContainEqual(chip("report.csv"))
+    } finally {
+      vi.stubGlobal("fetch", prevFetch)
+      if (prevDiscardPlainMany) discardPlainMany.mockImplementation(prevDiscardPlainMany)
+    }
   })
 
   it("single-file and single-folder discard dialogs use plain-folder wording with name chips", () => {
@@ -646,5 +697,361 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(foldedData.textContent).not.toMatch(/file|folder|\+\d/)
     expect(within(headerRow()).getByText("1")).toBeTruthy()
     expect(within(headerRow()).getByText("+10")).toBeTruthy()
+  })
+
+  describe("multi-file discard groups and mixes for a standalone agent plain folder", () => {
+    const okResponse = () => new Response("", { status: 200 })
+    const goneFile = (path: string) =>
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, [
+        chip(path),
+        " does not exist.",
+      ])
+    const refusedFile = (path: string) =>
+      duxAnswer(422, { "x-dux-reason": "refused" }, [
+        "Cannot delete ",
+        chip(path),
+        " while it is protected.",
+      ])
+    const lockRefusal = () =>
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, [
+        "Another operation is deleting in ",
+        chip("work"),
+        ".",
+      ])
+    const failedResponse = () =>
+      duxAnswer(500, { "x-dux-reason": "failed" }, ["Could not delete the file from disk."])
+    const drivenResponse = () =>
+      duxAnswer(423, { "x-dux-reason": "driven" }, [
+        "This agent is being driven from ",
+        chip("Firefox on Linux"),
+        " right now.",
+      ])
+
+    async function runThreePlainDiscard(
+      answers: readonly (() => Promise<Response>)[],
+    ) {
+      const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+      const prevDiscardPlainMany = discardPlainMany.getMockImplementation()
+      discardPlainMany.mockImplementation((id, paths) => realGit.git.discardPlainMany(id, paths))
+      const prevFetch = globalThis.fetch
+      let releaseFirst: (run: () => void) => void = () => {}
+      let call = 0
+      const fetchStub = vi.fn((input: unknown) => {
+        if (!String(input).startsWith("/api/v1/sessions/made/changes/discard")) {
+          return Promise.reject(new Error("offline test"))
+        }
+        const next = answers[call++]
+        if (!next) throw new Error(`unexpected fetch call ${call}`)
+        if (call === 1) {
+          return new Promise<Response>((resolve, reject) => {
+            releaseFirst = (fn) => {
+              fn()
+              next().then(resolve, reject)
+            }
+          })
+        }
+        return next()
+      })
+      vi.stubGlobal("fetch", fetchStub)
+      reconcileChanges.mockClear()
+      notifySuccess.mockClear()
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+
+      mockState = plainFolderState([
+        makeFile("a.txt", 3),
+        makeFile("b.txt", 4),
+        makeFile("c.txt", 5),
+      ])
+      render(<ChangedFiles />)
+      fireEvent.click(screen.getByLabelText("Select a.txt"))
+      fireEvent.click(screen.getByLabelText("Select b.txt"))
+      fireEvent.click(screen.getByLabelText("Select c.txt"))
+      fireEvent.click(screen.getByRole("button", { name: "3 selected" }))
+      fireEvent.click(within(await screen.findByRole("menu")).getByText("Discard 3…"))
+      const dialog = await screen.findByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      releaseFirst(() => {})
+
+      return {
+        dialog,
+        fetchStub,
+        cleanupMock: () => {
+          vi.stubGlobal("fetch", prevFetch)
+          if (prevDiscardPlainMany) discardPlainMany.mockImplementation(prevDiscardPlainMany)
+        },
+      }
+    }
+
+    const checked = (path: string) =>
+      screen.getByLabelText(`Select ${path}`).getAttribute("aria-checked") === "true"
+
+    it("handles all discarded alone", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect(proseText(notifySuccess.mock.calls[0]![0] as Prose)).toBe(
+          "Deleted 3 files from disk.",
+        )
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all refused alone (non-retryable error and retryable warning)", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(refusedFile("a.txt")),
+        () => Promise.resolve(failedResponse()),
+        () => Promise.resolve(failedResponse()),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).not.toContain("border-dux-warning")
+        expect(alert.textContent).toBe(
+          "3 files could not be discarded. a.txt: Cannot delete a.txt while it is protected. b.txt and c.txt: Could not delete the file from disk.",
+        )
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+      cleanup()
+
+      const retryableRun = await runThreePlainDiscard([
+        () => Promise.resolve(lockRefusal()),
+        () => Promise.resolve(lockRefusal()),
+        () => Promise.resolve(lockRefusal()),
+      ])
+      try {
+        const alert = await within(retryableRun.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(within(alert).getByText("Try again in a moment")).toBeTruthy()
+        expect(alert.textContent).toContain(
+          "3 files could not be discarded. a.txt, b.txt and c.txt: Another operation is deleting in work.",
+        )
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        retryableRun.cleanupMock()
+      }
+    })
+
+    it("handles all gone alone", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(goneFile("a.txt")),
+        () => Promise.resolve(goneFile("b.txt")),
+        () => Promise.resolve(goneFile("c.txt")),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifySuccess.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe("3 files were no longer there: a.txt, b.txt and c.txt.")
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("a.txt"))
+        expect(notice).toContainEqual(chip("b.txt"))
+        expect(notice).toContainEqual(chip("c.txt"))
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all no answer alone", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(alert.className).not.toContain("border-destructive")
+        expect(within(run.dialog).queryByText("Try again in a moment")).toBeNull()
+        expect(alert.textContent).toBe(
+          "dux did not answer for 3 files (a.txt, b.txt and c.txt), so it is not known whether they were discarded. Look before trying again.",
+        )
+        expect(alert.textContent).not.toContain("could not be discarded")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all held by another device alone", async () => {
+      const run = await runThreePlainDiscard([() => Promise.resolve(drivenResponse())])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(
+          run.fetchStub.mock.calls.filter(([url]) =>
+            String(url).startsWith("/api/v1/sessions/made/changes/discard"),
+          ),
+        ).toHaveLength(1)
+        expect(alert.className).not.toContain("border-dux-warning")
+        expect(alert.textContent).toBe(
+          "1 file could not be discarded. a.txt: This agent is being driven from Firefox on Linux right now. 2 files were not sent (b.txt and c.txt): This agent is being driven from Firefox on Linux right now.",
+        )
+        expect(alert.textContent).not.toContain("not sent (a.txt")
+        expect(alert.textContent).not.toContain("b.txt: This agent")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, no answer, discarded", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyWarning).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifyWarning.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Deleted 2 files from disk. dux did not answer for 1 file (b.txt), so it is not known whether it was discarded. Look before trying again.",
+        )
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("b.txt"))
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, true, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: no answer, refused, failed", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.resolve(refusedFile("b.txt")),
+        () => Promise.resolve(failedResponse()),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(alert.className).not.toContain("border-destructive")
+        expect(within(run.dialog).queryByText("Try again in a moment")).toBeNull()
+        expect(alert.textContent).toBe(
+          "2 files could not be discarded. b.txt: Cannot delete b.txt while it is protected. c.txt: Could not delete the file from disk. dux did not answer for 1 file (a.txt), so it is not known whether it was discarded. Look before trying again.",
+        )
+        expect(alert.textContent).not.toContain("3 files could not be discarded")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, gone, discarded", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(goneFile("b.txt")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifySuccess.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Deleted 2 files from disk. 1 file was no longer there: b.txt.",
+        )
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("b.txt"))
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: gone, refused, discarded", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(goneFile("a.txt")),
+        () => Promise.resolve(refusedFile("b.txt")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyError).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        const notice = notifyError.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Deleted c.txt from disk. 1 file could not be discarded. b.txt: Cannot delete b.txt while it is protected. 1 file was no longer there: a.txt.",
+        )
+        expect(proseText(notice)).not.toContain("2 files could not be discarded")
+        expect(notice).toContainEqual(chip("a.txt"))
+        expect(notice).toContainEqual(chip("b.txt"))
+        expect(notice).toContainEqual(chip("c.txt"))
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, true, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, refused, then held by another device", async () => {
+      const run = await runThreePlainDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(refusedFile("b.txt")),
+        () => Promise.resolve(drivenResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyError).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        const notice = notifyError.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Deleted a.txt from disk. 2 files could not be discarded. b.txt: Cannot delete b.txt while it is protected. c.txt: This agent is being driven from Firefox on Linux right now.",
+        )
+        expect(notice).toContainEqual(chip("a.txt"))
+        expect(notice).toContainEqual(chip("b.txt"))
+        expect(notice).toContainEqual(chip("c.txt"))
+        expect(notice).toContainEqual(chip("Firefox on Linux"))
+        expect([checked("a.txt"), checked("b.txt"), checked("c.txt")]).toEqual([false, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("made")
+      } finally {
+        run.cleanupMock()
+      }
+    })
   })
 })

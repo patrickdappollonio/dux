@@ -9,6 +9,8 @@ const openAddProject = vi.fn()
 const openCloneProject = vi.fn()
 const createStandaloneTerminal = vi.fn()
 let ghAvailable = true
+let mockSpine: unknown = {}
+let mockWorkspaceError: unknown = null
 vi.mock("@/lib/store", () => ({
   openCustomizeWebapp: () => openCustomizeWebapp(),
   openConfigEditor: vi.fn(),
@@ -28,6 +30,8 @@ vi.mock("@/lib/store", () => ({
   createStandaloneTerminal: () => createStandaloneTerminal(),
   useDux: () => ({
     bootstrap: { gh_available: ghAvailable, github_integration: true },
+    spine: mockSpine,
+    workspaceError: mockWorkspaceError,
   }),
 }))
 let authPhase: import("@/lib/authGate").AuthPhase = { kind: "open", status: null }
@@ -56,6 +60,22 @@ describe("AppMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     ghAvailable = true
+    mockSpine = {}
+    mockWorkspaceError = null
+  })
+
+  it("hides creation submenus while the workspace has never been read, keeping other entries", async () => {
+    mockSpine = null
+    mockWorkspaceError = "dux's engine could not be reached."
+    render(<AppMenu />)
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }))
+    await screen.findByRole("menu")
+    const rendered = screen.getAllByRole("menuitem").map((e) => e.textContent)
+    expect(rendered).not.toContain("New")
+    expect(rendered).not.toContain("Add project")
+    expect(rendered).toContain("Projects…")
+    expect(rendered).toContain("Preferences…")
+    expect(rendered).toContain("What's new…")
   })
 
   it("renders a cog trigger labelled Menu", () => {

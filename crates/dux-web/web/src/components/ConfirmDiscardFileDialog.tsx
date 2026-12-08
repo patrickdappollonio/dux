@@ -1,5 +1,7 @@
+import { TriangleAlert } from "lucide-react"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
+import { Notice } from "@/components/Notice"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
 
@@ -47,15 +49,19 @@ export function ConfirmDiscardFileDialog() {
         })
       : null
 
-  const { pending, refusal, confirm } = useConfirmWait(
-    discardTarget !== null && live !== undefined,
-    discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`,
+  const targetKey = discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`
+  const isOpen = discardTarget !== null && live !== undefined
+  const { pending, refusal, refusalTone, refusalRetryable, confirm } = useConfirmWait(
+    isOpen,
+    targetKey,
   )
 
   async function handleConfirm() {
     if (!discardTarget) return
     const { sessionId, row: confirmed } = discardTarget
-    if (await confirm(() => discardFile(sessionId, confirmed))) closeDiscard()
+    if (await confirm(() => discardFile(sessionId, confirmed))) {
+      closeDiscard()
+    }
   }
 
   return (
@@ -75,7 +81,19 @@ export function ConfirmDiscardFileDialog() {
       }}
     >
       <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
-      <ConfirmRefusal refusal={refusal} />
+      {refusal !== null && (refusalRetryable || refusalTone === "warning") ? (
+        <Notice
+          shape="box"
+          tone="warning"
+          icon={TriangleAlert}
+          title={refusalRetryable ? "Try again in a moment" : undefined}
+          announce="alert"
+        >
+          {typeof refusal === "string" ? refusal : renderProse(refusal)}
+        </Notice>
+      ) : (
+        <ConfirmRefusal refusal={refusal} />
+      )}
     </Modal>
   )
 }

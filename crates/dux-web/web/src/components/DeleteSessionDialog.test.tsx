@@ -243,7 +243,7 @@ describe("DeleteSessionDialog", () => {
     )
   })
 
-  it("wraps a failed branch-unpushed reply with dux's sentence and chips in both the pill and the worktree note", async () => {
+  it("gives a failed branch-unpushed reply's sentence and chips as their own sentence in both the pill and the worktree note", async () => {
     const failed = [
       "dux could not check branches for ",
       chip("quacky-mallard"),
@@ -263,16 +263,94 @@ describe("DeleteSessionDialog", () => {
     tickWorktree()
     const pill = screen.getByRole("status")
     expect(pill.textContent).toBe(
-      "dux could not check the branches (dux could not check branches for quacky-mallard: engine stopped.), so they will be kept.",
+      "dux could not check the branches, so they will be kept. dux could not check branches for quacky-mallard: engine stopped.",
     )
     expect(chipsIn(pill)).toEqual(["quacky-mallard"])
     const noteText =
-      "dux could not look for uncommitted files in quacky-mallard (dux could not check branches for quacky-mallard: engine stopped.); check it before deleting it."
+      "dux could not look for uncommitted files in quacky-mallard; check it before deleting it. dux could not check branches for quacky-mallard: engine stopped."
     const note = screen
       .getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
       .at(-1)!
     expect(chipsIn(note)).toEqual(["quacky-mallard", "quacky-mallard"])
     expect(note.closest("[role='alert'],[role='status']")).toBeNull()
+  })
+
+  it("gives a network failure sentence as its own sentence after what the failed check means", async () => {
+    branchUnpushed.mockRejectedValue(
+      new SessionsApiError("Could not reach the server.", 0, null, {
+        ...answerRead(null),
+        kind: "no-answer",
+        reason: "network",
+        said: null,
+      }),
+    )
+    seed("s1", [session1])
+    render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    expect(screen.getByRole("status").textContent).toBe(
+      "dux could not check the branches, so they will be kept. Could not reach the server.",
+    )
+    const noteText =
+      "dux could not look for uncommitted files in quacky-mallard; check it before deleting it. Could not reach the server."
+    expect(
+      screen.getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
+        .length,
+    ).toBeGreaterThan(0)
+  })
+
+  it("keeps dux's own sentences verbatim without lowercasing or joining with semicolons", async () => {
+    // 1) Multi-sentence answer with chips before a full stop.
+    branchUnpushed.mockRejectedValueOnce(
+      new SessionsApiError("Could not read dux/s1. Try again in a moment.", 500, null, {
+        ...answerRead(null),
+        kind: "failed",
+        reason: "failed",
+        said: ["Could not read ", chip("dux/s1"), ". Try again in a moment."],
+      }),
+    )
+    seed("s1", [session1])
+    const first = render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    const chipPill = screen.getByRole("status")
+    expect(chipPill.textContent).toBe(
+      "dux could not check the branches, so they will be kept. Could not read dux/s1. Try again in a moment.",
+    )
+    expect(chipsIn(chipPill)).toEqual(["dux/s1"])
+    const chipNote =
+      "dux could not look for uncommitted files in quacky-mallard; check it before deleting it. Could not read dux/s1. Try again in a moment."
+    expect(
+      screen.getAllByText((_, el) => el?.textContent === chipNote && el.querySelector("svg") !== null)
+        .length,
+    ).toBeGreaterThan(0)
+    first.unmount()
+
+    // 2) Sentences with ordinary starters, questions, abbreviations, or device names stay verbatim.
+    for (const raw of [
+      "dux's engine could not be reached. Try again in a moment.",
+      "In dux's records, this agent is missing.",
+      "Unable to reach git. Try again.",
+      "Something failed (e.g. a lock). Try again.",
+      "Is git running? Try again.",
+      "Firefox on Linux is driving this agent. Take over first.",
+    ]) {
+      branchUnpushed.mockRejectedValueOnce(
+        new SessionsApiError(raw, 503, null, {
+          ...answerRead(null),
+          kind: "no-answer",
+          reason: "not-sent",
+          said: raw,
+        }),
+      )
+      const view = render(<DeleteSessionDialog />)
+      await act(async () => {})
+      tickWorktree()
+      expect(screen.getByRole("status").textContent).toBe(
+        `dux could not check the branches, so they will be kept. ${raw}`,
+      )
+      view.unmount()
+    }
   })
 
   it("fails the first box alone when git could not read the current branch", async () => {

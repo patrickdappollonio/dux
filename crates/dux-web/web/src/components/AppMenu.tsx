@@ -52,17 +52,24 @@ export function AppMenuEntries({ entries }: { entries: AppMenuEntry[] }) {
 
 // Exported separately so theater's floating pill can render the same menu without the header button.
 export function AppMenuBody() {
-  const { bootstrap } = useDux()
+  const { bootstrap, spine, workspaceError } = useDux()
   const ghAvailable = bootstrap?.gh_available ?? false
   const githubIntegrationEnabled = bootstrap?.github_integration ?? false
   const canSignOut = hasSessionToEnd(useAuthPhase())
+  const workspaceUnreachable = spine === null && (workspaceError ?? null) !== null
   const layout = {
     shown: useIsMobile() ? ("phone" as const) : ("computer" as const),
     choice: useLayoutChoice(),
   }
   return (
     <AppMenuEntries
-      entries={appMenuModel({ ghAvailable, githubIntegrationEnabled, canSignOut, layout })}
+      entries={appMenuModel({
+        ghAvailable,
+        githubIntegrationEnabled,
+        canSignOut,
+        layout,
+        workspaceUnreachable,
+      })}
     />
   )
 }

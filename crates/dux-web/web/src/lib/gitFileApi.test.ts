@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { git } from "./git"
+import { GitRequestError, git } from "./git"
 import { FileApiError, FileConflictError, FileUnmappableError, fileApi } from "./fileApi"
 import { agentRoot } from "@/lib/editorRoot"
+import { chip } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 
 // The git/file mutation clients are nested under the session resource: the
 // session id is the `:id` path segment (`/api/v1/sessions/:id/git/*` and
@@ -336,6 +338,89 @@ describe("the batch stage and unstage clients", () => {
     const result = await git.stageMany("s1", ["a.txt", "gone.txt"])
     expect(result).toEqual({ done: ["a.txt"], refused: ["gone.txt"] })
   })
+
+  it("reads a 422 refused partial batch with x-dux-done: paths as a BatchResult carrying dux's chips instead of throwing", async () => {
+    const partialProse = [
+      "Staged 1 file, but could not stage ",
+      chip("only"),
+      ". Refresh the changes to see what remains.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "refused",
+          message: "Staged 1 file, but could not stage only. Refresh the changes to see what remains.",
+          segments: partialProse,
+          done: ["a.txt"],
+          refused: ["only"],
+          reasons: { only: "There is nothing in only/ to stage." },
+          left_out_repositories: 0,
+          left_out_worktrees: 0,
+        }),
+        {
+          status: 422,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-reason": "refused",
+            "x-dux-done": "paths",
+          },
+        },
+      ),
+    )
+    const result = await git.stageMany("s1", ["a.txt", "only"])
+    expect(result).toEqual({
+      done: ["a.txt"],
+      refused: ["only"],
+      reasons: { only: "There is nothing in only/ to stage." },
+      said: partialProse,
+      left_out_repositories: 0,
+      left_out_worktrees: 0,
+    })
+  })
+
+  it("rejects with structured ReplyError fields on 409 changed/paths, 422 refused (all refused), and 413 too-large", async () => {
+    const stale = [
+      "None of the 2 selected files are in this worktree's unstaged changes any more, starting with ",
+      chip("a.txt"),
+      ". Refresh the changes and try again.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "paths" }, stale),
+    )
+    const staleErr = await git.stageMany("s1", ["a.txt", "b.txt"]).catch((e: unknown) => e)
+    expect(staleErr).toBeInstanceOf(GitRequestError)
+    expect(staleErr).toMatchObject({
+      kind: "try-again",
+      reason: "changed",
+      subject: "paths",
+      said: stale,
+    })
+
+    const refused = ["There is nothing in ", chip("only/"), " to stage."]
+    fetchMock.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+    const refusedErr = await git.stageMany("s1", ["only"]).catch((e: unknown) => e)
+    expect(refusedErr).toBeInstanceOf(GitRequestError)
+    expect(refusedErr).toMatchObject({
+      kind: "wrong",
+      reason: "refused",
+      said: refused,
+    })
+
+    const tooLarge = [
+      "2001 files were named, which is more than the 2000 one request may carry. Select fewer files, or filter the list and act on it in batches.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(413, { "x-dux-reason": "too-large", "x-dux-field": "paths" }, tooLarge),
+    )
+    const tooLargeErr = await git.stageMany("s1", ["a.txt"]).catch((e: unknown) => e)
+    expect(tooLargeErr).toBeInstanceOf(GitRequestError)
+    expect(tooLargeErr).toMatchObject({
+      kind: "wrong",
+      reason: "too-large",
+      field: "paths",
+      said: tooLarge,
+    })
+  })
 })
 
 // Discard has no batch route: each file is independent and a refusal on one
@@ -398,7 +483,11 @@ describe("discardMany", () => {
     const result = await git.discardMany("s1", ["locked.txt", "ok.txt"], {})
     expect(result.done).toEqual(["ok.txt"])
     expect(result.failed).toEqual([
-      { path: "locked.txt", message: "Unstage the file first." },
+      expect.objectContaining({
+        path: "locked.txt",
+        message: "Unstage the file first.",
+        error: expect.any(GitRequestError),
+      }),
     ])
   })
 
@@ -424,10 +513,61 @@ describe("discardMany", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(result.done).toEqual(["a.txt"])
     expect(result.failed).toEqual([])
-    expect(result.stopped).toEqual({
-      message: "This agent is being driven from Firefox on Linux right now.",
-      unsent: 2,
-    })
+    expect(result.stopped).toEqual(
+      expect.objectContaining({
+        message: "This agent is being driven from Firefox on Linux right now.",
+        unsent: 2,
+        error: expect.any(GitRequestError),
+      }),
+    )
+  })
+
+  it("carries the ReplyError and structured prose with chips on driven and other refusals", async () => {
+    const driven: import("./prose").Prose = [
+      "Cannot delete this folder because ",
+      chip("Firefox on Linux"),
+      " is driving the agent.",
+    ]
+    fetchMock.mockResolvedValueOnce(duxAnswer(423, { "x-dux-reason": "driven" }, driven))
+    const stoppedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
+    expect(stoppedResult.done).toEqual([])
+    expect(stoppedResult.stopped).toEqual(
+      expect.objectContaining({
+        message: "Cannot delete this folder because Firefox on Linux is driving the agent.",
+        said: driven,
+        unsent: 2,
+      }),
+    )
+    expect(stoppedResult.stopped?.error).toBeInstanceOf(GitRequestError)
+
+    const locked: import("./prose").Prose = [
+      "Could not discard ",
+      chip("a.txt"),
+      ". Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, locked),
+    )
+    const refused: import("./prose").Prose = ["Unstage ", chip("b.txt"), " before discarding it."]
+    fetchMock.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+    const failedResult = await git.discardMany("s1", ["a.txt", "b.txt"], {})
+    expect(failedResult.done).toEqual([])
+    expect(failedResult.failed).toEqual([
+      expect.objectContaining({
+        path: "a.txt",
+        message: "Could not discard a.txt. Git's lock .git/index.lock is held by another git process.",
+        said: locked,
+        error: expect.objectContaining({ reason: "in-the-way", retryAfter: 2 }),
+      }),
+      expect.objectContaining({
+        path: "b.txt",
+        message: "Unstage b.txt before discarding it.",
+        said: refused,
+        error: expect.objectContaining({ reason: "refused" }),
+      }),
+    ])
   })
 })
 

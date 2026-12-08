@@ -14,7 +14,13 @@ import {
   orderProjectsByRecency,
   projectAgentCounts,
 } from "@/lib/projectOrder"
-import { closeProjects, openAddProject, useDux } from "@/lib/store"
+import {
+  WORKSPACE_UNREACHABLE_REASON,
+  closeProjects,
+  isWorkspaceUnreachable,
+  openAddProject,
+  useDux,
+} from "@/lib/store"
 import type { ProjectView, SidebarGroup } from "@/lib/types"
 
 // Manageable list of all projects and orphaned groups; project dialogs open
@@ -33,7 +39,9 @@ type Entry =
   | { id: string; kind: "orphan"; group: SidebarGroup }
 
 function ProjectsBody({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  const { spine } = useDux()
+  const dux = useDux()
+  const { spine } = dux
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   const sessions = useMemo(() => spine?.sessions ?? [], [spine])
   const entries = useMemo<Entry[]>(() => {
     const projects: Entry[] = (spine?.projects ?? []).map((project) => ({
@@ -112,7 +120,14 @@ function ProjectsBody({ open, onClosed }: { open: boolean; onClosed: () => void 
         fieldProps: search.pick.fieldProps,
       }}
       steadyHeight
-      doors={[{ label: "Add a new project…", icon: FolderPlus, onSelect: openAddProject }]}
+      doors={[
+        {
+          label: "Add a new project…",
+          icon: FolderPlus,
+          onSelect: openAddProject,
+          disabledReason: workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null,
+        },
+      ]}
     >
       <ScrollList scroll="enclosing">
         <ProjectRows

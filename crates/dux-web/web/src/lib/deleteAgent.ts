@@ -2,7 +2,7 @@
 // by `crates/dux-core/tests/fixtures/prose_cross_language.json`.
 
 import { assertNever } from "./assertNever"
-import { chip, joinProse, type Prose } from "./prose"
+import { chip, endProse, joinProse, type Prose } from "./prose"
 import type { FolderFilesReply } from "./sessionsApi"
 
 /** Mirrors dux-core's `unpushed_count_failure_prose`. */
@@ -279,8 +279,17 @@ export function boxCountFailures(
   ]
 }
 
-export function branchesCheckFailedProse(reason: string): Prose {
-  return [`dux could not check the branches (${reason}), so they will be kept.`]
+/** A short app-supplied phrase (parenthetical) or dux's own sentence(s) from an answer. */
+export type CheckFailureReason = string | { answer: Prose }
+
+export function branchesCheckFailedProse(reason: CheckFailureReason): Prose {
+  if (typeof reason === "string") {
+    return [`dux could not check the branches (${reason}), so they will be kept.`]
+  }
+  return joinProse(
+    [["dux could not check the branches, so they will be kept."], endProse(reason.answer)],
+    " ",
+  )
 }
 
 export function currentBranchCheckFailedProse(
@@ -300,7 +309,7 @@ export function protectedBranchesProse(branches: string[]): Prose {
   ]
 }
 
-export type UncommittedAnswer = { count: number } | { failed: string }
+export type UncommittedAnswer = { count: number } | { failed: CheckFailureReason }
 
 /** Mirrors dux-core's `worktree_files_checking_prose`. */
 export function worktreeFilesCheckingProse(agent: string): Prose {
@@ -312,12 +321,22 @@ export function worktreeFilesProse(
   agent: string,
   answer: UncommittedAnswer,
 ): Prose | null {
-  if ("failed" in answer)
-    return [
-      "dux could not look for uncommitted files in ",
-      chip(agent),
-      ` (${answer.failed}); check it before deleting it.`,
-    ]
+  if ("failed" in answer) {
+    if (typeof answer.failed === "string") {
+      return [
+        "dux could not look for uncommitted files in ",
+        chip(agent),
+        ` (${answer.failed}); check it before deleting it.`,
+      ]
+    }
+    return joinProse(
+      [
+        ["dux could not look for uncommitted files in ", chip(agent), "; check it before deleting it."],
+        endProse(answer.failed.answer),
+      ],
+      " ",
+    )
+  }
   if (answer.count === 0) return null
   return answer.count === 1
     ? ["1 file in ", chip(agent), " isn't committed and will be deleted."]

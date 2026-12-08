@@ -6,6 +6,9 @@ import {
   fetchChanges,
   fetchFolderChildren,
 } from "./changesApi"
+import { ReplyError } from "./jsonRequest"
+import { chip } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import {
   DEFAULT_CHANGES_REQUEST_TIMEOUT_SECONDS,
   publishConnectionTiming,
@@ -92,6 +95,46 @@ describe("fetchChanges", () => {
     const response = await fetchChanges("s1")
     await vi.advanceTimersByTimeAsync(DEFAULT_MS * 2)
     expect(response.rev).toBe(1)
+  })
+
+  it("reads 503 unavailable, 409 in-the-way, 422 refused and 400 invalid as ReplyError with chips and Retry-After", async () => {
+    const unavailable = [
+      "Cannot list the changed files for this agent right now. Try again in a moment; the details are in ",
+      chip("dux.log"),
+      ".",
+    ]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        duxAnswer(503, { "x-dux-reason": "unavailable", "retry-after": "2" }, unavailable),
+      ),
+    )
+    const unavailErr = await fetchChanges("s1").catch((e: unknown) => e)
+    expect(unavailErr).toBeInstanceOf(ChangesFetchError)
+    expect(unavailErr).toBeInstanceOf(ReplyError)
+    expect(unavailErr).toMatchObject({
+      kind: "no-answer",
+      reason: "unavailable",
+      retryAfter: 2,
+      said: unavailable,
+    })
+
+    const badSide = ["The side must be ", chip("staged"), " or ", chip("unstaged"), "."]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "side" }, badSide),
+      ),
+    )
+    const badErr = await fetchFolderChildren("s1", "src", "unstaged").catch((e: unknown) => e)
+    expect(badErr).toBeInstanceOf(ChangesFetchError)
+    expect(badErr).toBeInstanceOf(ReplyError)
+    expect(badErr).toMatchObject({
+      kind: "wrong",
+      reason: "invalid",
+      field: "side",
+      said: badSide,
+    })
   })
 })
 

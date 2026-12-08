@@ -16,8 +16,8 @@ import type * as React from "react"
 
 import type { ChangesSlice, DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW } from "@/lib/hoverReveal"
+import { duxAnswer } from "@/test/duxAnswer"
 import { stubMatchMedia, type MatchMediaStub } from "@/test/matchMedia"
-import { toastText } from "@/test/toastText"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 
 // The Changes pane's "Refresh changes" item has exactly one job that a reader
@@ -29,6 +29,7 @@ import { menuLayout, separatorProblems } from "@/test/menuLayout"
 
 const forceRefreshChanges = vi.fn(() => Promise.resolve())
 const refreshChanges = vi.fn()
+const reconcileChanges = vi.fn(() => Promise.resolve())
 const openEditor = vi.fn()
 const toggleChangesPane = vi.fn()
 const openCommit = vi.fn()
@@ -59,6 +60,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
       useSyncExternalStore(subscribe, () => select(mockState)),
     forceRefreshChanges: () => forceRefreshChanges(),
     refreshChanges: () => refreshChanges(),
+    reconcileChanges: (...args: unknown[]) => reconcileChanges(...args),
     openEditor: (...args: unknown[]) => openEditor(...args),
     toggleChangesPane: (...args: unknown[]) => toggleChangesPane(...args),
     openCommit: (...args: unknown[]) => openCommit(...args),
@@ -206,6 +208,7 @@ beforeEach(() => {
   installBootStubs()
   forceRefreshChanges.mockClear()
   refreshChanges.mockClear()
+  reconcileChanges.mockClear()
   openEditor.mockClear()
   toggleChangesPane.mockClear()
   openCommit.mockClear()
@@ -1171,16 +1174,21 @@ describe("the changes pane's multi-select", () => {
     expect(notice).toContainEqual(chip("b.ts"))
   })
 
-  // A path the server refused for a reason of its own (a folder holding only
-  // repositories) is explained with the server's sentence, not as a path that
-  // left the list.
-  it("says why the server refused a path in a bulk stage", async () => {
-    const reason =
+  // A partial batch uses dux's own chips sentence (never plain-string reasons)
+  // and keeps the refused name as a chip even when no sentence arrived.
+  it("keeps the refused path as a chip in a partial bulk stage instead of splicing plain reasons", async () => {
+    const plainReason =
       'There is nothing in "b.ts/" to stage: it holds only repositories of their own.'
+    const duxSaid: Prose = [
+      "Staged 1 file, but could not stage ",
+      chip("b.ts"),
+      ". Refresh the changes to see what remains.",
+    ]
     stageMany.mockResolvedValueOnce({
       done: ["a.ts"],
       refused: ["b.ts"],
-      reasons: { "b.ts": reason },
+      reasons: { "b.ts": plainReason },
+      said: duxSaid,
     })
     render(<ChangedFiles />)
     check("a.ts")
@@ -1189,9 +1197,25 @@ describe("the changes pane's multi-select", () => {
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
     await act(() => stageMany.mock.results[0]!.value as Promise<unknown>)
 
-    expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toBe(
-      `1 file staged. ${reason}`,
-    )
+    expect(notifyWarning.mock.calls[0]![0]).toEqual(duxSaid)
+    expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).not.toContain(plainReason)
+
+    // Without a server sentence, the fallback still uses a chip and never splices plain reasons.
+    notifyWarning.mockClear()
+    stageMany.mockResolvedValueOnce({
+      done: ["a.ts"],
+      refused: ["b.ts"],
+      reasons: { "b.ts": plainReason },
+    })
+    check("a.ts")
+    check("b.ts")
+    fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+    await act(() => stageMany.mock.results[1]!.value as Promise<unknown>)
+
+    const fallback = notifyWarning.mock.calls[0]![0] as Prose
+    expect(proseText(fallback)).toBe("1 file staged. 1 file could not be staged, starting with b.ts.")
+    expect(fallback).toContainEqual(chip("b.ts"))
+    expect(proseText(fallback)).not.toContain(plainReason)
   })
 
   it("keeps the selection and releases busy state after a bulk request error", async () => {
@@ -1211,6 +1235,275 @@ describe("the changes pane's multi-select", () => {
     const button = selectionMenu().getByRole("menuitem", { name: "Stage 1" })
     expect(button.getAttribute("aria-busy")).toBe("false")
     expect(button.hasAttribute("disabled")).toBe(false)
+  })
+
+  it("handles 422 partial batch (x-dux-done: paths), 409 changed/paths, 422 all refused, and 413 too-large through the real git client", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageMany = stageMany.getMockImplementation()
+    const prevUnstageMany = unstageMany.getMockImplementation()
+    stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
+    unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      // 1) Partial batch: 422 refused with x-dux-done: paths -> warning once using dux's sentence with chips + reconcileChanges, never plain reasons or error/success.
+      const partialSentence: Prose = [
+        "Staged 1 file, but could not stage ",
+        chip("b.ts"),
+        ". Refresh the changes to see what remains.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "refused",
+            message: proseText(partialSentence),
+            segments: partialSentence,
+            done: ["a.ts"],
+            refused: ["b.ts"],
+            reasons: { "b.ts": 'There is nothing in "b.ts/" to stage.' },
+          }),
+          {
+            status: 422,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "refused",
+              "x-dux-done": "paths",
+            },
+          },
+        ),
+      )
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      const partialNotice = notifyWarning.mock.calls[0]![0] as Prose
+      expect(partialNotice).toEqual(partialSentence)
+      expect(partialNotice).toContainEqual(chip("b.ts"))
+      expect(proseText(partialNotice)).not.toContain('There is nothing in "b.ts/"')
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifySuccess).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
+
+      // 2) Every path already left its section: 409 changed/paths -> info (not error) + reconcileChanges.
+      notifyWarning.mockClear()
+      notifyInfo.mockClear()
+      reconcileChanges.mockClear()
+      const stale: Prose = [
+        "None of the 2 selected files are in this worktree's unstaged changes any more, starting with ",
+        chip("a.ts"),
+        ". Refresh the changes and try again.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "paths" }, stale),
+      )
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyInfo).toHaveBeenCalledTimes(1))
+      expect(notifyInfo).toHaveBeenCalledWith(stale)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 3) Every path refused: 422 refused without x-dux-done -> dux's reason with chips once.
+      notifyInfo.mockClear()
+      notifyError.mockClear()
+      const allRefused: Prose = ["There is nothing in ", chip("a.ts"), " to stage."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, allRefused))
+      check("a.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(allRefused)
+
+      // 4) Too many files at once: 413 too-large -> dux's sentence naming the limit.
+      notifyError.mockClear()
+      const tooLarge: Prose = [
+        "2001 files were named, which is more than the 2000 one request may carry.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(413, { "x-dux-reason": "too-large", "x-dux-field": "paths" }, tooLarge),
+      )
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(tooLarge)
+
+      // 5) Partial unstage: 422 refused with x-dux-done: paths -> warning once using dux's chips + reconcileChanges.
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      const partialUnstage: Prose = [
+        "Unstaged 1 file, but could not unstage ",
+        chip("other.ts"),
+        ". Refresh the changes to see what remains.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "refused",
+            message: proseText(partialUnstage),
+            segments: partialUnstage,
+            done: ["staged.ts"],
+            refused: ["other.ts"],
+          }),
+          {
+            status: 422,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "refused",
+              "x-dux-done": "paths",
+            },
+          },
+        ),
+      )
+      check("staged.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Unstage 1" }))
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      expect(notifyWarning.mock.calls[0]![0]).toEqual(partialUnstage)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
+    } finally {
+      if (prevStageMany) stageMany.mockImplementation(prevStageMany)
+      if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
+    }
+  })
+
+  it("reconciles the pane after a batch that failed in git or whose answer never came", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageMany = stageMany.getMockImplementation()
+    const prevUnstageMany = unstageMany.getMockImplementation()
+    stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
+    unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+
+      // 1) 500 failed in git: refreshes the pane so files git staged before failing show as staged.
+      const gitFailed: Prose = ["Could not stage the files: git exited with status 128."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(500, { "x-dux-reason": "failed" }, gitFailed))
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(gitFailed)
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 2) 503 no-answer: server did not answer, so state is unknown and pane refreshes.
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      const noAnswer: Prose = ["dux's engine did not answer. Look at the changes before trying again."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(503, { "x-dux-reason": "no-answer" }, noAnswer))
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(noAnswer)
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 3) Network drop (answer never came): pane refreshes.
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      fetchStub.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      check("staged.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Unstage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevStageMany) stageMany.mockImplementation(prevStageMany)
+      if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
+    }
+  })
+
+  it("handles single-file stage and unstage replies by kind with chips and refreshes on 409 changed/file", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageOne = stageOne.getMockImplementation()
+    stageOne.mockImplementation((id, path) => realGit.git.stage(id, path))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+
+      async function clickRowAction(path: string, actionLabel: "Stage" | "Unstage") {
+        fireEvent.click(screen.getByLabelText(`Actions for ${path}`))
+        const menu = within(await screen.findByRole("menu"))
+        fireEvent.click(menu.getByRole("menuitem", { name: actionLabel }))
+      }
+
+      // 1) 409 changed/file on stage -> info once with chip + reconcileChanges.
+      const notChanged: Prose = [
+        "File ",
+        chip("a.ts"),
+        " is not changed in this working copy any more. Refresh the changes and try again.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "file" }, notChanged),
+      )
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyInfo).toHaveBeenCalledTimes(1))
+      expect(notifyInfo).toHaveBeenCalledWith(notChanged)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 2) 409 in-the-way with Retry-After on stage -> warning once with chip.
+      notifyInfo.mockClear()
+      notifyWarning.mockClear()
+      reconcileChanges.mockClear()
+      const locked: Prose = [
+        "Could not stage the file. Git's lock ",
+        chip(".git/index.lock"),
+        " is held by another git process. Try again in a moment.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, locked),
+      )
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      expect(notifyWarning).toHaveBeenCalledWith(locked)
+      expect(notifyError).not.toHaveBeenCalled()
+
+      // 3) 422 refused on stage -> error once with chip.
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+      const refused: Prose = ["There is nothing in ", chip("a.ts"), " to stage."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(refused)
+
+      // 4) 400 invalid (field: path) on unstage -> error once with chip.
+      notifyError.mockClear()
+      const invalid: Prose = [
+        "Cannot unstage ",
+        chip("staged.ts"),
+        " because it is not a plain path inside this working copy.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "path" }, invalid),
+      )
+      await clickRowAction("staged.ts", "Unstage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(invalid)
+
+      // 5) 500 failed on unstage -> error once with dux's sentence.
+      notifyError.mockClear()
+      const failed = "Could not unstage the file. git reset failed. Fix the error and try again."
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "failed", message: failed }), {
+          status: 500,
+          headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+        }),
+      )
+      await clickRowAction("staged.ts", "Unstage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(failed)
+    } finally {
+      if (prevStageOne) stageOne.mockImplementation(prevStageOne)
+    }
   })
 })
 
@@ -1659,9 +1952,7 @@ describe("the multi-file discard confirm", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 
-  // The ladder is one toast whose severity is the outcome: a partial run warns,
-  // and a run that discarded nothing is an error.
-  it("warns once when only some files were discarded", async () => {
+  it("reports an error notice once when some files were discarded and another was refused", async () => {
     discardMany.mockResolvedValueOnce({
       done: ["a.ts"],
       failed: [{ path: "gone.ts", message: "unstage it first" }],
@@ -1677,13 +1968,15 @@ describe("the multi-file discard confirm", () => {
     )
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
 
-    expect(notifyWarning).toHaveBeenCalledTimes(1)
-    expect(String(notifyWarning.mock.calls[0]![0])).toContain("unstage it first")
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    expect(proseText(notifyError.mock.calls[0]![0] as Prose)).toContain(
+      "1 file could not be discarded. gone.ts: unstage it first.",
+    )
     expect(notifySuccess).not.toHaveBeenCalled()
-    expect(notifyError).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
   })
 
-  it("errors once when nothing at all was discarded", async () => {
+  it("keeps the dialog open with the refusal when nothing at all was discarded", async () => {
     discardMany.mockResolvedValueOnce({
       done: [],
       failed: [
@@ -1695,17 +1988,569 @@ describe("the multi-file discard confirm", () => {
     check("a.ts")
     check("gone.ts")
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 2…" }))
+    const dialog = screen.getByRole("dialog")
     fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
+      within(dialog).getByRole("button", {
         name: "Discard",
       }),
     )
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
 
-    expect(notifyError).toHaveBeenCalledTimes(1)
-    expect(toastText(notifyError.mock.calls[0]![0])).toContain("a.ts")
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "2 files could not be discarded. a.ts and gone.ts: unstage it first.",
+    )
+    expect(notifyError).not.toHaveBeenCalled()
     expect(notifySuccess).not.toHaveBeenCalled()
     expect(notifyWarning).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+  })
+
+  it("keeps the bulk discard confirmation open until dux answers, shows 423 and other refusals with chips inside the dialog, and closes only when discarded", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardMany = discardMany.getMockImplementation()
+    discardMany.mockImplementation((id, paths, confirmations) =>
+      realGit.git.discardMany(id, paths, confirmations as never),
+    )
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("gone.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 2…" }))
+      const dialog = screen.getByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      // 1) Hold the first answer: confirmation stays open and Confirm is busy.
+      let releaseDriven: (resp: Response) => void = () => {}
+      fetchStub.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseDriven = resolve
+          }),
+      )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      expect(screen.getByRole("dialog")).toBeTruthy()
+
+      // 423 driven refusal with chips: dialog stays open showing dux's sentence and chip,
+      // nothing is toasted, and neither row is unchecked or removed from the list.
+      const driven: Prose = [
+        "This agent is being driven from ",
+        chip("Firefox on Linux"),
+        " right now.",
+      ]
+      releaseDriven(duxAnswer(423, { "x-dux-reason": "driven" }, driven))
+      expect(await within(dialog).findByText(/is being driven from/)).toBeTruthy()
+      expect(
+        within(dialog)
+          .getAllByText("Firefox on Linux")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+      expect(notifySuccess).not.toHaveBeenCalled()
+      expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+      expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+
+      // 2) Another refusal (422 refused with chips): dialog stays open showing dux's sentence and chip.
+      const refused: Prose = ["Unstage ", chip("a.ts"), " before discarding it."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(422, { "x-dux-reason": "refused" }, ["Unstage ", chip("gone.ts"), " before discarding it."]),
+      )
+      fireEvent.click(confirmBtn)
+      expect(await within(dialog).findByText(/before discarding it\./)).toBeTruthy()
+      expect(
+        within(dialog)
+          .getAllByText("a.ts")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(screen.getByLabelText("Select a.ts").getAttribute("aria-checked")).toBe("true")
+      expect(screen.getByLabelText("Select gone.ts").getAttribute("aria-checked")).toBe("true")
+
+      // 3) Success: dialog closes and confirms once.
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } }),
+      )
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } }),
+      )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(notifySuccess).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
+    }
+  })
+
+  it("warns and reconciles on unanswered multi-file discard, tells gone files as gone, and lists distinct reasons once", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevDiscardMany = discardMany.getMockImplementation()
+    discardMany.mockImplementation((id, paths, confirmations) =>
+      realGit.git.discardMany(id, paths, confirmations as never),
+    )
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      mockState = withFiles([], [["a.ts", "M"], ["b.ts", "M"], ["c.ts", "M"]])
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("b.ts")
+      check("c.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 3…" }))
+      const dialog = screen.getByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+
+      // 1) No answer on all requests: warning box (not red), says not known + look before trying again, reconciles.
+      let rejectFirst: (e: unknown) => void = () => {}
+      fetchStub
+        .mockImplementationOnce(() => new Promise<Response>((_, reject) => (rejectFirst = reject)))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      rejectFirst(new TypeError("Failed to fetch"))
+
+      const unsureText =
+        "dux did not answer for 3 files (a.ts, b.ts and c.ts), so it is not known whether they were discarded. Look before trying again."
+      const warningAlert = await within(dialog).findByRole("alert")
+      expect(warningAlert.textContent).toBe(unsureText)
+      expect(warningAlert.className).toContain("border-dux-warning")
+      expect(warningAlert.className).not.toContain("border-destructive")
+      expect(within(dialog).queryByText("Try again in a moment")).toBeNull()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+
+      // 2) Three files fail with two distinct reasons: says how many and shows each distinct reason once with chips and file names.
+      reconcileChanges.mockClear()
+      const unstageA: Prose = ["Unstage ", chip("a.ts"), " before discarding it."]
+      const lockHeld: Prose = [
+        "Git's lock ",
+        chip(".git/index.lock"),
+        " is held by another git process.",
+      ]
+      fetchStub
+        .mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, unstageA))
+        .mockResolvedValueOnce(
+          duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, lockHeld),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, lockHeld),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() =>
+        expect(within(dialog).getByRole("alert").textContent).toBe(
+          "3 files could not be discarded. a.ts: Unstage a.ts before discarding it. b.ts and c.ts: Git's lock .git/index.lock is held by another git process.",
+        ),
+      )
+      const refusalAlert = within(dialog).getByRole("alert")
+      expect(refusalAlert.className).toContain("border-dux-warning")
+      expect(
+        within(refusalAlert)
+          .getAllByText("a.ts")
+          .some((el) => el.closest("code") !== null),
+      ).toBe(true)
+      expect(
+        within(refusalAlert)
+          .getAllByText(".git/index.lock")
+          .filter((el) => el.closest("code") !== null),
+      ).toHaveLength(1)
+      expect(screen.getByRole("dialog")).toBeTruthy()
+
+      // 3) Every file is gone (404 unknown/file): closes dialog, succeeds with gone group + chips, reconciles.
+      reconcileChanges.mockClear()
+      fetchStub
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+        .mockResolvedValueOnce(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "file" }, ["Not found."]),
+        )
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifyWarning).not.toHaveBeenCalled()
+      expect(notifySuccess).toHaveBeenCalledTimes(1)
+      const goneNotice = notifySuccess.mock.calls[0]![0] as Prose
+      expect(proseText(goneNotice)).toBe("3 files were no longer there: a.ts, b.ts and c.ts.")
+      expect(goneNotice).toContainEqual(chip("a.ts"))
+      expect(goneNotice).toContainEqual(chip("b.ts"))
+      expect(goneNotice).toContainEqual(chip("c.ts"))
+    } finally {
+      vi.unstubAllGlobals()
+      if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
+    }
+  })
+
+  describe("multi-file discard groups and mixes for a git folder", () => {
+    const okResponse = () =>
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    const goneFile = (path: string) =>
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "file" }, [
+        "File ",
+        chip(path),
+        " is not changed in this working copy any more.",
+      ])
+    const unstageRefusal = (path: string) =>
+      duxAnswer(422, { "x-dux-reason": "refused" }, [
+        "Unstage ",
+        chip(path),
+        " before discarding it.",
+      ])
+    const lockRefusal = () =>
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, [
+        "Git's lock ",
+        chip(".git/index.lock"),
+        " is held by another git process.",
+      ])
+    const failedResponse = () =>
+      duxAnswer(500, { "x-dux-reason": "failed" }, ["git failed to restore the file."])
+    const drivenResponse = () =>
+      duxAnswer(423, { "x-dux-reason": "driven" }, [
+        "This agent is being driven from ",
+        chip("Firefox on Linux"),
+        " right now.",
+      ])
+
+    async function runThreeFileDiscard(
+      answers: readonly (() => Promise<Response>)[],
+    ) {
+      const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+      const prevDiscardMany = discardMany.getMockImplementation()
+      discardMany.mockImplementation((id, paths, confirmations) =>
+        realGit.git.discardMany(id, paths, confirmations as never),
+      )
+      const prevFetch = globalThis.fetch
+      let releaseFirst: (run: () => void) => void = () => {}
+      let call = 0
+      const fetchStub = vi.fn((input: unknown) => {
+        if (!String(input).startsWith("/api/v1/sessions/s1/git/discard")) {
+          return Promise.reject(new Error("offline test"))
+        }
+        const next = answers[call++]
+        if (!next) throw new Error(`unexpected fetch call ${call}`)
+        if (call === 1) {
+          return new Promise<Response>((resolve, reject) => {
+            releaseFirst = (fn) => {
+              fn()
+              next().then(resolve, reject)
+            }
+          })
+        }
+        return next()
+      })
+      vi.stubGlobal("fetch", fetchStub)
+      reconcileChanges.mockClear()
+      notifySuccess.mockClear()
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+
+      mockState = withFiles([], [["a.ts", "M"], ["b.ts", "M"], ["c.ts", "M"]])
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("b.ts")
+      check("c.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Discard 3…" }))
+      const dialog = screen.getByRole("dialog")
+      const confirmBtn = within(dialog).getByRole("button", { name: "Discard" })
+      fireEvent.click(confirmBtn)
+      await waitFor(() => expect(confirmBtn.getAttribute("aria-busy")).toBe("true"))
+      releaseFirst(() => {})
+
+      return {
+        dialog,
+        fetchStub,
+        cleanupMock: () => {
+          vi.stubGlobal("fetch", prevFetch)
+          if (prevDiscardMany) discardMany.mockImplementation(prevDiscardMany)
+        },
+      }
+    }
+
+    const checked = (path: string) =>
+      screen.getByLabelText(`Select ${path}`).getAttribute("aria-checked") === "true"
+
+    it("handles all discarded alone", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect(proseText(notifySuccess.mock.calls[0]![0] as Prose)).toBe(
+          "Discarded the changes to 3 files.",
+        )
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all refused alone (non-retryable error and retryable warning)", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(unstageRefusal("a.ts")),
+        () => Promise.resolve(failedResponse()),
+        () => Promise.resolve(failedResponse()),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.textContent).toBe(
+          "3 files could not be discarded. a.ts: Unstage a.ts before discarding it. b.ts and c.ts: git failed to restore the file.",
+        )
+        expect(alert.className).not.toContain("border-dux-warning")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+      cleanup()
+
+      const retryableRun = await runThreeFileDiscard([
+        () => Promise.resolve(lockRefusal()),
+        () => Promise.resolve(lockRefusal()),
+        () => Promise.resolve(lockRefusal()),
+      ])
+      try {
+        const alert = await within(retryableRun.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(within(alert).getByText("Try again in a moment")).toBeTruthy()
+        expect(alert.textContent).toContain(
+          "3 files could not be discarded. a.ts, b.ts and c.ts: Git's lock .git/index.lock is held by another git process.",
+        )
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        retryableRun.cleanupMock()
+      }
+    })
+
+    it("handles all gone alone", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(goneFile("a.ts")),
+        () => Promise.resolve(goneFile("b.ts")),
+        () => Promise.resolve(goneFile("c.ts")),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifySuccess.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe("3 files were no longer there: a.ts, b.ts and c.ts.")
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("a.ts"))
+        expect(notice).toContainEqual(chip("b.ts"))
+        expect(notice).toContainEqual(chip("c.ts"))
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all no answer alone", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(alert.className).not.toContain("border-destructive")
+        expect(within(run.dialog).queryByText("Try again in a moment")).toBeNull()
+        expect(alert.textContent).toBe(
+          "dux did not answer for 3 files (a.ts, b.ts and c.ts), so it is not known whether they were discarded. Look before trying again.",
+        )
+        expect(alert.textContent).not.toContain("could not be discarded")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("handles all held by another device alone", async () => {
+      const run = await runThreeFileDiscard([() => Promise.resolve(drivenResponse())])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(
+          run.fetchStub.mock.calls.filter(([url]) =>
+            String(url).startsWith("/api/v1/sessions/s1/git/discard"),
+          ),
+        ).toHaveLength(1)
+        expect(alert.className).not.toContain("border-dux-warning")
+        expect(alert.textContent).toBe(
+          "1 file could not be discarded. a.ts: This agent is being driven from Firefox on Linux right now. 2 files were not sent (b.ts and c.ts): This agent is being driven from Firefox on Linux right now.",
+        )
+        expect(alert.textContent).not.toContain("not sent (a.ts")
+        expect(alert.textContent).not.toContain("b.ts: This agent")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, no answer, discarded", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyWarning).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifyWarning.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Discarded the changes to 2 files. dux did not answer for 1 file (b.ts), so it is not known whether it was discarded. Look before trying again.",
+        )
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("b.ts"))
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, true, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: no answer, refused, failed", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.reject(new TypeError("Failed to fetch")),
+        () => Promise.resolve(unstageRefusal("b.ts")),
+        () => Promise.resolve(failedResponse()),
+      ])
+      try {
+        const alert = await within(run.dialog).findByRole("alert")
+        expect(screen.getByRole("dialog")).toBeTruthy()
+        expect(alert.className).toContain("border-dux-warning")
+        expect(alert.className).not.toContain("border-destructive")
+        expect(within(run.dialog).queryByText("Try again in a moment")).toBeNull()
+        expect(alert.textContent).toBe(
+          "2 files could not be discarded. b.ts: Unstage b.ts before discarding it. c.ts: git failed to restore the file. dux did not answer for 1 file (a.ts), so it is not known whether it was discarded. Look before trying again.",
+        )
+        expect(alert.textContent).not.toContain("3 files could not be discarded")
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([true, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, gone, discarded", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(goneFile("b.ts")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifySuccess).toHaveBeenCalledTimes(1)
+        expect(notifyWarning).not.toHaveBeenCalled()
+        expect(notifyError).not.toHaveBeenCalled()
+        const notice = notifySuccess.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Discarded the changes to 2 files. 1 file was no longer there: b.ts.",
+        )
+        expect(proseText(notice)).not.toContain("could not be discarded")
+        expect(notice).toContainEqual(chip("b.ts"))
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, false, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: gone, refused, discarded", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(goneFile("a.ts")),
+        () => Promise.resolve(unstageRefusal("b.ts")),
+        () => Promise.resolve(okResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyError).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        const notice = notifyError.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Discarded the unstaged changes to c.ts. Staged changes, if any, are kept. 1 file could not be discarded. b.ts: Unstage b.ts before discarding it. 1 file was no longer there: a.ts.",
+        )
+        expect(proseText(notice)).not.toContain("2 files could not be discarded")
+        expect(notice).toContainEqual(chip("a.ts"))
+        expect(notice).toContainEqual(chip("b.ts"))
+        expect(notice).toContainEqual(chip("c.ts"))
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, true, false])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
+
+    it("mix: discarded, refused, then held by another device", async () => {
+      const run = await runThreeFileDiscard([
+        () => Promise.resolve(okResponse()),
+        () => Promise.resolve(unstageRefusal("b.ts")),
+        () => Promise.resolve(drivenResponse()),
+      ])
+      try {
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(notifyError).toHaveBeenCalledTimes(1)
+        expect(notifySuccess).not.toHaveBeenCalled()
+        expect(notifyWarning).not.toHaveBeenCalled()
+        const notice = notifyError.mock.calls[0]![0] as Prose
+        expect(proseText(notice)).toBe(
+          "Discarded the unstaged changes to a.ts. Staged changes, if any, are kept. 2 files could not be discarded. b.ts: Unstage b.ts before discarding it. c.ts: This agent is being driven from Firefox on Linux right now.",
+        )
+        expect(notice).toContainEqual(chip("a.ts"))
+        expect(notice).toContainEqual(chip("b.ts"))
+        expect(notice).toContainEqual(chip("c.ts"))
+        expect(notice).toContainEqual(chip("Firefox on Linux"))
+        expect([checked("a.ts"), checked("b.ts"), checked("c.ts")]).toEqual([false, true, true])
+        expect(reconcileChanges).toHaveBeenCalledWith("s1")
+      } finally {
+        run.cleanupMock()
+      }
+    })
   })
 })
 
@@ -2510,10 +3355,11 @@ describe("a folded folder row", () => {
       stopped: { message: driven, unsent: 1 },
     })
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: /Discard 28,747/ }))
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard" }))
+    const dialog = screen.getByRole("dialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }))
     await act(() => discardMany.mock.results[0]!.value as Promise<unknown>)
-    expect(notifyError).toHaveBeenCalledTimes(1)
-    expect(toastText(notifyError.mock.calls[0]![0])).toBe(`Nothing was discarded. ${driven}`)
+    expect(within(dialog).getByText(driven)).toBeTruthy()
+    expect(notifyError).not.toHaveBeenCalled()
     expect(notifyInfo).not.toHaveBeenCalled()
     expect(screen.getByLabelText("Select node_modules").getAttribute("aria-checked")).toBe("true")
   })
@@ -2853,5 +3699,60 @@ describe("the Changes pane's subscription to the store", () => {
     publishMockState()
 
     expect(commits).toBe(before)
+  })
+})
+
+describe("the Changes pane's read-error states", () => {
+  it("renders in-the-way, refused, and fault in their own places with chips", () => {
+    const deleting: Prose = ["Agent ", chip("worker"), " is being deleted."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: deleting,
+        errorKind: "in-the-way",
+      },
+    } as unknown as DuxState
+    render(<ChangedFiles />)
+    expect(screen.getByText("No changes to show")).toBeTruthy()
+    expect(screen.getByText("worker").closest("code")).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.textContent === "Agent worker is being deleted."),
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
+
+    const quiet: Prose = [chip("~/plain"), " is not a git repository."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: quiet,
+        errorKind: "refused",
+      },
+    } as unknown as DuxState
+    publishMockState()
+    expect(screen.getByText("No changes to show")).toBeTruthy()
+    expect(screen.getByText("~/plain").closest("code")).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.textContent === "~/plain is not a git repository."),
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
+
+    const fault: Prose = ["The side must be ", chip("staged"), " or ", chip("unstaged"), "."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: fault,
+        errorKind: "fault",
+      },
+    } as unknown as DuxState
+    publishMockState()
+    expect(screen.getByText("Couldn't load changes")).toBeTruthy()
+    expect(screen.getByText("staged").closest("code")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
   })
 })

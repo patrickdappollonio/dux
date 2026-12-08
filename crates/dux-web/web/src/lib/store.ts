@@ -22,7 +22,7 @@ import {
   sanitizeAgentName,
 } from "./agentName"
 import { cloneDirName, GITHUB_COM_ONLY } from "./cloneDirName"
-import { git } from "./git"
+import { type DiscardManyFailure, type DiscardManyStopped, git } from "./git"
 import {
   type CreateProjectBody,
   projectsApi,
@@ -36,6 +36,7 @@ import {
   type FailureKind,
   REASON_KINDS,
   type Subject,
+  isUnansweredReason,
 } from "./reply"
 import {
   type DeleteBranchAnswers,
@@ -64,8 +65,17 @@ import { macroPayloadBytes, savedMacrosEdit, type MacrosEdit } from "./macros"
 import { unsavedChangesLabel } from "./unsavedChanges"
 import { normalizeLeftover } from "./leftoverFolder"
 import { reuseUnchangedFiles } from "./changedFiles"
-import { discardConfirmation, discardOutcome, plainDiscardOutcome } from "./discardOutcome"
-import { refreshAllExpandedFolders, refreshExpandedParents } from "./changesExpansion"
+import {
+  discardConfirmation,
+  discardReport,
+  type DiscardEntryOutcome,
+  type DiscardReport,
+} from "./discardOutcome"
+import {
+  refreshAllExpandedFolders,
+  refreshExpandedParents,
+  setChangesReadErrorHandler,
+} from "./changesExpansion"
 import { isFolderRow } from "./changedFiles"
 import { terminalsApi } from "./terminalsApi"
 import { tabsApi } from "./tabsApi"
@@ -96,7 +106,6 @@ import {
 import { DEFAULT_SIDEBAR_WIDTH } from "./sidebarResize"
 import {
   ChangesFetchAborted,
-  ChangesFetchError,
   fetchChanges,
   type SessionChangesResponse,
 } from "./changesApi"
@@ -400,6 +409,7 @@ export interface CloneProjectForm {
 
 /** Per-session changed-files state; `rev` is monotonic per session and `error` refetches on any event. */
 export type ChangesPhase = "idle" | "loading" | "loaded" | "error"
+export type ChangesErrorKind = "error" | "refused" | "in-the-way" | "fault"
 
 export interface ChangesSlice {
   sessionId: string | null
@@ -407,7 +417,8 @@ export interface ChangesSlice {
   rev: number
   staged: ChangedFileView[]
   unstaged: ChangedFileView[]
-  error: string | null
+  error: Notice | null
+  errorKind?: ChangesErrorKind | null
 }
 
 export type ChangeBaseBranchListing =
@@ -789,6 +800,7 @@ function emptyChanges(): ChangesSlice {
     staged: [],
     unstaged: [],
     error: null,
+    errorKind: null,
   }
 }
 
@@ -801,6 +813,7 @@ function loadingChanges(sessionId: string): ChangesSlice {
     staged: [],
     unstaged: [],
     error: null,
+    errorKind: null,
   }
 }
 
@@ -1134,6 +1147,7 @@ function handleStatusEvent(event: EventsServerMessage): void {
     if (question === "opened") return
   }
   if (question === null && event.key && toldHere.has(event.key)) return
+  if (question === null && suppressReleaseNotesStatus(event)) return
   // The final still reaches the toast; the dialog opens beside it.
   if (event.tone === "error") askReviewCopyForPrClone(event)
   forgetFinishedPrClone(event)
@@ -1569,9 +1583,22 @@ let changesFetch: ChangesFetchEntry | null = null
 let changesGeneration = 0
 // Only the fetch that opened the current loading window may transition it to `error`.
 let changesWindowOpener: ChangesFetchEntry | null = null
+let changesRetryTimer: ReturnType<typeof setTimeout> | null = null
+let changesUnavailableRetries = 0
+const CHANGES_UNAVAILABLE_DEFAULT_SECS = 2
+const MAX_CHANGES_UNAVAILABLE_RETRIES = 3
 
-function supersedeChangesFetch(): void {
+function clearChangesRetryTimer(): void {
+  if (changesRetryTimer !== null) {
+    clearTimeout(changesRetryTimer)
+    changesRetryTimer = null
+  }
+}
+
+function supersedeChangesFetch(keepRetries = false): void {
   changesGeneration += 1
+  clearChangesRetryTimer()
+  if (!keepRetries) changesUnavailableRetries = 0
   changesFetch?.controller.abort()
   changesFetch = null
   changesWindowOpener = null
@@ -1583,7 +1610,10 @@ function restartChanges(sessionId: string): Promise<void> {
 
 function loadChanges(
   sessionId: string,
-  { opensWindow = false }: { opensWindow?: boolean } = {},
+  {
+    opensWindow = false,
+    keepRetries = false,
+  }: { opensWindow?: boolean; keepRetries?: boolean } = {},
 ): Promise<void> {
   const current = changesFetch
   if (!opensWindow && current !== null && current.sessionId === sessionId) {
@@ -1595,7 +1625,8 @@ function loadChanges(
     )
     return current.followUp
   }
-  if (opensWindow) supersedeChangesFetch()
+  if (opensWindow) supersedeChangesFetch(keepRetries)
+  else clearChangesRetryTimer()
   const entry: ChangesFetchEntry = {
     sessionId,
     generation: changesGeneration,
@@ -1629,6 +1660,8 @@ function applyChangesResponse(
   if (state.selectedSessionId !== sessionId) return
   if (state.changes.sessionId !== sessionId) return
   if (resp.rev < state.changes.rev) return
+  clearChangesRetryTimer()
+  changesUnavailableRetries = 0
   const previous = state.changes
   // Reuse unchanged file objects and skip setState when nothing changed to avoid global re-renders.
   const staged = reuseUnchangedFiles(previous.staged, resp.staged)
@@ -1650,11 +1683,11 @@ function applyChangesResponse(
       staged,
       unstaged,
       error: null,
+      errorKind: null,
     },
   })
 }
 
-// Clears on 404 (session gone); other failures surface only for the window-opening fetch.
 function applyChangesError(
   sessionId: string,
   err: unknown,
@@ -1662,17 +1695,81 @@ function applyChangesError(
 ): void {
   if (state.selectedSessionId !== sessionId) return
   if (state.changes.sessionId !== sessionId) return
-  if (err instanceof ChangesFetchError && err.status === 404) {
-    setState({ changes: emptyChanges() })
-    return
+  if (err instanceof ReplyError) {
+    if (err.reason === "unknown" && err.subject === "session") {
+      clearChangesRetryTimer()
+      changesUnavailableRetries = 0
+      setState({ changes: emptyChanges() })
+      return
+    }
+    if (err.reason === "unavailable") {
+      if (changesUnavailableRetries < MAX_CHANGES_UNAVAILABLE_RETRIES) {
+        changesUnavailableRetries += 1
+        const secs =
+          err.retryAfter !== null && err.retryAfter > 0
+            ? err.retryAfter
+            : CHANGES_UNAVAILABLE_DEFAULT_SECS
+        const gen = changesGeneration
+        clearChangesRetryTimer()
+        changesRetryTimer = setTimeout(() => {
+          changesRetryTimer = null
+          if (
+            state.selectedSessionId === sessionId &&
+            changesGeneration === gen &&
+            shouldWatchChanges(state, sessionId)
+          ) {
+            void loadChanges(sessionId, {
+              opensWindow: state.changes.phase === "loading",
+              keepRetries: true,
+            })
+          }
+        }, secs * 1000)
+        return
+      }
+      if (state.changes.phase !== "loading") return
+      setState({
+        changes: {
+          ...state.changes,
+          sessionId,
+          phase: "error",
+          error: errorNotice(err, "Could not load changed files."),
+          errorKind: "error",
+        },
+      })
+      return
+    }
+    if (err.reason === "in-the-way" || err.reason === "refused" || err.reason === "invalid") {
+      clearChangesRetryTimer()
+      changesUnavailableRetries = 0
+      const errorKind: ChangesErrorKind =
+        err.reason === "invalid" ? "fault" : err.reason
+      setState({
+        changes: {
+          ...state.changes,
+          sessionId,
+          phase: "error",
+          error: errorNotice(err, "Could not load changed files."),
+          errorKind,
+        },
+      })
+      return
+    }
   }
   if (!opensWindow || state.changes.phase !== "loading") return
-  const message =
-    errorText(err, "Could not load changed files.")
   setState({
-    changes: { ...state.changes, sessionId, phase: "error", error: message },
+    changes: {
+      ...state.changes,
+      sessionId,
+      phase: "error",
+      error: errorNotice(err, "Could not load changed files."),
+      errorKind: "error",
+    },
   })
 }
+
+setChangesReadErrorHandler((sessionId, error) => {
+  applyChangesError(sessionId, error, true)
+})
 
 /** Re-reads cached changes from the server; use `forceRefreshChanges` to re-query git. */
 export function refreshChanges(): void {
@@ -1682,16 +1779,50 @@ export function refreshChanges(): void {
   void restartChanges(id)
 }
 
+/** Quietly brings a session's changes up to date after a stale-list refusal or
+ * partial batch without blanking the list; `force` re-queries git on the server first. */
+export async function reconcileChanges(
+  sessionId: string,
+  { force = true }: { force?: boolean } = {},
+): Promise<void> {
+  if (state.selectedSessionId !== sessionId || !shouldWatchChanges(state, sessionId)) return
+  if (force) {
+    try {
+      await git.refreshChanges(sessionId)
+    } catch {
+      // Fall through so the listing still catches up from the server cache if it can.
+    }
+  }
+  if (state.selectedSessionId === sessionId && shouldWatchChanges(state, sessionId)) {
+    await loadChanges(sessionId)
+    refreshAllExpandedFolders(sessionId)
+  }
+}
+
 /** Forces a server-side git refresh, then reloads changes even if the force POST fails. */
 export async function forceRefreshChanges(): Promise<void> {
   const id = state.selectedSessionId
   if (id === null || !shouldWatchChanges(state, id)) return
   setState({ changes: loadingChanges(id) })
   supersedeChangesFetch()
+  let handled = false
   try {
     await git.refreshChanges(id)
+  } catch (err) {
+    if (
+      err instanceof ReplyError &&
+      ((err.reason === "unknown" && err.subject === "session") ||
+        err.reason === "in-the-way" ||
+        err.reason === "refused" ||
+        err.reason === "invalid")
+    ) {
+      handled = true
+      applyChangesError(id, err, true)
+      return
+    }
+    throw err
   } finally {
-    if (state.selectedSessionId === id && shouldWatchChanges(state, id)) {
+    if (!handled && state.selectedSessionId === id && shouldWatchChanges(state, id)) {
       await restartChanges(id)
       refreshAllExpandedFolders(id)
     }
@@ -5123,36 +5254,237 @@ export function closeDiscard(): void {
   setState({ discardTarget: null })
 }
 
+function discardWhat(row: ChangedFileView | undefined, plain: boolean): string {
+  if (plain) return row !== undefined && isFolderRow(row) ? "delete the folder" : "delete the file"
+  return row === undefined || row.kind === undefined ? "discard the changes" : "delete the folder"
+}
+
+function discardTargets(sessionId: string, path: string): GoneTargets {
+  return {
+    session: agentNamed(sessionId),
+    file: prose`The file ${chip(path)}`,
+    folder: prose`The folder ${chip(path)}`,
+  }
+}
+
+function classifyDiscardFailure(
+  sessionId: string,
+  path: string,
+  row: ChangedFileView | undefined,
+  e: unknown,
+  what: string,
+  fallbackReason?: Notice,
+): DiscardEntryOutcome {
+  if (e === undefined) {
+    return {
+      kind: "refused",
+      path,
+      row,
+      reason: fallbackReason ?? `Could not ${what}.`,
+      retryable: false,
+    }
+  }
+  tellingFailedRecord(e)
+  if (e instanceof ReplyError && e.reason === "unknown" && e.subject === "session") {
+    return {
+      kind: "gone",
+      target: "session",
+      path,
+      row,
+      reason: goneSentence(agentNamed(sessionId)),
+    }
+  }
+  if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
+    return {
+      kind: "gone",
+      target: "file",
+      path,
+      row,
+      reason: confirmSentence(e, what),
+    }
+  }
+  if (
+    e instanceof ReplyError &&
+    e.reason === "unknown" &&
+    (e.subject === "file" || e.subject === "folder")
+  ) {
+    const target = discardTargets(sessionId, path)[e.subject]!
+    return {
+      kind: "gone",
+      target: e.subject,
+      path,
+      row,
+      reason: goneSentence(target),
+    }
+  }
+  if (mayHaveBeenMade(e)) {
+    return {
+      kind: "unknown",
+      path,
+      row,
+      reason: confirmSentence(e, what),
+    }
+  }
+  return {
+    kind: "refused",
+    path,
+    row,
+    reason: confirmSentence(e, what),
+    retryable: e instanceof ReplyError && e.reason === "in-the-way" && e.retryAfter !== null,
+  }
+}
+
+/** Classifies every file's discard answer and builds the shared report used by
+ * both single-file and multi-file discards. */
+export function reportDiscard(
+  sessionId: string,
+  params: {
+    paths: readonly string[]
+    rows: readonly ChangedFileView[]
+    plainFolder: boolean
+    done: readonly string[]
+    deleted?: Readonly<Record<string, number>>
+    failed: readonly DiscardManyFailure[]
+    stopped?: DiscardManyStopped
+  },
+): DiscardReport {
+  const { paths, rows, plainFolder, done, deleted, failed, stopped } = params
+  const byPath = new Map(rows.map((row) => [row.path, row]))
+  const fallbackRow = (path: string): ChangedFileView => ({
+    path,
+    status: plainFolder ? "?" : "M",
+    additions: 0,
+    deletions: 0,
+    binary: false,
+    diff_excluded: false,
+  })
+
+  const entries: DiscardEntryOutcome[] = []
+  for (const path of done) {
+    entries.push({
+      kind: "discarded",
+      path,
+      row: byPath.get(path) ?? fallbackRow(path),
+      ...(deleted?.[path] !== undefined ? { deleted: deleted[path] } : {}),
+    })
+  }
+  for (const entry of failed) {
+    const row = byPath.get(entry.path)
+    const what = discardWhat(row, plainFolder)
+    entries.push(
+      classifyDiscardFailure(
+        sessionId,
+        entry.path,
+        row,
+        entry.error,
+        what,
+        entry.said ?? entry.message,
+      ),
+    )
+  }
+  if (stopped !== undefined) {
+    const doneSet = new Set(done)
+    const failedSet = new Set(failed.map((entry) => entry.path))
+    const stoppedPaths =
+      stopped.paths ?? paths.filter((path) => !doneSet.has(path) && !failedSet.has(path))
+    // A stopped discard answers for the first path and never sends the rest.
+    const [heldPath, ...notSentPaths] = stoppedPaths
+    if (heldPath !== undefined) {
+      const row = byPath.get(heldPath)
+      entries.push(
+        classifyDiscardFailure(
+          sessionId,
+          heldPath,
+          row,
+          stopped.error,
+          discardWhat(row, plainFolder),
+          stopped.said ?? stopped.message,
+        ),
+      )
+    }
+    if (notSentPaths.length > 0) {
+      const what =
+        notSentPaths.length === 1
+          ? discardWhat(byPath.get(notSentPaths[0]!), plainFolder)
+          : plainFolder
+            ? "delete the files"
+            : "discard the files"
+      const reason =
+        stopped.error !== undefined
+          ? confirmSentence(stopped.error, what)
+          : (stopped.said ?? stopped.message)
+      for (const path of notSentPaths) {
+        entries.push({
+          kind: "unsent",
+          path,
+          row: byPath.get(path),
+          reason,
+        })
+      }
+    }
+  }
+  return discardReport(entries, { plainFolder })
+}
+
+/** Applies a discard report: raises its one notice when the confirmation closes,
+ * or keeps the confirmation open with the same message and tone. */
+export function applyDiscardReport(report: DiscardReport): ConfirmAnswer {
+  if (report.sessionGone) {
+    return { kind: "gone", message: report.message }
+  }
+  if (report.close) {
+    if (report.message.length > 0) {
+      if (report.tone === "success") notifySuccess(report.message)
+      else if (report.tone === "warning") notifyWarning(report.message)
+      else notifyError(report.message)
+    }
+    return { kind: "went" }
+  }
+  return {
+    kind: "refused",
+    message: report.message,
+    notice: report.tone === "warning" ? "warning" : "error",
+    ...(report.retryable ? { retryable: true } : {}),
+  }
+}
+
 /** Discards working-tree changes for `row` (or deletes in a dux-created plain folder) and confirms with a toast. */
 export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const plain = session !== undefined && isPlainFolderChanges(session.workspace)
-  if (plain) {
-    return confirmedChange(
-      git.discardPlain(sessionId, row.path).then(() => {
-        refreshExpandedParents(sessionId, "unstaged", [row.path])
-        notifySuccess(plainDiscardOutcome([row]))
-      }),
-      isFolderRow(row) ? "delete the folder" : "delete the file",
-      {
-        session: agentNamed(sessionId),
-        file: prose`The file ${chip(row.path)}`,
-        folder: prose`The folder ${chip(row.path)}`,
-      },
-    )
-  }
-  return confirmedChange(
-    git
-      .discard(sessionId, row.path, discardConfirmation(row))
-      .then((went) => {
-        refreshExpandedParents(sessionId, "unstaged", [row.path])
-        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went }))
-      }),
-    row.kind === undefined ? "discard the changes" : "delete the folder",
-    {
-      session: agentNamed(sessionId),
-      file: prose`The file ${chip(row.path)}`,
-      folder: prose`The folder ${chip(row.path)}`,
+  const request: Promise<number | undefined> = plain
+    ? git.discardPlain(sessionId, row.path).then(() => undefined)
+    : git.discard(sessionId, row.path, discardConfirmation(row))
+  return request.then(
+    (went): ConfirmAnswer => {
+      refreshExpandedParents(sessionId, "unstaged", [row.path])
+      void reconcileChanges(sessionId)
+      const report = reportDiscard(sessionId, {
+        paths: [row.path],
+        rows: [row],
+        plainFolder: plain,
+        done: [row.path],
+        deleted: went === undefined ? undefined : { [row.path]: went },
+        failed: [],
+      })
+      return applyDiscardReport(report)
+    },
+    (e: unknown): ConfirmAnswer => {
+      if (!neverSent(e)) void reconcileChanges(sessionId)
+      const report = reportDiscard(sessionId, {
+        paths: [row.path],
+        rows: [row],
+        plainFolder: plain,
+        done: [],
+        failed: [
+          {
+            path: row.path,
+            message: e instanceof Error ? e.message : "discard failed",
+            error: e,
+          },
+        ],
+      })
+      return applyDiscardReport(report)
     },
   )
 }
@@ -6078,6 +6410,7 @@ let shortcutsSeq = 0
 
 /** Opens the standalone-agent folder picker (skips git inspection, unlike add-project). */
 export function openStandaloneAgentPicker(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     standaloneAgentPickerOpen: true,
     standaloneProjectShortcuts: null,
@@ -6139,6 +6472,7 @@ export function createStandaloneAgentInNewFolder(
 }
 
 export function openAddProject(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     addProjectOpen: true,
     addProjectIntent: "add",
@@ -6150,6 +6484,7 @@ export function openAddProject(): void {
 }
 
 export function openAddProjectForInit(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     addProjectOpen: true,
     addProjectIntent: "init",
@@ -6238,6 +6573,7 @@ export interface ClonePullRequestInit {
 }
 
 export function openCloneProject(pull?: ClonePullRequestInit): void {
+  if (isWorkspaceUnreachable(state)) return
   // PR agents name their worktree after the PR head branch rather than a random pet name.
   const randomize = pull ? false : (state.bootstrap?.randomize_agent_names_by_default ?? false)
   const openId = ++cloneOpenSeq
@@ -7049,14 +7385,25 @@ export function deleteLeftoverFolder(
       return { kind: "went" }
     },
     (e: unknown): ConfirmAnswer => {
-      refreshWorktreeManager(projectId)
       if (e instanceof ReplyError && e.kind === "partly-done") {
+        if (
+          e.stopped?.done.includes("folder") &&
+          state.attachWorktreeTarget === projectId
+        ) {
+          setState({
+            attachWorktreeLeftovers: state.attachWorktreeLeftovers.filter(
+              (folder) => folder.path !== path,
+            ),
+          })
+        }
+        refreshWorktreeManager(projectId)
         notifyWarning(
           errorNotice(e, "The left-over folder was only partly deleted."),
           { sticky: true },
         )
         return { kind: "went" }
       }
+      refreshWorktreeManager(projectId)
       return refusedChange(e, "delete the left-over folder", {})
     },
   )
@@ -7130,6 +7477,7 @@ function requestAgentName(): void {
 }
 
 function openNameDialog(target: CreateAgentTarget): void {
+  if (isWorkspaceUnreachable(state)) return
   // Never pre-check randomize in PR mode, where a pet name would override the PR branch.
   const randomize =
     target.kind !== "pr" &&
@@ -7635,12 +7983,24 @@ export function setAgentSearch(query: string): void {
   setState({ agentSearch: query })
 }
 
+/** True when the initial workspace read failed and no workspace snapshot has arrived yet. */
+export function isWorkspaceUnreachable(
+  s: Pick<DuxState, "spine"> & { workspaceError?: DuxState["workspaceError"] },
+): boolean {
+  return s.spine === null && (s.workspaceError ?? null) !== null
+}
+
+/** Readable reason shown on creation controls that stay visible while dux cannot be reached. */
+export const WORKSPACE_UNREACHABLE_REASON = "dux cannot be reached right now."
+
 export function openNewLauncher(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({ newLauncherOpen: true, newLauncherStep: "list" })
 }
 
 /** Opens the New dialog directly on the agent-picking step for creating a session terminal. */
 export function openAgentTerminalPicker(): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({ newLauncherOpen: true, newLauncherStep: "pick-agent" })
 }
 
@@ -7652,6 +8012,7 @@ export function openNewAgentPicker(
   intent: DuxState["newAgentPickerIntent"] = "new",
   onlyIds: string[] | null = null,
 ): void {
+  if (isWorkspaceUnreachable(state)) return
   setState({
     newAgentPickerOpen: true,
     newAgentPickerIntent: intent,
@@ -9538,13 +9899,48 @@ export function openWelcomeScreen(): void {
 
 const RELEASE_NOTES_STATUS_KEY = "release-notes-fetch"
 
+interface ReleaseNotesRead {
+  settled: boolean
+  finalSeen: boolean
+}
+
+// Tracks this tab's release-notes reads so HTTP and websocket can settle in either order without double-notifying.
+const releaseNotesReads: ReleaseNotesRead[] = []
+
+function removeReleaseNotesRead(read: ReleaseNotesRead): void {
+  const index = releaseNotesReads.indexOf(read)
+  if (index !== -1) releaseNotesReads.splice(index, 1)
+}
+
+function serverEmitsReleaseNotesStatus(error: unknown): boolean {
+  return (
+    error instanceof ReplyError &&
+    error.kind !== null &&
+    !isUnansweredReason(error.reason) &&
+    error.reason !== "not-sent" &&
+    error.reason !== "no-answer"
+  )
+}
+
+function suppressReleaseNotesStatus(event: EventsServerMessage): boolean {
+  if (event.key !== RELEASE_NOTES_STATUS_KEY || releaseNotesReads.length === 0) return false
+  if (event.tone === "busy") return true
+  const awaiting = releaseNotesReads.find((read) => !read.finalSeen)
+  if (awaiting === undefined) return false
+  if (awaiting.settled) removeReleaseNotesRead(awaiting)
+  else awaiting.finalSeen = true
+  return true
+}
+
 let releaseNotesSeq = 0
 
 /** Opens the What's new dialog on demand and fetches release notes (ignores `ui.disable_release_notes`). */
 export function openReleaseNotes(): void {
   const seq = ++releaseNotesSeq
-  // Suppress the server's status so the dialog (or our fallback notice after close) tells it once.
-  tellingOperation(RELEASE_NOTES_STATUS_KEY)
+  const read: ReleaseNotesRead = { settled: false, finalSeen: false }
+  if (releaseNotesReads.length >= 20) releaseNotesReads.shift()
+  releaseNotesReads.push(read)
+  dismissNotification(RELEASE_NOTES_STATUS_KEY)
   setState({
     firstLoad: {
       screen: "whats_new",
@@ -9558,6 +9954,8 @@ export function openReleaseNotes(): void {
   firstLoadApi
     .fetchReleaseNotes()
     .then((notes) => {
+      read.settled = true
+      removeReleaseNotesRead(read)
       if (seq !== releaseNotesSeq) return
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
@@ -9572,12 +9970,16 @@ export function openReleaseNotes(): void {
       })
     })
     .catch((e) => {
+      read.settled = true
+      if (read.finalSeen || !serverEmitsReleaseNotesStatus(e)) {
+        removeReleaseNotesRead(read)
+      }
       if (seq !== releaseNotesSeq) return
-      tellingOperation(RELEASE_NOTES_STATUS_KEY)
       const errorKind = readErrorKind(e, "release-notes")
       const message = errorNotice(e, "Could not load the release notes.")
       if (state.firstLoad === null || state.firstLoad.screen !== "whats_new") {
-        notifyError(message)
+        if (errorKind === "missing") notifyInfo(message)
+        else notifyError(message)
         return
       }
       setState({
@@ -9689,7 +10091,7 @@ export type ConfirmAnswer =
   | { kind: "unanswered"; later: Promise<ConfirmAnswer> }
   | { kind: "gone"; message: Notice | null }
   | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
-  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }
+  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null; retryable?: boolean }
 
 /** The things a dialog's change is about, each by the subject dux names when
  * it no longer knows it, named as the start of a sentence ("The tab `Claude`")

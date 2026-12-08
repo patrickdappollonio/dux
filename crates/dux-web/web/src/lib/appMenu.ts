@@ -86,6 +86,8 @@ export interface AppMenuContext {
   canSignOut: boolean
   /** Active layout and per-device override (null when automatic). */
   layout: { shown: ShellLayout; choice: ShellLayout | null }
+  /** True while the initial workspace read has failed and no workspace has arrived. */
+  workspaceUnreachable?: boolean
 }
 
 /** Shared with the Settings dialog so both refer to the config editor with the same label. */
@@ -97,21 +99,25 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
     items: ReturnType<typeof addProjectMenuItems>,
   ): AppMenuEntry[] => items
   return [
-    // Titled "New" because the submenu also holds the standalone terminal.
-    {
-      kind: "submenu",
-      id: "new-agent",
-      title: "New",
-      icon: Plus,
-      entries: asEntries(newMenuItems(ctx)),
-    },
-    {
-      kind: "submenu",
-      id: "add-project",
-      title: "Add project",
-      icon: FolderGit2,
-      entries: asEntries(addProjectMenuItems()),
-    },
+    ...(ctx.workspaceUnreachable
+      ? []
+      : ([
+          // Titled "New" because the submenu also holds the standalone terminal.
+          {
+            kind: "submenu",
+            id: "new-agent",
+            title: "New",
+            icon: Plus,
+            entries: asEntries(newMenuItems(ctx)),
+          },
+          {
+            kind: "submenu",
+            id: "add-project",
+            title: "Add project",
+            icon: FolderGit2,
+            entries: asEntries(addProjectMenuItems()),
+          },
+        ] as AppMenuEntry[])),
     {
       kind: "item",
       id: "projects",

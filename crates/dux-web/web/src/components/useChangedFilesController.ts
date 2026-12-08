@@ -11,20 +11,29 @@ import {
 import { NO_EXPANSIONS, loadedChildren, type Expansions } from "@/lib/changesTree"
 import { refreshExpandedParents } from "@/lib/changesExpansion"
 import { formatRegularCount } from "@/lib/formatRegularCount"
-import { git, type BatchResult, type DiscardConfirmation } from "@/lib/git"
-import { notifyError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notify"
+import {
+  git,
+  type BatchResult,
+  type DiscardConfirmation,
+} from "@/lib/git"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
+import { notifyError, notifyInfo, notifyWarning } from "@/lib/notify"
 import { chip, joinProse, prose, type Prose } from "@/lib/prose"
 import {
   bulkLeftOutNotice,
   discardLeftOutReason,
-  discardOutcome,
   leftOutNotice,
-  plainDiscardOutcome,
   selectedFileCount,
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
 import { discardActsOn, stageActsOn } from "@/lib/changedFiles"
-import type { ChangesSlice } from "@/lib/store"
+import {
+  applyDiscardReport,
+  reconcileChanges,
+  reportDiscard,
+  type ChangesSlice,
+  type ConfirmAnswer,
+} from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 
 export type ChangesBulkVerb = "stage" | "unstage"
@@ -152,85 +161,35 @@ function bulkResultToast(
 ): void {
   const past = verb === "stage" ? "staged" : "unstaged"
   const notice = verb === "stage" ? leftOutNotice(result) : null
-  if (notice) notifyInfo(notice)
   // Clean stage/unstage stays silent: rows moving between sections is the feedback.
-  if (result.refused.length === 0) return
+  if (result.refused.length === 0) {
+    if (notice) notifyInfo(notice)
+    return
+  }
+  if (result.said !== undefined) {
+    const said: Prose = typeof result.said === "string" ? [result.said] : result.said
+    const parts: Prose[] = [said]
+    if (notice) parts.push([notice])
+    notifyWarning(joinProse(parts, " "))
+    return
+  }
   const done = selectedFileCount(new Set(result.done), rows)
   const reasons = result.reasons ?? {}
   const gone = result.refused.filter((path) => reasons[path] === undefined)
-  const explained = result.refused.flatMap((path) => reasons[path] ?? [])
+  const refused = result.refused.filter((path) => reasons[path] !== undefined)
   const parts: Prose[] = [prose`${formatRegularCount(done, "file")} ${past}.`]
   if (gone.length > 0) {
     parts.push(
       prose`${formatRegularCount(gone.length, "file")} had already left the list, starting with ${chip(gone[0]!)}.`,
     )
   }
-  if (explained.length > 0) {
-    parts.push([explained[0]!])
-    if (explained.length > 1) {
-      const more = explained.length - 1
-      parts.push(prose`${more} more ${more === 1 ? "row was" : "rows were"} refused too.`)
-    }
+  if (refused.length > 0) {
+    parts.push(
+      prose`${formatRegularCount(refused.length, "file")} could not be ${past}, starting with ${chip(refused[0]!)}.`,
+    )
   }
+  if (notice) parts.push([notice])
   notifyWarning(joinProse(parts, " "))
-}
-
-function discardResultToast(
-  result: {
-    done: string[]
-    // The server's count of what each done folder actually took.
-    deleted?: Record<string, number>
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
-  },
-  rows: readonly ChangedFileView[],
-  plainFolder: boolean,
-): void {
-  // Fallback for paths already gone from the listing: describe as a plain file.
-  const byPath = new Map(rows.map((row) => [row.path, row]))
-  const doneRows = result.done.map(
-    (path) =>
-      byPath.get(path) ?? {
-        path,
-        status: plainFolder ? "?" : "M",
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        diff_excluded: false,
-      },
-  )
-  const outcome = () =>
-    plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, result.deleted)
-  if (result.stopped) {
-    const { message, unsent } = result.stopped
-    notifyError(
-      result.done.length === 0
-        ? prose`Nothing was discarded. ${message}`
-        : prose`${outcome()} The other ${formatRegularCount(
-            unsent,
-            "row",
-          )} ${unsent === 1 ? "was" : "were"} not discarded. ${message}`,
-    )
-    return
-  }
-  if (result.failed.length === 0) {
-    notifySuccess(outcome())
-    return
-  }
-  if (result.done.length === 0) {
-    notifyError(
-      prose`Nothing was discarded. ${chip(result.failed[0]!.path)}: ${result.failed[0]!.message}`,
-    )
-    return
-  }
-  notifyWarning(
-    prose`${outcome()} ${formatRegularCount(
-      result.failed.length,
-      "row",
-    )} could not be discarded, starting with ${chip(result.failed[0]!.path)}: ${
-      result.failed[0]!.message
-    }`,
-  )
 }
 
 interface BulkTransaction {
@@ -250,18 +209,45 @@ async function runBulkTransaction({
   dropActed,
 }: BulkTransaction): Promise<boolean> {
   const section = verb === "stage" ? "unstaged" : "staged"
+  const fallback = `could not ${verb} the files`
   try {
     const result =
       verb === "stage"
         ? await git.stageMany(sessionId, paths)
         : await git.unstageMany(sessionId, paths)
     dropActed(section, paths)
+    if (result.refused.length > 0) {
+      void reconcileChanges(sessionId, { force: false })
+      if (result.done.length > 0) refreshExpandedParents(sessionId, section, result.done)
+    }
     bulkResultToast(verb, result, rows)
     return true
   } catch (error) {
-    notifyError(
-      error instanceof Error ? error.message : `could not ${verb} the files`,
-    )
+    if (error instanceof ReplyError) {
+      const notice = errorNotice(error, fallback)
+      if (error.kind === "partly-done") {
+        dropActed(section, paths)
+        void reconcileChanges(sessionId, { force: false })
+        notifyWarning(notice)
+        return true
+      }
+      if (error.reason === "changed" && error.subject === "paths") {
+        dropActed(section, paths)
+        void reconcileChanges(sessionId)
+        notifyInfo(notice)
+        return false
+      }
+      if (error.reason === "in-the-way") {
+        notifyWarning(notice)
+        return false
+      }
+      if (error.kind === "failed" || error.unsure) {
+        void reconcileChanges(sessionId)
+      }
+      notifyError(notice)
+      return false
+    }
+    notifyError(errorNotice(error, fallback))
     return false
   }
 }
@@ -283,15 +269,31 @@ async function runDiscardTransaction({
   rows,
   plainFolder,
   dropActed,
-}: DiscardTransaction): Promise<boolean> {
+  leftOut,
+}: DiscardTransaction & { leftOut: readonly Prose[] }): Promise<ConfirmAnswer> {
   const result = plainFolder
-    ? await git.discardPlainMany(sessionId, paths)
+    ? { ...(await git.discardPlainMany(sessionId, paths)), deleted: undefined }
     : await git.discardMany(sessionId, paths, confirmations)
-  // On early stop, uncheck only completed rows so unsent ones stay selected.
-  dropActed("unstaged", result.stopped ? result.done : paths)
-  if (result.done.length > 0) refreshExpandedParents(sessionId, "unstaged", result.done)
-  discardResultToast(result, rows, plainFolder)
-  return result.stopped === undefined
+  const report = reportDiscard(sessionId, {
+    paths,
+    rows,
+    plainFolder,
+    done: result.done,
+    deleted: result.deleted,
+    failed: result.failed,
+    stopped: result.stopped,
+  })
+  void reconcileChanges(sessionId)
+  if (report.untickPaths.length > 0) dropActed("unstaged", report.untickPaths)
+  if (report.discardedPaths.length > 0) {
+    refreshExpandedParents(sessionId, "unstaged", report.discardedPaths)
+  }
+  const answer = applyDiscardReport(report)
+  if (report.close && result.stopped === undefined) {
+    const notice = bulkLeftOutNotice(leftOut)
+    if (notice) notifyInfo(notice)
+  }
+  return answer
 }
 
 function leftOutReasons(
@@ -439,9 +441,8 @@ export function useChangedFilesController(
   async function runDiscardMany(
     paths: string[],
     confirmations: Readonly<Record<string, DiscardConfirmation>>,
-  ): Promise<void> {
-    setDiscarding(false)
-    if (busy !== null || paths.length === 0) return
+  ): Promise<ConfirmAnswer> {
+    if (busy !== null || paths.length === 0) return { kind: "went" }
     const leftOut = leftOutReasons(
       model.selected.unstaged,
       model.actionable.unstaged,
@@ -449,16 +450,15 @@ export function useChangedFilesController(
     )
     setBusy("discard")
     try {
-      const ran = await runDiscardTransaction({
+      return await runDiscardTransaction({
         sessionId,
         paths,
         confirmations,
         rows: model.actionable.unstaged,
         plainFolder,
         dropActed,
+        leftOut,
       })
-      const notice = ran ? bulkLeftOutNotice(leftOut) : null
-      if (notice) notifyInfo(notice)
     } finally {
       setBusy(null)
     }

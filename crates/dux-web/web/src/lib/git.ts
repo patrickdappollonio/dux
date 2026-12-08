@@ -2,6 +2,7 @@
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
 import { type AnswerRead, ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
+import type { Prose } from "./prose"
 import { type Accepted, type Outcome, acceptedOr, bodyOr, jsonBodyOr, send } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
@@ -58,12 +59,38 @@ export interface DiscardConfirmation {
   files?: number
 }
 
-// Batch stage/unstage result; `reasons` holds server explanations for per-path refusals,
-// while other refused paths had already left the target section.
+// Batch stage/unstage result; `said` carries dux's own chips sentence on a partial batch.
 export interface BatchResult extends LeftOut {
   done: string[]
   refused: string[]
   reasons?: Record<string, string>
+  said?: string | Prose
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string")
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  return Object.values(value).every((item) => typeof item === "string")
+}
+
+function readBatchResult(body: unknown): BatchResult | null {
+  if (typeof body !== "object" || body === null) return null
+  const record = body as Record<string, unknown>
+  if (!isStringArray(record.done) || !isStringArray(record.refused)) return null
+  return {
+    done: record.done,
+    refused: record.refused,
+    ...(isStringRecord(record.reasons) ? { reasons: record.reasons } : {}),
+    ...(typeof record.left_out_repositories === "number"
+      ? { left_out_repositories: record.left_out_repositories }
+      : {}),
+    ...(typeof record.left_out_worktrees === "number"
+      ? { left_out_worktrees: record.left_out_worktrees }
+      : {}),
+  }
 }
 
 async function postGitJson<T>(
@@ -74,11 +101,63 @@ async function postGitJson<T>(
   return jsonBodyOr(outcome, refusal)
 }
 
+/** Sends a bulk stage or unstage: accepts both an all-done reply and a partly-done
+ * refusal carrying `x-dux-done: paths` with the done and refused lists. */
+async function postBatchGit(
+  path: string,
+  body: Record<string, unknown>,
+): Promise<BatchResult> {
+  const outcome = await send<BatchResult>("POST", path, { change: true, json: body })
+  if (outcome.taken) return jsonBodyOr(outcome, refusal)
+  if (outcome.kind === "partly-done" && outcome.stopped?.done.includes("paths")) {
+    const partial = readBatchResult(outcome.body)
+    if (partial !== null) {
+      const said = answerRead(outcome).said
+      return said !== null ? { ...partial, said } : partial
+    }
+  }
+  throw refusal(outcome)
+}
+
 const gitUrl = (sessionId: string, action: string) =>
   `/api/v1/sessions/${encodeURIComponent(sessionId)}/git/${action}`
 
 const plainDiscardUrl = (sessionId: string) =>
   `/api/v1/sessions/${encodeURIComponent(sessionId)}/changes/discard`
+
+export interface DiscardManyFailure {
+  path: string
+  message: string
+  said?: Prose
+  error?: unknown
+}
+
+export interface DiscardManyStopped {
+  message: string
+  said?: Prose
+  unsent: number
+  paths?: string[]
+  error?: unknown
+}
+
+function discardStoppedFrom(err: Error, paths: string[]): DiscardManyStopped {
+  return {
+    message: err.message,
+    ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
+    unsent: paths.length,
+    paths,
+    error: err,
+  }
+}
+
+function discardFailureFrom(path: string, err: unknown): DiscardManyFailure {
+  return {
+    path,
+    message: err instanceof Error ? err.message : "discard failed",
+    ...(err instanceof ReplyError && Array.isArray(err.said) ? { said: err.said } : {}),
+    error: err,
+  }
+}
 
 export const git = {
   stage: (sessionId: string, path: string) =>
@@ -87,9 +166,9 @@ export const git = {
     postGit(gitUrl(sessionId, "unstage"), { path }),
   // Stages all paths in one git call and one changed-files broadcast.
   stageMany: (sessionId: string, paths: string[]) =>
-    postGitJson<BatchResult>(gitUrl(sessionId, "stage-files"), { paths }),
+    postBatchGit(gitUrl(sessionId, "stage-files"), { paths }),
   unstageMany: (sessionId: string, paths: string[]) =>
-    postGitJson<BatchResult>(gitUrl(sessionId, "unstage-files"), { paths }),
+    postBatchGit(gitUrl(sessionId, "unstage-files"), { paths }),
   // Sequential per-file requests because parallel git checkouts contend on index.lock and
   // one refusal should not block the rest; stops early only on a row-driven refusal.
   discardMany: async (
@@ -100,12 +179,12 @@ export const git = {
     done: string[]
     // Server-reported deleted file count per completed path.
     deleted: Record<string, number>
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
+    failed: DiscardManyFailure[]
+    stopped?: DiscardManyStopped
   }> => {
     const done: string[] = []
     const deleted: Record<string, number> = {}
-    const failed: { path: string; message: string }[] = []
+    const failed: DiscardManyFailure[] = []
     for (const [index, path] of paths.entries()) {
       try {
         const answer = await postGitJson<{ files_deleted?: number } | undefined>(
@@ -116,13 +195,14 @@ export const git = {
         if (typeof answer?.files_deleted === "number") deleted[path] = answer.files_deleted
       } catch (err) {
         if (isRowDriven(err)) {
-          const stopped = { message: err.message, unsent: paths.length - index }
-          return { done, deleted, failed, stopped }
+          return {
+            done,
+            deleted,
+            failed,
+            stopped: discardStoppedFrom(err, paths.slice(index)),
+          }
         }
-        failed.push({
-          path,
-          message: err instanceof Error ? err.message : "discard failed",
-        })
+        failed.push(discardFailureFrom(path, err))
       }
     }
     return { done, deleted, failed }
@@ -150,24 +230,24 @@ export const git = {
     paths: string[],
   ): Promise<{
     done: string[]
-    failed: { path: string; message: string }[]
-    stopped?: { message: string; unsent: number }
+    failed: DiscardManyFailure[]
+    stopped?: DiscardManyStopped
   }> => {
     const done: string[] = []
-    const failed: { path: string; message: string }[] = []
+    const failed: DiscardManyFailure[] = []
     for (const [index, path] of paths.entries()) {
       try {
         await postGit(plainDiscardUrl(sessionId), { path })
         done.push(path)
       } catch (err) {
         if (isRowDriven(err)) {
-          const stopped = { message: err.message, unsent: paths.length - index }
-          return { done, failed, stopped }
+          return {
+            done,
+            failed,
+            stopped: discardStoppedFrom(err, paths.slice(index)),
+          }
         }
-        failed.push({
-          path,
-          message: err instanceof Error ? err.message : "discard failed",
-        })
+        failed.push(discardFailureFrom(path, err))
       }
     }
     return { done, failed }

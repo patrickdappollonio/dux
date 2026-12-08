@@ -7,8 +7,10 @@ import { ProjectRows } from "@/components/ProjectList"
 import { useProjectSearch, type ProjectListRow } from "@/components/projectSearch"
 import { ProjectMenuItems } from "@/components/ProjectMenuItems"
 import {
+  WORKSPACE_UNREACHABLE_REASON,
   closeNewAgentPicker,
   dismissNewAgentPicker,
+  isWorkspaceUnreachable,
   openAddProject,
   openAttachWorktree,
   openCreateAgent,
@@ -52,12 +54,14 @@ const INTENT_COPY = {
 } as const
 
 function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
+  const dux = useDux()
   const {
     spine,
     newAgentPickerIntent,
     newAgentPickerOnlyIds,
     projectWorktreeCounts,
-  } = useDux()
+  } = dux
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   // Default to "new" so a missing value (older state, a test that only sets
   // newAgentPickerOpen) still renders the standard create flow.
   const intent = newAgentPickerIntent ?? "new"
@@ -114,10 +118,12 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   })
 
   const search = useProjectSearch(rows, onProjectRow)
+  const unavailableReason = workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const addProject: ModalDoor = {
     label: "Add a new project…",
     icon: FolderPlus,
     onSelect: openAddProject,
+    disabledReason: unavailableReason,
   }
   const addStandalone: ModalDoor = {
     label: "Add standalone agent…",
@@ -126,6 +132,7 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
       closeNewAgentPicker()
       STANDALONE_AGENT_CREATION.run()
     },
+    disabledReason: unavailableReason,
   }
   return (
     <Modal

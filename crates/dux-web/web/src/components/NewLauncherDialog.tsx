@@ -208,7 +208,7 @@ function LauncherRowButton({
       autoFocus={autoFocus}
       onClick={onActivate}
       className={cn(
-        "flex w-full items-center gap-3 rounded-lg border border-transparent text-left transition-colors hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+        "group flex w-full items-center gap-3 rounded-lg border border-transparent text-left transition-colors hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none [&:disabled>[data-use=action]]:opacity-50 motion-reduce:transition-none",
         phone ? "min-h-16 px-2 py-2.5" : "min-h-14 px-2.5 py-2",
         FOCUS_RING,
       )}
@@ -217,22 +217,27 @@ function LauncherRowButton({
         <Icon />
       </IconTile>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={cn("font-medium", phone ? "text-[15px]" : "text-sm")}>
+        <span className={cn("font-medium group-disabled:opacity-50", phone ? "text-[15px]" : "text-sm")}>
           {row.title}
         </span>
         <span
           className={cn(
-            "leading-snug text-muted-foreground",
+            "leading-snug text-muted-foreground group-disabled:opacity-50",
             phone ? "text-[13px]" : "text-[12.5px]",
           )}
         >
           {row.excerpt}
         </span>
+        {row.disabledReason ? (
+          <span className="text-xs leading-snug text-foreground/85">
+            {row.disabledReason}
+          </span>
+        ) : null}
       </span>
       {row.opensStep && !phone ? (
         <ChevronRight
           aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
+          className="size-4 shrink-0 text-muted-foreground group-disabled:opacity-50"
         />
       ) : null}
     </button>

@@ -578,6 +578,39 @@ describe("NewAgentPickerDialog", () => {
       render(<NewAgentPickerDialog />)
       expect(document.querySelector('[data-slot="footer-divider"]')).toBeNull()
     })
+
+    it("disables the create doors with the shared reason when the workspace read fails while open", async () => {
+      const { WORKSPACE_UNREACHABLE_REASON } = await import("@/lib/store")
+      mockState = {
+        newAgentPickerOpen: true,
+        newAgentPickerIntent: "new",
+        spine: null,
+        workspaceError: null,
+      } as unknown as DuxState
+      const { rerender } = render(<NewAgentPickerDialog />)
+      const addProject = screen.getByRole("button", { name: "Add a new project…" }) as HTMLButtonElement
+      const addStandalone = screen.getByRole("button", { name: "Add standalone agent…" }) as HTMLButtonElement
+      expect(addProject.disabled).toBe(false)
+      expect(addStandalone.disabled).toBe(false)
+
+      mockState = {
+        newAgentPickerOpen: true,
+        newAgentPickerIntent: "new",
+        spine: null,
+        workspaceError: "dux's engine is not running.",
+      } as unknown as DuxState
+      rerender(<NewAgentPickerDialog />)
+
+      expect(addProject.disabled).toBe(true)
+      expect(addStandalone.disabled).toBe(true)
+      fireEvent.pointerMove(addProject.parentElement!)
+      fireEvent.focus(addProject.parentElement!)
+      expect((await screen.findAllByText(WORKSPACE_UNREACHABLE_REASON)).length).toBeGreaterThan(0)
+      fireEvent.click(addProject)
+      fireEvent.click(addStandalone)
+      expect(openAddProject).not.toHaveBeenCalled()
+      expect(openStandaloneAgentPicker).not.toHaveBeenCalled()
+    })
   })
 
   // The project rows and their ⋯, under keyboard focus. Classes, because jsdom

@@ -10,8 +10,11 @@ import {
   joinWords,
   onlyRepositoriesWords,
 } from "@/lib/changedFiles"
+import { MAX_NAMED_FILES } from "@/lib/fileDrop"
+import { formatRegularCount } from "@/lib/formatRegularCount"
 import type { DiscardConfirmation, LeftOut } from "@/lib/git"
-import { chip, joinProse, prose, type Prose } from "@/lib/prose"
+import type { Notice } from "@/lib/notify"
+import { chip, endProse, joinProse, prose, type Prose, type ProseName, type ProseSegment } from "@/lib/prose"
 import type { ChangedFileView } from "@/lib/types"
 
 /** Sentence for repositories/worktrees skipped by a stage, mirroring the TUI; null if none. */
@@ -339,4 +342,212 @@ export function bulkLeftOutNotice(reasons: readonly Prose[]): Prose | null {
     reasons,
     "; ",
   )}.`
+}
+
+function toProse(notice: Notice): Prose {
+  return typeof notice === "string" ? (notice === "" ? [] : [notice]) : notice
+}
+
+function normalizeProse(input: Notice): ProseSegment[] {
+  const out: ProseSegment[] = []
+  for (const segment of toProse(input)) {
+    if (typeof segment === "string") {
+      if (segment === "") continue
+      const last = out.length - 1
+      if (last >= 0 && typeof out[last] === "string") {
+        out[last] = (out[last] as string) + segment
+        continue
+      }
+    }
+    out.push(segment)
+  }
+  return out
+}
+
+/** True when two prose values carry the exact same segments (text and chips),
+ * rather than merely flattening to the same plain string. */
+export function sameProse(a: Notice, b: Notice): boolean {
+  const left = normalizeProse(a)
+  const right = normalizeProse(b)
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    const l = left[i]!
+    const r = right[i]!
+    if (typeof l === "string" || typeof r === "string") {
+      if (l !== r) return false
+      continue
+    }
+    if (l.name !== r.name || l.quoted !== r.quoted) return false
+  }
+  return true
+}
+
+export type DiscardEntryOutcome =
+  | { kind: "discarded"; path: string; row: ChangedFileView; deleted?: number }
+  | { kind: "refused"; path: string; row?: ChangedFileView; reason: Notice; retryable: boolean }
+  | {
+      kind: "gone"
+      path: string
+      row?: ChangedFileView
+      reason: Notice
+      target: "file" | "folder" | "session"
+    }
+  | { kind: "unknown"; path: string; row?: ChangedFileView; reason: Notice }
+  | { kind: "unsent"; path: string; row?: ChangedFileView; reason: Notice }
+
+export interface DiscardReport {
+  message: Notice
+  tone: "success" | "warning" | "error"
+  close: boolean
+  retryable: boolean
+  sessionGone: boolean
+  untickPaths: string[]
+  discardedPaths: string[]
+}
+
+function entryChip(entry: { path: string; row?: ChangedFileView }): ProseName {
+  return chip(entry.row !== undefined && isFolderRow(entry.row) ? `${entry.path}/` : entry.path)
+}
+
+function namedEntryPaths(entries: readonly { path: string; row?: ChangedFileView }[]): Prose {
+  const shown = entries.slice(0, MAX_NAMED_FILES).map((entry) => [entryChip(entry)] as Prose)
+  const extra = entries.length - shown.length
+  const parts = extra > 0 ? [...shown, [`${extra} more`] as Prose] : shown
+  if (parts.length === 1) return parts[0]!
+  return joinProse([joinProse(parts.slice(0, -1), ", "), parts[parts.length - 1]!], " and ")
+}
+
+/** Turns per-file discard outcomes into the single prose, tone, close and
+ * selection report used for single-file and multi-file discards alike. */
+export function discardReport(
+  entries: readonly DiscardEntryOutcome[],
+  { plainFolder }: { plainFolder: boolean },
+): DiscardReport {
+  const discarded: Extract<DiscardEntryOutcome, { kind: "discarded" }>[] = []
+  const refused: Extract<DiscardEntryOutcome, { kind: "refused" }>[] = []
+  const fileGone: Extract<DiscardEntryOutcome, { kind: "gone" }>[] = []
+  const sessionGoneEntries: Extract<DiscardEntryOutcome, { kind: "gone" }>[] = []
+  const unknown: Extract<DiscardEntryOutcome, { kind: "unknown" }>[] = []
+  const unsent: Extract<DiscardEntryOutcome, { kind: "unsent" }>[] = []
+
+  for (const entry of entries) {
+    switch (entry.kind) {
+      case "discarded":
+        discarded.push(entry)
+        break
+      case "refused":
+        refused.push(entry)
+        break
+      case "gone":
+        if (entry.target === "session") sessionGoneEntries.push(entry)
+        else fileGone.push(entry)
+        break
+      case "unknown":
+        unknown.push(entry)
+        break
+      case "unsent":
+        unsent.push(entry)
+        break
+    }
+  }
+
+  const deleted: Record<string, number> = {}
+  for (const entry of discarded) {
+    if (entry.deleted !== undefined) deleted[entry.path] = entry.deleted
+  }
+  const doneRows = discarded.map((entry) => entry.row)
+
+  const hasSessionGone = sessionGoneEntries.length > 0
+  const close = discarded.length > 0 || fileGone.length > 0 || hasSessionGone
+  const allDiscardedOrGone =
+    !hasSessionGone && refused.length === 0 && unknown.length === 0 && unsent.length === 0
+  const anyUnknownOrRetryable = unknown.length > 0 || refused.some((entry) => entry.retryable)
+  const tone: DiscardReport["tone"] = allDiscardedOrGone
+    ? "success"
+    : hasSessionGone || anyUnknownOrRetryable
+      ? "warning"
+      : "error"
+  const retryable =
+    !close &&
+    refused.length > 0 &&
+    unknown.length === 0 &&
+    unsent.length === 0 &&
+    refused.every((entry) => entry.retryable)
+
+  let message: Notice
+  if (entries.length === 0) {
+    message = []
+  } else if (entries.length === 1) {
+    const only = entries[0]!
+    message =
+      only.kind === "discarded"
+        ? plainFolder
+          ? plainDiscardOutcome(doneRows)
+          : discardOutcome(doneRows, deleted)
+        : only.reason
+  } else {
+    const parts: Prose[] = []
+    if (discarded.length > 0) {
+      parts.push(
+        plainFolder ? plainDiscardOutcome(doneRows) : discardOutcome(doneRows, deleted),
+      )
+    }
+    if (refused.length > 0) {
+      const grouped: Array<{ reason: Notice; items: typeof refused }> = []
+      for (const entry of refused) {
+        const match = grouped.find((group) => sameProse(group.reason, entry.reason))
+        if (match) match.items.push(entry)
+        else grouped.push({ reason: entry.reason, items: [entry] })
+      }
+      const details = grouped.map(
+        (group) => prose`${namedEntryPaths(group.items)}: ${endProse(toProse(group.reason))}`,
+      )
+      parts.push(
+        prose`${formatRegularCount(refused.length, "file")} could not be discarded. ${joinProse(details, " ")}`,
+      )
+    }
+    if (fileGone.length > 0) {
+      parts.push(
+        prose`${formatRegularCount(fileGone.length, "file")} ${
+          fileGone.length === 1 ? "was" : "were"
+        } no longer there: ${namedEntryPaths(fileGone)}.`,
+      )
+    }
+    if (hasSessionGone) {
+      parts.push(endProse(toProse(sessionGoneEntries[0]!.reason)))
+    }
+    if (unknown.length > 0) {
+      parts.push(
+        prose`dux did not answer for ${formatRegularCount(unknown.length, "file")} (${namedEntryPaths(
+          unknown,
+        )}), so it is not known whether ${
+          unknown.length === 1 ? "it was" : "they were"
+        } discarded. Look before trying again.`,
+      )
+    }
+    if (unsent.length > 0) {
+      parts.push(
+        prose`${formatRegularCount(unsent.length, "file")} ${
+          unsent.length === 1 ? "was" : "were"
+        } not sent (${namedEntryPaths(unsent)}): ${endProse(toProse(unsent[0]!.reason))}`,
+      )
+    }
+    message = joinProse(parts, " ")
+  }
+
+  return {
+    message,
+    tone,
+    close,
+    retryable,
+    sessionGone:
+      hasSessionGone &&
+      discarded.length === 0 &&
+      fileGone.length === 0 &&
+      refused.length === 0 &&
+      unknown.length === 0 &&
+      unsent.length === 0,
+    untickPaths: [...discarded.map((e) => e.path), ...fileGone.map((e) => e.path)],
+    discardedPaths: discarded.map((e) => e.path),
+  }
 }

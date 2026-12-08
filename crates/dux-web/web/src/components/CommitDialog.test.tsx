@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { chip, type Prose } from "@/lib/prose"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
+import { duxAnswer } from "@/test/duxAnswer"
 
 // The commit dialog closes on its commit's answer only while it is still the
 // dialog the commit was sent from, with the box unchanged.
@@ -20,7 +22,16 @@ vi.mock("@/lib/git", async (importOriginal) => {
   return { ...actual, git: { ...actual.git, commit } }
 })
 
+const notifySuccess = vi.hoisted(() => vi.fn())
+const notifyWarning = vi.hoisted(() => vi.fn())
+const notifyError = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return { ...actual, notifySuccess, notifyWarning, notifyError }
+})
+
 installBootStubsAndMatchMedia()
+const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
 const { CommitDialog } = await import("./CommitDialog")
 const { getSnapshot, openCommit, setCommitDraft } = await import("@/lib/store")
 
@@ -162,6 +173,144 @@ describe("CommitDialog: the message kept for an agent", () => {
     })
     act(() => openCommit("agent-ran"))
     expect(box().value).toBe("")
+    act(() => closeCommit())
+  })
+})
+
+describe("CommitDialog: structured refusals and failures", () => {
+  const box = () => screen.getByPlaceholderText("Commit message…") as HTMLTextAreaElement
+
+  it("shows 400 invalid/message at the message box, 409 in-the-way as try-again, 422 refused with chips, 500 failed hook output readable, and never loses the draft", async () => {
+    const { closeCommit } = await import("@/lib/store")
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    act(() => openCommit("agent-err"))
+    render(<CommitDialog />)
+    fireEvent.change(box(), { target: { value: "keep my carefully written message" } })
+
+    // 1) 400 invalid + field: message -> shown at the message box, draft kept, no toast.
+    let releaseInvalid: (resp: Response) => void = () => {}
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseInvalid = resolve
+        }),
+    )
+    const submitBtn = screen.getByRole("button", { name: "Commit" })
+    fireEvent.click(submitBtn)
+    await vi.waitFor(() => expect(submitBtn.getAttribute("aria-busy")).toBe("true"))
+
+    const tooLong =
+      "The commit message is over the 65536-character limit. Shorten it and try again."
+    releaseInvalid(
+      new Response(JSON.stringify({ error: "invalid", message: tooLong }), {
+        status: 400,
+        headers: {
+          "content-type": "application/json",
+          "x-dux-reason": "invalid",
+          "x-dux-field": "message",
+        },
+      }),
+    )
+
+    expect(await screen.findByText(tooLong)).toBeTruthy()
+    expect(box().getAttribute("aria-invalid")).toBe("true")
+    const described = document.getElementById(box().getAttribute("aria-describedby")!)
+    expect(described?.textContent).toBe(tooLong)
+    expect(box().value).toBe("keep my carefully written message")
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
+
+    // Editing clears the field error while preserving the updated text.
+    fireEvent.change(box(), { target: { value: "shorter message" } })
+    expect(screen.queryByText(tooLong)).toBeNull()
+    expect(box().getAttribute("aria-invalid")).toBeNull()
+
+    // 2) 409 in-the-way + Retry-After -> warning box saying to try again, chips preserved, draft kept.
+    const locked: Prose = [
+      "Could not commit the staged changes. Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process. Try again in a moment.",
+    ]
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, locked),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }))
+    expect(await screen.findByText("Try again in a moment")).toBeTruthy()
+    expect(
+      screen.getAllByText(".git/index.lock").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(box().value).toBe("shorter message")
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
+
+    // 3) 422 refused -> refusal box inside dialog with chips, draft kept, no toast.
+    const nothingStaged: Prose = [
+      "There are no staged changes in ",
+      chip("feature/x"),
+      " to commit. Stage at least one file and try again.",
+    ]
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockResolvedValueOnce(
+      duxAnswer(422, { "x-dux-reason": "refused" }, nothingStaged),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }))
+    expect(await screen.findByText(/There are no staged changes/)).toBeTruthy()
+    expect(screen.getAllByText("feature/x").some((el) => el.closest("code") !== null)).toBe(true)
+    expect(box().value).toBe("shorter message")
+    expect(notifyError).not.toHaveBeenCalled()
+
+    // 4) 500 failed (failing pre-commit hook) -> readable monospace log preserving newlines, draft kept.
+    const hookFailure =
+      "Could not commit the staged changes. pre-commit hook failed:\nsrc/app.ts:12: unused import\nFix the error and try again."
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "failed", message: hookFailure }), {
+        status: 500,
+        headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+      }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }))
+    const logEl = await screen.findByText(/pre-commit hook failed:/)
+    expect(logEl.className).toContain("whitespace-pre-wrap")
+    expect(logEl.className).toContain("font-mono")
+    expect(logEl.textContent).toBe(hookFailure)
+    expect(box().value).toBe("shorter message")
+    expect(notifyError).not.toHaveBeenCalled()
+
+    // 4b) 423 driven -> refusal box inside dialog with dux's sentence, draft kept.
+    const driven = "Firefox on Linux is driving this agent right now."
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockResolvedValueOnce(
+      new Response(driven, {
+        status: 423,
+        headers: { "content-type": "text/plain", "x-dux-reason": "driven" },
+      }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }))
+    expect(await screen.findByText(driven)).toBeTruthy()
+    expect(box().value).toBe("shorter message")
+    expect(notifyError).not.toHaveBeenCalled()
+
+    // 5) Closing the dialog while a failure is in flight raises the notice once and keeps the draft.
+    let releaseAfterClose: (resp: Response) => void = () => {}
+    commit.mockImplementationOnce(realGit.git.commit)
+    fetchStub.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseAfterClose = resolve
+        }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }))
+    act(() => closeCommit())
+    releaseAfterClose(duxAnswer(422, { "x-dux-reason": "refused" }, nothingStaged))
+    await vi.waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(notifyError).toHaveBeenCalledWith(nothingStaged)
+    act(() => openCommit("agent-err"))
+    expect(box().value).toBe("shorter message")
     act(() => closeCommit())
   })
 })

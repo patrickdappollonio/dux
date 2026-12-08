@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // past its timeout. Every test still imports its own fresh instance after
 // `vi.resetModules`.
 import "./store"
+import { chip } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The Changes pane's "Refresh changes" action. The important property is that it
@@ -351,5 +353,41 @@ describe("forceRefreshChanges", () => {
     expect(calls).toEqual([
       { url: "/api/v1/sessions/s1/git/refresh-changes", method: "POST" },
     ])
+  })
+
+  it("shows 422 refused and 409 in-the-way from refresh-changes in the pane without re-reading", async () => {
+    const mod = await loadStore()
+    mod.selectSession("s1")
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+    })
+
+    const quiet = [chip("~/plain"), " is not a git repository."]
+    calls = []
+    fetchMock.mockImplementationOnce(async (url: string) => {
+      calls.push({ url: String(url), method: "POST" })
+      return duxAnswer(422, { "x-dux-reason": "refused" }, quiet)
+    })
+    await mod.forceRefreshChanges()
+    expect(mod.getSnapshot().changes).toMatchObject({
+      phase: "error",
+      errorKind: "refused",
+      error: quiet,
+    })
+    expect(calls).toEqual([{ url: "/api/v1/sessions/s1/git/refresh-changes", method: "POST" }])
+
+    const deleting = ["Agent ", chip("s1"), " is being deleted."]
+    calls = []
+    fetchMock.mockImplementationOnce(async (url: string) => {
+      calls.push({ url: String(url), method: "POST" })
+      return duxAnswer(409, { "x-dux-reason": "in-the-way", "x-dux-operation": "op-1" }, deleting)
+    })
+    await mod.forceRefreshChanges()
+    expect(mod.getSnapshot().changes).toMatchObject({
+      phase: "error",
+      errorKind: "in-the-way",
+      error: deleting,
+    })
+    expect(calls).toEqual([{ url: "/api/v1/sessions/s1/git/refresh-changes", method: "POST" }])
   })
 })

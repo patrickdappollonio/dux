@@ -27,17 +27,18 @@ vi.mock("@/lib/git", async (importOriginal) => {
 
 const notifySuccess = vi.hoisted(() => vi.fn())
 const notifyWarning = vi.hoisted(() => vi.fn())
+const notifyError = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
-  return { ...actual, notifySuccess, notifyWarning }
+  return { ...actual, notifySuccess, notifyWarning, notifyError }
 })
 
 import { GitRequestError } from "@/lib/git"
-import { proseText } from "@/lib/prose"
+import { chip, proseText, type Prose } from "@/lib/prose"
 import { expansionsFor, resetExpansionsForTests, toggleFolder } from "@/lib/changesExpansion"
 import { folderKey } from "@/lib/changesTree"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
-import { goneAnswer } from "@/test/duxAnswer"
+import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 
 installBootStubsAndMatchMedia()
 const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
@@ -145,6 +146,38 @@ describe("the single discard dialog", () => {
       kind: "directory",
       files: 28747,
     })
+  })
+
+  // A discard that was made asks the pane to catch up, so the file does not
+  // sit there until something else refreshes the list.
+  it("refreshes the pane after a single-file discard is made", async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
+        return new Response("", { status: 200 })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/changes")) {
+        return new Response(JSON.stringify({ rev: 2, staged: [], unstaged: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const { selectSession } = await import("@/lib/store")
+    selectSession("s1")
+
+    openOn("notes.md")
+    screen.getByRole("button", { name: "Discard" }).click()
+    await vi.waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
+        ),
+      ).toBe(true),
+    )
   })
 
   // The dialog says what it opened on, and that is what a click confirms: a
@@ -304,6 +337,176 @@ describe("the single discard dialog", () => {
     expect(screen.getByRole("dialog")).toBeTruthy()
     expect(dialogText()).toContain("node_modules/pkg/index.js")
     expect(closeDiscard).not.toHaveBeenCalled()
+  })
+
+  it("keeps the dialog open on 423 driven (nested driven folder), warns with try-again on 409 in-the-way, and refreshes on 409 changed/file", async () => {
+    // 1) 423 driven (plain sentence): wait while busy, then stay open with dux's sentence, no toast.
+    let releaseDriven: (resp: Response) => void = () => {}
+    discard.mockImplementationOnce(realGit.git.discard)
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/v1/sessions/s1/git/discard")) {
+        return new Promise<Response>((resolve) => {
+          releaseDriven = resolve
+        })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
+        return new Response("", { status: 200 })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/changes")) {
+        return new Response(JSON.stringify({ rev: 2, staged: [], unstaged: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    openOn("node_modules")
+    const deleteBtn = screen.getByRole("button", { name: "Delete" })
+    fireEvent.click(deleteBtn)
+    await vi.waitFor(() => expect(deleteBtn.getAttribute("aria-busy")).toBe("true"))
+
+    const drivenSentence =
+      "Cannot delete this folder because Firefox on Linux is driving the standalone agent inside it."
+    releaseDriven(
+      new Response(drivenSentence, {
+        status: 423,
+        headers: { "content-type": "text/plain", "x-dux-reason": "driven" },
+      }),
+    )
+    expect(await screen.findByText(drivenSentence)).toBeTruthy()
+    expect(closeDiscard).not.toHaveBeenCalled()
+    expect(notifySuccess).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(mockState.changes.unstaged.some((f) => f.path === "node_modules")).toBe(true)
+
+    // 2) 409 in-the-way with Retry-After -> stays open with warning "Try again in a moment" and chips.
+    const lockProse: Prose = [
+      "Could not discard the file's changes. Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process. Try again in a moment.",
+    ]
+    discard.mockImplementationOnce(realGit.git.discard)
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, lockProse),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByText("Try again in a moment")).toBeTruthy()
+    expect(
+      screen.getAllByText(".git/index.lock").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(closeDiscard).not.toHaveBeenCalled()
+    expect(notifyError).not.toHaveBeenCalled()
+
+    // 3) 422 refused with chips -> stays open with dux's sentence and chips.
+    const refusedProse: Prose = [
+      "Cannot delete ",
+      chip("node_modules/"),
+      " because it now holds more files than you confirmed.",
+    ]
+    discard.mockImplementationOnce(realGit.git.discard)
+    fetchMock.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refusedProse))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByText(/holds more files than you confirmed/)).toBeTruthy()
+    expect(closeDiscard).not.toHaveBeenCalled()
+
+    // 3b) 400 invalid (field: path) and 500 failed -> each stays open with dux's sentence.
+    const badPath: Prose = ["Cannot discard ", chip("../escape"), " because it is not a plain path."]
+    discard.mockImplementationOnce(realGit.git.discard)
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "path" }, badPath),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByText(/is not a plain path/)).toBeTruthy()
+    expect(screen.getAllByText("../escape").some((el) => el.closest("code") !== null)).toBe(true)
+    expect(closeDiscard).not.toHaveBeenCalled()
+
+    const gitFailed = "Could not discard the file's changes. git checkout failed. Fix the error and try again."
+    discard.mockImplementationOnce(realGit.git.discard)
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "failed", message: gitFailed }), {
+        status: 500,
+        headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+      }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByText(gitFailed)).toBeTruthy()
+    expect(closeDiscard).not.toHaveBeenCalled()
+
+    // 4) 409 changed/file -> closes dialog, notifies once with chip, and triggers pane refresh.
+    const { selectSession } = await import("@/lib/store")
+    selectSession("s1")
+    const notChanged: Prose = [
+      "File ",
+      chip("node_modules"),
+      " is not changed in this working copy any more. Refresh the changes and try again.",
+    ]
+    discard.mockImplementationOnce(realGit.git.discard)
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "file" }, notChanged),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await vi.waitFor(() => expect(closeDiscard).toHaveBeenCalledTimes(1))
+    expect(notifySuccess).toHaveBeenCalledWith(notChanged)
+    expect(notifyWarning).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("warns in the dialog and reconciles the pane when no answer comes for a single-file discard", async () => {
+    let rejectDiscard: (e: unknown) => void = () => {}
+    discard.mockImplementationOnce(realGit.git.discard)
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith("/api/v1/sessions/s1/git/discard")) {
+        return new Promise<Response>((_, reject) => {
+          rejectDiscard = reject
+        })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
+        return new Response("", { status: 200 })
+      }
+      if (url.startsWith("/api/v1/sessions/s1/changes")) {
+        return new Response(JSON.stringify({ rev: 2, staged: [], unstaged: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const { selectSession } = await import("@/lib/store")
+    selectSession("s1")
+
+    openOn("notes.md")
+    const button = screen.getByRole("button", { name: "Discard" })
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"))
+
+    rejectDiscard(new TypeError("Failed to fetch"))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe(
+      "dux did not answer, so it is not known whether it could discard the changes. Look before trying again.",
+    )
+    expect(alert.className).toContain("border-dux-warning")
+    expect(alert.className).not.toContain("border-destructive")
+    expect(screen.queryByText("Try again in a moment")).toBeNull()
+    expect(closeDiscard).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
+        ),
+      ).toBe(true),
+    )
   })
 })
 
@@ -615,9 +818,65 @@ describe("the bulk discard dialog", () => {
         onConfirm={() => {}}
       />,
     )
-    text = dialogText()
-    expect(text).toContain("Delete vendor/lib/?")
-    expect(text).toContain("vendor/lib/ is a repository of its own.")
+    expect(dialogText()).toContain("Delete vendor/lib/?")
+    expect(dialogText()).toContain("vendor/lib/ is a repository of its own.")
     expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy()
+  })
+
+  it("stays open while waiting for dux, shows refusals with chips inside the dialog, and closes only when the discard went", async () => {
+    let settle: (answer: import("@/lib/store").ConfirmAnswer) => void = () => {}
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<import("@/lib/store").ConfirmAnswer>((resolve) => {
+          settle = resolve
+        }),
+    )
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        sessionId="s1"
+        paths={["notes.md", "vendor/lib"]}
+        unstaged={[plain, nested]}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    )
+    const confirmButton = screen.getByRole("button", { name: "Discard" })
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    expect(onCancel).not.toHaveBeenCalled()
+
+    const driven: Prose = [
+      "This agent is being driven from ",
+      chip("Firefox on Linux"),
+      " right now.",
+    ]
+    settle({ kind: "refused", message: driven, notice: "error" })
+    expect(await screen.findByText(/is being driven from/)).toBeTruthy()
+    expect(
+      screen.getAllByText("Firefox on Linux").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(confirmButton.getAttribute("aria-busy")).not.toBe("true")
+    expect(onCancel).not.toHaveBeenCalled()
+
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    const locked: Prose = [
+      "Git's lock ",
+      chip(".git/index.lock"),
+      " is held by another git process.",
+    ]
+    settle({ kind: "refused", message: locked, notice: "warning", retryable: true })
+    expect(await screen.findByText("Try again in a moment")).toBeTruthy()
+    expect(
+      screen.getAllByText(".git/index.lock").some((el) => el.closest("code") !== null),
+    ).toBe(true)
+    expect(onCancel).not.toHaveBeenCalled()
+
+    fireEvent.click(confirmButton)
+    await vi.waitFor(() => expect(confirmButton.getAttribute("aria-busy")).toBe("true"))
+    settle({ kind: "went" })
+    await vi.waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
   })
 })

@@ -32,6 +32,10 @@ vi.mock("./notify", async (importOriginal) => {
       notices.push({ tone: "warning", message })
       return "id"
     },
+    notifyInfo: (message: unknown) => {
+      notices.push({ tone: "info", message })
+      return "id"
+    },
     notifySuccess: (message: unknown) => {
       notices.push({ tone: "success", message })
       return "id"
@@ -231,10 +235,47 @@ describe("workspace read failures", () => {
     await vi.waitFor(() => expect(mod.getSnapshot().workspaceError).toEqual(engineDown))
     expect(mod.getSnapshot().spine).toBeNull()
 
+    mod.openNewLauncher()
+    mod.openAgentTerminalPicker()
+    mod.openNewAgentPicker("new")
+    mod.openNewAgentPicker("from_worktree")
+    mod.openCreateAgent("p1")
+    mod.openForkAgent("s1")
+    mod.openCreateAgentFromPr(null)
+    mod.openStandaloneAgentPicker()
+    mod.openAddProject()
+    mod.openAddProjectForInit()
+    mod.openCloneProject()
+    expect(mod.getSnapshot().newLauncherOpen).toBe(false)
+    expect(mod.getSnapshot().newAgentPickerOpen).toBe(false)
+    expect(mod.getSnapshot().createAgentTarget).toBeNull()
+    expect(mod.getSnapshot().standaloneAgentPickerOpen).toBe(false)
+    expect(mod.getSnapshot().addProjectOpen).toBe(false)
+    expect(mod.getSnapshot().cloneProject).toBeNull()
+
     workspaceMode = "ok"
     mod.eventsSocket.onEvent({ event: "workspace", workspace: SPINE } as never)
     await vi.waitFor(() => expect(mod.getSnapshot().spine).not.toBeNull())
     expect(mod.getSnapshot().workspaceError).toBeNull()
+
+    mod.openNewLauncher()
+    expect(mod.getSnapshot().newLauncherOpen).toBe(true)
+    mod.closeNewLauncher()
+    mod.openNewAgentPicker("new")
+    expect(mod.getSnapshot().newAgentPickerOpen).toBe(true)
+    mod.closeNewAgentPicker()
+    mod.openCreateAgentFromPr(null)
+    expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "pr", projectId: null })
+    mod.closeCreateAgent()
+    mod.openStandaloneAgentPicker()
+    expect(mod.getSnapshot().standaloneAgentPickerOpen).toBe(true)
+    mod.closeStandaloneAgentPicker()
+    mod.openAddProject()
+    expect(mod.getSnapshot().addProjectOpen).toBe(true)
+    mod.closeAddProject()
+    mod.openCloneProject()
+    expect(mod.getSnapshot().cloneProject).not.toBeNull()
+    mod.closeCloneProject()
   })
 
   it("keeps a workspace already on screen when a later workspace fetch answers 503 no-answer", async () => {
@@ -406,12 +447,14 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
         },
         branchRefused,
       )
+    let leftoverDeleteReply: () => Response = () =>
+      duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder-partly" }, partialFolder)
     handler = (url, init) => {
       if (url.includes("/api/v1/projects/p1/worktrees") && init?.method === "DELETE") {
         return worktreeDeleteReply()
       }
       if (url.includes("/api/v1/projects/p1/leftover-folders/delete") && init?.method === "POST") {
-        return duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "folder" }, partialFolder)
+        return leftoverDeleteReply()
       }
       if (url.includes("/api/v1/projects/p1/worktrees")) {
         listCalls += 1
@@ -481,6 +524,27 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     await mod.deleteLeftoverFolder("p1", "/wt/stuck", [])
     await vi.waitFor(() => expect(listCalls).toBe(4))
     expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/stuck"])
+
+    const folderGoneBranchKept = [
+      "Deleted ",
+      chip("/wt/stuck"),
+      ", but kept branch ",
+      chip("stuck"),
+      " because it moved.",
+    ]
+    leftoverDeleteReply = () =>
+      duxAnswer(
+        422,
+        {
+          "x-dux-reason": "refused",
+          "x-dux-done": "folder",
+          "x-dux-field": "delete_branches",
+        },
+        folderGoneBranchKept,
+      )
+    await mod.deleteLeftoverFolder("p1", "/wt/stuck", ["stuck"])
+    await vi.waitFor(() => expect(listCalls).toBe(5))
+    expect(mod.getSnapshot().attachWorktreeLeftovers).toEqual([])
   })
 
   it("openChangeBaseBranch preserves project chips on 500 failed and 422 refused", async () => {
@@ -824,7 +888,7 @@ describe("missing subjects vs passing failures", () => {
       ),
     )
     await vi.waitFor(() => expect(notices).toHaveLength(1))
-    expect(notices[0]).toEqual({ tone: "error", message: missingTag })
+    expect(notices[0]).toEqual({ tone: "info", message: missingTag })
 
     notices.length = 0
     mod.openReleaseNotes()
@@ -834,6 +898,260 @@ describe("missing subjects vs passing failures", () => {
     await vi.waitFor(() => expect(notices).toHaveLength(1))
     expect(notices[0]).toEqual({ tone: "error", message: unavailable })
     expect(mod.getSnapshot().firstLoad?.screen).toBe("welcome")
+  })
+
+  it("shows only the second answer when release notes are reopened before the first fetch answers", async () => {
+    const resolvers: Array<(r: Response) => void> = []
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolvers.push(resolve)
+      })
+    }
+
+    const mod = await loadStore()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1))
+
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+
+    // The second fetch answers first; the late failure of the first must not overwrite it or toast.
+    resolvers[1]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Second notes."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Second notes."])
+
+    resolvers[0]!(duxAnswer(503, { "x-dux-reason": "unavailable" }, ["First failed."]))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Second notes."])
+    expect(mod.getSnapshot().firstLoad?.error).toBeNull()
+    expect(notices).toEqual([])
+
+    // Reopen again: late success from the first fetch must not clobber the second fetch's answer.
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3))
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(4))
+
+    resolvers[2]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Stale first."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(mod.getSnapshot().firstLoad?.notes).toBeNull()
+
+    resolvers[3]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Fresh second."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Fresh second."])
+  })
+
+  it("forgets suppression of release-notes-fetch status once the read ends so a later notice is shown", async () => {
+    let resolveNotes: (r: Response) => void = () => {}
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolveNotes = resolve
+      })
+    }
+
+    const mod = await loadStore()
+    mod.openReleaseNotes()
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "busy",
+      message: "Fetching the release notes from GitHub...",
+    } as never)
+    expect(notices).toEqual([])
+
+    resolveNotes(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Notes."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: "Later release notes failure from another surface.",
+    } as never)
+    expect(notices).toEqual([
+      { tone: "error", message: "Later release notes failure from another surface." },
+    ])
+  })
+
+  it("tells a release-notes failure once in both arrival orders on first try and retry, and cleans up suppression afterwards", async () => {
+    const transient = ["dux could not fetch the release notes right now. Try again."]
+    const missing = [
+      "GitHub has no published release for tag ",
+      chip("v1.2.3"),
+      ", so there are no release notes to show.",
+    ]
+    let resolveNotes: (r: Response) => void = () => {}
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolveNotes = resolve
+      })
+    }
+
+    const mod = await loadStore()
+    const sendStatus = (tone: string, message: string) => {
+      mod.eventsSocket.onEvent({
+        event: "status",
+        key: "release-notes-fetch",
+        tone,
+        message,
+      } as never)
+    }
+    // After a read completes, neither a busy nor an error status from a later
+    // separate read may be swallowed by stale suppression entries.
+    const expectLaterSeparateReadTold = (label: string) => {
+      const before = notices.length
+      sendStatus("busy", `Busy for ${label}`)
+      sendStatus("error", `Error for ${label}`)
+      expect(notices.slice(before)).toEqual([
+        { tone: "busy", message: `Busy for ${label}` },
+        { tone: "error", message: `Error for ${label}` },
+      ])
+    }
+
+    // Order A: websocket status arrives BEFORE the HTTP answer (first try + retry, open dialog).
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(transient))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(notices).toEqual([])
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("retryable")
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after status-first first try")
+
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(missing))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(notices).toEqual([])
+    resolveNotes(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missing),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(missing)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("missing")
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after status-first retry")
+
+    // Status-first when the dialog closed before the HTTP answer arrived: told once as a notice.
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(transient))
+    expect(notices).toEqual([])
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: transient })
+    expectLaterSeparateReadTold("after status-first closed dialog")
+
+    // Order B: HTTP answer arrives BEFORE the websocket status (first try + retry, open dialog).
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
+    expect(notices).toEqual([])
+    sendStatus("error", proseText(transient))
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after answer-first first try")
+
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    resolveNotes(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missing),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(missing)
+    expect(notices).toEqual([])
+    sendStatus("error", proseText(missing))
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after answer-first retry")
+
+    // Answer-first when the dialog closed before the HTTP answer arrived: told once as a notice.
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: transient })
+    sendStatus("error", proseText(transient))
+    expect(notices).toHaveLength(1)
+    expectLaterSeparateReadTold("after answer-first closed dialog")
+  })
+
+  it("keeps other suppressed operation notices suppressed across repeated non-busy status events", async () => {
+    handler = (url, init) => {
+      if (url.includes("/api/v1/sessions/s1/git/push") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "op-push-1",
+            kind: "session.push",
+            state: "failed",
+            message: "Push rejected.",
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": "op-push-1",
+            },
+          },
+        )
+      }
+      return null
+    }
+
+    const mod = await loadStore()
+    await mod.pushAgentBranch("s1")
+    expect(notices).toEqual([{ tone: "error", message: "Push rejected." }])
+
+    // First and repeated final status events for the same operation stay suppressed.
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-push-1",
+      tone: "error",
+      message: "Push rejected.",
+    } as never)
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-push-1",
+      tone: "error",
+      message: "Push rejected.",
+    } as never)
+    expect(notices).toHaveLength(1)
   })
 
   it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {

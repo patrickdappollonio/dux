@@ -7,15 +7,20 @@ const openCreateAgentFromPr = vi.fn()
 const openNewAgentPicker = vi.fn()
 const createStandaloneTerminal = vi.fn()
 
-vi.mock("@/lib/store", () => ({
-  openAddProject: () => openAddProject(),
-  openAddProjectForInit: () => openAddProjectForInit(),
-  openCloneProject: () => openCloneProject(),
-  openCreateAgentFromPr: (projectId: string | null) =>
-    openCreateAgentFromPr(projectId),
-  openNewAgentPicker: (intent: string) => openNewAgentPicker(intent),
-  createStandaloneTerminal: () => createStandaloneTerminal(),
-}))
+vi.mock("@/lib/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/store")>()
+  return {
+    WORKSPACE_UNREACHABLE_REASON: actual.WORKSPACE_UNREACHABLE_REASON,
+    isWorkspaceUnreachable: actual.isWorkspaceUnreachable,
+    openAddProject: () => openAddProject(),
+    openAddProjectForInit: () => openAddProjectForInit(),
+    openCloneProject: () => openCloneProject(),
+    openCreateAgentFromPr: (projectId: string | null) =>
+      openCreateAgentFromPr(projectId),
+    openNewAgentPicker: (intent: string) => openNewAgentPicker(intent),
+    createStandaloneTerminal: () => createStandaloneTerminal(),
+  }
+})
 
 import {
   addProjectMenuItems,
@@ -239,5 +244,20 @@ describe("newLauncherModel", () => {
     expect(rows.filter((row) => !row.opensStep).map((row) => row.id)).toEqual([
       "new-standalone-terminal",
     ])
+  })
+
+  it("disables every row with the shared unreachable reason while the workspace cannot be read", async () => {
+    const { WORKSPACE_UNREACHABLE_REASON } = await import("@/lib/store")
+    const rows = newLauncherModel({
+      ghAvailable: true,
+      projectCount: null,
+      agentCount: null,
+      workspaceUnreachable: true,
+    }).flatMap((group) => group.rows)
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.disabled).toBe(true)
+      expect(row.disabledReason).toBe(WORKSPACE_UNREACHABLE_REASON)
+    }
   })
 })

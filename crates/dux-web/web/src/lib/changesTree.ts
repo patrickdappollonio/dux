@@ -3,6 +3,7 @@
 
 import { reuseUnchangedFiles } from "./changedFiles"
 import type { ChangesSection } from "./changesWindow"
+import type { Notice } from "./notify"
 import type { ChangedFileView } from "./types"
 
 export interface FolderNode {
@@ -11,9 +12,9 @@ export interface FolderNode {
   /** One level of loaded children, or null until the first fetch settles. */
   children: ChangedFileView[] | null
   /** Initial-load failure shown in place of children. */
-  error: string | null
+  error: Notice | null
   /** Quiet-refresh failure shown on the folder row while existing children stay visible. */
-  refreshError: string | null
+  refreshError: Notice | null
   loading: boolean
 }
 
@@ -97,7 +98,7 @@ export function failFolder(
   exp: Expansions,
   section: ChangesSection,
   path: string,
-  message: string,
+  message: Notice,
 ): Expansions {
   const key = folderKey(section, path)
   const node = exp.get(key)

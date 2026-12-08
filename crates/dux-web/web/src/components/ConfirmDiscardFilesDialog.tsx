@@ -1,6 +1,10 @@
+import { TriangleAlert } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
+import { Notice } from "@/components/Notice"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
   changedFileCount,
   countWords,
@@ -22,6 +26,7 @@ import {
 import type { DiscardConfirmation } from "@/lib/git"
 import { notifyWarning } from "@/lib/notify"
 import { joinProse, prose, renderProse, type Prose } from "@/lib/prose"
+import type { ConfirmAnswer } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 
 const NO_TARGETS: ChangedFileView[] = []
@@ -46,7 +51,10 @@ interface Props {
   unstaged: ChangedFileView[]
   onCancel: () => void
   // Called with discardable paths and each folder's kind/count as confirmed at open.
-  onConfirm: (paths: string[], confirmations: Record<string, DiscardConfirmation>) => void
+  onConfirm: (
+    paths: string[],
+    confirmations: Record<string, DiscardConfirmation>,
+  ) => Promise<ConfirmAnswer> | void
 }
 
 // Snapshots selected rows on open so copy and confirmation match what the user
@@ -193,12 +201,32 @@ export function ConfirmDiscardFilesDialog({
       ? singleDiscardCopy(targets[0]!, { plainFolder })
       : null
   const body = sentences.join(" ")
+  const dialogOpen = open && changed === null
+  const vanished = targets.length + leftOut.length === 0
+  const waitOpen = dialogOpen && !vanished
+  const waitTarget = dialogOpen ? sessionId : null
+  const { pending, refusal, refusalTone, refusalRetryable, confirm } = useConfirmWait(
+    waitOpen,
+    waitTarget,
+  )
+
+  async function handleConfirm() {
+    const nextPaths = targets.map((f) => f.path)
+    const confirmations = Object.fromEntries(
+      targets.flatMap((f) => (f.kind ? [[f.path, discardConfirmation(f)]] : [])),
+    )
+    if (
+      await confirm(async () => (await onConfirm(nextPaths, confirmations)) ?? { kind: "went" })
+    ) {
+      onCancel()
+    }
+  }
 
   return (
     <Modal
       kind="confirm"
-      open={open && changed === null}
-      vanished={targets.length + leftOut.length === 0}
+      open={dialogOpen}
+      vanished={vanished}
       onClose={onCancel}
       row={{ sessionId }}
       title={
@@ -215,17 +243,12 @@ export function ConfirmDiscardFilesDialog({
       confirm={{
         label: single?.confirmLabel ?? "Discard",
         tone: "destructive",
+        busy: pending,
         disabledReason:
           targets.length === 0
             ? "Every selected row is left out, so there is nothing to discard."
             : null,
-        onSelect: () =>
-          onConfirm(
-            targets.map((f) => f.path),
-            Object.fromEntries(
-              targets.flatMap((f) => (f.kind ? [[f.path, discardConfirmation(f)]] : [])),
-            ),
-          ),
+        onSelect: () => void handleConfirm(),
       }}
     >
       <p className="text-sm text-destructive">
@@ -241,6 +264,19 @@ export function ConfirmDiscardFilesDialog({
           </>
         )}
       </p>
+      {refusal !== null && (refusalRetryable || refusalTone === "warning") ? (
+        <Notice
+          shape="box"
+          tone="warning"
+          icon={TriangleAlert}
+          title={refusalRetryable ? "Try again in a moment" : undefined}
+          announce="alert"
+        >
+          {typeof refusal === "string" ? refusal : renderProse(refusal)}
+        </Notice>
+      ) : (
+        <ConfirmRefusal refusal={refusal} />
+      )}
     </Modal>
   )
 }

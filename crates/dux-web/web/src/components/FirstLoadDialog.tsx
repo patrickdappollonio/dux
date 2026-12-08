@@ -12,7 +12,9 @@ import {
 } from "@/components/modal"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
+  WORKSPACE_UNREACHABLE_REASON,
   closeFirstLoad,
+  isWorkspaceUnreachable,
   openAddProject,
   openReleaseNotes,
   useDux,
@@ -36,7 +38,9 @@ export function FirstLoadDialog() {
 }
 
 function FirstLoad({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  const { firstLoad, bootstrap } = useDux()
+  const dux = useDux()
+  const { firstLoad, bootstrap } = dux
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   const state = useHeldWhileClosed(open, firstLoad)
   const phone = useIsMobile()
   if (state === null) return null
@@ -59,6 +63,7 @@ function FirstLoad({ open, onClosed }: { open: boolean; onClosed: () => void }) 
           label: "Add a project",
           tone: "primary",
           icon: FolderGit2,
+          disabledReason: workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null,
           onSelect: () => {
             closeFirstLoad()
             openAddProject()
