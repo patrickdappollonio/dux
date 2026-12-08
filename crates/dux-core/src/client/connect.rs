@@ -449,9 +449,17 @@ impl Client {
         if let Some(sentence) = reasonless_not_found(&self.target, reply) {
             return CliError::new(Exit::Failed, sentence);
         }
+        if matches!(reply.status, 502..=504) {
+            return CliError::new(
+                Exit::NotRunning,
+                format!(
+                    "{} does not answer: HTTP status {}",
+                    self.target, reply.status
+                ),
+            );
+        }
         let exit = match reply.status {
             409 => Exit::Refused,
-            502..=504 => Exit::NotRunning,
             _ => Exit::Failed,
         };
         CliError::new(exit, reply_sentence(reply))
@@ -1432,7 +1440,7 @@ mod tests {
             (remote, 409, vec![(FAILURE, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
             (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
             (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Refused, "Moved.".into()),
-            (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "the engine is unavailable; retry shortly".into()),
+            (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
             (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "cannot close the only tab".into()),
             (remote, 404, vec![], "unknown session".into(), Exit::Failed, "unknown session".into()),
             (remote, 500, vec![], String::new(), Exit::Failed, "dux answered with HTTP status 500".into()),
@@ -1463,9 +1471,9 @@ mod tests {
             (remote, 401, vec![], r#"{"error":"wrong_password","message":"That password is not right."}"#.into(), Exit::Failed, "That password is not right.".into()),
             (remote, 409, vec![], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#.into(), Exit::Failed, "No password is set on this dux, so there is nothing to sign in to.".into()),
             (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Refused, "Too many sign-in attempts.".into()),
-            (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "Bad Gateway".into()),
-            (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "Service Unavailable".into()),
-            (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "Gateway Timeout".into()),
+            (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 502".into()),
+            (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 503".into()),
+            (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "work (http://box:3890) does not answer: HTTP status 504".into()),
             (remote, 404, vec![(REASON, "unknown"), (crate::answer::SUBJECT_HEADER, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#.into(), Exit::Failed, "That address is not one dux answers.".into()),
             (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
             (remote, 404, vec![], "not_found".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),

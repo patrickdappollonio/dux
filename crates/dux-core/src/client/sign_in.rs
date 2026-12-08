@@ -777,22 +777,23 @@ mod tests {
             &'static [(&'static str, &'static str)],
             &'static str,
             Exit,
+            Exit,
         );
 
         #[rustfmt::skip]
         let cases: &[ExitCase] = &[
-            ("broken auth config (503 reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed),
-            ("broken auth config (503 json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed),
-            ("reasonless 502", 502, &[], "Bad Gateway", Exit::NotRunning),
-            ("reasonless 503", 503, &[], "Service Unavailable", Exit::NotRunning),
-            ("reasonless 504", 504, &[], "Gateway Timeout", Exit::NotRunning),
-            ("banned (403 reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed),
-            ("rate limited (429 reason)", 429, &[(R, "rate-limited"), ("retry-after", "5")], r#"{"error":"rate_limited","retry_after_seconds":5,"message":"Too many sign-in attempts."}"#, Exit::Refused),
-            ("wrong password (401 reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#, Exit::Failed),
+            ("broken auth config (503 reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed, Exit::Failed),
+            ("broken auth config (503 json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#, Exit::Failed, Exit::Failed),
+            ("reasonless 502 (read/auth not running, change unknown)", 502, &[], "Bad Gateway", Exit::NotRunning, Exit::Unknown),
+            ("reasonless 503 (not running for reads, auth, and changes)", 503, &[], "Service Unavailable", Exit::NotRunning, Exit::NotRunning),
+            ("reasonless 504 (read/auth not running, change unknown)", 504, &[], "Gateway Timeout", Exit::NotRunning, Exit::Unknown),
+            ("banned (403 reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, Exit::Failed),
+            ("rate limited (429 reason)", 429, &[(R, "rate-limited"), ("retry-after", "5")], r#"{"error":"rate_limited","retry_after_seconds":5,"message":"Too many sign-in attempts."}"#, Exit::Refused, Exit::Refused),
+            ("wrong password (401 reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#, Exit::Failed, Exit::Failed),
         ];
 
         let lock = std::path::Path::new("/nonexistent/dux.lock");
-        for &(label, status, headers, body, want_exit) in cases {
+        for &(label, status, headers, body, want_exit, want_change_exit) in cases {
             let owned: Vec<(&'static str, String)> = headers
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_string()))
@@ -813,6 +814,7 @@ mod tests {
                 token: Some("T0K".to_string()),
                 instance: None,
             };
+            let unreachable_msg = format!("work (http://{addr}) does not answer: HTTP status {status}");
 
             let login_err = login("work", &remote, "pw").unwrap_err();
             assert_eq!(
@@ -820,6 +822,9 @@ mod tests {
                 "login {label}: {}",
                 login_err.message
             );
+            if want_exit == Exit::NotRunning {
+                assert_eq!(login_err.message, unreachable_msg, "login {label}");
+            }
 
             let logout_err = logout("work", &remote, "T0K").unwrap_err();
             assert_eq!(
@@ -827,6 +832,9 @@ mod tests {
                 "logout {label}: {}",
                 logout_err.message
             );
+            if want_exit == Exit::NotRunning {
+                assert_eq!(logout_err.message, unreachable_msg, "logout {label}");
+            }
 
             let client = connect(
                 &Target::Remote {
@@ -836,14 +844,53 @@ mod tests {
                 lock,
             )
             .expect("connect for ordinary command");
-            let ordinary_err = client
+            let read_err = client
                 .get_json::<serde_json::Value>("/api/v1/projects")
                 .unwrap_err();
             assert_eq!(
-                ordinary_err.exit, want_exit,
-                "ordinary {label}: {}",
-                ordinary_err.message
+                read_err.exit, want_exit,
+                "read {label}: {}",
+                read_err.message
             );
+            if want_exit == Exit::NotRunning {
+                assert_eq!(read_err.message, unreachable_msg, "read {label}");
+            }
+
+            let change_err = client
+                .change(Method::Post, "/api/v1/sessions/a1/kill", None)
+                .unwrap_err();
+            assert_eq!(
+                change_err.exit, want_change_exit,
+                "change {label}: {}",
+                change_err.message
+            );
+            match want_change_exit {
+                Exit::Unknown => {
+                    assert!(
+                        change_err
+                            .message
+                            .contains(&format!("server error {status}")),
+                        "change {label}: {}",
+                        change_err.message
+                    );
+                    assert!(
+                        change_err
+                            .message
+                            .contains("whether the change was made is unknown"),
+                        "change {label}: {}",
+                        change_err.message
+                    );
+                    assert!(
+                        change_err.message.contains("Check before running it again."),
+                        "change {label}: {}",
+                        change_err.message
+                    );
+                }
+                Exit::NotRunning => {
+                    assert_eq!(change_err.message, unreachable_msg, "change {label}");
+                }
+                _ => {}
+            }
         }
 
         // Reasonless 502/503/504 on /api/v1/auth/status (plain text, not HTML) also exits 4.
@@ -857,6 +904,10 @@ mod tests {
             };
             let err = look("work", &remote).unwrap_err();
             assert_eq!(err.exit, Exit::NotRunning, "look {status}: {}", err.message);
+            assert_eq!(
+                err.message,
+                format!("work (http://{addr}) does not answer: HTTP status {status}")
+            );
         }
     }
 }
