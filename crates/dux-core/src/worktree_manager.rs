@@ -214,8 +214,8 @@ pub enum RemovalOutcome {
     /// Something dux started is still running in the folder; nothing was removed,
     /// and this says what it is.
     Busy {
-        /// What is still running there.
-        reason: String,
+        /// What is occupying or running in the folder.
+        reason: crate::engine::KeptReason,
     },
     /// The worktree was removed.
     Removed {
@@ -322,23 +322,71 @@ impl std::fmt::Display for RemovalError {
 
 impl std::error::Error for RemovalError {}
 
+/// The refusal sentence for a worktree-manager removal that did not remove the
+/// worktree, built once with every path and occupant name as a chip so both
+/// surfaces render the same sentence. `None` when the worktree was removed.
+pub fn outcome_refusal_prose(
+    requested_path: &str,
+    outcome: &RemovalOutcome,
+) -> Option<crate::prose::Prose> {
+    match outcome {
+        RemovalOutcome::NotManaged => Some(
+            crate::prose::Prose::new()
+                .text("Nothing was removed: ")
+                .name(requested_path)
+                .text(
+                    " is not a managed worktree of this project. Refresh the worktree list to \
+                     see what exists now.",
+                ),
+        ),
+        RemovalOutcome::Attached => Some(
+            crate::prose::Prose::new()
+                .text("An agent is working in ")
+                .name(requested_path)
+                .text(
+                    ", or one is being created on it. Delete that agent first (deleting a \
+                     standalone agent leaves its folder in place).",
+                ),
+        ),
+        RemovalOutcome::Busy { reason } => {
+            let prose = crate::prose::Prose::new()
+                .text("Nothing was removed from ")
+                .name(crate::home_path::shorten_home(Path::new(requested_path)))
+                .text(": ")
+                .then(crate::engine::strip_trailing_period(reason.prose()));
+            Some(prose.text(
+                ". Try again once it has stopped (close that terminal, or wait for the deleted \
+                 agent to finish stopping).",
+            ))
+        }
+        RemovalOutcome::BeingRemoved => Some(
+            crate::prose::Prose::new()
+                .text("Nothing was removed: ")
+                .name(requested_path)
+                .text(
+                    " is already being removed because the agent that owned it was just deleted. \
+                     Wait for that removal to finish.",
+                ),
+        ),
+        RemovalOutcome::Removed { .. } => None,
+    }
+}
+
 /// The sentence for a worktree kept because something held or occupied it,
 /// starting with a capital and carrying the folder as a chip. Whether a second
 /// instruction is appended comes from the typed `reason`, never from its words.
 fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crate::prose::Prose {
-    let tail = match reason {
-        crate::engine::KeptReason::AlreadyInstructs(text) => {
-            format!(" was kept: {}.", text.trim_end_matches('.'))
-        }
-        crate::engine::KeptReason::NeedsInstruction(text) => format!(
-            " was kept: {}. Remove it from the worktree manager once that has finished.",
-            text.trim_end_matches('.'),
-        ),
-    };
-    crate::prose::Prose::new()
+    let prose = crate::prose::Prose::new()
         .text("The worktree at ")
         .name(crate::home_path::shorten_home(worktree))
-        .text(tail)
+        .text(" was kept: ")
+        .then(crate::engine::strip_trailing_period(reason.prose()));
+    match reason {
+        crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+        crate::engine::KeptReason::NeedsInstruction(_) => {
+            prose.text(". Remove it from the worktree manager once that has finished.")
+        }
+    }
 }
 
 /// The sentence when operations in `worktree` outlasted `waited`, carrying the
@@ -377,7 +425,9 @@ fn standalone_processes_in_the_way_prose(
         Err(reason) => {
             return Some(in_the_way_prose(
                 worktree,
-                &crate::engine::KeptReason::AlreadyInstructs(reason),
+                &crate::engine::KeptReason::AlreadyInstructs(crate::prose::Prose::from(
+                    reason.as_str(),
+                )),
             ));
         }
     };
@@ -548,7 +598,7 @@ impl AdmittedRemoval {
         }
         if let Err(still) = lease.wait_for_holders(wait) {
             let prose = wait_expired_prose(&worktree, wait, &describe_holders(&still));
-            lease.finish(Err(prose.plain()));
+            lease.finish(Err(crate::status_text::StatusText::from(prose.clone())));
             return Err(RemovalError::InTheWay(prose));
         }
         // What dux started in the folder and left behind is ended first, then the
@@ -556,7 +606,11 @@ impl AdmittedRemoval {
         let requested_text = worktree.to_string_lossy().into_owned();
         if let Err(error) = end_processes_left_in(&registry, &processes, &worktree, &requested_text)
         {
-            lease.finish(Err(error.to_string()));
+            let lease_err = match &error {
+                RemovalError::InTheWay(prose) => crate::status_text::StatusText::from(prose.clone()),
+                _ => crate::status_text::StatusText::plain(error.to_string()),
+            };
+            lease.finish(Err(lease_err));
             return Err(error);
         }
         let look = || {
@@ -628,7 +682,10 @@ fn lease_outcome(
         Ok(_) => Ok(crate::engine::RemovedBranches::Kept(
             crate::model::BranchKeptReason::UserDeclined,
         )),
-        Err(error) => Err(error.to_string()),
+        Err(RemovalError::InTheWay(prose)) => {
+            Err(crate::status_text::StatusText::from(prose.clone()))
+        }
+        Err(error) => Err(crate::status_text::StatusText::plain(error.to_string())),
     }
 }
 
@@ -1164,6 +1221,37 @@ mod tests {
                 .count(),
             0,
             "occupant reason already instructs: {occupied_sentence}"
+        );
+    }
+
+    #[test]
+    fn occupied_in_the_way_prose_keeps_occupant_name_and_folder_as_chips() {
+        use crate::prose::ProseSegment;
+        let folder = Path::new("/tmp/wt/stuck");
+        let agent_reason = crate::engine::Occupant::Agent {
+            id: "a1".into(),
+            label: "solo".into(),
+            directory: "/tmp/wt/stuck".into(),
+            standalone: true,
+            exact: true,
+        }
+        .reason_for(folder);
+        let prose = in_the_way_prose(folder, &agent_reason);
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "/tmp/wt/stuck".into(),
+                quoted: false,
+            }),
+            "folder must be a chip segment: {:?}",
+            prose.segments()
+        );
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "solo".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip segment: {:?}",
+            prose.segments()
         );
     }
 }

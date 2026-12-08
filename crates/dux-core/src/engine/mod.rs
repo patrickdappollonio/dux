@@ -92,7 +92,7 @@ pub use attachment_guard::{Attached, Reservation};
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
 #[cfg(test)]
-pub(crate) use events::remove_after_last_look;
+pub(crate) use events::{remove_after_last_look, wait_then_last_look};
 pub use events::{
     AgentLaunchFailedOutcome, AgentLaunchReadyOutcome, AgentLaunchReadyView,
     BeginDeleteSessionOutcome, BeginDeleteSessionView, BranchDeleteInputs, DeleteTerminalView,
@@ -100,11 +100,11 @@ pub use events::{
     FinishDeleteSessionView, ProjectPersistenceOutcome, ProjectPersistenceView, RemovedBranches,
     StatusUpdate, WorktreeOnDelete, WorktreeRemoval, survivors_kept_worktree_message,
 };
-pub use events::{FolderFate, FolderOnDelete};
+pub use events::{FolderFate, FolderOnDelete, KeptReason};
 pub(crate) use events::{
-    KeptReason, RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in,
-    end_agent_processes_before_removal, occupant_after_wait, perform_deferred_removal,
-    remove_after_last_look_with, wait_then_last_look, wait_then_last_look_in,
+    RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in, end_agent_processes_before_removal,
+    occupant_after_wait, perform_deferred_removal, remove_after_last_look_with,
+    strip_trailing_period, wait_then_last_look_in,
 };
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};

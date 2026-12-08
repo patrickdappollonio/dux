@@ -173,14 +173,23 @@ pub fn removal_waiting_message(label: &str, waiting_for: &str) -> StatusText {
 
 /// The failure a removal reports when the operations in its worktree did not
 /// finish within the wait.
-pub(crate) fn removal_wait_expired_message(path: &Path, waited: Duration, still: &str) -> String {
-    format!(
-        "dux waited {} seconds for {still} in {} to finish and it had not, so the worktree \
-         was kept. Remove it from the worktree manager once that is done, or raise \
-         removal_wait_seconds in config.toml.",
-        waited.as_secs(),
-        crate::home_path::shorten_home(path)
-    )
+pub(crate) fn removal_wait_expired_message(
+    path: &Path,
+    waited: Duration,
+    still: &str,
+) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(format!(
+            "dux waited {} seconds for {still} in ",
+            waited.as_secs()
+        ))
+        .name(crate::home_path::shorten_home(path))
+        .text(" to finish and it had not, so the worktree was kept. Remove it from the worktree \
+               manager once that is done, or raise ")
+        .name("removal_wait_seconds")
+        .text(" in ")
+        .name("config.toml")
+        .text(".")
 }
 
 impl Engine {
@@ -792,7 +801,7 @@ impl Engine {
                 super::pending_removals::Occupant::Agent { exact: true, .. }
                 | super::pending_removals::Occupant::BeingCreated => RemovalOutcome::Attached,
                 other => RemovalOutcome::Busy {
-                    reason: other.reason_for(requested).into_text(),
+                    reason: other.reason_for(requested),
                 },
             };
             return Some(RemovalAdmission::Refused(outcome));
@@ -854,7 +863,7 @@ impl Engine {
             super::pending_removals::StoppingProcesses::Occupy,
         ) {
             return Some(LeftoverAdmission::Refused(LeftoverRemovalOutcome::Busy {
-                reason: occupant.reason_for(requested).into_text(),
+                reason: occupant.reason_for(requested),
             }));
         }
         Some(LeftoverAdmission::Admitted(Box::new(

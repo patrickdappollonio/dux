@@ -439,7 +439,7 @@ fn perform_created_folder_removal(
             &folder_text,
             RemovalPlace::CreatedFolder,
         ) {
-            return Err(reason.into());
+            return Err(crate::status_text::StatusText::from(reason).into());
         }
         if let Some(reason) = super::events::cwd_keeps_in(
             &registry,
@@ -447,7 +447,7 @@ fn perform_created_folder_removal(
             &nothing_ended,
             RemovalPlace::CreatedFolder,
         ) {
-            return Err(reason.into());
+            return Err(crate::status_text::StatusText::from(reason).into());
         }
         let leading: &crate::worktree_ops::RemovalLease = leading;
         super::events::wait_then_last_look_in(
@@ -466,11 +466,15 @@ fn perform_created_folder_removal(
                     Some((&db_path, Some(session_id))),
                 )
                 .or_else(|| {
-                    program_working_in(folder).map(super::events::KeptReason::NeedsInstruction)
+                    program_working_in(folder).map(|reason| {
+                        super::events::KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                            reason.as_str(),
+                        ))
+                    })
                 })
             },
         )
-        .map_err(super::events::KeptReason::into_text)?;
+        .map_err(|reason| crate::status_text::StatusText::from(reason.into_prose()))?;
         crate::agent_folders::remove_created_folder(folder, identity)
     }))
     .unwrap_or_else(|payload| {
@@ -487,7 +491,7 @@ fn perform_created_folder_removal(
             result
                 .clone()
                 .map(|_| crate::engine::RemovedBranches::Outcomes(Vec::new()))
-                .map_err(|kept| kept.reason.message().to_string()),
+                .map_err(|kept| kept.reason),
         );
     }
     result

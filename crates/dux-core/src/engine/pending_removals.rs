@@ -249,7 +249,7 @@ impl Engine {
                 ", which dux had not finished when it last quit."
             ])
         })
-        .on_failure(move |err: &String| {
+        .on_failure(move |err: &StatusText| {
             // STICKY: something is left on disk that the user has to deal
             // with, and the message says what.
             crate::engine::Final::error(crate::status_text![
@@ -257,7 +257,8 @@ impl Engine {
                 q(failure_label.clone()),
                 " at ",
                 q(failure_path.clone()),
-                format!(", left over from the last time dux quit: {err}")
+                ", left over from the last time dux quit: ",
+                err.clone()
             ])
             .sticky()
         });
@@ -688,7 +689,7 @@ impl Occupant {
                 ..
             } => crate::worktree_manager::RemovalOutcome::Attached,
             other => crate::worktree_manager::RemovalOutcome::Busy {
-                reason: other.reason_for(target_folder).into_text(),
+                reason: other.reason_for(target_folder),
             },
         }
     }
@@ -801,7 +802,7 @@ impl Occupant {
     /// reason already tells the user what to do and omitting `target_folder`
     /// when the occupant sits directly at it so sentences never name it twice.
     pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
-        let phrase = self.prose_for(target_folder).plain();
+        let phrase = self.prose_for(target_folder);
         match self {
             Occupant::Agent { .. } | Occupant::Project { .. } => {
                 super::events::KeptReason::AlreadyInstructs(phrase)
@@ -822,7 +823,7 @@ impl Occupant {
                 ..
             } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": standalone agent ",
                 q(label.clone()),
                 " runs in ",
@@ -840,7 +841,7 @@ impl Occupant {
                 ..
             } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": agent ",
                 q(label.clone()),
                 " has its own worktree at ",
@@ -852,7 +853,7 @@ impl Occupant {
             ],
             Occupant::Agent { label, .. } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": agent ",
                 q(label.clone()),
                 " started working in it while this agent was shutting down. Remove it from \
@@ -860,7 +861,7 @@ impl Occupant {
             ],
             Occupant::Project { name, path } => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": project ",
                 q(name.clone()),
                 " has its repository at ",
@@ -870,13 +871,13 @@ impl Occupant {
             ],
             Occupant::BeingCreated => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 ": an agent is being created in it while this agent was shutting down. Remove \
                  it from the worktree manager if you still want it gone."
             ],
             Occupant::Process(what) => crate::status_text![
                 "Kept the worktree at ",
-                q(worktree.to_string()),
+                n(worktree.to_string()),
                 format!(
                     ": {what}. Remove it from the worktree manager once that has stopped, if \
                      you still want it gone."

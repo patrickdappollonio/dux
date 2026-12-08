@@ -9188,7 +9188,7 @@ mod tests {
             .worker_tx
             .send(WorkerEvent::WorktreeRemoveCompleted {
                 session_id: "s1".to_string(),
-                result: Err("git refused".to_string()),
+                result: Err("git refused".into()),
             })
             .expect("channel send");
         app.drain_events();
@@ -9524,7 +9524,7 @@ mod tests {
             .worker_tx
             .send(WorkerEvent::WorktreeRemoveCompleted {
                 session_id: "s1".to_string(),
-                result: Err("fatal: not a git repository".to_string()),
+                result: Err("fatal: not a git repository".into()),
             })
             .expect("channel send");
         app.drain_events();
@@ -9609,7 +9609,7 @@ mod tests {
                 .worker_tx
                 .send(WorkerEvent::WorktreeRemoveCompleted {
                     session_id: "s1".to_string(),
-                    result: Err(message),
+                    result: Err(message.into()),
                 })
                 .expect("channel send");
             app.drain_events();

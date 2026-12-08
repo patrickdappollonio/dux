@@ -1054,3 +1054,145 @@ async fn cli_reader_handles_real_leftover_delete_route_answers() {
     );
     assert!(!branch_exists(&repo, "free"));
 }
+
+#[tokio::test]
+async fn occupied_worktree_and_leftover_deletes_return_occupant_and_folder_chips() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let managed = root.join("worktrees").join("repo");
+    std::fs::create_dir_all(&managed).unwrap();
+    let wt = managed.join("busy-wt");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "busy-wt",
+            wt.to_string_lossy().as_ref(),
+        ],
+    );
+    let wt_sub = wt.join("sub");
+    std::fs::create_dir_all(&wt_sub).unwrap();
+
+    let leftover = managed.join("leftover-dir");
+    std::fs::create_dir_all(&leftover).unwrap();
+
+    let paths = paths_in(&root);
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: repo.to_string_lossy().into_owned(),
+                name: Some("repo".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .unwrap();
+        let n = chrono::Utc::now();
+        let standalone = |id: &str, title: &str, dir: &Path| dux_core::model::AgentSession {
+            id: id.to_string(),
+            slot_tab_id: format!("{id}-slot"),
+            provider: dux_core::model::ProviderKind::new("claude"),
+            title: Some(title.to_string()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: dux_core::model::SessionStatus::Detached,
+            created_at: n,
+            updated_at: n,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Folder(
+                dux_core::model::FolderWorkspace::chosen(dir.to_string_lossy().into_owned()),
+            ),
+        };
+        store
+            .create_session(&standalone("s-wt", "solo-wt", &wt_sub))
+            .unwrap();
+        store
+            .create_session(&standalone("s-lo", "solo-lo", &leftover))
+            .unwrap();
+        store
+            .record_leftover_folder(&dux_core::leftover_folders::LeftoverFolderRecord {
+                path: leftover.to_string_lossy().into_owned(),
+                project_id: "p1".to_string(),
+                branches: Vec::new(),
+                provenance: None,
+                identity: dux_core::leftover_folders::FolderIdentity {
+                    dev: 1,
+                    ino: 1,
+                    birth_ns: None,
+                },
+            })
+            .unwrap();
+    }
+    let mut engine = bootstrap_engine(&paths).unwrap();
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(handle, Router::<AppState>::new(), RouterParams::plain_http());
+    let addr = serve_on_loopback(app).await;
+
+    // 1. Worktree manager DELETE on occupied worktree.
+    let (status, headers, body) = delete_with_headers(addr, "p1", &wt, "").await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(header(&headers, "x-dux-reason"), Some("in-the-way"), "{body}");
+    let wt_json = reply(&body);
+    let wt_segments = wt_json["segments"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected segments in {wt_json}"));
+    let wt_short = dux_core::home_path::shorten_home(&wt);
+    assert!(
+        wt_segments.contains(&serde_json::json!({ "name": wt_short, "quoted": false })),
+        "worktree folder must be a chip: {wt_segments:?}"
+    );
+    assert!(
+        wt_segments.contains(&serde_json::json!({ "name": "solo-wt", "quoted": true })),
+        "occupant name must be a chip: {wt_segments:?}"
+    );
+
+    // 2. Leftover folder POST delete on occupied folder.
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/projects/p1/leftover-folders/delete"))
+        .json(&serde_json::json!({
+            "path": leftover.to_string_lossy(),
+            "delete_branches": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    let lo_status = resp.status().as_u16();
+    let lo_headers = resp.headers().clone();
+    let lo_body = resp.text().await.unwrap();
+    assert_eq!(lo_status, 409, "{lo_body}");
+    assert_eq!(
+        header(&lo_headers, "x-dux-reason"),
+        Some("in-the-way"),
+        "{lo_body}"
+    );
+    let lo_json = reply(&lo_body);
+    let lo_segments = lo_json["segments"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected segments in {lo_json}"));
+    let lo_short = dux_core::home_path::shorten_home(&leftover);
+    assert!(
+        lo_segments.contains(&serde_json::json!({ "name": lo_short, "quoted": false })),
+        "leftover folder must be a chip: {lo_segments:?}"
+    );
+    assert!(
+        lo_segments.contains(&serde_json::json!({ "name": "solo-lo", "quoted": true })),
+        "occupant name must be a chip: {lo_segments:?}"
+    );
+}

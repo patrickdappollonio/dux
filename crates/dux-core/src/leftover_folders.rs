@@ -474,7 +474,7 @@ pub enum LeftoverRemovalOutcome {
     /// Something is using the folder.
     Busy {
         /// What.
-        reason: String,
+        reason: crate::engine::KeptReason,
     },
     /// The delete failed part-way; what is left. The record stays.
     StillThere {
@@ -665,12 +665,13 @@ impl AdmittedLeftoverRemoval {
             }
         };
         let none = crate::engine::RemovalProcesses::none();
-        let looked = crate::engine::wait_then_last_look(
+        let looked = crate::engine::wait_then_last_look_in(
             &lease,
             &record.path,
             self.wait,
             |_| {},
             &[&self.registry],
+            crate::engine::RemovalPlace::CreatedFolder,
             || {
                 crate::engine::occupant_after_wait(
                     &lease,
@@ -682,14 +683,18 @@ impl AdmittedLeftoverRemoval {
             },
         );
         if let Err(reason) = looked {
-            lease.finish(Err(reason.clone()));
+            lease.finish(Err(crate::status_text::StatusText::from(
+                reason.prose().clone(),
+            )));
             return Ok(LeftoverRemovalOutcome::Busy { reason });
         }
         // Everything again, immediately before the delete.
         let refused = match folder_state(&record) {
             FolderState::Present => self.refusal(&record),
             FolderState::Gone => {
-                lease.finish(Err("the folder was already gone".to_string()));
+                lease.finish(Err(crate::status_text::StatusText::plain(
+                    "the folder was already gone",
+                )));
                 let branches = self.branch_fates(&record);
                 settle(&branches);
                 return Ok(LeftoverRemovalOutcome::FolderAlreadyGone { branches });
@@ -697,15 +702,15 @@ impl AdmittedLeftoverRemoval {
             FolderState::Unreadable(reason) => Some(LeftoverRemovalOutcome::Unreadable { reason }),
         };
         if let Some(refused) = refused {
-            lease.finish(Err(leftover_removal_report(&record.path, &refused)
-                .message
-                .to_string()));
+            lease.finish(Err(leftover_removal_report(&record.path, &refused).message));
             return Ok(refused);
         }
         if let Err(error) = std::fs::remove_dir_all(&record.path) {
             let (leftovers, more) =
                 git::list_leftovers(Path::new(&record.path), git::LEFTOVERS_NAMED);
-            lease.finish(Err(error.to_string()));
+            lease.finish(Err(crate::status_text::StatusText::plain(
+                error.to_string(),
+            )));
             return Ok(LeftoverRemovalOutcome::StillThere {
                 leftovers,
                 more,
@@ -1030,8 +1035,10 @@ pub fn leftover_removal_report(
         ]),
         LeftoverRemovalOutcome::Busy { reason } => warning(crate::status_text![
             "Nothing was deleted from ",
-            n(path),
-            format!(": {reason}. Try again once it has stopped.")
+            n(crate::home_path::shorten_home(Path::new(path))),
+            ": ",
+            crate::engine::strip_trailing_period(reason.prose()),
+            ". Try again once it has stopped."
         ]),
         LeftoverRemovalOutcome::StillThere {
             leftovers,
@@ -1841,6 +1848,45 @@ mod tests {
             LeftoverRemovalOutcome::Busy { .. }
         ));
         assert!(fx.folder.exists());
+    }
+
+    #[test]
+    fn busy_leftover_refusal_keeps_occupant_name_and_folder_as_chips() {
+        use crate::prose::ProseSegment;
+        let mut fx = fixture();
+        let mut standalone = crate::engine::test_support::sample_standalone_session(
+            "s3",
+            fx.folder.to_str().unwrap(),
+        );
+        standalone.title = Some("solo".to_string());
+        fx.engine.sessions.push(standalone);
+
+        let outcome = delete(&fx, &[]);
+        assert!(
+            matches!(outcome, LeftoverRemovalOutcome::Busy { .. }),
+            "expected Busy, got {outcome:?}"
+        );
+        let path = fx.folder.to_string_lossy().into_owned();
+        let short = crate::home_path::shorten_home(&fx.folder);
+        let report = leftover_removal_report(&path, &outcome);
+        let segments = report
+            .message
+            .segments()
+            .expect("busy leftover refusal must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: short.clone(),
+                quoted: false,
+            }),
+            "folder must be a chip segment: {segments:?}"
+        );
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "solo".into(),
+                quoted: true,
+            }),
+            "occupant name must be a chip segment: {segments:?}"
+        );
     }
 
     #[test]

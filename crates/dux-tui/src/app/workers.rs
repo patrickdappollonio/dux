@@ -1425,7 +1425,11 @@ impl App {
         }
     }
 
-    fn apply_worktree_remove_failed(&mut self, session_id: &str, message: String) {
+    fn apply_worktree_remove_failed(
+        &mut self,
+        session_id: &str,
+        message: dux_core::status_text::StatusText,
+    ) {
         let session_present = self.engine.sessions.iter().any(|s| s.id == session_id);
         if let Some(op) = self.pending_delete_ops.remove(session_id) {
             let outcome = if session_present {

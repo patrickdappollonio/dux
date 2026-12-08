@@ -403,11 +403,27 @@ mod tests {
             1,
             "managed agent occupant must name the folder once: {refused_now}"
         );
-        let refused_clear = engine
+        let refused_clear_prose = engine
             .destructive_check(target.path())
             .clear_prose(&[&claim], "delete")
-            .unwrap_err()
-            .plain();
+            .unwrap_err();
+        assert!(
+            refused_clear_prose
+                .segments()
+                .contains(&crate::prose::ProseSegment::Name {
+                    name: short.clone(),
+                    quoted: false,
+                })
+                && refused_clear_prose
+                    .segments()
+                    .contains(&crate::prose::ProseSegment::Name {
+                        name: "s1-title".into(),
+                        quoted: true,
+                    }),
+            "clear_prose must carry folder and occupant name as chips: {:?}",
+            refused_clear_prose.segments()
+        );
+        let refused_clear = refused_clear_prose.plain();
         assert_eq!(
             refused_clear.matches(&short).count(),
             1,
@@ -419,11 +435,27 @@ mod tests {
             crate::engine::test_support::sample_standalone_session("s2", &target_str);
         standalone.title = Some("solo".to_string());
         engine.sessions.push(standalone);
-        let refused_solo = engine
+        let refused_solo_prose = engine
             .destructive_check(target.path())
             .clear_prose(&[&claim], "delete")
-            .unwrap_err()
-            .plain();
+            .unwrap_err();
+        assert!(
+            refused_solo_prose
+                .segments()
+                .contains(&crate::prose::ProseSegment::Name {
+                    name: short.clone(),
+                    quoted: false,
+                })
+                && refused_solo_prose
+                    .segments()
+                    .contains(&crate::prose::ProseSegment::Name {
+                        name: "solo".into(),
+                        quoted: true,
+                    }),
+            "clear_prose must carry folder and standalone occupant name as chips: {:?}",
+            refused_solo_prose.segments()
+        );
+        let refused_solo = refused_solo_prose.plain();
         assert_eq!(
             refused_solo.matches(&short).count(),
             1,

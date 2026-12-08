@@ -2373,7 +2373,7 @@ mod tests {
             let _ =
                 engine.drive_delete_followup(&crate::engine::EventReaction::WorktreeRemoveFailed {
                     session_id: "s1".to_string(),
-                    message: "not a working tree".to_string(),
+                    message: "not a working tree".into(),
                 });
             let view = engine.operations.view(&id, Instant::now()).unwrap();
             assert_eq!(

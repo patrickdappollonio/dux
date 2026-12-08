@@ -380,7 +380,7 @@ mod tests {
             EventReaction::Multi(vec![EventReaction::Nothing]),
             EventReaction::WorktreeRemoveFailed {
                 session_id: "s1".to_string(),
-                message: "boom".to_string(),
+                message: "boom".into(),
             },
         ] {
             assert_eq!(

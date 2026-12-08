@@ -468,7 +468,7 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
         };
         let outcome = match &event {
             crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
-                Some(result.clone().map(|_| ()))
+                Some(result.clone().map(|_| ()).map_err(|err| err.to_string()))
             }
             _ => None,
         };

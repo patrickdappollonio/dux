@@ -1136,9 +1136,13 @@ pub(crate) enum TuiDeleteOutcome {
     SucceededGone { our_busy_still_showing: bool },
     /// Git removal failed and the session record is still present, so the message
     /// can name the agent.
-    FailedNamed { message: String },
+    FailedNamed {
+        message: dux_core::status_text::StatusText,
+    },
     /// Git removal failed and the session was already gone, so it cannot.
-    FailedBare { message: String },
+    FailedBare {
+        message: dux_core::status_text::StatusText,
+    },
 }
 
 /// Handler-resolved outcome for a PR-lookup op; both arms only dismiss the keyed
