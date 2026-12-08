@@ -426,6 +426,10 @@ thread_local! {
     /// The time the rest of a cut-off paste is measured by on this thread, in
     /// place of the clock, for a test that sets how much time passes.
     pub(crate) static PASTE_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+
+    /// Count of [`App::engine_refusal_status`] calls on this thread, for tests
+    /// checking that a confirm path uses the shared helper.
+    pub(crate) static ENGINE_REFUSAL_STATUS_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The time the rest of a cut-off paste is measured by.
@@ -6340,6 +6344,8 @@ impl App {
         &self,
         error: &anyhow::Error,
     ) -> Option<dux_core::status_text::StatusText> {
+        #[cfg(test)]
+        ENGINE_REFUSAL_STATUS_CALLS.set(ENGINE_REFUSAL_STATUS_CALLS.get() + 1);
         if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
             Some(self.engine.terminal_refusal(in_the_way).into())
         } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {

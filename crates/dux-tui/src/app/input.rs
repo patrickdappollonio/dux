@@ -42883,8 +42883,14 @@ cyan = "#00ffff"
             plain_folder: false,
             focus: ConfirmFocus::Cancel,
         };
+        let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
         drop(claim);
+        assert_eq!(
+            crate::app::ENGINE_REFUSAL_STATUS_CALLS.get(),
+            calls_before + 1,
+            "confirming a refused discard must show the refusal through the shared helper"
+        );
         assert_eq!(app.status.tone(), StatusTone::Error);
         assert!(
             !app.status.text().starts_with("Discard failed:"),
@@ -42985,7 +42991,13 @@ cyan = "#00ffff"
             input,
             back: back(),
         };
+        let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
         app.confirm_attach_pull_request_input();
+        assert_eq!(
+            crate::app::ENGINE_REFUSAL_STATUS_CALLS.get(),
+            calls_before + 1,
+            "confirming a refused PR attach must show the refusal through the shared helper"
+        );
         assert_eq!(app.status.tone(), StatusTone::Error);
         let (_, _, status_text) = app
             .status
@@ -43011,7 +43023,13 @@ cyan = "#00ffff"
             input,
             back: back(),
         };
+        let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
         app.confirm_attach_pull_request_input();
+        assert_eq!(
+            crate::app::ENGINE_REFUSAL_STATUS_CALLS.get(),
+            calls_before + 1,
+            "confirming a failed PR attach must route plain errors through the shared helper"
+        );
         assert_eq!(app.status.tone(), StatusTone::Error);
         assert!(
             app.status.text().contains("GitHub integration"),
