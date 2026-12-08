@@ -27,13 +27,17 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
   const held = useRef(draft)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
+  function clearRefusal() {
+    setRefusal(null)
+    setRefusalTone("error")
+    setRefusalRetryable(false)
+  }
+
   if (opening.open !== open || opening.target !== target) {
     setOpening({ open, target, generation: opening.generation + 1 })
     setBlockers(null)
     setPending(false)
-    setRefusal(null)
-    setRefusalTone("error")
-    setRefusalRetryable(false)
+    clearRefusal()
   }
 
   useEffect(() => {
@@ -55,9 +59,7 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
     const sentIn = generation.current
     const sentDraft = held.current
     setPending(true)
-    setRefusal(null)
-    setRefusalTone("error")
-    setRefusalRetryable(false)
+    clearRefusal()
     let answer: ConfirmAnswer
     try {
       answer = await send(blockers === null ? null : blockers.map((blocker) => blocker.key))
