@@ -51,7 +51,7 @@ export async function postLogout(): Promise<LogoutAnswer> {
   if (outcome.taken) return { kind: "ok" }
   return {
     kind: "refused",
-    message: refusalSentence(outcome.reply.status, errorBody(outcome), "sign out"),
+    message: refusalSentence(outcome, "sign out"),
   }
 }
 
@@ -91,12 +91,7 @@ export async function postPassword(change: {
   }
   return {
     kind: "refused",
-    message: refusalSentence(
-      outcome.reply.status,
-      err,
-      "change the password",
-      outcome.reply.headers?.get("retry-after") ?? null,
-    ),
+    message: refusalSentence(outcome, "change the password"),
     score: count(err.json.score),
     ...(isOwnWording(err) ? { ownWording: true as const } : {}),
   }
@@ -116,6 +111,6 @@ export async function postDismissNoAuthWarning(): Promise<void> {
     )
   }
   if (!outcome.taken) {
-    throw new Error(refusalSentence(outcome.reply.status, errorBody(outcome), "save that choice"))
+    throw new Error(refusalSentence(outcome, "save that choice"))
   }
 }

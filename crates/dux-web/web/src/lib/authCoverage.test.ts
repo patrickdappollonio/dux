@@ -13,10 +13,18 @@ function json(status: number, body: unknown): Response {
   })
 }
 
-let answer: () => Response = () => json(401, { error: "auth_required" })
+// A signed-out request, as the server's sign-in layer refuses it.
+function signedOut(): Response {
+  return new Response(JSON.stringify({ error: "auth_required" }), {
+    status: 401,
+    headers: { "content-type": "application/json", "x-dux-reason": "auth-required" },
+  })
+}
+
+let answer: () => Response = signedOut
 
 beforeEach(() => {
-  answer = () => json(401, { error: "auth_required" })
+  answer = signedOut
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string) =>

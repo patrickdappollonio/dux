@@ -12,6 +12,15 @@ function json(status: number, body: unknown): Response {
   })
 }
 
+// An answer that is not a 2xx, as the server's sign-in layer and routes send it:
+// the reason in `x-dux-reason`, the JSON code beside it.
+function refused(status: number, reason: string, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "x-dux-reason": reason },
+  })
+}
+
 const SIGNED_OUT = {
   password_set: true,
   required_here: true,
@@ -152,7 +161,7 @@ describe("initAuthGate", () => {
   it("shows the blocked page for a blocked address", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => json(403, { error: "blocked" })),
+      vi.fn(async () => refused(403, "blocked", { error: "blocked" })),
     )
     const g = await load()
     await g.initAuthGate()
@@ -162,7 +171,9 @@ describe("initAuthGate", () => {
   it("shows the broken page for an invalid auth config", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => json(503, { error: "auth_config_invalid", detail: "bad hash" })),
+      vi.fn(async () =>
+        refused(503, "auth-config-invalid", { error: "auth_config_invalid", detail: "bad hash" }),
+      ),
     )
     const g = await load()
     await g.initAuthGate()
@@ -325,7 +336,7 @@ describe("socket close codes", () => {
   it("4403 shows the blocked page at once, with nothing left to ask the status route", async () => {
     const g = await load()
     await g.initAuthGate()
-    const fetchMock = vi.fn(async () => json(403, { error: "blocked" }))
+    const fetchMock = vi.fn(async () => refused(403, "blocked", { error: "blocked" }))
     vi.stubGlobal("fetch", fetchMock)
     g.reportSocketAuthClose(4403)
     expect(g.getAuthPhase()).toStrictEqual({ kind: "blocked" })
@@ -413,7 +424,11 @@ describe("signIn", () => {
 
   it("stays signed out on a wrong password", async () => {
     statusBody = SIGNED_OUT
-    loginReply = () => json(401, { error: "auth_required" })
+    loginReply = () =>
+      refused(401, "wrong-password", {
+        error: "wrong_password",
+        message: "That password is not right.",
+      })
     const g = await load()
     await g.initAuthGate()
     expect(await g.signIn("nope")).toEqual({ kind: "wrong" })
@@ -422,7 +437,7 @@ describe("signIn", () => {
 
   it("moves to the blocked page when the login is refused as blocked", async () => {
     statusBody = SIGNED_OUT
-    loginReply = () => json(403, { error: "blocked" })
+    loginReply = () => refused(403, "blocked", { error: "blocked" })
     const g = await load()
     await g.initAuthGate()
     await g.signIn("x")
@@ -747,7 +762,7 @@ describe("signing out where no password is needed", () => {
   it("goes to the blocked page when the logout is refused as blocked", async () => {
     const g = await load()
     await g.initAuthGate()
-    logoutReply = () => json(403, { error: "blocked" })
+    logoutReply = () => refused(403, "blocked", { error: "blocked" })
     expect(await g.signOut()).toEqual({ kind: "gate" })
     expect(g.getAuthPhase()).toStrictEqual({ kind: "blocked" })
   })

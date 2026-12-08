@@ -1,5 +1,5 @@
 // Public auth routes (status and login); deliberately use plain `fetch` rather than `apiFetch`
-// because they run while signed out and a login 401 means wrong password, not session expiry.
+// because they run while signed out and a login's wrong-password 401 is not a session expiry.
 
 import { apiUrl } from "./apiBase"
 import {
@@ -12,7 +12,7 @@ import {
 } from "./authErrors"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { isDeadline, withDeadline } from "./deadline"
-import { type Outcome, readReply } from "./reply"
+import { type Outcome, answeredOk, isStrangerRefusal, readReply } from "./reply"
 
 export { retryAfterSeconds }
 
@@ -79,18 +79,13 @@ function isStatusDocument(raw: unknown): boolean {
   )
 }
 
-// Statuses a working dux never returns on the public status route; transient 5xx/408/429/403 stay unknown.
-function foreignRefusal(status: number): boolean {
-  return status === 401 || status === 404 || status === 405
-}
-
 export type StatusAnswer =
   | { kind: "status"; status: AuthStatus }
   | { kind: "blocked" }
   | { kind: "broken"; detail: string }
   /** The server answered, but not with the document (an older server). */
   | { kind: "unknown" }
-  /** Something that is not dux answered (see `foreignRefusal`). */
+  /** Something that is not dux answered (see `isStrangerRefusal`). */
   | { kind: "not_dux" }
   /** No answer at all: the network failed, or the deadline passed. */
   | { kind: "unreachable"; timedOut: boolean }
@@ -123,18 +118,18 @@ async function readAuthStatus(signal: AbortSignal): Promise<StatusAnswer> {
 }
 
 function statusAnswer(outcome: Outcome<unknown>): StatusAnswer {
-  const { status, bodyError } = outcome.reply
+  const { bodyError } = outcome.reply
   if (!outcome.taken) {
     const gate = gateAnswer(outcome)
     if (gate !== null) return gate
-    // A refusal that names its reason or carries a JSON code is dux's own, whatever its status.
-    const coded = outcome.reason !== null || str(record(outcome.body).error) !== null
-    if (!foreignRefusal(status) || coded) return { kind: "unknown" }
+    // Only a 401, 404 or 405 that names no reason is evidence of another server;
+    // transient 5xx, 408, 429 and 403 stay unknown.
+    if (!isStrangerRefusal(outcome)) return { kind: "unknown" }
     // Only an answer read whole is evidence; one cut mid-read stays unknown.
     return bodyError !== null ? { kind: "unknown" } : { kind: "not_dux" }
   }
   // Only a complete non-JSON 200 (SyntaxError) proves a foreign server; mid-read cuts stay unknown.
-  if (status !== 200) return { kind: "unknown" }
+  if (!answeredOk(outcome)) return { kind: "unknown" }
   if (bodyError !== null) {
     return bodyError instanceof SyntaxError ? { kind: "not_dux" } : { kind: "unknown" }
   }
@@ -168,22 +163,20 @@ export async function postLogin(password: string): Promise<LoginAnswer> {
   }
   const outcome = await readReply(resp, { change: true })
   if (outcome.taken) return { kind: "ok" }
-  const { status } = outcome.reply
-  const body = { json: record(outcome.body), text: outcome.reply.text }
-  // Every 401 from the sign-in route means the password did not sign in.
-  if (status === 401) return { kind: "wrong" }
+  if (outcome.reason === "wrong-password") return { kind: "wrong" }
   if (outcome.reason === "rate-limited") {
+    const json = record(outcome.body)
     return {
       kind: "rate_limited",
       retryAfterSeconds: retryAfterSeconds(
         outcome.reply.headers?.get("retry-after") ?? null,
-        body.json,
+        json,
         Date.now(),
       ),
-      from: limitedFrom(body.json),
+      from: limitedFrom(json),
     }
   }
   const gate = gateAnswer(outcome)
   if (gate !== null) return gate as LoginAnswer
-  return { kind: "refused", message: refusalSentence(status, body, "sign in") }
+  return { kind: "refused", message: refusalSentence(outcome, "sign in") }
 }

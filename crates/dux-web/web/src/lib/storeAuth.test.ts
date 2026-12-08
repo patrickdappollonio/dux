@@ -62,8 +62,16 @@ function json(status: number, body?: unknown): Response {
   })
 }
 
+// A protected request without a session, as the server's sign-in layer refuses it.
+function signedOutAnswer(): Response {
+  return new Response(JSON.stringify({ error: "auth_required" }), {
+    status: 401,
+    headers: { "content-type": "application/json", "x-dux-reason": "auth-required" },
+  })
+}
+
 function protectedAnswer(body: unknown): Response {
-  return signedIn || !passwordSet ? json(200, body) : json(401, { error: "auth_required" })
+  return signedIn || !passwordSet ? json(200, body) : signedOutAnswer()
 }
 
 const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
@@ -82,7 +90,13 @@ const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
   if (url.endsWith("/api/v1/auth/login")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string }
     if (body.password !== "correct horse battery staple") {
-      return json(401, { error: "auth_required" })
+      return new Response(
+        JSON.stringify({ error: "wrong_password", message: "That password is not right." }),
+        {
+          status: 401,
+          headers: { "content-type": "application/json", "x-dux-reason": "wrong-password" },
+        },
+      )
     }
     signedIn = true
     return json(204)
@@ -347,7 +361,7 @@ describe("an app socket reopened twice before its dux is confirmed", () => {
     // A refetch would hide a frame applied too early, so it hangs.
     holdWorkspace = () => {}
     // The older open's check fails (B refuses this browser's session).
-    heldBuilds[0](json(401, { error: "auth_required" }))
+    heldBuilds[0](signedOutAnswer())
     await settle()
     expect(store.getSnapshot().spine?.sessions.map((s) => s.id)).not.toContain("only-on-b")
     await vi.waitFor(() => expect(gate.getAuthPhase()).toEqual({ kind: "other_dux" }))

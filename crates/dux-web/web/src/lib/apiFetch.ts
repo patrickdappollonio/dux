@@ -2,7 +2,7 @@
 // 2xx answers still deliver after a session ends; auth refusals from an ended session are not reported to the gate.
 
 import { apiUrl } from "./apiBase"
-import { brokenDetail, isAuthRequired, isBlocked, readErrorBody, str } from "./authErrors"
+import { readErrorBody, str } from "./authErrors"
 import {
   authEpoch,
   authPaused,
@@ -105,29 +105,24 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const current = authEpoch() === sentIn
   if (resp.ok) return resp
   if (resp.status !== 401 && resp.status !== 403 && resp.status !== 503) return resp
-  const body = await readErrorBody(resp)
   const reason = resp.headers?.get(REASON_HEADER) ?? null
-  if (reason === "auth-required" || isAuthRequired(resp.status, body)) {
+  if (reason === "auth-required") {
     if (current) reportUnauthorized()
     throw new AuthInterruptedError("refused", "signed_out")
   }
-  if (resp.status === 401 && reason === null && str(body.json.error) === null) {
-    // Every dux 401 carries its code, so one without came from something else:
+  if (resp.status === 401 && reason === null) {
+    // Every dux 401 names its reason, so one without came from something else:
     // not this browser's session ending. The status route says what it was.
     if (current) reportUnrecognizedRefusal()
     return resp
   }
-  if (reason === "blocked" || isBlocked(resp.status, body)) {
+  if (reason === "blocked") {
     // About the address, not the session, so it holds whichever session asked.
     reportBlocked()
     throw new AuthInterruptedError("refused", "blocked")
   }
-  const detail =
-    reason === "auth-config-invalid"
-      ? (str(body.json.detail) ?? "")
-      : brokenDetail(resp.status, body)
-  if (detail !== undefined) {
-    reportBroken(detail)
+  if (reason === "auth-config-invalid") {
+    reportBroken(str((await readErrorBody(resp)).json.detail) ?? "")
     throw new AuthInterruptedError("refused", "broken")
   }
   return resp
