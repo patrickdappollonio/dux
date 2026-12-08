@@ -999,8 +999,13 @@ describe("missing subjects vs passing failures", () => {
     ])
   })
 
-  it("tells a release-notes failure once even when the HTTP error arrives before the websocket status, then tells a later separate read", async () => {
+  it("tells a release-notes failure once in both arrival orders on first try and retry, and cleans up suppression afterwards", async () => {
     const transient = ["dux could not fetch the release notes right now. Try again."]
+    const missing = [
+      "GitHub has no published release for tag ",
+      chip("v1.2.3"),
+      ", so there are no release notes to show.",
+    ]
     let resolveNotes: (r: Response) => void = () => {}
     handler = (url) => {
       if (!url.includes("/api/v1/release-notes")) return null
@@ -1010,63 +1015,101 @@ describe("missing subjects vs passing failures", () => {
     }
 
     const mod = await loadStore()
-    // 1) Dialog stays open: HTTP 503 arrives first, then the server's status for the same read.
+    const sendStatus = (tone: string, message: string) => {
+      mod.eventsSocket.onEvent({
+        event: "status",
+        key: "release-notes-fetch",
+        tone,
+        message,
+      } as never)
+    }
+    // After a read completes, neither a busy nor an error status from a later
+    // separate read may be swallowed by stale suppression entries.
+    const expectLaterSeparateReadTold = (label: string) => {
+      const before = notices.length
+      sendStatus("busy", `Busy for ${label}`)
+      sendStatus("error", `Error for ${label}`)
+      expect(notices.slice(before)).toEqual([
+        { tone: "busy", message: `Busy for ${label}` },
+        { tone: "error", message: `Error for ${label}` },
+      ])
+    }
+
+    // Order A: websocket status arrives BEFORE the HTTP answer (first try + retry, open dialog).
     mod.openReleaseNotes()
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "release-notes-fetch",
-      tone: "busy",
-      message: "Fetching the release notes from GitHub...",
-    } as never)
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(transient))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(notices).toEqual([])
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("retryable")
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after status-first first try")
+
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(missing))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(notices).toEqual([])
+    resolveNotes(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missing),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(missing)
+    expect(mod.getSnapshot().firstLoad?.errorKind).toBe("missing")
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after status-first retry")
+
+    // Status-first when the dialog closed before the HTTP answer arrived: told once as a notice.
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    sendStatus("error", proseText(transient))
+    expect(notices).toEqual([])
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: transient })
+    expectLaterSeparateReadTold("after status-first closed dialog")
+
+    // Order B: HTTP answer arrives BEFORE the websocket status (first try + retry, open dialog).
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
     resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
     await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
     expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
     expect(notices).toEqual([])
-
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "release-notes-fetch",
-      tone: "error",
-      message: proseText(transient),
-    } as never)
+    sendStatus("error", proseText(transient))
     expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after answer-first first try")
 
-    // A later, separate read's status notice is told again.
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "release-notes-fetch",
-      tone: "error",
-      message: "A later separate release-notes read failed.",
-    } as never)
-    expect(notices).toEqual([
-      { tone: "error", message: "A later separate release-notes read failed." },
-    ])
+    notices.length = 0
+    mod.openReleaseNotes()
+    sendStatus("busy", "Fetching the release notes from GitHub...")
+    resolveNotes(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" }, missing),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(missing)
+    expect(notices).toEqual([])
+    sendStatus("error", proseText(missing))
+    expect(notices).toEqual([])
+    expectLaterSeparateReadTold("after answer-first retry")
 
-    // 2) Dialog closed before HTTP 503 arrives, then the server's status arrives after: still told once.
+    // Answer-first when the dialog closed before the HTTP answer arrived: told once as a notice.
     notices.length = 0
     mod.openReleaseNotes()
     mod.closeFirstLoad()
     resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
     await vi.waitFor(() => expect(notices).toHaveLength(1))
     expect(notices[0]).toEqual({ tone: "error", message: transient })
-
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "release-notes-fetch",
-      tone: "error",
-      message: proseText(transient),
-    } as never)
+    sendStatus("error", proseText(transient))
     expect(notices).toHaveLength(1)
-
-    // And a later separate read after that is told again.
-    mod.eventsSocket.onEvent({
-      event: "status",
-      key: "release-notes-fetch",
-      tone: "error",
-      message: "Another separate read failed.",
-    } as never)
-    expect(notices).toHaveLength(2)
-    expect(notices[1]).toEqual({ tone: "error", message: "Another separate read failed." })
+    expectLaterSeparateReadTold("after answer-first closed dialog")
   })
 
   it("keeps other suppressed operation notices suppressed across repeated non-busy status events", async () => {
