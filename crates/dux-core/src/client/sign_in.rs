@@ -24,7 +24,7 @@ fn send(name: &str, remote: &Remote, request: &Request) -> Result<Response, CliE
                     Exit::Unknown,
                     format!(
                         "{name} ({}) stopped answering after the request was sent, so whether it \
-                         took effect is unknown: {why}",
+                         took effect is unknown: {why}. Check the remote before trying again.",
                         remote.url
                     ),
                 )
@@ -148,16 +148,40 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
             Ok(reply) => sign_in_refused(name, &target, &reply).message,
             Err(error) => error.message,
         };
-        Some(format!(
-            "Signed in again, but could not tell {name} to end the previous sign-in: {}. It \
-             ends on its own once it goes unused for [server.auth] cli_token_idle_days.",
-            why.trim_end_matches('.')
+        Some(unconfirmed_end_sentence(
+            "Signed in again, but could not tell",
+            name,
+            remote,
+            "the previous sign-in",
+            &why,
         ))
     });
     Ok(SignedIn {
         token,
         old_sign_in_kept,
     })
+}
+
+/// Sentence for a sign-in or sign-out whose remote end could not be confirmed:
+/// names the remote once and names the sign-in directly in the closing clause.
+pub fn unconfirmed_end_sentence(
+    opening_prefix: &str,
+    name: &str,
+    remote: &Remote,
+    sign_in_noun: &str,
+    why: &str,
+) -> String {
+    let target = format!("{name} ({})", remote.url);
+    let trimmed = why.trim_end().trim_end_matches('.');
+    let (named, reason) = match trimmed.strip_prefix(&format!("{target} ")) {
+        Some(rest) => (target.as_str(), format!("it {rest}")),
+        None => (name, trimmed.to_string()),
+    };
+    format!(
+        "{opening_prefix} {named} to end {sign_in_noun}: {reason}. {} ends on its own once \
+         unused for [server.auth] cli_token_idle_days.",
+        super::workspace::sentence_start(sign_in_noun),
+    )
 }
 
 /// The error a sign-in or sign-out refusal means, decided from `x-dux-reason`
@@ -507,17 +531,17 @@ mod tests {
             format!("work (http://{addr}) is now a different dux")
         );
         let signed_in = login("work", &pinned_elsewhere, "right").unwrap();
+        let kept = signed_in.old_sign_in_kept.as_deref().expect("warning");
         assert_eq!(
-            signed_in.old_sign_in_kept.as_deref(),
-            Some(
-                format!(
-                    "Signed in again, but could not tell work to end the previous sign-in: work \
-                     (http://{addr}) is now a different dux. It ends on its own once it goes \
-                     unused for [server.auth] cli_token_idle_days."
-                )
-                .as_str()
+            kept,
+            format!(
+                "Signed in again, but could not tell work (http://{addr}) to end the previous \
+                 sign-in: it is now a different dux. The previous sign-in ends on its own once \
+                 unused for [server.auth] cli_token_idle_days."
             )
         );
+        assert_eq!(kept.matches("work").count(), 1, "{kept}");
+        assert!(!kept.contains("It ends on its own"), "{kept}");
         assert!(
             fake.seen()
                 .iter()

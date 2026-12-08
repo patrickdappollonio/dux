@@ -386,11 +386,12 @@ fn remote_logout(
         ))),
         Err(error) => Err(CliError::new(
             error.exit,
-            format!(
-                "Forgot the sign-in to {name} here, but could not tell {name} to end it: \
-                 {}. It ends on its own once it goes unused for [server.auth] \
-                 cli_token_idle_days.",
-                error.message.trim_end().trim_end_matches('.')
+            sign_in::unconfirmed_end_sentence(
+                "Forgot the sign-in here, but could not tell",
+                &name,
+                &remote,
+                "that sign-in",
+                &error.message,
             ),
         )),
     }

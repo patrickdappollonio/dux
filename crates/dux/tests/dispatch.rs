@@ -910,11 +910,18 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
         run.stderr(),
         format!(
             "warning: box is reached over plain HTTP, so this password crosses the network \
-             unencrypted\nSigned in again, but could not tell box to end the previous sign-in: \
-             box (http://127.0.0.1:{port}) answered with HTTP status 500. It said: \"the session \
-             store is busy\". It ends on its own once it goes unused for [server.auth] \
+             unencrypted\nSigned in again, but could not tell box (http://127.0.0.1:{port}) to \
+             end the previous sign-in: it answered with HTTP status 500. It said: \"the session \
+             store is busy\". The previous sign-in ends on its own once unused for [server.auth] \
              cli_token_idle_days.\n"
         )
+    );
+    let stderr = run.stderr();
+    let second_line = stderr.lines().nth(1).expect("second line");
+    assert_eq!(second_line.matches("box").count(), 1, "{second_line}");
+    assert!(
+        !second_line.contains("It ends on its own"),
+        "{second_line}"
     );
     assert_eq!(run.stdout(), "Signed in to box.\n");
 }
@@ -1014,33 +1021,32 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
     .expect("write the saved remotes");
 
     let plain_stderr = format!(
-        "Forgot the sign-in to plain here, but could not tell plain to end it: plain \
-         (http://127.0.0.1:{plain}) answered with HTTP status 500. It said: \"the session store \
-         is busy\". It ends on its own once it goes unused for [server.auth] \
-         cli_token_idle_days.\n"
+        "Forgot the sign-in here, but could not tell plain (http://127.0.0.1:{plain}) to end that \
+         sign-in: it answered with HTTP status 500. It said: \"the session store is busy\". That \
+         sign-in ends on its own once unused for [server.auth] cli_token_idle_days.\n"
     );
     for (name, want_code, want_stderr) in [
         (
             "broken",
             1,
-            "Forgot the sign-in to broken here, but could not tell broken to end it: Sign-in is \
+            "Forgot the sign-in here, but could not tell broken to end that sign-in: Sign-in is \
              misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload. \
-             It ends on its own once it goes unused for [server.auth] cli_token_idle_days.\n",
+             That sign-in ends on its own once unused for [server.auth] cli_token_idle_days.\n",
         ),
         (
             "banned",
             1,
-            "Forgot the sign-in to banned here, but could not tell banned to end it: dux refuses \
+            "Forgot the sign-in here, but could not tell banned to end that sign-in: dux refuses \
              requests from this address. Remove it from [server.auth] blocked_addresses in \
-             config.toml and reload. It ends on its own once it goes unused for [server.auth] \
+             config.toml and reload. That sign-in ends on its own once unused for [server.auth] \
              cli_token_idle_days.\n",
         ),
         (
             "limited",
             3,
-            "Forgot the sign-in to limited here, but could not tell limited to end it: Too many \
-             sign-in attempts from this address right now. Try again in 7 seconds. It ends on its \
-             own once it goes unused for [server.auth] cli_token_idle_days.\n",
+            "Forgot the sign-in here, but could not tell limited to end that sign-in: Too many \
+             sign-in attempts from this address right now. Try again in 7 seconds. That sign-in \
+             ends on its own once unused for [server.auth] cli_token_idle_days.\n",
         ),
         ("plain", 1, plain_stderr.as_str()),
     ] {
@@ -1048,6 +1054,12 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
         assert_eq!(run.code(), want_code, "{name}: {}", run.stderr());
         assert_eq!(run.stdout(), "", "{name}");
         assert!(!run.stderr().contains(".."), "{name}: {}", run.stderr());
+        assert_eq!(run.stderr().matches(name).count(), 1, "{name}: {}", run.stderr());
+        assert!(
+            !run.stderr().contains("It ends on its own"),
+            "{name}: {}",
+            run.stderr()
+        );
         assert_eq!(run.stderr(), want_stderr, "{name}");
     }
 

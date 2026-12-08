@@ -192,7 +192,7 @@ impl Client {
                 format!(
                     "{} answered the change without the record it was asked for, so whether it \
                      was made is unknown.",
-                    self.target()
+                    super::connect::target_subject(self.target())
                 ),
             )
             .into());
@@ -227,7 +227,7 @@ impl Client {
                 format!(
                     "{} took the change, so it may be running, but its answer could not be read: \
                      {}",
-                    self.target(),
+                    super::connect::target_subject(self.target()),
                     error.message
                 ),
             )
@@ -248,7 +248,7 @@ impl Client {
             format!(
                 "{} answered the change with server error {}, so whether the change was made is \
                  unknown.",
-                self.target(),
+                super::connect::target_subject(self.target()),
                 reply.status,
             ),
             reply,
@@ -275,7 +275,7 @@ impl Client {
                     "{} answered the change with HTTP status {}, which is not the answer this \
                      change gets, so whether it was made is unknown.\nCheck before running it \
                      again.",
-                    self.target(),
+                    super::connect::target_subject(self.target()),
                     reply.status
                 ),
             ));
@@ -299,7 +299,7 @@ impl Client {
                 format!(
                     "{} knows no operation {id}; a finished one is kept for \
                      [server] operation_retention_seconds, and none survive a restart",
-                    self.target()
+                    super::connect::target_subject(self.target())
                 ),
             ));
         }

@@ -358,14 +358,14 @@ impl Client {
                 format!(
                     "{} stopped answering after the change was sent, so whether it was made is \
                      unknown: {why}\nCheck before running it again.",
-                    self.target
+                    target_subject(&self.target)
                 ),
             ),
             TransportError::Unreachable(_)
             | TransportError::Dropped(_)
             | TransportError::DroppedAfterSend(_) => CliError::new(
                 Exit::NotRunning,
-                format!("{} does not answer: {error}", self.target),
+                format!("{} does not answer: {error}", target_subject(&self.target)),
             ),
         }
     }
@@ -395,7 +395,7 @@ impl Client {
                 Exit::Failed,
                 format!(
                     "{} answered something this client cannot read: {error}",
-                    self.target
+                    target_subject(&self.target)
                 ),
             )
         })
@@ -694,9 +694,23 @@ pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
     }
 }
 
+/// Capitalize the local target phrase when it opens a sentence, leaving a
+/// user-chosen remote name in its own case.
+pub(crate) fn target_subject(target: &str) -> &str {
+    if target == "this machine's dux" {
+        "This machine's dux"
+    } else {
+        target
+    }
+}
+
 pub(crate) fn reasonless_unavailable(target: &str, reply: &Response) -> String {
     append_said(
-        format!("{target} does not answer: HTTP status {}.", reply.status),
+        format!(
+            "{} does not answer: HTTP status {}.",
+            target_subject(target),
+            reply.status
+        ),
         reply,
     )
 }
@@ -709,22 +723,34 @@ pub(crate) fn reasonless_not_found(
     if reply.status != 404 {
         return None;
     }
-    let sentence = if remote.is_some() {
-        format!(
-            "{target} answered with HTTP status 404 and no dux reason; the address may not be a \
+    let subject = target_subject(target);
+    if remote.is_some() {
+        let sentence = format!(
+            "{subject} answered with HTTP status 404 and no dux reason; the address may not be a \
              dux, or it may be an older one."
-        )
+        );
+        Some(append_said(sentence, reply))
     } else {
-        format!("{target} answered with HTTP status 404 and no dux reason; it may be an older dux.")
-    };
-    Some(append_said(sentence, reply))
+        let opening = append_said(
+            format!(
+                "{subject} answered with HTTP status 404 and no dux reason; it may be an older \
+                 dux."
+            ),
+            reply,
+        );
+        Some(format!("{opening} Update and restart dux, then try again."))
+    }
 }
 
 /// The sentence a reasonless non-2xx reply carries: always names `target` and
 /// the HTTP status, quoting a short plain message from the other side after dux's.
 pub(crate) fn reasonless_sentence(target: &str, reply: &Response) -> String {
     append_said(
-        format!("{target} answered with HTTP status {}.", reply.status),
+        format!(
+            "{} answered with HTTP status {}.",
+            target_subject(target),
+            reply.status
+        ),
         reply,
     )
 }
@@ -1614,17 +1640,19 @@ mod tests {
         }
 
         let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
-        assert_non_dux_sentence(
-            &local_404,
-            Exit::Failed,
-            "this machine's dux",
-            404,
-            Some("It said: \"Not Found\"."),
+        assert_eq!(local_404.exit, Exit::Failed, "{}", local_404.message);
+        assert_eq!(
+            local_404.message,
+            "This machine's dux answered with HTTP status 404 and no dux reason; it may be an \
+             older dux. It said: \"Not Found\". Update and restart dux, then try again."
         );
+        let local_503 = local_client.refusal(&answered(503, &[], ""));
         assert!(
-            !local_404.message.contains("the address may not be a dux"),
+            local_503
+                .message
+                .starts_with("This machine's dux does not answer: HTTP status 503."),
             "{}",
-            local_404.message
+            local_503.message
         );
 
         for (status, body, want_exit, want_quote) in [

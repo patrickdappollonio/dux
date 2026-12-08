@@ -9065,7 +9065,7 @@ mod settings_tests {
             body: "{}",
             record_message: None,
             exit: Exit::Unknown,
-            sentence: "this machine's dux answered the change with HTTP status 201, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
+            sentence: "This machine's dux answered the change with HTTP status 201, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
         },
         AnsweredCase {
             route: AnsweredRoute::Project,
@@ -9079,7 +9079,7 @@ mod settings_tests {
             body: "",
             record_message: None,
             exit: Exit::Unknown,
-            sentence: "this machine's dux answered the change with HTTP status 204, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
+            sentence: "This machine's dux answered the change with HTTP status 204, which is not the answer this change gets, so whether it was made is unknown.\nCheck before running it again.",
         },
     ];
 
