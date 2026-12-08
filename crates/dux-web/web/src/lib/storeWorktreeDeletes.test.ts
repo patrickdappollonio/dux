@@ -141,6 +141,64 @@ async function loadStore() {
   return mod
 }
 
+describe("reading a project's worktrees twice in a row", () => {
+  const listing = (path: string) =>
+    new Response(
+      JSON.stringify({
+        entries: [
+          {
+            worktree_path: path,
+            branch_name: "feat",
+            branch: "feat",
+            adoptable: true,
+            reason: null,
+            dirty: false,
+            agent_id: null,
+          },
+        ],
+        leftovers: [],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+
+  it("keeps the newer answer when the older one arrives after it", async () => {
+    const held: ((r: Response) => void)[] = []
+    worktreesReply = () => new Promise<Response>((resolve) => held.push(resolve))
+    const mod = await import("./store")
+    await vi.waitFor(() => expect(mod.getSnapshot().bootstrap).not.toBeNull())
+    mod.openAttachWorktree("p1")
+    mod.openAttachWorktree("p1")
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1](listing("/wt/newer"))
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().attachWorktreeEntries.map((e) => e.worktree_path)).toEqual([
+        "/wt/newer",
+      ]),
+    )
+    held[0](listing("/wt/older"))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().attachWorktreeEntries.map((e) => e.worktree_path)).toEqual([
+      "/wt/newer",
+    ])
+  })
+
+  it("keeps the newer answer when the older one fails after it", async () => {
+    const held: ((r: Response) => void)[] = []
+    worktreesReply = () => new Promise<Response>((resolve) => held.push(resolve))
+    const mod = await import("./store")
+    await vi.waitFor(() => expect(mod.getSnapshot().bootstrap).not.toBeNull())
+    mod.openAttachWorktree("p1")
+    mod.openAttachWorktree("p1")
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1](listing("/wt/newer"))
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeLoading).toBe(false))
+    held[0](new Response("{}", { status: 500, headers: { "x-dux-reason": "failed" } }))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().attachWorktreeError).toBeNull()
+    expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(1)
+  })
+})
+
 describe("deleteProjectWorktree", () => {
   it("reports a clean delete as made and refreshes the worktrees and counts", async () => {
     deleteReply = () =>

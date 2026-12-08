@@ -30,7 +30,13 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { AttachedReplyError, ReplyError, errorNotice, isServerNoAnswer } from "./jsonRequest"
+import {
+  AttachedReplyError,
+  RecordFailedError,
+  ReplyError,
+  errorNotice,
+  isServerNoAnswer,
+} from "./jsonRequest"
 import {
   type Accepted,
   type FailureKind,
@@ -82,7 +88,6 @@ import { tabsApi } from "./tabsApi"
 import { browseApi } from "./browseApi"
 import {
   ConfigChangedError,
-  RecordFailedError,
   SetChangedError,
   type Taken,
   configApi,
@@ -6076,11 +6081,14 @@ export function closeGlobalEnv(): void {
 // The keys of the writes whose failure this page told the person itself: dux's
 // status for the same write is not shown again.
 const toldHere = new Set<string>()
+const TOLD_HERE_LIMIT = 20
 
 /** Takes away dux's status for a write whose record `operation` names, and
  * keeps its end from showing, since the caller tells what became of it. */
 function tellingOperation(operation: string): void {
-  if (toldHere.size >= 20) toldHere.clear()
+  if (!toldHere.has(operation) && toldHere.size >= TOLD_HERE_LIMIT) {
+    toldHere.delete(toldHere.values().next().value as string)
+  }
   toldHere.add(operation)
   dismissNotification(operation)
 }
@@ -7248,11 +7256,14 @@ export function openAttachWorktree(
   loadProjectWorktrees(projectId)
 }
 
+let worktreeReadSeq = 0
+
 function loadProjectWorktrees(projectId: string): void {
+  const seq = ++worktreeReadSeq
   projectsApi
     .worktrees(projectId)
     .then((res) => {
-      if (state.attachWorktreeTarget !== projectId) return
+      if (seq !== worktreeReadSeq || state.attachWorktreeTarget !== projectId) return
       setState({
         attachWorktreeEntries: res.entries,
         attachWorktreeLeftovers: (res.leftovers ?? []).map(normalizeLeftover),
@@ -7261,7 +7272,7 @@ function loadProjectWorktrees(projectId: string): void {
       })
     })
     .catch((e) => {
-      if (state.attachWorktreeTarget !== projectId) return
+      if (seq !== worktreeReadSeq || state.attachWorktreeTarget !== projectId) return
       setState({
         attachWorktreeLoading: false,
         attachWorktreeError: errorNotice(e, "Could not list the worktrees."),
