@@ -1,7 +1,8 @@
 import { CircleAlert, TriangleAlert } from "lucide-react"
+import { renderNotice } from "@/components/renderNotice"
 
 import { Notice } from "@/components/Notice"
-import { type Prose, renderProse } from "@/lib/prose"
+import { type Prose } from "@/lib/prose"
 
 /** dux's sentence for a settings save it stopped, shown in the form that sent
  * it, with its names as chips; a warning when part of the save was applied. */
@@ -20,7 +21,7 @@ export function ProjectSaveNotice({
       icon={danger ? CircleAlert : TriangleAlert}
     >
       <div className="wrap-break-word">
-        {typeof said === "string" ? said : renderProse(said)}
+        {renderNotice(said)}
       </div>
     </Notice>
   )

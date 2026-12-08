@@ -1,4 +1,5 @@
 import { FolderGit2, ExternalLink } from "lucide-react"
+import { renderNotice } from "@/components/renderNotice"
 
 import { Badge } from "@/components/ui/badge"
 import { IconTile } from "@/components/IconTile"
@@ -21,7 +22,6 @@ import {
   type FirstLoadDialogState,
 } from "@/lib/store"
 import type { WelcomeScreenView } from "@/lib/bootstrapApi"
-import { renderProse } from "@/lib/prose"
 import { hasRenderableBody, NO_NOTES_EXPLANATION } from "@/lib/releaseNotes"
 
 // Renders the first-run welcome and post-upgrade what's-new screens from server-projected plain prose.
@@ -215,12 +215,12 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
       ) : state.error !== null ? (
         state.errorKind === "missing" ? (
           <p data-testid="whats-new-missing" className="text-sm text-muted-foreground">
-            {typeof state.error === "string" ? state.error : renderProse(state.error)}
+            {renderNotice(state.error)}
           </p>
         ) : (
           <>
             <ErrorLine shape="block" data-testid="whats-new-error">
-              {typeof state.error === "string" ? state.error : renderProse(state.error)}
+              {renderNotice(state.error)}
             </ErrorLine>
             {state.errorKind === "retryable" ? (
               <div className="self-start">

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { renderNotice } from "@/components/renderNotice"
 import { Check, CircleAlert, TriangleAlert } from "lucide-react"
 import { Spinner } from "@/components/Spinner"
 import { CheckboxRow } from "@/components/CheckboxRow"
@@ -509,7 +510,7 @@ export function DeleteSessionDialog() {
           )}
           {filesError !== null && (
             <ErrorLine shape="block" announce="silent">
-              {typeof filesError === "string" ? filesError : renderProse(filesError)}
+              {renderNotice(filesError)}
             </ErrorLine>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { renderNotice } from "@/components/renderNotice"
 // Shared editor body mounted by either EditorOverlay or StandaloneEditor, never
 // both at once, so Monaco models and buffers stay single-owner.
 import { changedStatusLookup } from "@/lib/changedFiles"
@@ -25,7 +26,7 @@ import {
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import { type Notice, notify, notifyBusy, notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
-import { chip, endProse, prose, renderProse } from "@/lib/prose"
+import { chip, endProse, prose } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { fileApi } from "@/lib/fileApi"
 import { errorNotice } from "@/lib/jsonRequest"
@@ -2385,7 +2386,7 @@ function ErrorPane({
   return (
     <FailedLoad
       layout="center"
-      message={typeof message === "string" ? message : renderProse(message)}
+      message={renderNotice(message)}
       onRetry={onRetry}
     />
   )

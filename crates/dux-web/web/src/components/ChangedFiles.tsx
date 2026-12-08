@@ -9,6 +9,7 @@ import {
   useState,
   type ReactElement,
 } from "react"
+import { renderNotice } from "@/components/renderNotice"
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -556,13 +557,7 @@ const FileRow = memo(function FileRow({
         * click targets: the folder toggle on the left and the ⋯ trigger on the right. */}
       {refreshError !== null && (
         <div role="gridcell" className="shrink-0 px-2">
-          <SimpleTooltip
-            content={
-              typeof refreshError === "string"
-                ? refreshError
-                : renderProse(refreshError)
-            }
-          >
+          <SimpleTooltip content={renderNotice(refreshError)}>
             <RetryButton
               size="cell"
               warning
@@ -1212,7 +1207,7 @@ function FailedRow({
       <div role="gridcell" className="flex min-w-0 flex-1 items-center gap-2">
         <TriangleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
         <span className="min-w-0 flex-1 text-muted-foreground">
-          {typeof message === "string" ? message : renderProse(message)}
+          {renderNotice(message)}
         </span>
       </div>
       <div role="gridcell" className="shrink-0">

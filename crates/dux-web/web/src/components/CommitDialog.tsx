@@ -1,11 +1,11 @@
 import { useId, useState } from "react"
 import { TriangleAlert } from "lucide-react"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { renderNotice } from "@/components/renderNotice"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Notice } from "@/components/Notice"
 import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import { notifyError, notifySuccess, notifyWarning, type Notice as NoticeText } from "@/lib/notify"
-import { renderProse } from "@/lib/prose"
 import { git } from "@/lib/git"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { FormGroup, HelpLine } from "@/components/ui/form-group"
@@ -22,10 +22,6 @@ type CommitFailureTone = "field" | "try-again" | "refusal" | "log"
 interface CommitFailure {
   tone: CommitFailureTone
   message: NoticeText
-}
-
-function renderNotice(notice: NoticeText) {
-  return typeof notice === "string" ? notice : renderProse(notice)
 }
 
 function classifyCommitError(err: unknown): CommitFailure & { gone?: boolean } {
