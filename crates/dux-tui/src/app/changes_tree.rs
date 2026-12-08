@@ -934,9 +934,13 @@ impl App {
             .iter()
             .any(|pending| pending.status_key == status_key)
         {
-            self.set_info(format!(
-                "\"{label}\" is already being changed. Wait for that to finish before asking again."
-            ));
+            self.set_status_text(
+                StatusTone::Info,
+                dux_core::status_text![
+                    q(label),
+                    " is already being changed. Wait for that to finish before asking again."
+                ],
+            );
             return;
         }
         // Held for as long as the worker runs, like every other worktree
@@ -949,11 +953,7 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &worktree, what) {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                if let Some(segments) = dux_core::answer::reason_of(&refused).segments {
-                    self.set_error(dux_core::prose::Prose::from_segments(segments));
-                } else {
-                    self.set_error(refused.to_string());
-                }
+                self.set_engine_error(&refused);
                 return;
             }
             None => return,
@@ -1058,11 +1058,7 @@ impl App {
         let hold = match self.row_hold_for_git_change(&session_id, &folder, "delete the file") {
             Some(Ok(hold)) => hold,
             Some(Err(refused)) => {
-                if let Some(segments) = dux_core::answer::reason_of(&refused).segments {
-                    self.set_error(dux_core::prose::Prose::from_segments(segments));
-                } else {
-                    self.set_error(refused.to_string());
-                }
+                self.set_engine_error(&refused);
                 return;
             }
             None => return,
@@ -3230,5 +3226,81 @@ mod tests {
                 && names.contains(&short_nested.as_str()),
             "DiscardFile occupant prose must chip target, agent, and nested path: {prose:?}"
         );
+    }
+
+    #[test]
+    fn folder_op_pending_and_hold_refusals_use_prose_chips_and_set_engine_error() {
+        let (mut app, worktree) = repo_app();
+        let short_wt = dux_core::home_path::shorten_home(&worktree);
+        let session_id = app.selected_session().expect("selected").id.clone();
+
+        // 1. Already-pending folder op shows the folder name as a chip, never quoted.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.changes_tree.pending_ops.push(PendingFolderOp {
+            session_id: session_id.clone(),
+            op: FolderOp::Stage,
+            label: "src/ui".to_string(),
+            count_words: "2 files".to_string(),
+            repository: false,
+            status_key: op_status_key(&session_id, "src/ui"),
+            rx,
+        });
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Stage, &folder("src/ui", "M", 2));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
+        assert_status_has_prose_chips(&app, &["src/ui/"], "already-pending folder op");
+        app.changes_tree.pending_ops.clear();
+
+        // 2. Folder op hold refusal routes through set_engine_error with folder chip.
+        let wt_claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive(&worktree)
+            .expect("claim worktree");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_folder_op(FolderOp::Stage, &folder("src/ui", "M", 2));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(&app, &[short_wt.as_str()], "start_folder_op hold refusal");
+        drop(wt_claim);
+
+        // 3. Plain-folder discard hold refusal routes through set_engine_error with folder chip.
+        let created = dux_core::agent_folders::create_agent_folder(
+            &worktree.parent().expect("parent").join("plain-agents"),
+            "plain-agent-dir",
+        )
+        .expect("create plain folder");
+        let plain_root = created.path.clone();
+        std::fs::write(plain_root.join("notes.txt"), "hello\n").expect("write notes");
+        let short_plain = dux_core::home_path::shorten_home(&plain_root);
+        let mut plain_session = app.engine.sessions[0].clone();
+        plain_session.id = "s-plain".to_string();
+        plain_session.slot_tab_id = "s-plain-slot".to_string();
+        plain_session.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace {
+                folder_path: plain_root.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            },
+        );
+        app.engine.sessions.push(plain_session);
+        let _ = app
+            .engine
+            .record_folder_repo_status("s-plain", dux_core::git::FolderRepoStatus::NoRepo);
+        app.rebuild_left_items();
+        app.reselect_left_session("s-plain");
+
+        let plain_claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive(&plain_root)
+            .expect("claim plain folder");
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_plain_folder_discard("notes.txt", &ChangedFileKind::File);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_status_has_prose_chips(
+            &app,
+            &[short_plain.as_str()],
+            "start_plain_folder_discard hold refusal",
+        );
+        drop(plain_claim);
     }
 }

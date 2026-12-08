@@ -3057,13 +3057,7 @@ impl App {
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
                     Ok(refused) => return Some(refused),
-                    Err(e) => {
-                        if let Some(segments) = dux_core::answer::reason_of(&e).segments {
-                            self.set_error(dux_core::prose::Prose::from_segments(segments));
-                        } else {
-                            self.set_error(format!("{e:#}"));
-                        }
-                    }
+                    Err(e) => self.set_engine_error(&e),
                 }
                 return None;
             }
@@ -3083,13 +3077,7 @@ impl App {
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
                     Ok(refused) => return Some(refused),
-                    Err(e) => {
-                        if let Some(segments) = dux_core::answer::reason_of(&e).segments {
-                            self.set_error(dux_core::prose::Prose::from_segments(segments));
-                        } else {
-                            self.set_error(format!("{e:#}"));
-                        }
-                    }
+                    Err(e) => self.set_engine_error(&e),
                 }
                 return None;
             }
@@ -13502,5 +13490,65 @@ mod tests {
             app.status.text()
         );
         assert_resting_on_the_tips_screen(&mut app);
+    }
+
+    #[test]
+    fn do_delete_terminal_and_row_show_engine_refusals_through_set_engine_error() {
+        use crate::app::test_support::{default_bindings, test_app};
+        use dux_core::operations::{Hold, OperationKind, OperationPolicy};
+
+        let mut app = test_app(default_bindings());
+        app.engine.config.terminal.command = "cat".to_string();
+        app.engine.config.terminal.args = vec![];
+        let (tid, _label) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("standalone terminal");
+        let row_id = app
+            .engine
+            .terminal_rows
+            .row_of(&tid)
+            .expect("terminal row")
+            .0
+            .to_string();
+        let now = std::time::Instant::now();
+        app.engine.operations.open(
+            "op-cfg-term",
+            OperationKind::ConfigWrite,
+            OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            now,
+        );
+        app.engine
+            .operations
+            .admit(
+                Some("op-cfg-term"),
+                &[],
+                &[Hold::exclusive(dux_core::engine::InFlightKey::Terminal(
+                    tid.clone(),
+                ))],
+            )
+            .expect("hold terminal");
+
+        assert!(app.do_delete_terminal(&tid).is_none());
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            !app.status.text().contains("op-cfg-term")
+                && app.status.text().contains("still being written to config.toml"),
+            "do_delete_terminal must route InTheWay through set_engine_error: {}",
+            app.status.text()
+        );
+
+        app.status.set(now, None, crate::statusline::StatusTone::Info, "");
+        assert!(app.do_delete_terminal_row(&row_id).is_none());
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            !app.status.text().contains("op-cfg-term")
+                && app.status.text().contains("still being written to config.toml"),
+            "do_delete_terminal_row must route InTheWay through set_engine_error: {}",
+            app.status.text()
+        );
     }
 }
