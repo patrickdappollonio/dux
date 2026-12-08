@@ -142,8 +142,15 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
                     .collect()
             })
     };
+    let done: Vec<dux_core::answer::DonePart> = list(DONE_HEADER)
+        .into_iter()
+        .map(|token| {
+            dux_core::answer::DonePart::parse(&token)
+                .unwrap_or_else(|| panic!("inner route emitted undeclared x-dux-done {token:?}"))
+        })
+        .collect();
     let mut refused = driven(&sentence)
-        .done(list(DONE_HEADER))
+        .done(done)
         .not_tried(list(NOT_TRIED_HEADER));
     if let Some(field) = list(FIELD_HEADER).into_iter().next() {
         refused = refused.field(field);

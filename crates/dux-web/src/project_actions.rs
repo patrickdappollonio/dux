@@ -500,11 +500,11 @@ async fn patch_project(
     // Each field is its own save on the project-persistence worker and is written
     // before the next is sent; a failure stops the rest and names what was saved.
     // Each step is its words for the browser, its body field, and its command.
-    let mut steps: Vec<(&'static str, &'static str, WireCommand)> = Vec::new();
+    let mut steps: Vec<(&'static str, dux_core::answer::DonePart, WireCommand)> = Vec::new();
     if body.provider.sent() {
         steps.push((
             "default provider",
-            "provider",
+            dux_core::answer::DonePart::Provider,
             WireCommand::UpdateProjectProvider {
                 project_id: id.clone(),
                 provider: body.provider.into_value(),
@@ -514,7 +514,7 @@ async fn patch_project(
     if body.auto_reopen_agents.sent() {
         steps.push((
             "auto-reopen setting",
-            "auto_reopen_agents",
+            dux_core::answer::DonePart::AutoReopenAgents,
             WireCommand::UpdateProjectAutoReopen {
                 project_id: id.clone(),
                 auto_reopen_agents: body.auto_reopen_agents.into_value(),
@@ -524,7 +524,7 @@ async fn patch_project(
     if body.startup_command.sent() {
         steps.push((
             "startup command",
-            "startup_command",
+            dux_core::answer::DonePart::StartupCommand,
             WireCommand::UpdateProjectStartupCommand {
                 project_id: id.clone(),
                 startup_command: body.startup_command.into_value(),
@@ -534,7 +534,7 @@ async fn patch_project(
     if let Some(changes) = body.env {
         steps.push((
             "environment",
-            "env",
+            dux_core::answer::DonePart::Env,
             WireCommand::ChangeProjectEnv {
                 project_id: id.clone(),
                 changes,
@@ -543,18 +543,20 @@ async fn patch_project(
     }
 
     let settings: Vec<&'static str> = steps.iter().map(|(setting, ..)| *setting).collect();
-    let fields: Vec<String> = steps
+    let fields: Vec<dux_core::answer::DonePart> = steps.iter().map(|(_, field, _)| *field).collect();
+    let field_names: Vec<String> = fields
         .iter()
-        .map(|(_, field, _)| (*field).to_string())
+        .map(|field| field.token().to_string())
         .collect();
     if let Some(refusal) =
-        unconfigured_provider_refusal(&state, checked_provider.as_deref(), &settings, &fields).await
+        unconfigured_provider_refusal(&state, checked_provider.as_deref(), &settings, &field_names)
+            .await
     {
         return refusal;
     }
     // The environment is checked before any field is saved, so a variable the
     // save would refuse leaves every field of this PATCH unwritten.
-    if let Some(refused) = refused_env_step(&steps, &settings, &fields) {
+    if let Some(refused) = refused_env_step(&steps, &settings, &field_names) {
         return refused;
     }
     for (index, (.., command)) in steps.into_iter().enumerate() {
@@ -616,7 +618,7 @@ async fn unconfigured_provider_refusal(
 /// The refusal of a PATCH whose environment step sets a variable the save
 /// would refuse, naming every other field as not tried; `None` when it sets none.
 fn refused_env_step(
-    steps: &[(&'static str, &'static str, WireCommand)],
+    steps: &[(&'static str, dux_core::answer::DonePart, WireCommand)],
     settings: &[&'static str],
     fields: &[String],
 ) -> Option<Response> {
@@ -745,7 +747,7 @@ fn save_answer(
     stopped: SaveStopped,
     closing: &str,
     field: String,
-    done: Vec<String>,
+    done: Vec<dux_core::answer::DonePart>,
     not_tried: Vec<String>,
 ) -> Response {
     let SaveStopped {
@@ -803,7 +805,12 @@ fn save_answer(
         (dux_core::client::stated::FIELD_HEADER, Some(field)),
         (
             dux_core::client::stated::DONE_HEADER,
-            (!done.is_empty()).then(|| done.join(",")),
+            (!done.is_empty()).then(|| {
+                done.iter()
+                    .map(|part| part.token())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }),
         ),
         (
             dux_core::client::stated::NOT_TRIED_HEADER,
@@ -826,7 +833,7 @@ fn stopped_at(
     failure: ProjectSaveFailure,
     index: usize,
     settings: &[&str],
-    fields: &[String],
+    fields: &[dux_core::answer::DonePart],
 ) -> Response {
     let stopped = save_failure(
         failure,
@@ -842,9 +849,12 @@ fn stopped_at(
         operations,
         stopped,
         &others,
-        fields[index].clone(),
+        fields[index].token().to_string(),
         fields[..index].to_vec(),
-        fields[index + 1..].to_vec(),
+        fields[index + 1..]
+            .iter()
+            .map(|field| field.token().to_string())
+            .collect(),
     )
 }
 
@@ -1182,7 +1192,10 @@ mod tests {
             failure,
             1,
             &["default provider", "startup command"],
-            &["provider".to_string(), "startup_command".to_string()],
+            &[
+                dux_core::answer::DonePart::Provider,
+                dux_core::answer::DonePart::StartupCommand,
+            ],
         );
 
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
@@ -1225,7 +1238,10 @@ mod tests {
             crate::engine_actor::ProjectSaveFailure::NotSent,
             1,
             &["default provider", "startup command"],
-            &["provider".to_string(), "startup_command".to_string()],
+            &[
+                dux_core::answer::DonePart::Provider,
+                dux_core::answer::DonePart::StartupCommand,
+            ],
         );
 
         assert_eq!(
@@ -1836,9 +1852,9 @@ mod tests {
             1,
             &["default provider", "startup command", "environment"],
             &[
-                "provider".to_string(),
-                "startup_command".to_string(),
-                "env".to_string(),
+                dux_core::answer::DonePart::Provider,
+                dux_core::answer::DonePart::StartupCommand,
+                dux_core::answer::DonePart::Env,
             ],
         );
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
@@ -1928,9 +1944,9 @@ mod tests {
             1,
             &["default provider", "startup command", "environment"],
             &[
-                "provider".to_string(),
-                "startup_command".to_string(),
-                "env".to_string(),
+                dux_core::answer::DonePart::Provider,
+                dux_core::answer::DonePart::StartupCommand,
+                dux_core::answer::DonePart::Env,
             ],
         );
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);

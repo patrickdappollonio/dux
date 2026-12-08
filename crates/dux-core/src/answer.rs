@@ -270,10 +270,18 @@ pub enum DonePart {
     StartupCommand,
     /// The project's environment variables.
     Env,
+    /// Detaching a pull request succeeded in memory before persistence failed.
+    Detach,
     /// Hiding a pull request succeeded in memory before persistence failed.
     Hide,
     /// Showing a pull request succeeded in memory before persistence failed.
     Show,
+    /// Changing pull-request sort succeeded in memory before persistence failed.
+    Sort,
+    /// Moving a pull request succeeded in memory before persistence failed.
+    Move,
+    /// Reordering pull requests succeeded in memory before persistence failed.
+    Order,
     /// Some paths in a batch succeeded before the rest were refused.
     Paths,
     /// The worktree was removed before its branch deletion was refused.
@@ -301,8 +309,12 @@ impl DonePart {
             DonePart::AutoReopenAgents => "auto_reopen_agents",
             DonePart::StartupCommand => "startup_command",
             DonePart::Env => "env",
+            DonePart::Detach => "detach",
             DonePart::Hide => "hide",
             DonePart::Show => "show",
+            DonePart::Sort => "sort",
+            DonePart::Move => "move",
+            DonePart::Order => "order",
             DonePart::Paths => "paths",
             DonePart::Worktree => "worktree",
             DonePart::Mode => "mode",
@@ -321,8 +333,12 @@ impl DonePart {
             DonePart::AutoReopen | DonePart::AutoReopenAgents => "the startup auto-reopen setting",
             DonePart::StartupCommand => "the startup command",
             DonePart::Env => "the environment",
+            DonePart::Detach => "detaching the pull request",
             DonePart::Hide => "hiding the pull request",
             DonePart::Show => "showing the pull request",
+            DonePart::Sort => "the pull request sort order",
+            DonePart::Move => "moving the pull request",
+            DonePart::Order => "the pull request order",
             DonePart::Paths => "some paths",
             DonePart::Worktree => "the worktree",
             DonePart::Mode => "the Tailscale mode",
@@ -336,30 +352,6 @@ impl DonePart {
     /// The part `token` names, when it names one.
     pub fn parse(token: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|part| part.token() == token)
-    }
-}
-
-impl From<DonePart> for String {
-    fn from(part: DonePart) -> Self {
-        part.token().to_string()
-    }
-}
-
-impl PartialEq<str> for DonePart {
-    fn eq(&self, other: &str) -> bool {
-        self.token() == other
-    }
-}
-
-impl PartialEq<&str> for DonePart {
-    fn eq(&self, other: &&str) -> bool {
-        self.token() == *other
-    }
-}
-
-impl PartialEq<String> for DonePart {
-    fn eq(&self, other: &String) -> bool {
-        self.token() == other.as_str()
     }
 }
 

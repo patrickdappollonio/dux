@@ -1505,7 +1505,9 @@ mod tests {
             err(O::BeingRemoved, StatusCode::CONFLICT, "in-the-way"),
             err(
                 O::Busy {
-                    reason: "a terminal is open".into(),
+                    reason: dux_core::engine::KeptReason::NeedsInstruction(
+                        "a terminal is open".into(),
+                    ),
                 },
                 StatusCode::CONFLICT,
                 "in-the-way",

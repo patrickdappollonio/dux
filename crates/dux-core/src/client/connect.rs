@@ -1330,7 +1330,7 @@ mod tests {
                 &envelope("not-sent", "Stopped mid-way."),
             );
             let parsed = Answered::read(&reply).expect("parse answered reply");
-            assert_eq!(parsed.done, vec![part]);
+            assert_eq!(parsed.done, vec![token.clone()]);
             assert_eq!(parsed.done_parts().collect::<Vec<_>>(), vec![part]);
             let error = client.refusal(&reply);
             assert_eq!(
@@ -1342,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_done_word_is_ignored_by_the_command_line() {
+    fn an_unknown_done_word_does_not_conclude_nothing_was_changed() {
         use crate::answer::REASON_HEADER;
         use crate::client::stated::{Answered, DONE_HEADER};
 
@@ -1355,15 +1355,31 @@ mod tests {
             &envelope("not-sent", "Stopped."),
         );
         let parsed = Answered::read(&reply).expect("parse answered reply");
+        assert_eq!(
+            parsed.done,
+            vec!["undeclared-part".to_string()],
+            "unknown x-dux-done word must be preserved so the CLI knows something changed"
+        );
         assert!(
-            parsed.done.is_empty(),
-            "undeclared x-dux-done word must not be accepted: {:?}",
-            parsed.done
+            parsed.done_parts().next().is_none(),
+            "unknown word is not a known DonePart"
         );
         let error = client_of(Some("work")).refusal(&reply);
-        assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
+        assert_eq!(
+            error.exit,
+            Exit::Failed,
+            "not-sent with an unknown x-dux-done word must not exit NotRunning: {}",
+            error.message
+        );
         assert!(
-            !error.message.contains("undeclared-part"),
+            !error.message.contains("nothing was changed"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .contains("Already changed before that: another part."),
             "{}",
             error.message
         );

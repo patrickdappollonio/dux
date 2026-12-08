@@ -111,23 +111,8 @@ impl Answer {
     }
 
     /// The declared parts applied before the answer's stop.
-    pub fn done(mut self, done: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        let mut parts = Vec::new();
-        for item in done {
-            let token = item.into();
-            if let Some(part) = DonePart::parse(&token) {
-                parts.push(part);
-            } else {
-                debug_assert!(
-                    false,
-                    "{token:?} is not a declared DonePart in dux_core::answer::DonePart"
-                );
-                dux_core::logger::warn(&format!(
-                    "answer x-dux-done entry {token:?} left out: not a declared DonePart"
-                ));
-            }
-        }
-        self.done = parts;
+    pub fn done(mut self, done: impl IntoIterator<Item = DonePart>) -> Self {
+        self.done = done.into_iter().collect();
         self
     }
 
@@ -554,7 +539,7 @@ mod tests {
                     .text("."),
             )
             .field("provider")
-            .done(["title"])
+            .done([DonePart::Title])
             .not_tried(["env", "startup_command"])
             .operation("op-4")
             .retry_after(2)
@@ -615,7 +600,8 @@ mod tests {
     #[tokio::test]
     async fn a_driven_answer_is_one_plain_sentence() {
         let (status, headers, body) = read(
-            Answer::new(Reason::Driven, "This agent is being driven from a phone.").done(["title"]),
+            Answer::new(Reason::Driven, "This agent is being driven from a phone.")
+                .done([DonePart::Title]),
         )
         .await;
         assert_eq!(status, StatusCode::LOCKED);
@@ -626,12 +612,6 @@ mod tests {
             "{headers:?}"
         );
         assert_eq!(body, b"This agent is being driven from a phone.");
-    }
-
-    #[test]
-    #[should_panic(expected = "DonePart")]
-    fn an_undeclared_done_word_is_rejected_by_answer_done() {
-        let _ = Answer::new(Reason::Refused, "No.").done(["undeclared-part"]);
     }
 
     #[tokio::test]
