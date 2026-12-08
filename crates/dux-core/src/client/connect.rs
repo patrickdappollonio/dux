@@ -687,7 +687,7 @@ fn short_plain_quote(reply: &Response) -> Option<String> {
     Some(trimmed)
 }
 
-fn append_said(sentence: String, reply: &Response) -> String {
+pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
     match short_plain_quote(reply) {
         Some(said) => format!("{sentence} It said: \"{}\".", said.trim_end_matches('.')),
         None => sentence,
