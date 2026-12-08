@@ -318,6 +318,16 @@ function hangUntilAborted(_path: string, init: RequestInit): Promise<Response> {
 }
 
 describe("send", () => {
+  it("resolves a body that cannot be turned into JSON as a request that was not sent", async () => {
+    const fetchMock = stubFetch(async () => json(200, {}))
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    const outcome = await send("POST", "/api/v1/x", { change: true, json: circular })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ kind: "no-answer", changed: "no", taken: false })
+    expect(outcome.message).toContain("nothing changed")
+  })
+
   it("reads a rejected fetch as no answer over the network", async () => {
     stubFetch(async () => {
       throw new TypeError("Failed to fetch")

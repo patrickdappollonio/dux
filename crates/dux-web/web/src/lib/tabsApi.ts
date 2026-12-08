@@ -7,7 +7,6 @@ import {
   answerRead,
   createJsonRequest,
   refusedReplyError,
-  serializeJsonBodyOr,
 } from "./jsonRequest"
 import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 
@@ -73,7 +72,6 @@ export interface ReorderedTabs {
 
 const request = createJsonRequest(
   (message, status, _responseText, read) => new TabsApiError(message, status, read),
-  { mapSerializationErrors: true },
 )
 
 export const tabsApi = {
@@ -119,17 +117,12 @@ export const tabsApi = {
     ),
   // Retarget a tab's provider (effective on its next launch).
   patch: async (sessionId: string, tabId: string, provider: string): Promise<Accepted> => {
-    const raw = serializeJsonBodyOr(
-      { provider },
-      (message, read) => new TabsApiError(message, 0, read),
-    )
     const outcome = await send(
       "PATCH",
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}`,
       {
         change: true,
-        raw,
-        headers: { "content-type": "application/json" },
+        json: { provider },
         connection: true,
       },
     )

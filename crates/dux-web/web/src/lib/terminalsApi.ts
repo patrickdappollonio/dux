@@ -26,7 +26,6 @@ export interface CreatedTerminal {
 
 const request = createJsonRequest(
   (message, status, _responseText, read) => new TerminalsApiError(message, status, read),
-  { mapSerializationErrors: true },
 )
 
 /** The error a close's reply is read as when dux did not take it, or took it
