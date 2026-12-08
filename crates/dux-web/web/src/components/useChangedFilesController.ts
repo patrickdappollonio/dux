@@ -464,6 +464,12 @@ export function useChangedFilesController(
     }
   }
 
+  const discardActing = actingPaths(
+    model.selected.unstaged,
+    model.actionable.unstaged,
+    discardActsOn,
+  ).acting
+
   return {
     ...model,
     selectedCounts: {
@@ -479,16 +485,8 @@ export function useChangedFilesController(
         stageActsOn,
       ),
       discard: plainFolder
-        ? actingPaths(model.selected.unstaged, model.actionable.unstaged, discardActsOn).acting
-            .length
-        : selectedFileCount(
-            new Set(
-              actingPaths(model.selected.unstaged, model.actionable.unstaged, discardActsOn)
-                .acting,
-            ),
-            model.actionable.unstaged,
-            discardActsOn,
-          ),
+        ? discardActing.length
+        : selectedFileCount(new Set(discardActing), model.actionable.unstaged, discardActsOn),
     },
     busy,
     discarding,
