@@ -187,15 +187,13 @@ impl Client {
             return Err(unknown.into());
         }
         if (200..300).contains(&reply.status) && reply.status != 202 {
-            return Err(CliError::new(
-                Exit::Unknown,
-                format!(
-                    "{} answered the change without the record it was asked for, so whether it \
-                     was made is unknown.",
-                    super::connect::target_subject(self.target())
-                ),
-            )
-            .into());
+            return Err(self
+                .error(
+                    Exit::Unknown,
+                    "answered the change without the record it was asked for, so whether it was \
+                     made is unknown. Check before running it again.",
+                )
+                .into());
         }
         if reply.status != 202 {
             let operation = reply
@@ -222,13 +220,12 @@ impl Client {
             });
         }
         self.parse(&reply).map_err(|error| {
-            CliError::new(
+            self.error(
                 Exit::Unknown,
                 format!(
-                    "{} took the change, so it may be running, but its answer could not be read: \
-                     {}",
-                    super::connect::target_subject(self.target()),
-                    error.message
+                    "took the change, so it may be running, but its answer could not be read: {}. \
+                     Check before running it again.",
+                    error.message.trim_end_matches('.')
                 ),
             )
             .into()
@@ -248,7 +245,7 @@ impl Client {
             format!(
                 "{} answered the change with server error {}, so whether the change was made is \
                  unknown.",
-                super::connect::target_subject(self.target()),
+                self.subject(),
                 reply.status,
             ),
             reply,
@@ -269,13 +266,12 @@ impl Client {
             return Some(err);
         }
         if (200..300).contains(&reply.status) {
-            return Some(CliError::new(
+            return Some(self.error(
                 Exit::Unknown,
                 format!(
-                    "{} answered the change with HTTP status {}, which is not the answer this \
+                    "answered the change with HTTP status {}, which is not the answer this \
                      change gets, so whether it was made is unknown.\nCheck before running it \
                      again.",
-                    super::connect::target_subject(self.target()),
                     reply.status
                 ),
             ));
@@ -294,12 +290,12 @@ impl Client {
             return self.parse(&reply);
         }
         if is_unknown_operation(&reply) {
-            return Err(CliError::new(
+            return Err(self.error(
                 Exit::Failed,
                 format!(
-                    "{} knows no operation {id}; a finished one is kept for \
-                     [server] operation_retention_seconds, and none survive a restart",
-                    super::connect::target_subject(self.target())
+                    "knows no operation {id}; a finished one is kept for \
+                     [server] operation_retention_seconds, and none survive a restart. Check the \
+                     current state directly if you need to know whether it finished."
                 ),
             ));
         }
@@ -378,12 +374,11 @@ impl Client {
                     std::thread::sleep(RETRY_PAUSE.min(left));
                 }
                 Ok(reply) if is_unknown_operation(&reply) => {
-                    return Err(CliError::new(
+                    return Err(self.error(
                         Exit::Unknown,
                         format!(
-                            "{} no longer knows operation {}, so how it ended is unknown; it may \
-                             have restarted",
-                            self.target(),
+                            "no longer knows operation {}, so how it ended is unknown; it may \
+                             have restarted. Check before running the command again.",
                             record.id
                         ),
                     ));

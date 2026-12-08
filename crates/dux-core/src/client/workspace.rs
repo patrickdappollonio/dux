@@ -1580,14 +1580,10 @@ pub(crate) fn wait_for_the_write(
         .then(|| reply.header(super::stated::OPERATION_HEADER))
         .flatten();
     let Some(operation) = operation else {
-        return Err(CliError::new(
+        return Err(client.error(
             Exit::Unknown,
-            format!(
-                "{} took the change but did not say how to learn whether it was saved, so \
-                 whether it was is unknown.\nCheck what is set now before running the command \
-                 again.",
-                client.target()
-            ),
+            "took the change but did not say how to learn whether it was saved, so whether it was \
+             is unknown.\nCheck what is set now before running the command again.",
         ));
     };
     let not_tried = super::stated::not_tried(reply);

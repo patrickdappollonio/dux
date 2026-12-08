@@ -426,13 +426,10 @@ pub fn send(
         return serde_json::from_slice::<Saved>(&reply.body)
             .map(|saved| format!("{}\n", saved.message))
             .map_err(|_| {
-                CliError::new(
+                client.error(
                     Exit::Unknown,
-                    format!(
-                        "{} took the change and answered something this client cannot read, so \
-                         whether it was saved is unknown.\nCheck before running it again.",
-                        client.target()
-                    ),
+                    "took the change and answered something this client cannot read, so whether \
+                     it was saved is unknown.\nCheck before running it again.",
                 )
             });
     }

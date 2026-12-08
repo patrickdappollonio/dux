@@ -1074,3 +1074,37 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
         );
     }
 }
+
+#[test]
+fn remote_logout_with_unknown_outcome_does_not_first_say_it_failed() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind dropper");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Drop without replying after receiving the POST so the client sees Unknown.
+            drop(stream);
+        }
+    });
+    let dir = home("remote-logout-unknown");
+    std::fs::write(
+        dir.join("remotes.toml"),
+        format!("[remotes.work]\nurl = \"http://127.0.0.1:{port}\"\ntoken = \"T1\"\n"),
+    )
+    .expect("write remotes");
+
+    let run = dux_in(&dir, &["remote", "logout", "work"], &[]);
+    assert_eq!(run.code(), 6, "{}", run.stderr());
+    assert!(
+        !run.stderr().contains("could not tell"),
+        "unknown sign-out must not first say it failed: {}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr().contains("could not confirm whether"),
+        "unknown sign-out must say it could not confirm: {}",
+        run.stderr()
+    );
+}

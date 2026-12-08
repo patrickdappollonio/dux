@@ -387,7 +387,12 @@ fn remote_logout(
         Err(error) => Err(CliError::new(
             error.exit,
             sign_in::unconfirmed_end_sentence(
-                "Forgot the sign-in here, but could not tell",
+                "Forgot the sign-in here",
+                if error.exit == Exit::Unknown {
+                    sign_in::EndOutcome::Unknown
+                } else {
+                    sign_in::EndOutcome::Failed
+                },
                 &name,
                 &remote,
                 "that sign-in",

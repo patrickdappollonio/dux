@@ -141,15 +141,26 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     // means it already ended (a password change ends them all).
     let old_sign_in_kept = remote.token.as_deref().and_then(|old| {
         let ended = token_may_go(name, remote).and_then(|()| end_sign_in(name, remote, old));
-        let why = match ended {
+        let (why, outcome) = match ended {
             Ok(reply) if (200..300).contains(&reply.status) || is_auth_required(&reply) => {
                 return None;
             }
-            Ok(reply) => sign_in_refused(name, &target, &reply).message,
-            Err(error) => error.message,
+            Ok(reply) => (
+                sign_in_refused(name, &target, &reply).message,
+                EndOutcome::Failed,
+            ),
+            Err(error) => (
+                error.message,
+                if error.exit == Exit::Unknown {
+                    EndOutcome::Unknown
+                } else {
+                    EndOutcome::Failed
+                },
+            ),
         };
         Some(unconfirmed_end_sentence(
-            "Signed in again, but could not tell",
+            "Signed in again",
+            outcome,
             name,
             remote,
             "the previous sign-in",
@@ -162,10 +173,21 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     })
 }
 
+/// Whether asking the remote to end a sign-in definitely failed or stopped
+/// answering after the request was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndOutcome {
+    /// The remote was not reached or refused the request.
+    Failed,
+    /// The request was sent and the remote stopped answering before confirming.
+    Unknown,
+}
+
 /// Sentence for a sign-in or sign-out whose remote end could not be confirmed:
 /// names the remote once and names the sign-in directly in the closing clause.
 pub fn unconfirmed_end_sentence(
-    opening_prefix: &str,
+    opening_done: &str,
+    outcome: EndOutcome,
     name: &str,
     remote: &Remote,
     sign_in_noun: &str,
@@ -177,11 +199,18 @@ pub fn unconfirmed_end_sentence(
         Some(rest) => (target.as_str(), format!("it {rest}")),
         None => (name, trimmed.to_string()),
     };
-    format!(
-        "{opening_prefix} {named} to end {sign_in_noun}: {reason}. {} ends on its own once \
-         unused for [server.auth] cli_token_idle_days.",
-        super::workspace::sentence_start(sign_in_noun),
-    )
+    match outcome {
+        EndOutcome::Failed => format!(
+            "{opening_done}, but could not tell {named} to end {sign_in_noun}: {reason}. {} ends \
+             on its own once unused for [server.auth] cli_token_idle_days.",
+            super::workspace::sentence_start(sign_in_noun),
+        ),
+        EndOutcome::Unknown => format!(
+            "{opening_done}, but could not confirm whether {named} ended {sign_in_noun}: \
+             {reason}. If it did not, {sign_in_noun} ends on its own once unused for \
+             [server.auth] cli_token_idle_days.",
+        ),
+    }
 }
 
 /// The error a sign-in or sign-out refusal means, decided from `x-dux-reason`
@@ -738,7 +767,8 @@ mod tests {
         };
         let want_404 = format!(
             "work (http://{addr}) answered with HTTP status 404 and no dux reason; the address \
-             may not be a dux, or it may be an older one."
+             may not be a dux, or it may be an older one. Check the remote's URL or update that \
+             dux, then try again."
         );
         let look_err = look("work", &remote).unwrap_err();
         assert_eq!(
@@ -770,7 +800,8 @@ mod tests {
         };
         let plain_want = format!(
             "work (http://{plain_addr}) answered with HTTP status 404 and no dux reason; the \
-             address may not be a dux, or it may be an older one. It said: \"Not Found\"."
+             address may not be a dux, or it may be an older one. It said: \"Not Found\". Check \
+             the remote's URL or update that dux, then try again."
         );
         for (kind, err) in [
             ("login", login("work", &plain_remote, "pw").unwrap_err()),
@@ -814,7 +845,8 @@ mod tests {
                 Exit::Failed,
                 format!(
                     "work (http://{ord_addr}) answered with HTTP status 404 and no dux reason; \
-                     the address may not be a dux, or it may be an older one."
+                     the address may not be a dux, or it may be an older one. Check the remote's \
+                     URL or update that dux, then try again."
                 )
                 .as_str()
             )
