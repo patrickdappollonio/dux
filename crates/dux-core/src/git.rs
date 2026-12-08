@@ -7356,11 +7356,10 @@ impl<'a> WorktreeWalk<'a> {
                         {
                             self.saw_git = true;
                         }
-                    } else if !self.real_worktree.starts_with(&self.cur)
-                        || self.cur == self.real_worktree
-                    {
-                        // An external symlink is allowed only when it resolves an OS ancestor
-                        // prefix of the worktree (such as `/var` -> `/private/var`).
+                    } else if !self.real_worktree.starts_with(&self.cur) {
+                        // An external symlink is allowed only when it resolves an ancestor
+                        // prefix of the worktree (such as `/var` -> `/private/var`) or the
+                        // worktree itself.
                         return WalkOutcome::EscapesWorktree;
                     }
                 }
@@ -17216,6 +17215,65 @@ mod tests {
                 WalkOutcome::StaysInside,
                 "a -> dir -> ok -> ../a/real.txt stays inside"
             );
+        }
+
+        #[test]
+        fn link_through_external_alias_to_worktree_matches_alias_to_parent() {
+            let parent = tempfile::tempdir().unwrap();
+            let wt = parent.path().join("wt");
+            std::fs::create_dir_all(wt.join(".git")).unwrap();
+            std::fs::write(wt.join("inside.txt"), "inside\n").unwrap();
+            std::fs::write(wt.join(".git/config"), "[core]\n").unwrap();
+            std::fs::write(parent.path().join("outside.txt"), "outside\n").unwrap();
+
+            let wtlink = parent.path().join("wtlink");
+            let plink = parent.path().join("plink");
+            std::os::unix::fs::symlink(&wt, &wtlink).unwrap();
+            std::os::unix::fs::symlink(parent.path(), &plink).unwrap();
+
+            std::os::unix::fs::symlink(wtlink.join("inside.txt"), wt.join("self_in")).unwrap();
+            std::os::unix::fs::symlink(plink.join("wt/inside.txt"), wt.join("p_in")).unwrap();
+            std::os::unix::fs::symlink(wtlink.join("../outside.txt"), wt.join("self_out")).unwrap();
+            std::os::unix::fs::symlink(plink.join("outside.txt"), wt.join("p_out")).unwrap();
+            std::os::unix::fs::symlink(wtlink.join(".git/config"), wt.join("self_git")).unwrap();
+            std::os::unix::fs::symlink(plink.join("wt/.git/config"), wt.join("p_git")).unwrap();
+
+            for rel in ["self_in", "p_in"] {
+                assert!(
+                    resolve_worktree_path(&wt, rel).is_ok(),
+                    "{rel} resolves inside the worktree and must be allowed"
+                );
+                let (_, is_git, is_outside) =
+                    crate::worktree_file::resolve_worktree_path_for_read(&wt, rel)
+                        .expect("in-tree link readable");
+                assert!(!is_git && !is_outside, "{rel}: must stay inside");
+            }
+
+            for rel in ["self_out", "p_out"] {
+                let err = resolve_worktree_path(&wt, rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                        Some(crate::worktree_file::WorktreePathError::EscapesWorktree { .. })
+                    ),
+                    "{rel}: expected EscapesWorktree, got {err:?}"
+                );
+                let (_, _, is_outside) =
+                    crate::worktree_file::resolve_worktree_path_for_read(&wt, rel)
+                        .expect("read reports outside");
+                assert!(is_outside, "{rel}: must report outside");
+            }
+
+            for rel in ["self_git", "p_git"] {
+                let err = resolve_worktree_path(&wt, rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                        Some(crate::worktree_file::WorktreePathError::GitDirectory { .. })
+                    ),
+                    "{rel}: expected GitDirectory, got {err:?}"
+                );
+            }
         }
     }
 }
