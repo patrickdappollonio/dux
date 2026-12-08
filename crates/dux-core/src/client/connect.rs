@@ -164,6 +164,12 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
                 &answered_for_legacy_reason(reason, reply),
             ));
         }
+        if matches!(reply.status, 502..=504) {
+            return Err(CliError::new(
+                Exit::NotRunning,
+                format!("{target} does not answer: HTTP status {}", reply.status),
+            ));
+        }
         let dux_refusal = serde_json::from_slice::<serde_json::Value>(&reply.body)
             .is_ok_and(|json| json.get("error").is_some_and(serde_json::Value::is_string));
         if dux_refusal {
@@ -439,7 +445,7 @@ impl Client {
         }
         let exit = match reply.status {
             409 => Exit::Refused,
-            503 => Exit::NotRunning,
+            502..=504 => Exit::NotRunning,
             _ => Exit::Failed,
         };
         CliError::new(exit, reply_sentence(reply))
@@ -1430,6 +1436,9 @@ mod tests {
             (remote, 401, vec![], r#"{"error":"wrong_password","message":"That password is not right."}"#.into(), Exit::Failed, "That password is not right.".into()),
             (remote, 409, vec![], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#.into(), Exit::Failed, "No password is set on this dux, so there is nothing to sign in to.".into()),
             (remote, 429, vec![], r#"{"error":"rate_limited","message":"Too many sign-in attempts."}"#.into(), Exit::Refused, "Too many sign-in attempts.".into()),
+            (remote, 502, vec![], "Bad Gateway".into(), Exit::NotRunning, "Bad Gateway".into()),
+            (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "Service Unavailable".into()),
+            (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "Gateway Timeout".into()),
             (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "That address is not one dux answers.".into()),
         ];
         for (remote, status, headers, body, exit, message) in cases {
