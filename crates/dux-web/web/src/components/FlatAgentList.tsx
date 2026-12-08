@@ -1290,7 +1290,7 @@ function AgentRowPrBadge({ session }: { session: SessionView }) {
       >
         <GitPullRequest className="size-3.5" />
         <span className="text-xs font-medium tabular-nums">
-          {many ? prs.length : `#${shown.number}`}
+          {many ? `#${shown.number} +${prs.length - 1}` : `#${shown.number}`}
         </span>
       </a>
     </SimpleTooltip>

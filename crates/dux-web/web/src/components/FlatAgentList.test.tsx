@@ -1140,7 +1140,7 @@ describe("FlatAgentList PR chip", () => {
     expect(handlers.onSelectSession).not.toHaveBeenCalled()
   })
 
-  it("shows the number with one pull request and the count with several, colored by the shown one", () => {
+  it("shows the number with one pull request and the shown one plus a count with several, colored by the shown one", () => {
     const open = vi.fn()
     vi.stubGlobal("open", open)
     mockState = makeState("name")
@@ -1163,7 +1163,7 @@ describe("FlatAgentList PR chip", () => {
     ]
     render(<FlatAgentList handlers={handlers} />)
     const badge = screen.getByLabelText("Pull request #418, draft, and 2 more")
-    expect(badge.textContent).toBe("3")
+    expect(badge.textContent).toBe("#418 +2")
     expect(badge.className).toContain("text-dux-pr-draft")
     fireEvent.click(badge)
     expect(open).toHaveBeenCalledWith("https://github.com/o/r/pull/418", "_blank", "noopener")
