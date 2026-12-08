@@ -30,6 +30,8 @@ export interface AnswerRead {
   said: string | Prose | null
   /** True when no answer says whether the change was made. */
   unsure: boolean
+  /** Advisory retry delay in seconds from `Retry-After`, or null. */
+  retryAfter?: number | null
 }
 
 /** What `outcome` says; `null` is a request that was never sent. */
@@ -44,6 +46,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
       operation: null,
       said: null,
       unsure: false,
+      retryAfter: null,
     }
   }
   return {
@@ -55,6 +58,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
     operation: outcome.operation,
     said: saidIn(outcome),
     unsure: outcome.kind === "no-answer" && outcome.changed === "unknown",
+    retryAfter: outcome.retryAfter,
   }
 }
 
@@ -78,6 +82,7 @@ export class ReplyError extends Error {
   readonly operation: string | null
   readonly said: string | Prose | null
   readonly unsure: boolean
+  readonly retryAfter: number | null
 
   constructor(message: string, status: number, read: AnswerRead) {
     super(message)
@@ -91,6 +96,7 @@ export class ReplyError extends Error {
     this.operation = read.operation
     this.said = read.said
     this.unsure = read.unsure
+    this.retryAfter = read.retryAfter ?? null
   }
 }
 

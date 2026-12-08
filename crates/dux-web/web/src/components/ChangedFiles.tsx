@@ -31,8 +31,9 @@ import {
   Undo2,
   X,
 } from "lucide-react"
-import { notifyError, notifyInfo } from "@/lib/notify"
-import { chip, prose } from "@/lib/prose"
+import { notifyError, notifyInfo, type Notice as NoticeText } from "@/lib/notify"
+import { errorNotice } from "@/lib/jsonRequest"
+import { chip, prose, renderProse } from "@/lib/prose"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { leftOutNotice } from "@/lib/discardOutcome"
 import { git } from "@/lib/git"
@@ -327,7 +328,7 @@ interface FileRowProps {
   expanded: boolean
   onToggleExpand: (file: ChangedFileView) => void
   contentsId?: string
-  refreshError?: string | null
+  refreshError?: NoticeText | null
   onRetryFolder: (file: ChangedFileView) => void
   // Passed as primitives rather than GridRowProps so memoized FileRow skips unchanged renders.
   rowIndex: number
@@ -537,7 +538,13 @@ const FileRow = memo(function FileRow({
         * click targets: the folder toggle on the left and the ⋯ trigger on the right. */}
       {refreshError !== null && (
         <div role="gridcell" className="shrink-0 px-2">
-          <SimpleTooltip content={refreshError}>
+          <SimpleTooltip
+            content={
+              typeof refreshError === "string"
+                ? refreshError
+                : renderProse(refreshError)
+            }
+          >
             <RetryButton
               size="cell"
               warning
@@ -932,9 +939,7 @@ function ChangesHeader({
               aria-describedby={gitBlocked !== null ? describedBy : undefined}
               onClick={() => {
                 void forceRefreshChanges().catch((error) =>
-                  notifyError(
-                    error instanceof Error ? error.message : "refresh failed",
-                  ),
+                  notifyError(errorNotice(error, "Could not refresh the changes.")),
                 )
               }}
             >
@@ -1171,7 +1176,7 @@ function FailedRow({
   grid,
 }: {
   depth: number
-  message: string
+  message: NoticeText
   onRetry: () => void
   grid: GridRowProps
 }) {
@@ -1188,7 +1193,9 @@ function FailedRow({
     >
       <div role="gridcell" className="flex min-w-0 flex-1 items-center gap-2">
         <TriangleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
-        <span className="min-w-0 flex-1 text-muted-foreground">{message}</span>
+        <span className="min-w-0 flex-1 text-muted-foreground">
+          {typeof message === "string" ? message : renderProse(message)}
+        </span>
       </div>
       <div role="gridcell" className="shrink-0">
         <RetryButton
@@ -1849,18 +1856,52 @@ function changesBodyInstead(
   }
   if (phase !== "error") return null
 
+  const errorBody =
+    slice?.error !== null && slice?.error !== undefined ? (
+      typeof slice.error === "string" ? (
+        slice.error
+      ) : (
+        <>{renderProse(slice.error)}</>
+      )
+    ) : plainFolder ? (
+      "The folder's files couldn't be loaded."
+    ) : (
+      "The changed files couldn't be loaded."
+    )
+
+  if (slice?.errorKind === "refused") {
+    return (
+      <EmptyState
+        size="page"
+        icon={<FolderOpen />}
+        title="No changes to show"
+        description={errorBody}
+      />
+    )
+  }
+
+  if (slice?.errorKind === "in-the-way") {
+    return (
+      <EmptyState
+        size="page"
+        icon={<Spinner kind="ring" size="md" />}
+        title="No changes to show"
+        description={errorBody}
+      />
+    )
+  }
+
   return (
     <EmptyState
       size="page"
       icon={<TriangleAlert />}
       title={plainFolder ? "Couldn't load files" : "Couldn't load changes"}
-      description={
-        slice?.error ??
-        (plainFolder
-          ? "The folder's files couldn't be loaded."
-          : "The changed files couldn't be loaded.")
+      description={errorBody}
+      actions={
+        slice?.errorKind === "fault" ? undefined : (
+          <RetryButton label="Refresh" onRetry={() => refreshChanges()} />
+        )
       }
-      actions={<RetryButton label="Refresh" onRetry={() => refreshChanges()} />}
     />
   )
 }

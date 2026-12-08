@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // `vi.resetModules`.
 import "./store"
 
+import { chip } from "./prose"
 import type { ChangedFileView } from "./types"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Exercises the store's `changes` slice end to end: the subscription wiring on
@@ -47,17 +49,21 @@ let callOrder: string[] = []
 
 function changesResponse(
   body: unknown,
-  init?: { status?: number; retryAfter?: string },
+  init?: { status?: number; retryAfter?: string; headers?: Record<string, string> },
 ) {
   const status = init?.status ?? 200
+  const headers: Record<string, string> = {}
+  if (init?.retryAfter !== undefined) headers["retry-after"] = init.retryAfter
+  if (init?.headers) {
+    for (const [k, v] of Object.entries(init.headers)) headers[k.toLowerCase()] = v
+  }
   return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
     text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
     headers: {
-      get: (name: string) =>
-        name.toLowerCase() === "retry-after" ? (init?.retryAfter ?? null) : null,
+      get: (name: string) => headers[name.toLowerCase()] ?? null,
     },
   }
 }
@@ -297,14 +303,119 @@ describe("changes slice: request state machine", () => {
     expect(mod.getSnapshot().changes.phase).toBe("loaded")
   })
 
-  it("a 404 clears the slice", async () => {
+  it("clears the slice on unknown/session, and not on unknown/route", async () => {
     const mod = await loadStore()
     mod.selectSession("s1")
-    pendingChanges[0].d.resolve(changesResponse("unknown session", { status: 404 }))
+    pendingChanges[0].d.resolve(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "route" }, ["Unknown route."]),
+    )
+    await tick()
+    expect(mod.getSnapshot().changes.phase).toBe("error")
+
+    mod.refreshChanges()
+    pendingChanges[1].d.resolve(
+      duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "session" }, [
+        "That session is not there.",
+      ]),
+    )
     await tick()
     expect(mod.getSnapshot().changes).toMatchObject({
       sessionId: null,
       phase: "idle",
+    })
+  })
+
+  it("keeps loaded files on screen and retries after Retry-After on 503 unavailable", async () => {
+    const mod = await loadStore()
+    vi.useFakeTimers()
+    try {
+      mod.selectSession("s1")
+      pendingChanges[0]!.d.resolve(
+        changesResponse({ rev: 1, staged: [file("a.ts")], unstaged: [] }),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mod.getSnapshot().changes.phase).toBe("loaded")
+
+      const unavailable = [
+        "Cannot list the changed files for this agent right now. Try again in a moment; the details are in ",
+        chip("dux.log"),
+        ".",
+      ]
+      mod.eventsSocket.onEvent({ event: "session.changes", id: "s1", rev: 2 })
+      expect(pendingChanges).toHaveLength(2)
+      pendingChanges[1]!.d.resolve(
+        duxAnswer(503, { "x-dux-reason": "unavailable", "retry-after": "2" }, unavailable),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+
+      // Still showing the previously loaded files while waiting to retry.
+      expect(mod.getSnapshot().changes).toMatchObject({
+        phase: "loaded",
+        rev: 1,
+        staged: [file("a.ts")],
+      })
+      expect(pendingChanges).toHaveLength(2)
+
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(pendingChanges).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pendingChanges).toHaveLength(3)
+
+      pendingChanges[2]!.d.resolve(
+        changesResponse({ rev: 2, staged: [file("a.ts"), file("b.ts")], unstaged: [] }),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mod.getSnapshot().changes).toMatchObject({
+        phase: "loaded",
+        rev: 2,
+      })
+      expect(mod.getSnapshot().changes.staged).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("shows 409 in-the-way, 422 refused, and 400 invalid with their kind and chips without retrying", async () => {
+    const mod = await loadStore()
+    const deleting = ["Agent ", chip("worker"), " is being deleted."]
+    const quiet = [chip("~/plain"), " is not a git repository."]
+    const bad = ["The request was not valid."]
+
+    mod.selectSession("s1")
+    pendingChanges[0]!.d.resolve(changesResponse({ rev: 1, staged: [file("a.ts")], unstaged: [] }))
+    await tick()
+    expect(mod.getSnapshot().changes.phase).toBe("loaded")
+
+    // Agent delete in flight replaces even a loaded listing with its own state.
+    mod.eventsSocket.onEvent({ event: "session.changes", id: "s1", rev: 2 })
+    pendingChanges[1]!.d.resolve(
+      duxAnswer(409, { "x-dux-reason": "in-the-way", "x-dux-operation": "op-1" }, deleting),
+    )
+    await tick()
+    expect(mod.getSnapshot().changes).toMatchObject({
+      phase: "error",
+      errorKind: "in-the-way",
+      error: deleting,
+    })
+
+    // 422 refused shows the folder's sentence in the pane's own place.
+    mod.refreshChanges()
+    pendingChanges[2]!.d.resolve(duxAnswer(422, { "x-dux-reason": "refused" }, quiet))
+    await tick()
+    expect(mod.getSnapshot().changes).toMatchObject({
+      phase: "error",
+      errorKind: "refused",
+      error: quiet,
+    })
+
+    // 400 invalid is recorded as a fault.
+    mod.refreshChanges()
+    pendingChanges[3]!.d.resolve(duxAnswer(400, { "x-dux-reason": "invalid" }, bad))
+    await tick()
+    expect(mod.getSnapshot().changes).toMatchObject({
+      phase: "error",
+      errorKind: "fault",
+      error: bad,
     })
   })
 

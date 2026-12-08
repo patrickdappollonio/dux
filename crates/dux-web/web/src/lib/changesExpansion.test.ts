@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { answerRead } from "./jsonRequest"
+import { chip } from "./prose"
 import type { ChangedFileView } from "./types"
 
 const fetchFolderChildren = vi.hoisted(() =>
@@ -171,6 +173,60 @@ describe("the expansion store", () => {
     await vi.waitFor(() =>
       expect(node("s1", "data")?.children).toEqual([file("data/a.txt"), file("data/b.txt")]),
     )
+  })
+
+  it("keeps loaded children and retries after Retry-After on 503 unavailable", async () => {
+    vi.useFakeTimers()
+    try {
+      const first = pending()
+      toggleFolder("s1", "unstaged", folder("dist", 1, "f1"))
+      first.answer([file("dist/a.js")])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(node("s1", "dist")?.children).toEqual([file("dist/a.js")])
+
+      const quiet = pending()
+      reconcileFolders("s1", [], [folder("dist", 2, "f2")])
+      quiet.refuse(
+        new ChangesFetchError(
+          "Could not list the folder right now.",
+          503,
+          2,
+          { ...answerRead(null), kind: "no-answer", reason: "unavailable", retryAfter: 2 },
+        ),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(node("s1", "dist")).toMatchObject({
+        children: [file("dist/a.js")],
+        refreshError: null,
+      })
+      expect(fetchFolderChildren).toHaveBeenCalledTimes(2)
+
+      const retried = pending()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fetchFolderChildren).toHaveBeenCalledTimes(3)
+      retried.answer([file("dist/a.js"), file("dist/b.js")])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(node("s1", "dist")?.children).toEqual([file("dist/a.js"), file("dist/b.js")])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("fails immediately with chips on 400 invalid without retrying", async () => {
+    const badDir = ["Cannot list ", chip("../x"), " because it is not a plain path."]
+    const first = pending()
+    toggleFolder("s1", "unstaged", folder("dist", 1))
+    first.refuse(
+      new ChangesFetchError("Cannot list ../x because it is not a plain path.", 400, null, {
+        ...answerRead(null),
+        kind: "wrong",
+        reason: "invalid",
+        field: "dir",
+        said: badDir,
+      }),
+    )
+    await vi.waitFor(() => expect(node("s1", "dist")?.error).toEqual(badDir))
+    expect(fetchFolderChildren).toHaveBeenCalledTimes(1)
   })
 })
 

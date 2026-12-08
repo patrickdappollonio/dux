@@ -16,6 +16,7 @@ import {
   type Expansions,
 } from "./changesTree"
 import type { ChangesSection } from "./changesWindow"
+import { ReplyError, errorNotice } from "./jsonRequest"
 import type { ChangedFileView } from "./types"
 
 interface InflightEntry {
@@ -23,9 +24,20 @@ interface InflightEntry {
   cascade: boolean
 }
 
+const DEFAULT_RETRY_AFTER_SECS = 2
+const MAX_UNAVAILABLE_RETRIES = 3
+
 const bySession = new Map<string, Expansions>()
 const inflight = new Map<string, InflightEntry>()
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const listeners = new Set<() => void>()
+let paneReadErrorHandler: ((sessionId: string, error: ReplyError) => void) | null = null
+
+export function setChangesReadErrorHandler(
+  handler: ((sessionId: string, error: ReplyError) => void) | null,
+): void {
+  paneReadErrorHandler = handler
+}
 
 const requestKey = (sessionId: string, key: string) => `${sessionId}|${key}`
 
@@ -58,8 +70,16 @@ export function useExpansions(sessionId: string): Expansions {
   )
 }
 
+function clearRetryTimer(id: string): void {
+  const timer = retryTimers.get(id)
+  if (timer === undefined) return
+  clearTimeout(timer)
+  retryTimers.delete(id)
+}
+
 function abortRequest(sessionId: string, key: string): void {
   const id = requestKey(sessionId, key)
+  clearRetryTimer(id)
   inflight.get(id)?.controller.abort()
   inflight.delete(id)
 }
@@ -72,13 +92,23 @@ function abortSubtree(sessionId: string, section: ChangesSection, path: string):
       inflight.delete(id)
     }
   }
+  for (const [id, timer] of retryTimers) {
+    if (id === own || id.startsWith(`${own}/`)) {
+      clearTimeout(timer)
+      retryTimers.delete(id)
+    }
+  }
 }
 
 function request(
   sessionId: string,
   section: ChangesSection,
   path: string,
-  { cascade = false, ifIdle = false }: { cascade?: boolean; ifIdle?: boolean } = {},
+  {
+    cascade = false,
+    ifIdle = false,
+    attempt = 0,
+  }: { cascade?: boolean; ifIdle?: boolean; attempt?: number } = {},
 ): void {
   const key = folderKey(section, path)
   const id = requestKey(sessionId, key)
@@ -119,7 +149,31 @@ function request(
     (error: unknown) => {
       if (error instanceof ChangesFetchAborted || inflight.get(id) !== entry) return
       inflight.delete(id)
-      const message = error instanceof Error ? error.message : "Could not list this folder."
+      if (error instanceof ReplyError) {
+        if (error.reason === "unavailable" && attempt < MAX_UNAVAILABLE_RETRIES) {
+          const secs =
+            error.retryAfter !== null && error.retryAfter > 0
+              ? error.retryAfter
+              : DEFAULT_RETRY_AFTER_SECS
+          clearRetryTimer(id)
+          retryTimers.set(
+            id,
+            setTimeout(() => {
+              retryTimers.delete(id)
+              if (!expansionsFor(sessionId).has(key)) return
+              request(sessionId, section, path, { cascade: entry.cascade, attempt: attempt + 1 })
+            }, secs * 1000),
+          )
+          return
+        }
+        if (
+          error.reason === "in-the-way" ||
+          (error.reason === "refused" && error.field === null)
+        ) {
+          paneReadErrorHandler?.(sessionId, error)
+        }
+      }
+      const message = errorNotice(error, "Could not list this folder.")
       publish(sessionId, failFolder(expansionsFor(sessionId), section, path, message))
     },
   )
@@ -216,6 +270,8 @@ export function refreshAllExpandedFolders(sessionId: string): void {
 }
 
 export function resetExpansionsForTests(): void {
+  for (const timer of retryTimers.values()) clearTimeout(timer)
+  retryTimers.clear()
   for (const entry of inflight.values()) entry.controller.abort()
   inflight.clear()
   bySession.clear()

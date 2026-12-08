@@ -2855,3 +2855,58 @@ describe("the Changes pane's subscription to the store", () => {
     expect(commits).toBe(before)
   })
 })
+
+describe("the Changes pane's read-error states", () => {
+  it("renders in-the-way, refused, and fault in their own places with chips", () => {
+    const deleting: Prose = ["Agent ", chip("worker"), " is being deleted."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: deleting,
+        errorKind: "in-the-way",
+      },
+    } as unknown as DuxState
+    render(<ChangedFiles />)
+    expect(screen.getByText("No changes to show")).toBeTruthy()
+    expect(screen.getByText("worker").closest("code")).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.textContent === "Agent worker is being deleted."),
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
+
+    const quiet: Prose = [chip("~/plain"), " is not a git repository."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: quiet,
+        errorKind: "refused",
+      },
+    } as unknown as DuxState
+    publishMockState()
+    expect(screen.getByText("No changes to show")).toBeTruthy()
+    expect(screen.getByText("~/plain").closest("code")).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.textContent === "~/plain is not a git repository."),
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
+
+    const fault: Prose = ["The side must be ", chip("staged"), " or ", chip("unstaged"), "."]
+    mockState = {
+      selectedSessionId: "s1",
+      changes: {
+        ...loadedChanges(),
+        phase: "error",
+        error: fault,
+        errorKind: "fault",
+      },
+    } as unknown as DuxState
+    publishMockState()
+    expect(screen.getByText("Couldn't load changes")).toBeTruthy()
+    expect(screen.getByText("staged").closest("code")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
+  })
+})

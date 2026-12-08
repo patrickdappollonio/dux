@@ -1,6 +1,7 @@
 // HTTP client for session changed-files and folded-folder children with request deadlines.
 
 import { changesRequestTimeoutMs } from "./connectionTiming"
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { bodyOr, send } from "./reply"
 import type { ChangedFileView } from "./types"
 
@@ -10,17 +11,16 @@ export interface SessionChangesResponse {
   unstaged: ChangedFileView[]
 }
 
-/** Failed changes fetch; `status` is 0 on transport/timeout failures (404 means session gone). */
-export class ChangesFetchError extends Error {
-  readonly status: number
-  /** Advisory `Retry-After` (seconds) from a 409 git-lock/rebase response, or null. */
-  readonly retryAfter: number | null
-
-  constructor(message: string, status: number, retryAfter: number | null = null) {
-    super(message)
+/** Failed changes fetch carrying the reader's classification and chips (`status` is 0 on transport/timeout failures). */
+export class ChangesFetchError extends ReplyError {
+  constructor(
+    message: string,
+    status: number,
+    retryAfter: number | null = null,
+    read: AnswerRead = answerRead(null),
+  ) {
+    super(message, status, { ...read, retryAfter: retryAfter ?? read.retryAfter ?? null })
     this.name = "ChangesFetchError"
-    this.status = status
-    this.retryAfter = retryAfter
   }
 }
 
@@ -83,19 +83,29 @@ async function fetchJsonWithDeadline<T>(
     timeoutMs: deadlineMs,
   })
   if (outcome.kind === "no-answer" && outcome.reason === "timeout") {
-    throw new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0)
+    throw new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0, null, answerRead(outcome))
   }
   if (outcome.kind === "no-answer" && outcome.reason === "aborted") {
     throw new ChangesFetchAborted()
   }
-  // Status 0 marks transport failures retryable rather than a 404 "session gone".
   const body = bodyOr(
     outcome,
-    (failed) => new ChangesFetchError(failed.message, failed.reply.status, failed.retryAfter),
+    (failed) =>
+      new ChangesFetchError(
+        failed.message,
+        failed.reply.status,
+        failed.retryAfter,
+        answerRead(failed),
+      ),
   )
   const { bodyError } = outcome.reply
   if (bodyError !== null) {
-    throw new ChangesFetchError(bodyError instanceof Error ? bodyError.message : unreadable, 0)
+    throw new ChangesFetchError(
+      bodyError instanceof Error ? bodyError.message : unreadable,
+      0,
+      null,
+      answerRead(null),
+    )
   }
   return body
 }

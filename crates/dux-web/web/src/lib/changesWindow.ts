@@ -7,6 +7,7 @@ import {
   isExpandable,
   type Expansions,
 } from "./changesTree"
+import type { Notice } from "./notify"
 import type { ChangedFileView } from "./types"
 
 export type ChangesSection = "staged" | "unstaged"
@@ -23,7 +24,7 @@ export type ChangesListItem =
       expanded: boolean
       // Why the last quiet refresh of this expanded folder failed; its rows
       // under it are the ones from before.
-      refreshError: string | null
+      refreshError: Notice | null
     }
   | { kind: "empty"; key: string; section: ChangesSection; dir: string; depth: number }
   | { kind: "loading"; key: string; section: ChangesSection; dir: string; depth: number }
@@ -33,7 +34,7 @@ export type ChangesListItem =
       section: ChangesSection
       dir: string
       depth: number
-      message: string
+      message: Notice
     }
   | { kind: "separator"; key: string }
 

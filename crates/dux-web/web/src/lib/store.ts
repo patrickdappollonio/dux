@@ -65,7 +65,11 @@ import { unsavedChangesLabel } from "./unsavedChanges"
 import { normalizeLeftover } from "./leftoverFolder"
 import { reuseUnchangedFiles } from "./changedFiles"
 import { discardConfirmation, discardOutcome, plainDiscardOutcome } from "./discardOutcome"
-import { refreshAllExpandedFolders, refreshExpandedParents } from "./changesExpansion"
+import {
+  refreshAllExpandedFolders,
+  refreshExpandedParents,
+  setChangesReadErrorHandler,
+} from "./changesExpansion"
 import { isFolderRow } from "./changedFiles"
 import { terminalsApi } from "./terminalsApi"
 import { tabsApi } from "./tabsApi"
@@ -96,7 +100,6 @@ import {
 import { DEFAULT_SIDEBAR_WIDTH } from "./sidebarResize"
 import {
   ChangesFetchAborted,
-  ChangesFetchError,
   fetchChanges,
   type SessionChangesResponse,
 } from "./changesApi"
@@ -400,6 +403,7 @@ export interface CloneProjectForm {
 
 /** Per-session changed-files state; `rev` is monotonic per session and `error` refetches on any event. */
 export type ChangesPhase = "idle" | "loading" | "loaded" | "error"
+export type ChangesErrorKind = "error" | "refused" | "in-the-way" | "fault"
 
 export interface ChangesSlice {
   sessionId: string | null
@@ -407,7 +411,8 @@ export interface ChangesSlice {
   rev: number
   staged: ChangedFileView[]
   unstaged: ChangedFileView[]
-  error: string | null
+  error: Notice | null
+  errorKind?: ChangesErrorKind | null
 }
 
 export type ChangeBaseBranchListing =
@@ -789,6 +794,7 @@ function emptyChanges(): ChangesSlice {
     staged: [],
     unstaged: [],
     error: null,
+    errorKind: null,
   }
 }
 
@@ -801,6 +807,7 @@ function loadingChanges(sessionId: string): ChangesSlice {
     staged: [],
     unstaged: [],
     error: null,
+    errorKind: null,
   }
 }
 
@@ -1574,9 +1581,22 @@ let changesFetch: ChangesFetchEntry | null = null
 let changesGeneration = 0
 // Only the fetch that opened the current loading window may transition it to `error`.
 let changesWindowOpener: ChangesFetchEntry | null = null
+let changesRetryTimer: ReturnType<typeof setTimeout> | null = null
+let changesUnavailableRetries = 0
+const CHANGES_UNAVAILABLE_DEFAULT_SECS = 2
+const MAX_CHANGES_UNAVAILABLE_RETRIES = 3
 
-function supersedeChangesFetch(): void {
+function clearChangesRetryTimer(): void {
+  if (changesRetryTimer !== null) {
+    clearTimeout(changesRetryTimer)
+    changesRetryTimer = null
+  }
+}
+
+function supersedeChangesFetch(keepRetries = false): void {
   changesGeneration += 1
+  clearChangesRetryTimer()
+  if (!keepRetries) changesUnavailableRetries = 0
   changesFetch?.controller.abort()
   changesFetch = null
   changesWindowOpener = null
@@ -1588,7 +1608,10 @@ function restartChanges(sessionId: string): Promise<void> {
 
 function loadChanges(
   sessionId: string,
-  { opensWindow = false }: { opensWindow?: boolean } = {},
+  {
+    opensWindow = false,
+    keepRetries = false,
+  }: { opensWindow?: boolean; keepRetries?: boolean } = {},
 ): Promise<void> {
   const current = changesFetch
   if (!opensWindow && current !== null && current.sessionId === sessionId) {
@@ -1600,7 +1623,8 @@ function loadChanges(
     )
     return current.followUp
   }
-  if (opensWindow) supersedeChangesFetch()
+  if (opensWindow) supersedeChangesFetch(keepRetries)
+  else clearChangesRetryTimer()
   const entry: ChangesFetchEntry = {
     sessionId,
     generation: changesGeneration,
@@ -1634,6 +1658,8 @@ function applyChangesResponse(
   if (state.selectedSessionId !== sessionId) return
   if (state.changes.sessionId !== sessionId) return
   if (resp.rev < state.changes.rev) return
+  clearChangesRetryTimer()
+  changesUnavailableRetries = 0
   const previous = state.changes
   // Reuse unchanged file objects and skip setState when nothing changed to avoid global re-renders.
   const staged = reuseUnchangedFiles(previous.staged, resp.staged)
@@ -1655,11 +1681,11 @@ function applyChangesResponse(
       staged,
       unstaged,
       error: null,
+      errorKind: null,
     },
   })
 }
 
-// Clears on 404 (session gone); other failures surface only for the window-opening fetch.
 function applyChangesError(
   sessionId: string,
   err: unknown,
@@ -1667,17 +1693,81 @@ function applyChangesError(
 ): void {
   if (state.selectedSessionId !== sessionId) return
   if (state.changes.sessionId !== sessionId) return
-  if (err instanceof ChangesFetchError && err.status === 404) {
-    setState({ changes: emptyChanges() })
-    return
+  if (err instanceof ReplyError) {
+    if (err.reason === "unknown" && err.subject === "session") {
+      clearChangesRetryTimer()
+      changesUnavailableRetries = 0
+      setState({ changes: emptyChanges() })
+      return
+    }
+    if (err.reason === "unavailable") {
+      if (changesUnavailableRetries < MAX_CHANGES_UNAVAILABLE_RETRIES) {
+        changesUnavailableRetries += 1
+        const secs =
+          err.retryAfter !== null && err.retryAfter > 0
+            ? err.retryAfter
+            : CHANGES_UNAVAILABLE_DEFAULT_SECS
+        const gen = changesGeneration
+        clearChangesRetryTimer()
+        changesRetryTimer = setTimeout(() => {
+          changesRetryTimer = null
+          if (
+            state.selectedSessionId === sessionId &&
+            changesGeneration === gen &&
+            shouldWatchChanges(state, sessionId)
+          ) {
+            void loadChanges(sessionId, {
+              opensWindow: state.changes.phase === "loading",
+              keepRetries: true,
+            })
+          }
+        }, secs * 1000)
+        return
+      }
+      if (state.changes.phase !== "loading") return
+      setState({
+        changes: {
+          ...state.changes,
+          sessionId,
+          phase: "error",
+          error: errorNotice(err, "Could not load changed files."),
+          errorKind: "error",
+        },
+      })
+      return
+    }
+    if (err.reason === "in-the-way" || err.reason === "refused" || err.reason === "invalid") {
+      clearChangesRetryTimer()
+      changesUnavailableRetries = 0
+      const errorKind: ChangesErrorKind =
+        err.reason === "invalid" ? "fault" : err.reason
+      setState({
+        changes: {
+          ...state.changes,
+          sessionId,
+          phase: "error",
+          error: errorNotice(err, "Could not load changed files."),
+          errorKind,
+        },
+      })
+      return
+    }
   }
   if (!opensWindow || state.changes.phase !== "loading") return
-  const message =
-    errorText(err, "Could not load changed files.")
   setState({
-    changes: { ...state.changes, sessionId, phase: "error", error: message },
+    changes: {
+      ...state.changes,
+      sessionId,
+      phase: "error",
+      error: errorNotice(err, "Could not load changed files."),
+      errorKind: "error",
+    },
   })
 }
+
+setChangesReadErrorHandler((sessionId, error) => {
+  applyChangesError(sessionId, error, true)
+})
 
 /** Re-reads cached changes from the server; use `forceRefreshChanges` to re-query git. */
 export function refreshChanges(): void {
@@ -1687,16 +1777,50 @@ export function refreshChanges(): void {
   void restartChanges(id)
 }
 
+/** Quietly brings a session's changes up to date after a stale-list refusal or
+ * partial batch without blanking the list; `force` re-queries git on the server first. */
+export async function reconcileChanges(
+  sessionId: string,
+  { force = true }: { force?: boolean } = {},
+): Promise<void> {
+  if (state.selectedSessionId !== sessionId || !shouldWatchChanges(state, sessionId)) return
+  if (force) {
+    try {
+      await git.refreshChanges(sessionId)
+    } catch {
+      // Fall through so the listing still catches up from the server cache if it can.
+    }
+  }
+  if (state.selectedSessionId === sessionId && shouldWatchChanges(state, sessionId)) {
+    await loadChanges(sessionId)
+    refreshAllExpandedFolders(sessionId)
+  }
+}
+
 /** Forces a server-side git refresh, then reloads changes even if the force POST fails. */
 export async function forceRefreshChanges(): Promise<void> {
   const id = state.selectedSessionId
   if (id === null || !shouldWatchChanges(state, id)) return
   setState({ changes: loadingChanges(id) })
   supersedeChangesFetch()
+  let handled = false
   try {
     await git.refreshChanges(id)
+  } catch (err) {
+    if (
+      err instanceof ReplyError &&
+      ((err.reason === "unknown" && err.subject === "session") ||
+        err.reason === "in-the-way" ||
+        err.reason === "refused" ||
+        err.reason === "invalid")
+    ) {
+      handled = true
+      applyChangesError(id, err, true)
+      return
+    }
+    throw err
   } finally {
-    if (state.selectedSessionId === id && shouldWatchChanges(state, id)) {
+    if (!handled && state.selectedSessionId === id && shouldWatchChanges(state, id)) {
       await restartChanges(id)
       refreshAllExpandedFolders(id)
     }
