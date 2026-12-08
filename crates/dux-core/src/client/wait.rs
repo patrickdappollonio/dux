@@ -219,13 +219,12 @@ impl Client {
                 ..Refused::from(CliError::new(Exit::Unknown, sentence))
             });
         }
-        self.parse(&reply).map_err(|error| {
+        serde_json::from_slice(&reply.body).map_err(|error| {
             self.error(
                 Exit::Unknown,
                 format!(
-                    "took the change, so it may be running, but its answer could not be read: {}. \
-                     Check before running it again.",
-                    error.message.trim_end_matches('.')
+                    "took the change, so it may be running, but its answer could not be read: \
+                     {error}. Check before running it again."
                 ),
             )
             .into()
@@ -808,6 +807,37 @@ mod tests {
             unmarked.message.contains("its answer could not be read"),
             "{}",
             unmarked.message
+        );
+    }
+
+    #[test]
+    fn a_change_whose_answer_cannot_be_read_is_told_once_with_one_instruction() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            _ => Reply::json(202, "x"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let error = client
+            .change(Method::Post, "/api/v1/sessions/a1/kill", None)
+            .unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the change, so it may be running, but its answer could not \
+             be read: expected value at line 1 column 1. Check before running it again."
         );
     }
 
