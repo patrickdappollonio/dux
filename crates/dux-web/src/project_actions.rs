@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{patch, post, put},
@@ -23,10 +23,10 @@ use dux_core::wire::WireCommand;
 use crate::answer::Answer;
 use crate::engine_actor::{ProjectSaveFailure, WireFailure};
 use crate::rest_common::{
-    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, blockers_with_keys,
-    delete_answer, dispatch_guarded, error_outcome, followed_change, id_within_bound,
-    idempotency_key, key_outcome_unknown, key_still_taken, operation_accepted, refusal,
-    require_configured_provider, scope_from_headers, settled_or_accepted, the_settings,
+    Claimed, DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery,
+    blockers_with_keys, delete_answer, dispatch_guarded, error_outcome, followed_change,
+    id_within_bound, idempotency_key, key_outcome_unknown, key_still_taken, operation_accepted,
+    refusal, require_configured_provider, scope_from_headers, settled_or_accepted, the_settings,
     unknown_project,
 };
 use crate::server::AppState;
@@ -860,7 +860,7 @@ async fn set_project_env_var(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<SetProjectEnvVarBody>,
+    DuxJson(body): DuxJson<SetProjectEnvVarBody>,
 ) -> Response {
     change_project_env_var(&state, &headers, id, name, Some(body.value)).await
 }
@@ -946,7 +946,7 @@ async fn reorder_projects(
     State(state): State<AppState>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<ReorderBody>,
+    DuxJson(body): DuxJson<ReorderBody>,
 ) -> Response {
     let command = WireCommand::ReorderProjects {
         project_ids: body.project_ids,
@@ -1078,7 +1078,7 @@ async fn change_base_branch(
     DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
-    Json(body): Json<ChangeBaseBranchBody>,
+    DuxJson(body): DuxJson<ChangeBaseBranchBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
@@ -3937,5 +3937,38 @@ mod tests {
         let record = followed_outcome(&app, resp).await;
         assert_eq!(record["state"], "succeeded", "{record}");
         assert!(dux_core::git::repo_has_commits(repo.path()));
+    }
+
+    #[tokio::test]
+    async fn malformed_json_on_project_env_reorder_and_base_branch_answers_invalid() {
+        let (_tmp, app) = router_no_auth();
+        for (method, uri) in [
+            ("PUT", "/api/v1/projects/p1/env/FOO"),
+            ("POST", "/api/v1/projects/reorder"),
+            ("POST", "/api/v1/projects/p1/base-branch"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from("{bad"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(
+                resp.headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|v| v.to_str().ok()),
+                Some("invalid"),
+                "{uri}"
+            );
+            let body = json_body(resp).await;
+            assert_eq!(body["error"], "invalid", "{uri}: {body}");
+        }
     }
 }

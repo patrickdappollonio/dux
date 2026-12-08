@@ -290,6 +290,14 @@ async fn missing_hashed_asset_and_unknown_api_path_return_404_not_spa_fallback()
         StatusCode::NOT_FOUND,
         "a missing hashed asset must 404 so the client can recover, not get the SPA shell"
     );
+    assert_eq!(
+        header(&resp, dux_core::answer::REASON_HEADER).as_deref(),
+        Some("unknown")
+    );
+    assert_eq!(
+        header(&resp, dux_core::answer::SUBJECT_HEADER).as_deref(),
+        Some("file")
+    );
     let ctype = header(&resp, "content-type").unwrap_or_default();
     assert!(
         !ctype.contains("html"),

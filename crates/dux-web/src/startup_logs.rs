@@ -13,7 +13,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::State,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -25,7 +25,9 @@ use dux_core::prose::Prose;
 use dux_core::startup::StartupCommandLogScope;
 
 use crate::answer::{self, Answer};
-use crate::rest_common::{DuxQuery, id_within_bound, unknown_project, unknown_session};
+use crate::rest_common::{
+    DuxPath as AxumPath, DuxQuery, id_within_bound, unknown_project, unknown_session,
+};
 use crate::server::AppState;
 
 /// The startup-command-log read routes.

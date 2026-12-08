@@ -854,6 +854,7 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .merge(extra_gated)
         .route("/healthz", get(|| async { "ok" }))
         .fallback(crate::control_socket::fallback)
+        .method_not_allowed_fallback(crate::control_socket::method_not_allowed)
         .layer(middleware::from_fn(crate::row_asker::identify))
         // Cross-site REST mutation check: a present `Origin` must match `Host`, and the
         // check sits inside the access log so its 403s are logged.
@@ -1327,34 +1328,7 @@ impl<S: Send + Sync> FromRequestParts<S> for WebSocketUpgrade {
     }
 }
 
-struct Path<T>(T);
-
-impl<T, S> FromRequestParts<S> for Path<T>
-where
-    axum::extract::Path<T>:
-        FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
-    S: Send + Sync,
-{
-    type Rejection = crate::answer::Answer;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        axum::extract::Path::<T>::from_request_parts(parts, state)
-            .await
-            .map(|axum::extract::Path(value)| Self(value))
-            .map_err(|rejection| {
-                crate::answer::Answer::new(
-                    dux_core::answer::Reason::Invalid,
-                    format!(
-                        "Invalid path parameter: {}.",
-                        rejection.body_text().trim_end_matches('.')
-                    ),
-                )
-            })
-    }
-}
+use crate::rest_common::DuxPath as Path;
 
 /// What a terminal socket's upgrade handler extracted from its request.
 struct PtyUpgrade<'a> {

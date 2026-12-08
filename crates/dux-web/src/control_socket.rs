@@ -59,6 +59,11 @@ fn not_on_control_socket() -> Response {
     .into_response()
 }
 
+/// What answers a request whose path matched a route but whose HTTP method did not.
+pub(crate) async fn method_not_allowed() -> Response {
+    crate::answer::unknown(Subject::Route).into_response()
+}
+
 /// What answers a request no route matched, on every listener.
 pub(crate) async fn fallback(request: Request) -> Response {
     if request.uri().path().starts_with("/api/") {
@@ -336,5 +341,37 @@ mod tests {
         ] {
             assert_eq!(served_on_control_socket(path), served, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn wrong_method_on_a_known_route_answers_unknown_route() {
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        for (method, uri) in [
+            ("DELETE", "/api/v1/workspace"),
+            ("POST", "/healthz"),
+            ("GET", "/api/v1/auth/login"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_unknown_route(response, &format!("{method} {uri}")).await;
+        }
+        let mut req = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/workspace")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(Arrival::Unix { uid: 1000 }));
+        let over_socket = app.oneshot(req).await.unwrap();
+        assert_unknown_route(over_socket, "unix DELETE /api/v1/workspace").await;
     }
 }

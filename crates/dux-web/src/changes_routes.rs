@@ -7,7 +7,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -24,8 +24,8 @@ use crate::answer::Answer;
 use crate::changes::GitError;
 use crate::git_routes::{refresh_changed_files_now, resolve_worktree, session_missing_or_deleting};
 use crate::rest_common::{
-    DuxJson, DuxQuery, Landing, guard_destructive_targets_answered, id_within_bound,
-    refuse_landing_answered, unknown_session,
+    DuxJson, DuxPath as Path, DuxQuery, Landing, guard_destructive_targets_answered,
+    id_within_bound, refuse_landing_answered, unknown_session,
 };
 use crate::server::AppState;
 

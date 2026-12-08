@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -39,7 +39,7 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    DuxJson, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
+    DuxJson, DuxPath as Path, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
 };
 use crate::server::AppState;
 

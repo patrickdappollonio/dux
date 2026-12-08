@@ -25,7 +25,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{patch, post, put},
@@ -41,9 +41,10 @@ use crate::answer::{self, Answer};
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
-    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, recorded_answer,
-    refusal, require_configured_provider, scope_from_headers, unknown_session, unrecorded_answer,
+    DuxJson, DuxPath as Path, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer,
+    dispatch_guarded, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    recorded_answer, refusal, require_configured_provider, scope_from_headers, unknown_session,
+    unrecorded_answer,
 };
 use crate::server::AppState;
 
@@ -928,6 +929,31 @@ struct DeleteBody {
     branches: Option<dux_core::branch_history::BranchAnswersWire>,
 }
 
+async fn read_delete_body(body: axum::body::Body) -> Result<Vec<u8>, Response> {
+    use futures_util::StreamExt;
+    let mut out = Vec::new();
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return Err(Answer::new(
+                Reason::Invalid,
+                "The agent was not deleted: the request body could not be read.",
+            )
+            .into_response());
+        };
+        if chunk.len() > DELETE_BODY_LIMIT.saturating_sub(out.len()) {
+            return Err(Answer::new(
+                Reason::TooLarge,
+                "The agent was not deleted: the request body is larger than this route takes. \
+                 Make it smaller and send it again.",
+            )
+            .into_response());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -942,12 +968,9 @@ async fn delete_session(
     }
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
-    let Ok(body) = axum::body::to_bytes(body, DELETE_BODY_LIMIT).await else {
-        return (
-            StatusCode::BAD_REQUEST,
-            "The agent was not deleted: the request body could not be read.",
-        )
-            .into_response();
+    let body = match read_delete_body(body).await {
+        Ok(body) => body,
+        Err(response) => return response,
     };
     let body: DeleteBody = if body.is_empty() {
         DeleteBody::default()
@@ -955,11 +978,11 @@ async fn delete_session(
         match serde_json::from_slice(&body) {
             Ok(body) => body,
             Err(err) => {
-                return (
-                    StatusCode::BAD_REQUEST,
+                return Answer::new(
+                    Reason::Invalid,
                     format!("The agent was not deleted: the request body is not valid: {err}."),
                 )
-                    .into_response();
+                .into_response();
             }
         }
     };
@@ -968,11 +991,11 @@ async fn delete_session(
     if let Err(reason) =
         dux_core::branch_history::BranchAnswersWire::to_request(body.branches.as_ref(), q.branch)
     {
-        return (
-            StatusCode::BAD_REQUEST,
+        return Answer::new(
+            Reason::Invalid,
             format!("The agent was not deleted: {reason}."),
         )
-            .into_response();
+        .into_response();
     }
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
@@ -5215,6 +5238,79 @@ mod tests {
             header_str(&headers, dux_core::answer::REASON_HEADER),
             Some("invalid")
         );
+    }
+
+    #[tokio::test]
+    async fn delete_session_bad_body_pin_and_oversize_carry_a_dux_reason() {
+        use axum::body::Body;
+        let (_tmp, app) = crate::test_support::router_no_auth();
+
+        let bad_json = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/s1")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{bad"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(bad_json.headers(), dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(bad_json.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "invalid");
+
+        let bad_pin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/s1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"branches":{"current":{"name":"feat","commit":"not-a-sha","delete":true}}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_pin.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(bad_pin.headers(), dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(bad_pin.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "invalid");
+
+        let oversize = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/s1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(vec![b' '; super::DELETE_BODY_LIMIT + 1]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oversize.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            header_str(oversize.headers(), dux_core::answer::REASON_HEADER),
+            Some("too-large")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(oversize.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "too-large");
     }
 }
 
