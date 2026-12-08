@@ -177,27 +177,27 @@ fn file_type_label(kind: std::fs::FileType) -> &'static str {
 fn check_parent_contained(worktree: &Path, parent: &Path, rel_path: &str) -> anyhow::Result<()> {
     let real_worktree = std::fs::canonicalize(worktree)
         .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    if let Ok(parent_rel) = parent.strip_prefix(worktree)
+        && !parent_rel.as_os_str().is_empty()
+        && let Some(parent_rel_str) = parent_rel.to_str()
+    {
+        match crate::git::walk_worktree_path(&real_worktree, parent_rel_str) {
+            crate::git::WalkOutcome::EscapesWorktree => {
+                return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                    path: rel_path.to_string(),
+                }));
+            }
+            crate::git::WalkOutcome::GitDirectory => {
+                return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                    path: rel_path.to_string(),
+                }));
+            }
+            crate::git::WalkOutcome::StaysInside => {}
+        }
+    }
     let real_parent = match std::fs::canonicalize(parent) {
         Ok(p) => p,
         Err(e) => {
-            if let Ok(parent_rel) = parent.strip_prefix(worktree)
-                && !parent_rel.as_os_str().is_empty()
-                && let Some(parent_rel_str) = parent_rel.to_str()
-            {
-                match crate::git::walk_worktree_path(&real_worktree, parent_rel_str) {
-                    crate::git::WalkOutcome::EscapesWorktree => {
-                        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
-                            path: rel_path.to_string(),
-                        }));
-                    }
-                    crate::git::WalkOutcome::GitDirectory => {
-                        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
-                            path: rel_path.to_string(),
-                        }));
-                    }
-                    crate::git::WalkOutcome::StaysInside => {}
-                }
-            }
             if e.kind() == std::io::ErrorKind::NotFound {
                 return Err(anyhow::Error::new(ParentMissing {
                     path: rel_path.to_string(),
@@ -399,16 +399,23 @@ pub fn resolve_worktree_path_for_read(
     // Canonicalize the full path to catch intermediate-directory symlinks; on error,
     // walk components so escapes through loops or unreadable folders stay flagged.
     let real_worktree = std::fs::canonicalize(worktree).context("cannot canonicalize worktree")?;
+    let walked = crate::git::walk_worktree_path(&real_worktree, rel_path);
     match std::fs::canonicalize(&joined) {
         Ok(real) => {
-            let is_outside = !real.starts_with(&real_worktree);
+            let is_outside = !real.starts_with(&real_worktree)
+                || walked == crate::git::WalkOutcome::EscapesWorktree;
             let is_git_canonical = real
                 .strip_prefix(&real_worktree)
-                .is_ok_and(crate::git::has_git_component);
+                .is_ok_and(crate::git::has_git_component)
+                || walked == crate::git::WalkOutcome::GitDirectory;
             Ok((joined, is_git_literal || is_git_canonical, is_outside))
         }
-        Err(e) => match crate::git::walk_worktree_path(&real_worktree, rel_path) {
-            crate::git::WalkOutcome::EscapesWorktree => Ok((joined, is_git_literal, true)),
+        Err(e) => match walked {
+            crate::git::WalkOutcome::EscapesWorktree => {
+                Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                    path: rel_path.to_string(),
+                }))
+            }
             crate::git::WalkOutcome::GitDirectory if e.kind() == std::io::ErrorKind::NotFound => {
                 Ok((joined, true, false))
             }
@@ -3632,6 +3639,85 @@ mod tests {
                 .expect("a token plus a missing file is a conflict, not a create");
             assert!(conflict.deleted);
             assert!(!dir.path().join("sub").exists());
+        }
+
+        #[test]
+        fn read_file_through_unresolvable_escaping_link_answers_escapes_worktree() {
+            let dir = worktree();
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("loop-b"),
+                outside.path().join("loop-a"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("loop-a"),
+                outside.path().join("loop-b"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(outside.path().join("loop-a"), dir.path().join("out-loop"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("missing.txt"),
+                dir.path().join("out-dangling"),
+            )
+            .unwrap();
+
+            for rel in ["out-loop", "out-dangling"] {
+                let err = read_file(dir.path(), rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<WorktreePathError>(),
+                        Some(WorktreePathError::EscapesWorktree { .. })
+                    ),
+                    "{rel}: expected EscapesWorktree, got {err:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn entry_info_and_mutations_refuse_paths_leaving_and_returning_to_worktree() {
+            let parent = tempfile::tempdir().unwrap();
+            let wt = parent.path().join("wt");
+            let outside = parent.path().join("outside");
+            std::fs::create_dir_all(wt.join("sub")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(wt.join("inside.txt"), "hi\n").unwrap();
+            std::fs::write(wt.join("sub/file.txt"), "hi\n").unwrap();
+            std::os::unix::fs::symlink(&outside, wt.join("out")).unwrap();
+            std::os::unix::fs::symlink(wt.join("inside.txt"), outside.join("back")).unwrap();
+            std::os::unix::fs::symlink(wt.join("sub"), outside.join("back_dir")).unwrap();
+
+            let is_escape = |err: &anyhow::Error| {
+                err.chain().any(|c| {
+                    matches!(
+                        c.downcast_ref::<WorktreePathError>(),
+                        Some(WorktreePathError::EscapesWorktree { .. })
+                    )
+                })
+            };
+
+            let err = entry_info(&wt, "out/back").expect_err("entry_info out/back");
+            assert!(is_escape(&err), "entry_info out/back: {err:?}");
+
+            let err =
+                entry_info(&wt, "out/back_dir/file.txt").expect_err("entry_info out/back_dir");
+            assert!(is_escape(&err), "entry_info out/back_dir: {err:?}");
+
+            let err = write_file(&wt, "out/back_dir/file.txt", "nope\n").expect_err("write");
+            assert!(is_escape(&err), "write: {err:?}");
+
+            let err = create_file(&wt, "out/back_dir/new.txt").expect_err("create");
+            assert!(is_escape(&err), "create: {err:?}");
+
+            let err = rename_entry(&wt, "out/back", "moved.txt").expect_err("rename");
+            assert!(is_escape(&err), "rename: {err:?}");
+
+            let err = delete_entry(&wt, "out/back").expect_err("delete");
+            assert!(is_escape(&err), "delete: {err:?}");
+
+            assert!(outside.join("back").symlink_metadata().is_ok());
+            assert!(!wt.join("sub/new.txt").exists());
         }
     }
 }

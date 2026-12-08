@@ -4452,5 +4452,59 @@ mod tests {
                 "shortened encoding label must end with '…': {body}"
             );
         }
+
+        #[tokio::test]
+        async fn escaping_unresolvable_read_and_returning_info_answer_invalid() {
+            let (_tmp, wt, app) = router_with_session();
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("loop-b"),
+                outside.path().join("loop-a"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("loop-a"),
+                outside.path().join("loop-b"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(outside.path().join("loop-a"), wt.join("out-loop")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), wt.join("out")).unwrap();
+            std::os::unix::fs::symlink(wt.join("hello.txt"), outside.path().join("back")).unwrap();
+
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/read",
+                    &serde_json::json!({ "path": "out-loop" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
+
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": "out/back" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
+        }
     }
 }
