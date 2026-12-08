@@ -106,15 +106,18 @@ export function isServerNoAnswer(error: ReplyError): boolean {
   return error.kind === "no-answer" && !isUnansweredReason(error.reason)
 }
 
+/** dux's sentence, or null when dux gave none or an empty one. */
+export function spoken(said: string | Prose | null): string | Prose | null {
+  if (said === null) return null
+  return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
+}
+
 /** dux's own sentence (with its names as chips) when `error` carries one,
  * including an attached refusal, else its message or `fallback`. */
 export function errorNotice(error: unknown, fallback: string): string | Prose {
   if (error instanceof ReplyError || error instanceof AttachedReplyError) {
-    const said = error.said
-    if (said !== null) {
-      const text = typeof said === "string" ? said : proseText(said)
-      if (text.trim() !== "") return said
-    }
+    const said = spoken(error.said)
+    if (said !== null) return said
   }
   if (error instanceof Error && error.message.trim() !== "") return error.message
   return fallback
