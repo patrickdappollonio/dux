@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { duxAnswer } from "@/test/duxAnswer"
 
-import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL, RecordFailedError } from "./configApi"
+import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL } from "./configApi"
+import { RecordFailedError } from "./jsonRequest"
 import { chip } from "./prose"
 
 // The CustomizeWebappDialog test mocks the store wholesale, so this is the one
