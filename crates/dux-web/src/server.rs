@@ -8649,6 +8649,37 @@ mod tests {
         }
     }
 
+    async fn assert_ws_refusal(
+        addr: std::net::SocketAddr,
+        path: &str,
+        expected_status: u16,
+        expected_reason: &str,
+        expected_subject: Option<&str>,
+    ) -> std::collections::HashMap<String, String> {
+        let (status, headers, body) = raw_ws_refusal(addr, path, None).await;
+        assert_eq!(status, expected_status, "{path}: {body}");
+        assert_eq!(
+            headers
+                .get(dux_core::answer::REASON_HEADER)
+                .map(String::as_str),
+            Some(expected_reason),
+            "{path}: {headers:?}"
+        );
+        if let Some(subject) = expected_subject {
+            assert_eq!(
+                headers
+                    .get(dux_core::answer::SUBJECT_HEADER)
+                    .map(String::as_str),
+                Some(subject),
+                "{path}: {headers:?}"
+            );
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
+        assert_eq!(json["error"], expected_reason, "{path}: {json}");
+        headers
+    }
+
     #[tokio::test]
     async fn ws_upgrade_refusals_carry_their_reason_subject_and_retry_after() {
         use crate::engine_actor::{Pass, passing_through};
@@ -8670,25 +8701,7 @@ mod tests {
             ("/ws/sessions/nope/tabs/tab1/pty", "session"),
             ("/ws/sessions/s1/tabs/nope/pty", "tab"),
         ] {
-            let (status, headers, body) = raw_ws_refusal(seeded_addr, path, None).await;
-            assert_eq!(status, 404, "{path}: {body}");
-            assert_eq!(
-                headers
-                    .get(dux_core::answer::REASON_HEADER)
-                    .map(String::as_str),
-                Some("unknown"),
-                "{path}: {headers:?}"
-            );
-            assert_eq!(
-                headers
-                    .get(dux_core::answer::SUBJECT_HEADER)
-                    .map(String::as_str),
-                Some(subject),
-                "{path}: {headers:?}"
-            );
-            let json: serde_json::Value =
-                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
-            assert_eq!(json["error"], "unknown", "{path}: {json}");
+            assert_ws_refusal(seeded_addr, path, 404, "unknown", Some(subject)).await;
         }
 
         // At-capacity caps (global connection cap and per-agent tab quota) -> 503 at-capacity + Retry-After.
@@ -8706,15 +8719,7 @@ mod tests {
         let zero_addr = serve_on_tcp(zero_caps).await;
         let extra_tab_path = format!("/ws/sessions/s1/tabs/{extra_tab_id}/pty");
         for path in ["/ws/events", "/ws/sessions/s1/pty", extra_tab_path.as_str()] {
-            let (status, headers, body) = raw_ws_refusal(zero_addr, path, None).await;
-            assert_eq!(status, 503, "{path}: {body}");
-            assert_eq!(
-                headers
-                    .get(dux_core::answer::REASON_HEADER)
-                    .map(String::as_str),
-                Some("at-capacity"),
-                "{path}: {headers:?}"
-            );
+            let headers = assert_ws_refusal(zero_addr, path, 503, "at-capacity", None).await;
             assert!(
                 headers
                     .get("retry-after")
@@ -8722,25 +8727,15 @@ mod tests {
                     .is_some_and(|s| s >= 1),
                 "{path}: {headers:?}"
             );
-            let json: serde_json::Value =
-                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
-            assert_eq!(json["error"], "at-capacity", "{path}: {json}");
         }
-        // Per-agent tab quota = 0 refuses extra tab with 503 at-capacity + Retry-After.
         let tab_quota_zero = build_app(
             cap_handle,
             Router::new(),
             RouterParams::plain_http().with_max_websocket_connections(1, 1, 1, 1, 0),
         );
         let tab_quota_addr = serve_on_tcp(tab_quota_zero).await;
-        let (status, headers, body) = raw_ws_refusal(tab_quota_addr, &extra_tab_path, None).await;
-        assert_eq!(status, 503, "per-agent tab quota: {body}");
-        assert_eq!(
-            headers
-                .get(dux_core::answer::REASON_HEADER)
-                .map(String::as_str),
-            Some("at-capacity")
-        );
+        let headers =
+            assert_ws_refusal(tab_quota_addr, &extra_tab_path, 503, "at-capacity", None).await;
         assert!(
             headers
                 .get("retry-after")
@@ -8763,18 +8758,7 @@ mod tests {
             "/ws/terminals/t1/pty",
             "/ws/sessions/s1/tabs/tab1/pty",
         ] {
-            let (status, headers, body) = raw_ws_refusal(closed_addr, path, None).await;
-            assert_eq!(status, 503, "{path}: {body}");
-            assert_eq!(
-                headers
-                    .get(dux_core::answer::REASON_HEADER)
-                    .map(String::as_str),
-                Some("not-sent"),
-                "{path}: {headers:?}"
-            );
-            let json: serde_json::Value =
-                serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"));
-            assert_eq!(json["error"], "not-sent", "{path}: {json}");
+            assert_ws_refusal(closed_addr, path, 503, "not-sent", None).await;
         }
     }
 

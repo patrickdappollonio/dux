@@ -109,6 +109,26 @@ fn password_changed(message: &str) -> Response {
     response
 }
 
+fn password_not_in_force(problems: &[String]) -> Response {
+    let mut response = refusal(
+        Reason::Refused,
+        json!({
+            "error": "password_not_in_force",
+            "message": format!(
+                "The new password is saved in config.toml, but dux cannot use it until \
+                 these problems in that file are fixed: {}. Until then the old password \
+                 stays in force.",
+                problems.join("; ")
+            ),
+        }),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static(DONE_HEADER),
+        HeaderValue::from_static(DonePart::File.token()),
+    );
+    response
+}
+
 fn rate_limited(limited: super::admission::Limited) -> Response {
     let seconds = limited.seconds;
     let from = limited.held_by.words();
@@ -652,25 +672,7 @@ async fn change_password(
     match written {
         // Stored, but the file has problems that stop dux starting with it, so the
         // reload is refused and the old password stays in force.
-        Ok(PasswordWrite::NotInForce(problems)) => {
-            let mut response = refusal(
-                Reason::Refused,
-                json!({
-                    "error": "password_not_in_force",
-                    "message": format!(
-                        "The new password is saved in config.toml, but dux cannot use it until \
-                         these problems in that file are fixed: {}. Until then the old password \
-                         stays in force.",
-                        problems.join("; ")
-                    ),
-                }),
-            );
-            response.headers_mut().insert(
-                HeaderName::from_static(DONE_HEADER),
-                HeaderValue::from_static(DonePart::File.token()),
-            );
-            response
-        }
+        Ok(PasswordWrite::NotInForce(problems)) => password_not_in_force(&problems),
         Ok(PasswordWrite::Written { hash, file_write }) => {
             match hash {
                 Some(hash) => state.auth.applied(

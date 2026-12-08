@@ -3987,8 +3987,17 @@ async fn a_broken_auth_section_refuses_protected_routes_with_auth_config_invalid
     assert!(net.json().get("detail").is_none(), "{}", net.body);
 }
 
+fn assert_refusal(reply: &Answer, status: StatusCode, reason: &str, code: &str) {
+    assert_eq!(
+        (reply.status, reply.reason(), reply.error().as_deref()),
+        (status, Some(reason), Some(code)),
+        "{}",
+        reply.body
+    );
+}
+
 #[tokio::test]
-async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
+async fn sign_in_refusals_carry_their_reason_and_headers() {
     // No password set -> 422 refused on both login and cli-login.
     let open = Dux::start("");
     for path in ["/api/v1/auth/login", "/api/v1/auth/cli-login"] {
@@ -3998,41 +4007,15 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
                 Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
             )
             .await;
-        assert_eq!(
-            (no_pw.status, no_pw.reason(), no_pw.error().as_deref()),
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("refused"),
-                Some("no_password")
-            ),
-            "{path}: {}",
-            no_pw.body
+        assert_refusal(
+            &no_pw,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "refused",
+            "no_password",
         );
     }
 
-    // First password not allowed from network -> 403 forbidden.
-    let not_here = open
-        .send(
-            NETWORK,
-            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": PASSWORD })),
-        )
-        .await;
-    assert_eq!(
-        (
-            not_here.status,
-            not_here.reason(),
-            not_here.error().as_deref()
-        ),
-        (
-            StatusCode::FORBIDDEN,
-            Some("forbidden"),
-            Some("first_password_not_here")
-        ),
-        "{}",
-        not_here.body
-    );
-
-    // Malformed body, too-long password, too-short password -> 400 invalid.
+    // Malformed body and too-long password -> 400 invalid.
     let bad = open
         .send_with_body(
             THIS_MACHINE,
@@ -4040,71 +4023,30 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
             Some(Body::from("{not json")),
         )
         .await;
-    assert_eq!(
-        (bad.status, bad.reason(), bad.error().as_deref()),
-        (
-            StatusCode::BAD_REQUEST,
-            Some("invalid"),
-            Some("bad_request")
-        ),
-        "{}",
-        bad.body
-    );
+    assert_refusal(&bad, StatusCode::BAD_REQUEST, "invalid", "bad_request");
     let long_pw = open.login(THIS_MACHINE, &"a".repeat(2000)).await;
-    assert_eq!(
-        (long_pw.status, long_pw.reason(), long_pw.error().as_deref()),
-        (
-            StatusCode::BAD_REQUEST,
-            Some("invalid"),
-            Some("password_too_long")
-        ),
-        "{}",
-        long_pw.body
-    );
-    let short_pw = open
-        .send(
-            THIS_MACHINE,
-            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": "short" })),
-        )
-        .await;
-    assert_eq!(
-        (
-            short_pw.status,
-            short_pw.reason(),
-            short_pw.error().as_deref()
-        ),
-        (
-            StatusCode::BAD_REQUEST,
-            Some("invalid"),
-            Some("password_too_short")
-        ),
-        "{}",
-        short_pw.body
+    assert_refusal(
+        &long_pw,
+        StatusCode::BAD_REQUEST,
+        "invalid",
+        "password_too_long",
     );
 
     // Wrong password -> 401 wrong-password; immediate retry -> 429 rate-limited + Retry-After.
     let guarded = Dux::with_password("failed_login_delay_seconds = 5\nmax_failed_logins = 2");
     let wrong = guarded.cli_login(NETWORK, "wrong password").await;
-    assert_eq!(
-        (wrong.status, wrong.reason(), wrong.error().as_deref()),
-        (
-            StatusCode::UNAUTHORIZED,
-            Some("wrong-password"),
-            Some("wrong_password")
-        ),
-        "{}",
-        wrong.body
+    assert_refusal(
+        &wrong,
+        StatusCode::UNAUTHORIZED,
+        "wrong-password",
+        "wrong_password",
     );
     let limited = guarded.cli_login(NETWORK, "wrong password").await;
-    assert_eq!(
-        (limited.status, limited.reason(), limited.error().as_deref()),
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            Some("rate-limited"),
-            Some("rate_limited")
-        ),
-        "{}",
-        limited.body
+    assert_refusal(
+        &limited,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate-limited",
+        "rate_limited",
     );
     assert!(
         limited
@@ -4114,8 +4056,38 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
         "{:?}",
         limited.headers
     );
+}
+
+#[tokio::test]
+async fn password_and_warning_refusals_carry_their_reason_and_headers() {
+    let open = Dux::start("");
+    let not_here = open
+        .send(
+            NETWORK,
+            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": PASSWORD })),
+        )
+        .await;
+    assert_refusal(
+        &not_here,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "first_password_not_here",
+    );
+    let short_pw = open
+        .send(
+            THIS_MACHINE,
+            Req::new(Method::POST, "/api/v1/auth/password").json(json!({ "new": "short" })),
+        )
+        .await;
+    assert_refusal(
+        &short_pw,
+        StatusCode::BAD_REQUEST,
+        "invalid",
+        "password_too_short",
+    );
 
     // Wrong current password -> 403 forbidden.
+    let guarded = Dux::with_password("");
     let cookie = guarded.signed_in(THIS_MACHINE).await;
     let wrong_cur = guarded
         .send(
@@ -4125,19 +4097,11 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
                 .json(json!({ "current": "not right", "new": OTHER_PASSWORD })),
         )
         .await;
-    assert_eq!(
-        (
-            wrong_cur.status,
-            wrong_cur.reason(),
-            wrong_cur.error().as_deref()
-        ),
-        (
-            StatusCode::FORBIDDEN,
-            Some("forbidden"),
-            Some("wrong_current_password")
-        ),
-        "{}",
-        wrong_cur.body
+    assert_refusal(
+        &wrong_cur,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "wrong_current_password",
     );
 
     // Password changed meanwhile on disk -> 409 changed, subject password.
@@ -4159,21 +4123,15 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
                 .json(json!({ "current": PASSWORD, "new": "quartz meadow velvet lantern orbit" })),
         )
         .await;
+    assert_refusal(
+        &changed,
+        StatusCode::CONFLICT,
+        "changed",
+        "password_changed",
+    );
     assert_eq!(
-        (
-            changed.status,
-            changed.reason(),
-            changed.header(dux_core::answer::SUBJECT_HEADER),
-            changed.error().as_deref()
-        ),
-        (
-            StatusCode::CONFLICT,
-            Some("changed"),
-            Some("password"),
-            Some("password_changed")
-        ),
-        "{}",
-        changed.body
+        changed.header(dux_core::answer::SUBJECT_HEADER),
+        Some("password")
     );
 
     // Write failure -> 500 failed.
@@ -4187,15 +4145,11 @@ async fn sign_in_and_password_refusals_carry_their_reason_and_headers() {
             Req::new(Method::POST, "/api/v1/auth/dismiss-no-auth-warning"),
         )
         .await;
-    assert_eq!(
-        (failed.status, failed.reason(), failed.error().as_deref()),
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some("failed"),
-            Some("internal")
-        ),
-        "{}",
-        failed.body
+    assert_refusal(
+        &failed,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "failed",
+        "internal",
     );
 }
 

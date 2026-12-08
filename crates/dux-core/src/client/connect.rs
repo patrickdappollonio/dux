@@ -1405,7 +1405,23 @@ mod tests {
             (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "cannot close the only tab".into()),
             (remote, 404, vec![], "unknown session".into(), Exit::Failed, "unknown session".into()),
             (remote, 500, vec![], String::new(), Exit::Failed, "dux answered with HTTP status 500".into()),
-            // Gate and sign-in refusals: exact wire bodies with reason and legacy JSON codes.
+        ];
+        for (remote, status, headers, body, exit, message) in cases {
+            let error = client_of(remote).refusal(&answered(status, &headers, &body));
+            assert_eq!(
+                (error.exit, error.message.as_str()),
+                (exit, message.as_str()),
+                "{status} {headers:?} {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn gate_and_sign_in_refusals_are_read_by_reason_and_json_code() {
+        use crate::answer::REASON_HEADER as REASON;
+        let remote = Some("work");
+        #[rustfmt::skip]
+        let cases: Vec<RefusalCase<'_>> = vec![
             (remote, 403, vec![(REASON, "blocked")], r#"{"error":"blocked"}"#.into(), Exit::Failed, "dux refuses requests from this address. Remove it from [server.auth] blocked_addresses in config.toml and reload.".into()),
             (remote, 403, vec![], r#"{"error":"blocked"}"#.into(), Exit::Failed, "dux refuses requests from this address. Remove it from [server.auth] blocked_addresses in config.toml and reload.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"bad hash"}"#.into(), Exit::Failed, "Sign-in is misconfigured on the server: bad hash. Fix [server.auth] in config.toml and reload.".into()),
