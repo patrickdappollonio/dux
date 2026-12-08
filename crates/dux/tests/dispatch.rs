@@ -908,10 +908,13 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert_eq!(
         run.stderr(),
-        "warning: box is reached over plain HTTP, so this password crosses the network \
-         unencrypted\nSigned in again, but could not tell box to end the previous sign-in: the \
-         session store is busy. It ends on its own once it goes unused for [server.auth] \
-         cli_token_idle_days.\n"
+        format!(
+            "warning: box is reached over plain HTTP, so this password crosses the network \
+             unencrypted\nSigned in again, but could not tell box to end the previous sign-in: \
+             box (http://127.0.0.1:{port}) answered with HTTP status 500. It said: \"the session \
+             store is busy\". It ends on its own once it goes unused for [server.auth] \
+             cli_token_idle_days.\n"
+        )
     );
     assert_eq!(run.stdout(), "Signed in to box.\n");
 }
@@ -1010,6 +1013,12 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
     )
     .expect("write the saved remotes");
 
+    let plain_stderr = format!(
+        "Forgot the sign-in to plain here, but could not tell plain to end it: plain \
+         (http://127.0.0.1:{plain}) answered with HTTP status 500. It said: \"the session store \
+         is busy\". It ends on its own once it goes unused for [server.auth] \
+         cli_token_idle_days.\n"
+    );
     for (name, want_code, want_stderr) in [
         (
             "broken",
@@ -1033,13 +1042,7 @@ fn remote_logout_quotes_gate_refusals_without_double_full_stops() {
              sign-in attempts from this address right now. Try again in 7 seconds. It ends on its \
              own once it goes unused for [server.auth] cli_token_idle_days.\n",
         ),
-        (
-            "plain",
-            1,
-            "Forgot the sign-in to plain here, but could not tell plain to end it: the session \
-             store is busy. It ends on its own once it goes unused for [server.auth] \
-             cli_token_idle_days.\n",
-        ),
+        ("plain", 1, plain_stderr.as_str()),
     ] {
         let run = dux_in(&dir, &["remote", "logout", name], &[]);
         assert_eq!(run.code(), want_code, "{name}: {}", run.stderr());
