@@ -395,10 +395,9 @@ fn worktree_removal_error_final(
 /// The sentence for a worktree an agent works in: the shared refusal, and what
 /// deleting a managed agent does to it.
 fn attached_prose(short_path: &str) -> dux_core::prose::Prose {
-    dux_core::worktree_manager::outcome_refusal_prose_listing(
+    dux_core::worktree_manager::outcome_refusal_prose(
         short_path,
         &dux_core::worktree_manager::RemovalOutcome::Attached,
-        dux_core::worktree_manager::ListAgain::Reopen,
     )
     .expect("Attached is a refusal")
     .text(" Deleting a managed agent removes its worktree with it.")
