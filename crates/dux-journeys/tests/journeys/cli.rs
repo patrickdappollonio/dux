@@ -428,9 +428,9 @@ async fn cli_a_remote_with_and_without_a_password() {
 /// the last lines with `dux server logs`.
 ///
 /// Result: the connections list has the browser as "Chrome on Linux", driving
-/// that terminal. The unknown API path answers 404 `not_found`, not the web
-/// UI's page. The follow prints the request's line while it runs, and
-/// `dux server logs` shows it too.
+/// that terminal. The unknown API path answers 404 `unknown` (subject `route`)
+/// in the answer scheme, not the web UI's page. The follow prints the
+/// request's line while it runs, and `dux server logs` shows it too.
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_server_logs_follow_and_connections() {
     journey("cli-server-inspect", Duration::from_secs(180), async {
@@ -478,7 +478,15 @@ async fn cli_server_logs_follow_and_connections() {
         let marker = format!("/api/v1/journey-marker-{}", dux_journeys::util::suffix());
         let answer = browser.get(&marker).await;
         assert_eq!(answer.status, 404, "{}", answer.describe());
-        assert_eq!(answer.json(), serde_json::json!({ "error": "not_found" }));
+        assert_eq!(answer.header("x-dux-reason"), Some("unknown"));
+        assert_eq!(answer.header("x-dux-subject"), Some("route"));
+        assert_eq!(
+            answer.json(),
+            serde_json::json!({
+                "error": "unknown",
+                "message": "That address is not one dux answers.",
+            })
+        );
         eventually(
             "the follow to print the request",
             Duration::from_secs(20),
