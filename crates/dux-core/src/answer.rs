@@ -664,19 +664,12 @@ mod tests {
             reach: crate::engine::Reach::Inside("feat/a".to_string()),
         };
         let driven_reasoned = reason_of(&anyhow::Error::new(driven.clone()));
+        assert_eq!(driven_reasoned.reason, Reason::Driven);
+        assert_eq!(driven_reasoned.subject, None);
+        assert_eq!(driven_reasoned.operation, None);
         assert_eq!(
-            (
-                driven_reasoned.reason,
-                driven_reasoned.subject,
-                driven_reasoned.operation,
-                driven_reasoned.segments
-            ),
-            (
-                Reason::Driven,
-                None,
-                None,
-                Some(driven.prose().into_segments())
-            )
+            driven_reasoned.segments,
+            Some(driven.prose().into_segments())
         );
         assert_eq!(
             reasoned(anyhow::Error::new(crate::operations::InTheWay {

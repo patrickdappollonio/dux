@@ -115,17 +115,16 @@ impl Answer {
         let mut parts = Vec::new();
         for item in done {
             let token = item.into();
-            match DonePart::parse(&token) {
-                Some(part) => parts.push(part),
-                None => {
-                    debug_assert!(
-                        false,
-                        "{token:?} is not a declared DonePart in dux_core::answer::DonePart"
-                    );
-                    dux_core::logger::warn(&format!(
-                        "answer x-dux-done entry {token:?} left out: not a declared DonePart"
-                    ));
-                }
+            if let Some(part) = DonePart::parse(&token) {
+                parts.push(part);
+            } else {
+                debug_assert!(
+                    false,
+                    "{token:?} is not a declared DonePart in dux_core::answer::DonePart"
+                );
+                dux_core::logger::warn(&format!(
+                    "answer x-dux-done entry {token:?} left out: not a declared DonePart"
+                ));
             }
         }
         self.done = parts;

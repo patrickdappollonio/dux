@@ -1192,124 +1192,129 @@ fn test_params() -> RouterParams {
     RouterParams::plain_http().with_release_notes_api_base("http://127.0.0.1:1")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkOrder {
+    Forward,
+    Reversed,
+}
+
+async fn walk_live_engine_routes(order: WalkOrder) -> Vec<String> {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let engine = seeded_engine_for_walk(tmp.path());
+    let (handle, _join) = spawn_test_engine(engine);
+    let (app, raw_routes) = build_app_and_routes(handle, Router::<AppState>::new(), test_params());
+    let mut routes = discover_routes(&raw_routes).await;
+    if order == WalkOrder::Reversed {
+        routes.reverse();
+    }
+
+    let mut violations = walk_routes(
+        &app,
+        &routes,
+        ROUTE_BODIES,
+        RequestShape::UnknownId,
+        Transport::Http,
+    )
+    .await;
+
+    let tmp_sock = dux_core::test_scratch::ScratchDir::new();
+    let sock_engine = seeded_engine_for_walk(tmp_sock.path());
+    let (sock_handle, _sock_join) = spawn_test_engine(sock_engine);
+    let (sock_app, sock_raw) =
+        build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
+    let mut sock_routes = discover_routes(&sock_raw).await;
+    if order == WalkOrder::Reversed {
+        sock_routes.reverse();
+    }
+    violations.extend(
+        walk_routes(
+            &sock_app,
+            &sock_routes,
+            ROUTE_BODIES,
+            RequestShape::UnknownId,
+            Transport::ControlSocket,
+        )
+        .await,
+    );
+    violations.extend(walk_ws_routes_over_tcp(app.clone(), &routes, RequestShape::UnknownId).await);
+
+    if order == WalkOrder::Forward {
+        for (label, method, uri) in [
+            ("missing asset", Method::GET, "/assets/no-such-bundle.js"),
+            ("unknown api route", Method::GET, "/api/v1/no-such-route"),
+            ("wrong method on api", Method::DELETE, "/api/v1/workspace"),
+            ("wrong method on healthz", Method::POST, "/healthz"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if let Err(err) = check_response(label, resp).await {
+                violations.push(err);
+            }
+        }
+    }
+    violations
+}
+
+async fn walk_stopped_engine_routes(order: WalkOrder) -> Vec<String> {
+    let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
+    let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
+    let (stopped_handle, join) = spawn_test_engine(stopped_engine);
+    let (stopped_app, stopped_raw) = build_app_and_routes(
+        stopped_handle.clone(),
+        Router::<AppState>::new(),
+        test_params(),
+    );
+    let mut stopped_routes = discover_routes(&stopped_raw).await;
+    if order == WalkOrder::Reversed {
+        stopped_routes.reverse();
+    }
+    stopped_handle.shutdown().await;
+    let _ = join.join();
+
+    let mut violations = walk_routes(
+        &stopped_app,
+        &stopped_routes,
+        ROUTE_BODIES,
+        RequestShape::ValidForStopped,
+        Transport::Http,
+    )
+    .await;
+    violations.extend(
+        walk_routes(
+            &stopped_app,
+            &stopped_routes,
+            ROUTE_BODIES,
+            RequestShape::ValidForStopped,
+            Transport::ControlSocket,
+        )
+        .await,
+    );
+    violations.extend(
+        walk_ws_routes_over_tcp(
+            stopped_app.clone(),
+            &stopped_routes,
+            RequestShape::ValidForStopped,
+        )
+        .await,
+    );
+    violations
+}
+
 #[tokio::test]
 async fn every_route_answers_within_the_scheme_for_unknown_ids_and_a_stopped_engine() {
     let mut violations = Vec::new();
-    for reversed in [false, true] {
-        // Pass 1: live engine, unknown ids on every route over HTTP and the control socket.
-        // Each transport and order gets a fresh engine so mutations in one pass cannot affect the next.
-        let tmp = dux_core::test_scratch::ScratchDir::new();
-        let engine = seeded_engine_for_walk(tmp.path());
-        let (handle, _join) = spawn_test_engine(engine);
-        let (app, raw_routes) =
-            build_app_and_routes(handle, Router::<AppState>::new(), test_params());
-        let mut routes = discover_routes(&raw_routes).await;
-        if reversed {
-            routes.reverse();
-        }
-
-        violations.extend(
-            walk_routes(
-                &app,
-                &routes,
-                ROUTE_BODIES,
-                RequestShape::UnknownId,
-                Transport::Http,
-            )
-            .await,
-        );
-
-        let tmp_sock = dux_core::test_scratch::ScratchDir::new();
-        let sock_engine = seeded_engine_for_walk(tmp_sock.path());
-        let (sock_handle, _sock_join) = spawn_test_engine(sock_engine);
-        let (sock_app, sock_raw) =
-            build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
-        let mut sock_routes = discover_routes(&sock_raw).await;
-        if reversed {
-            sock_routes.reverse();
-        }
-        violations.extend(
-            walk_routes(
-                &sock_app,
-                &sock_routes,
-                ROUTE_BODIES,
-                RequestShape::UnknownId,
-                Transport::ControlSocket,
-            )
-            .await,
-        );
-        violations
-            .extend(walk_ws_routes_over_tcp(app.clone(), &routes, RequestShape::UnknownId).await);
-
-        if !reversed {
-            // Static assets miss, unmatched /api/ path, and wrong-method requests.
-            for (label, method, uri) in [
-                ("missing asset", Method::GET, "/assets/no-such-bundle.js"),
-                ("unknown api route", Method::GET, "/api/v1/no-such-route"),
-                ("wrong method on api", Method::DELETE, "/api/v1/workspace"),
-                ("wrong method on healthz", Method::POST, "/healthz"),
-            ] {
-                let resp = app
-                    .clone()
-                    .oneshot(
-                        Request::builder()
-                            .method(method)
-                            .uri(uri)
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                if let Err(err) = check_response(label, resp).await {
-                    violations.push(err);
-                }
-            }
-        }
-
-        // Pass 2: stopped engine, valid requests on every route over HTTP and the control socket.
-        let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
-        let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
-        let (stopped_handle, join) = spawn_test_engine(stopped_engine);
-        let (stopped_app, stopped_raw) = build_app_and_routes(
-            stopped_handle.clone(),
-            Router::<AppState>::new(),
-            test_params(),
-        );
-        let mut stopped_routes = discover_routes(&stopped_raw).await;
-        if reversed {
-            stopped_routes.reverse();
-        }
-        stopped_handle.shutdown().await;
-        let _ = join.join();
-
-        violations.extend(
-            walk_routes(
-                &stopped_app,
-                &stopped_routes,
-                ROUTE_BODIES,
-                RequestShape::ValidForStopped,
-                Transport::Http,
-            )
-            .await,
-        );
-        violations.extend(
-            walk_routes(
-                &stopped_app,
-                &stopped_routes,
-                ROUTE_BODIES,
-                RequestShape::ValidForStopped,
-                Transport::ControlSocket,
-            )
-            .await,
-        );
-        violations.extend(
-            walk_ws_routes_over_tcp(
-                stopped_app.clone(),
-                &stopped_routes,
-                RequestShape::ValidForStopped,
-            )
-            .await,
-        );
+    for order in [WalkOrder::Forward, WalkOrder::Reversed] {
+        violations.extend(walk_live_engine_routes(order).await);
+        violations.extend(walk_stopped_engine_routes(order).await);
     }
 
     assert!(

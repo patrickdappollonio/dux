@@ -352,51 +352,7 @@ impl Engine {
         let destructive = !matches!(confirmed, crate::git::ConfirmedEntry::File)
             || crate::engine::is_symlink(&target);
         if !destructive {
-            // A file restored or deleted as a file: nothing to clear.
-            let op = crate::engine::status_op(crate::status_text![
-                "Discarding the changes to ",
-                q(path.clone()),
-                "\u{2026}"
-            ])
-            .on_success(|message: &crate::status_text::StatusText| {
-                crate::engine::Final::info(message.clone())
-            })
-            .on_failure(|error: &GitOpError| match error {
-                GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-                GitOpError::Plain(error) => {
-                    crate::engine::Final::error(format!("Discard failed: {error}"))
-                }
-            });
-            return Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
-                let _hold = hold;
-                if let Some(refused) = driven.refusal_deleting(&target) {
-                    return Err(GitOpError::Prose(refused.prose()));
-                }
-                let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-                let mut refused_prose = None;
-                let res = crate::git::discard_confirmed(
-                    &worktree_path,
-                    &path,
-                    tracking,
-                    Some(confirmed),
-                    || {
-                        let prose = crate::prose::Prose::new()
-                            .text("dux did not delete ")
-                            .name(crate::home_path::shorten_home(&target))
-                            .text(": it was confirmed as a file.");
-                        let plain = prose.plain();
-                        refused_prose = Some(prose);
-                        Err(crate::destructive::Refused(plain))
-                    },
-                );
-                if let Err(err) = res {
-                    return Err(match refused_prose {
-                        Some(prose) => GitOpError::Prose(prose),
-                        None => GitOpError::from(err),
-                    });
-                }
-                Ok(discard_message(&path, tracking, confirmed)(0))
-            }));
+            return Ok(self.discard_file(hold, driven, worktree_path, path, untracked, confirmed));
         }
         let claim = self
             .worktree_ops()
@@ -448,6 +404,62 @@ impl Engine {
             })?;
             Ok(discard_message(&path, tracking, confirmed)(went))
         }))
+    }
+
+    fn discard_file(
+        &mut self,
+        hold: crate::worktree_ops::WorktreeOpGuard,
+        driven: crate::engine::DrivenFolders,
+        worktree_path: PathBuf,
+        path: String,
+        untracked: Option<bool>,
+        confirmed: crate::git::ConfirmedEntry,
+    ) -> EventReaction {
+        let target = worktree_path.join(&path);
+        let op = crate::engine::status_op(crate::status_text![
+            "Discarding the changes to ",
+            q(path.clone()),
+            "\u{2026}"
+        ])
+        .on_success(|message: &crate::status_text::StatusText| {
+            crate::engine::Final::info(message.clone())
+        })
+        .on_failure(|error: &GitOpError| match error {
+            GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
+            GitOpError::Plain(error) => {
+                crate::engine::Final::error(format!("Discard failed: {error}"))
+            }
+        });
+        self.spawn_changes_op(&worktree_path.clone(), op, move || {
+            let _hold = hold;
+            if let Some(refused) = driven.refusal_deleting(&target) {
+                return Err(GitOpError::Prose(refused.prose()));
+            }
+            let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
+            let mut refused_prose = None;
+            let res = crate::git::discard_confirmed(
+                &worktree_path,
+                &path,
+                tracking,
+                Some(confirmed),
+                || {
+                    let prose = crate::prose::Prose::new()
+                        .text("dux did not delete ")
+                        .name(crate::home_path::shorten_home(&target))
+                        .text(": it was confirmed as a file.");
+                    let plain = prose.plain();
+                    refused_prose = Some(prose);
+                    Err(crate::destructive::Refused(plain))
+                },
+            );
+            if let Err(err) = res {
+                return Err(match refused_prose {
+                    Some(prose) => GitOpError::Prose(prose),
+                    None => GitOpError::from(err),
+                });
+            }
+            Ok(discard_message(&path, tracking, confirmed)(0))
+        })
     }
 }
 

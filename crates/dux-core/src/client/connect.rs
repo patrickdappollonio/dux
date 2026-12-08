@@ -1562,6 +1562,28 @@ mod tests {
         );
     }
 
+    fn assert_non_dux_sentence(
+        err: &CliError,
+        exit: Exit,
+        target: &str,
+        status: u16,
+        quoted: Option<&str>,
+    ) {
+        assert_eq!(err.exit, exit, "{}", err.message);
+        assert!(err.message.contains(target), "{}", err.message);
+        assert!(
+            err.message.contains(&format!("HTTP status {status}")),
+            "{}",
+            err.message
+        );
+        assert!(err.message.ends_with('.'), "{}", err.message);
+        if let Some(q) = quoted {
+            assert!(err.message.ends_with(q), "expected {q} in: {}", err.message);
+        } else {
+            assert!(!err.message.contains("It said:"), "{}", err.message);
+        }
+    }
+
     #[test]
     fn non_dux_answers_are_full_sentences_naming_target_and_status() {
         let remote_client = client_of(Some("work"));
@@ -1572,7 +1594,6 @@ mod tests {
             remote: None,
         };
 
-        // 404 with plain text, token, JSON message, HTML, and empty body on a remote.
         for (body, quoted) in [
             ("Not Found", Some("\"Not Found\".")),
             ("not_found", Some("\"not_found\".")),
@@ -1584,56 +1605,28 @@ mod tests {
             ("", None),
         ] {
             let err = remote_client.refusal(&answered(404, &[], body));
-            assert_eq!(err.exit, Exit::Failed);
-            assert!(
-                err.message.contains("work (http://box:3890)"),
-                "{}",
-                err.message
-            );
-            assert!(err.message.contains("HTTP status 404"), "{}", err.message);
-            assert!(err.message.ends_with('.'), "{}", err.message);
+            assert_non_dux_sentence(&err, Exit::Failed, "work (http://box:3890)", 404, quoted);
             assert!(
                 err.message.contains("the address may not be a dux"),
                 "{}",
                 err.message
             );
-            if let Some(q) = quoted {
-                assert!(
-                    err.message.ends_with(q),
-                    "expected quote {q} in: {}",
-                    err.message
-                );
-            } else {
-                assert!(!err.message.contains("It said:"), "{}", err.message);
-            }
         }
 
-        // Local control socket 404 never says the address may not be a dux.
         let local_404 = local_client.refusal(&answered(404, &[], "Not Found"));
-        assert_eq!(local_404.exit, Exit::Failed);
-        assert!(
-            local_404.message.contains("this machine's dux"),
-            "{}",
-            local_404.message
+        assert_non_dux_sentence(
+            &local_404,
+            Exit::Failed,
+            "this machine's dux",
+            404,
+            Some("It said: \"Not Found\"."),
         );
-        assert!(
-            local_404.message.contains("HTTP status 404"),
-            "{}",
-            local_404.message
-        );
-        assert!(local_404.message.ends_with('.'), "{}", local_404.message);
         assert!(
             !local_404.message.contains("the address may not be a dux"),
-            "local target must not say address may not be a dux: {}",
-            local_404.message
-        );
-        assert!(
-            local_404.message.ends_with("It said: \"Not Found\"."),
             "{}",
             local_404.message
         );
 
-        // Status read (read_auth_status) for non-dux and gateway replies.
         for (status, body, want_exit, want_quote) in [
             (200, "<html>hello</html>", Exit::Failed, None),
             (200, "{}", Exit::Failed, None),
@@ -1655,49 +1648,32 @@ mod tests {
             let err = read_auth_status("work (http://box:3890)", &answered(status, &[], body))
                 .err()
                 .expect("non-dux auth status must fail");
-            assert_eq!(err.exit, want_exit, "{status} {body}: {}", err.message);
-            assert!(
-                err.message.contains("work (http://box:3890)"),
-                "{}",
-                err.message
+            assert_non_dux_sentence(
+                &err,
+                want_exit,
+                "work (http://box:3890)",
+                status,
+                want_quote,
             );
-            assert!(
-                err.message.contains(&format!("HTTP status {status}")),
-                "{}",
-                err.message
-            );
-            assert!(err.message.ends_with('.'), "{}", err.message);
-            if let Some(q) = want_quote {
-                assert!(err.message.ends_with(q), "expected {q} in: {}", err.message);
-            } else {
-                assert!(!err.message.contains("It said:"), "{}", err.message);
-            }
         }
 
-        // Reasonless 502/503/504 from Client::refusal.
         for status in [502, 503, 504] {
             let plain = remote_client.refusal(&answered(status, &[], "Bad Gateway"));
-            assert_eq!(plain.exit, Exit::NotRunning);
-            assert!(
-                plain.message.contains("work (http://box:3890)"),
-                "{}",
-                plain.message
+            assert_non_dux_sentence(
+                &plain,
+                Exit::NotRunning,
+                "work (http://box:3890)",
+                status,
+                Some("It said: \"Bad Gateway\"."),
             );
-            assert!(
-                plain.message.contains(&format!("HTTP status {status}")),
-                "{}",
-                plain.message
-            );
-            assert!(
-                plain.message.ends_with("It said: \"Bad Gateway\"."),
-                "{}",
-                plain.message
-            );
-
             let multi = remote_client.refusal(&answered(status, &[], "line 1\nline 2"));
-            assert_eq!(multi.exit, Exit::NotRunning);
-            assert!(multi.message.ends_with('.'), "{}", multi.message);
-            assert!(!multi.message.contains("It said:"), "{}", multi.message);
+            assert_non_dux_sentence(
+                &multi,
+                Exit::NotRunning,
+                "work (http://box:3890)",
+                status,
+                None,
+            );
         }
     }
 }
