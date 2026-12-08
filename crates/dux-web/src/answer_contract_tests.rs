@@ -2274,7 +2274,7 @@ async fn walk_sends_requests_in_the_given_order_and_passes_reversed() {
 
 #[tokio::test]
 #[should_panic(expected = "disagrees with x-dux-reason")]
-async fn router_contract_layer_panics_on_status_reason_mismatch() {
+async fn build_app_contract_layer_panics_on_status_reason_mismatch() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
     let (handle, _join) = spawn_test_engine(engine);
@@ -2300,7 +2300,7 @@ async fn router_contract_layer_panics_on_status_reason_mismatch() {
 
 #[tokio::test]
 #[should_panic(expected = "202")]
-async fn router_contract_layer_panics_on_bare_202() {
+async fn build_app_contract_layer_panics_on_bare_202() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
     let (handle, _join) = spawn_test_engine(engine);

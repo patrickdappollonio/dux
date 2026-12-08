@@ -325,7 +325,9 @@ fn keys_with(
 ) -> Result<Vec<KeyItem>, String> {
     let err = |why: crate::config::TerminalUiKeysError| match why {
         crate::config::TerminalUiKeysError::NotInstalled => {
-            "The terminal UI's key bindings are not available in this process.".to_string()
+            "The terminal UI's key bindings are not available in this process. Run \"dux keys ls\" \
+             from the dux binary, or open the terminal UI's help overlay to see them."
+                .to_string()
         }
         crate::config::TerminalUiKeysError::Unreadable => {
             "The [keys] in config.toml could not be read; run \"dux config get keys\" to see why."
@@ -612,6 +614,10 @@ mod tests {
             assert!(
                 err.contains("not available in this process"),
                 "must say bindings are unavailable in this process: {err}"
+            );
+            assert!(
+                err.contains("dux keys ls") && err.contains("help overlay"),
+                "must say what the person can do: {err}"
             );
             assert!(
                 !err.contains("config.toml") && !err.contains("dux config get keys"),

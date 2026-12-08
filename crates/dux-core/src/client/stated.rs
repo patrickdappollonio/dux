@@ -9,7 +9,7 @@ use crate::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 
 /// The request field the failure is about, as the request body names it.
 pub const FIELD_HEADER: &str = "x-dux-field";
-/// The request fields changed before the failure, comma separated.
+/// The declared parts ([`DonePart`]) changed before the failure, comma separated.
 pub const DONE_HEADER: &str = "x-dux-done";
 /// The request fields after the failure that were never tried, comma separated.
 pub const NOT_TRIED_HEADER: &str = "x-dux-not-tried";
