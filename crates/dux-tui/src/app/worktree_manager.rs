@@ -427,12 +427,20 @@ fn worktree_removal_final(
                 &dux_core::home_path::shorten_home(path),
                 branch.as_ref(),
             );
-            if report.warning {
-                dux_core::engine::Final::warning(report.message)
-            } else {
-                dux_core::engine::Final::info(report.message)
-            }
+            removal_report_final(report)
         }
+    }
+}
+
+/// The final that says what a removal report says: a warning when git kept a
+/// branch it was asked to delete, else a success.
+fn removal_report_final(
+    report: dux_core::worktree_manager::RemovalReport,
+) -> dux_core::engine::Final {
+    if report.warning {
+        dux_core::engine::Final::warning(report.message)
+    } else {
+        dux_core::engine::Final::info(report.message)
     }
 }
 
@@ -455,11 +463,7 @@ fn leftover_removal_final(
         );
     }
     let report = dux_core::leftover_folders::leftover_removal_report(&short, outcome);
-    if report.warning {
-        dux_core::engine::Final::warning(report.message)
-    } else {
-        dux_core::engine::Final::info(report.message)
-    }
+    removal_report_final(report)
 }
 
 #[cfg(test)]
