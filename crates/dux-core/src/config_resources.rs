@@ -634,7 +634,7 @@ mod tests {
                 "must not blame a valid config file: {err}"
             );
             assert!(
-                !err.contains('"'),
+                !err.contains('\x22'),
                 "must not wrap any command in quotes: {err}"
             );
             assert!(
