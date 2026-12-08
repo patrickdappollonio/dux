@@ -5256,32 +5256,43 @@ export function closeDiscard(): void {
 export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const plain = session !== undefined && isPlainFolderChanges(session.workspace)
-  if (plain) {
-    return confirmedChange(
-      git.discardPlain(sessionId, row.path).then(() => {
+  const targets: GoneTargets = {
+    session: agentNamed(sessionId),
+    file: prose`The file ${chip(row.path)}`,
+    folder: prose`The folder ${chip(row.path)}`,
+  }
+  const what = plain
+    ? isFolderRow(row)
+      ? "delete the folder"
+      : "delete the file"
+    : row.kind === undefined
+      ? "discard the changes"
+      : "delete the folder"
+  const request = plain
+    ? git.discardPlain(sessionId, row.path).then(() => {
         refreshExpandedParents(sessionId, "unstaged", [row.path])
         notifySuccess(plainDiscardOutcome([row]))
-      }),
-      isFolderRow(row) ? "delete the folder" : "delete the file",
-      {
-        session: agentNamed(sessionId),
-        file: prose`The file ${chip(row.path)}`,
-        folder: prose`The folder ${chip(row.path)}`,
-      },
-    )
-  }
-  return confirmedChange(
-    git
-      .discard(sessionId, row.path, discardConfirmation(row))
-      .then((went) => {
+      })
+    : git.discard(sessionId, row.path, discardConfirmation(row)).then((went) => {
         refreshExpandedParents(sessionId, "unstaged", [row.path])
         notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went }))
-      }),
-    row.kind === undefined ? "discard the changes" : "delete the folder",
-    {
-      session: agentNamed(sessionId),
-      file: prose`The file ${chip(row.path)}`,
-      folder: prose`The folder ${chip(row.path)}`,
+      })
+  return request.then(
+    (): ConfirmAnswer => ({ kind: "went" }),
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof ReplyError && e.reason === "changed" && e.subject === "file") {
+        void reconcileChanges(sessionId)
+        return { kind: "gone", message: confirmSentence(e, what) }
+      }
+      if (e instanceof ReplyError && (e.kind === "try-again" || e.reason === "in-the-way")) {
+        return {
+          kind: "refused",
+          message: confirmSentence(e, what),
+          notice: "warning",
+          retryable: true,
+        }
+      }
+      return refusedChange(e, what, targets)
     },
   )
 }
@@ -9843,7 +9854,7 @@ export type ConfirmAnswer =
   | { kind: "unanswered"; later: Promise<ConfirmAnswer> }
   | { kind: "gone"; message: Notice | null }
   | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
-  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }
+  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null; retryable?: boolean }
 
 /** The things a dialog's change is about, each by the subject dux names when
  * it no longer knows it, named as the start of a sentence ("The tab `Claude`")

@@ -1336,6 +1336,95 @@ describe("the changes pane's multi-select", () => {
       if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
     }
   })
+
+  it("handles single-file stage and unstage replies by kind with chips and refreshes on 409 changed/file", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageOne = stageOne.getMockImplementation()
+    stageOne.mockImplementation((id, path) => realGit.git.stage(id, path))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      render(<ChangedFiles />)
+
+      async function clickRowAction(path: string, actionLabel: "Stage" | "Unstage") {
+        fireEvent.click(screen.getByLabelText(`Actions for ${path}`))
+        const menu = within(await screen.findByRole("menu"))
+        fireEvent.click(menu.getByRole("menuitem", { name: actionLabel }))
+      }
+
+      // 1) 409 changed/file on stage -> info once with chip + reconcileChanges.
+      const notChanged: Prose = [
+        "File ",
+        chip("a.ts"),
+        " is not changed in this working copy any more. Refresh the changes and try again.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "file" }, notChanged),
+      )
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyInfo).toHaveBeenCalledTimes(1))
+      expect(notifyInfo).toHaveBeenCalledWith(notChanged)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 2) 409 in-the-way with Retry-After on stage -> warning once with chip.
+      notifyInfo.mockClear()
+      notifyWarning.mockClear()
+      reconcileChanges.mockClear()
+      const locked: Prose = [
+        "Could not stage the file. Git's lock ",
+        chip(".git/index.lock"),
+        " is held by another git process. Try again in a moment.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "in-the-way", "retry-after": "2" }, locked),
+      )
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      expect(notifyWarning).toHaveBeenCalledWith(locked)
+      expect(notifyError).not.toHaveBeenCalled()
+
+      // 3) 422 refused on stage -> error once with chip.
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+      const refused: Prose = ["There is nothing in ", chip("a.ts"), " to stage."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+      await clickRowAction("a.ts", "Stage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(refused)
+
+      // 4) 400 invalid (field: path) on unstage -> error once with chip.
+      notifyError.mockClear()
+      const invalid: Prose = [
+        "Cannot unstage ",
+        chip("staged.ts"),
+        " because it is not a plain path inside this working copy.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "path" }, invalid),
+      )
+      await clickRowAction("staged.ts", "Unstage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(invalid)
+
+      // 5) 500 failed on unstage -> error once with dux's sentence.
+      notifyError.mockClear()
+      const failed = "Could not unstage the file. git reset failed. Fix the error and try again."
+      fetchStub.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "failed", message: failed }), {
+          status: 500,
+          headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+        }),
+      )
+      await clickRowAction("staged.ts", "Unstage")
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(failed)
+    } finally {
+      if (prevStageOne) stageOne.mockImplementation(prevStageOne)
+    }
+  })
 })
 
 describe("the changes pane's selection on a touch screen", () => {

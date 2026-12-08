@@ -31,8 +31,8 @@ import {
   Undo2,
   X,
 } from "lucide-react"
-import { notifyError, notifyInfo, type Notice as NoticeText } from "@/lib/notify"
-import { errorNotice } from "@/lib/jsonRequest"
+import { notifyError, notifyInfo, notifyWarning, type Notice as NoticeText } from "@/lib/notify"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import { chip, prose, renderProse } from "@/lib/prose"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { leftOutNotice } from "@/lib/discardOutcome"
@@ -104,6 +104,7 @@ import {
   openStandaloneEditorInThisTab,
   pullAgentBranch,
   pushAgentBranch,
+  reconcileChanges,
   refreshChanges,
   standaloneEditorHash,
   toggleChangesPane,
@@ -414,7 +415,24 @@ const FileRow = memo(function FileRow({
       }
       // Server refresh over the socket moves the row and confirms the action.
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : "git operation failed")
+      const fallback = action === "stage" ? "Could not stage the file." : "Could not unstage the file."
+      const notice = errorNotice(err, fallback)
+      if (err instanceof ReplyError) {
+        if (err.reason === "changed" && err.subject === "file") {
+          void reconcileChanges(sessionId)
+          notifyInfo(notice)
+        } else if (
+          err.reason === "in-the-way" ||
+          err.kind === "try-again" ||
+          (err.reason === "unknown" && err.subject === "session")
+        ) {
+          notifyWarning(notice)
+        } else {
+          notifyError(notice)
+        }
+      } else {
+        notifyError(notice)
+      }
     } finally {
       setBusy(false)
     }
