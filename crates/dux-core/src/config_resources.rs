@@ -313,14 +313,27 @@ pub struct KeyItem {
 ///
 /// # Errors
 ///
-/// Fails when the `[keys]` in `raw` cannot be read.
+/// Fails when the terminal UI's key bindings are not available in this process
+/// or when `[keys]` in `raw` cannot be read.
 pub fn keys(raw: &str) -> Result<Vec<KeyItem>, String> {
-    let unreadable = || {
-        "the [keys] in config.toml could not be read; run \"dux config get keys\" to see why"
-            .to_string()
+    keys_with(raw, crate::config::resolve_terminal_ui_keys)
+}
+
+fn keys_with(
+    raw: &str,
+    resolve: impl Fn(&str) -> Result<toml::Table, crate::config::TerminalUiKeysError>,
+) -> Result<Vec<KeyItem>, String> {
+    let err = |why: crate::config::TerminalUiKeysError| match why {
+        crate::config::TerminalUiKeysError::NotInstalled => {
+            "The terminal UI's key bindings are not available in this process.".to_string()
+        }
+        crate::config::TerminalUiKeysError::Unreadable => {
+            "The [keys] in config.toml could not be read; run \"dux config get keys\" to see why."
+                .to_string()
+        }
     };
-    let used = crate::config::terminal_ui_keys(raw).ok_or_else(unreadable)?;
-    let defaults = crate::config::terminal_ui_keys("").ok_or_else(unreadable)?;
+    let used = resolve(raw).map_err(err)?;
+    let defaults = resolve("").map_err(err)?;
     let strings = |value: &toml::Value| -> Vec<String> {
         value.as_array().map_or_default(|items| {
             items
@@ -589,5 +602,32 @@ mod tests {
         assert!(text.contains("REGION = \"eu\""), "{text}");
         drop(stopped);
         assert!(crate::lockfile::SingleInstanceLock::acquire(&paths.lock_path).is_ok());
+    }
+
+    #[test]
+    fn keys_without_terminal_ui_resolver_says_bindings_are_unavailable_and_does_not_blame_config_file() {
+        for raw in ["", "[keys]\nquit = [\"q\"]\n"] {
+            let err = keys(raw).expect_err("without installed resolver, keys() must fail");
+            assert!(
+                err.contains("not available in this process"),
+                "must say bindings are unavailable in this process: {err}"
+            );
+            assert!(
+                !err.contains("config.toml") && !err.contains("dux config get keys"),
+                "must not blame a valid config file: {err}"
+            );
+            assert!(
+                err.chars().next().is_some_and(char::is_uppercase) && err.ends_with('.'),
+                "must be a full sentence: {err}"
+            );
+        }
+        let unreadable = keys_with("[keys]\nquit = 42\n", |_| {
+            Err(crate::config::TerminalUiKeysError::Unreadable)
+        })
+        .expect_err("unreadable [keys] must fail");
+        assert!(
+            unreadable.contains("config.toml") && unreadable.contains("dux config get keys"),
+            "malformed [keys] should point at config.toml: {unreadable}"
+        );
     }
 }
