@@ -204,7 +204,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       ok: false,
       status: 409,
       text: async () => JSON.stringify(body),
-      headers: { get: () => null },
+      headers: { get: (name: string) => (name === "x-dux-reason" ? "attached" : null) },
     } as unknown as Response
   }
   if (u.includes("/terminals/")) {

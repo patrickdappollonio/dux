@@ -1,5 +1,7 @@
 // Pure auth-error parsing shared by `authApi.ts`, `authActions.ts`, and `apiFetch.ts`.
-// Maps contract error codes to user-facing sentences; raw JSON bodies are never shown.
+// Maps sign-in refusals to user-facing sentences; raw JSON bodies are never shown.
+
+import type { Outcome } from "./reply"
 
 export function record(raw: unknown): Record<string, unknown> {
   return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {}
@@ -35,20 +37,6 @@ export async function readErrorBody(resp: Response): Promise<ErrorBody> {
     () => "",
   )
   return { json: parseRecord(text), text }
-}
-
-/** True only for dux's coded 401 (`auth_required`); bare 401s come from proxies or other servers. */
-export function isAuthRequired(status: number, body: ErrorBody): boolean {
-  return status === 401 && body.json.error === "auth_required"
-}
-
-export function isBlocked(status: number, body: ErrorBody): boolean {
-  return status === 403 && body.json.error === "blocked"
-}
-
-export function brokenDetail(status: number, body: ErrorBody): string | undefined {
-  if (status !== 503 || body.json.error !== "auth_config_invalid") return undefined
-  return str(body.json.detail) ?? ""
 }
 
 /** Parses a 429 retry delay in whole seconds from `Retry-After` (delta or HTTP date) or the body. */
@@ -105,19 +93,33 @@ function looksLikeJson(text: string): boolean {
 
 /** True when the refusal message is fixed server wording safe to render with backtick chips;
  *  password-policy refusals are excluded because they can echo user `config.toml` text. */
-export function isOwnWording(body: ErrorBody): boolean {
-  return body.json.error === "first_password_not_here"
+export function isOwnWording(outcome: Outcome<unknown>): boolean {
+  return signInCode(outcome) === "first_password_not_here"
+}
+
+/** The JSON `error` code of a refusal that carries dux's reason: dux sends its sign-in
+ *  codes only beside one, so an answer with no reason has none, whatever its body says. */
+export function signInCode(outcome: Outcome<unknown>): string | null {
+  return outcome.reason === null ? null : str(record(outcome.body).error)
 }
 
 /** Formats an auth refusal for `action` (e.g. "sign out") as a user-facing sentence. */
-export function refusalSentence(
-  status: number,
-  body: ErrorBody,
-  action: string,
-  retryAfterHeader: string | null = null,
-): string {
-  const code = str(body.json.error)
-  switch (code) {
+export function refusalSentence(outcome: Outcome<unknown>, action: string): string {
+  const body: ErrorBody = { json: record(outcome.body), text: outcome.reply.text }
+  switch (outcome.reason) {
+    case "blocked":
+      return "dux refuses requests from this address. Whoever runs dux can lift the block by removing it from blocked_addresses in config.toml."
+    case "auth-config-invalid":
+      return "Sign-in is misconfigured on the server, so dux refuses this until the [server.auth] section of its config is fixed."
+    case "auth-required":
+      return "Your session ended. Sign in again, then try once more."
+    case "rate-limited":
+      return rateLimitSentence(
+        retryAfterSeconds(outcome.reply.headers?.get("retry-after") ?? null, body.json, Date.now()),
+        limitedFrom(body.json),
+      )
+  }
+  switch (signInCode(outcome)) {
     case "wrong_current_password":
       return "The current password is not right, so nothing was changed."
     case "password_not_in_force":
@@ -139,26 +141,12 @@ export function refusalSentence(
         ? "That password is shorter than the minimum dux asks for."
         : `That password is too short: dux asks for at least ${n} characters.`
     }
-    case "blocked":
-      return "dux refuses requests from this address. Whoever runs dux can lift the block by removing it from blocked_addresses in config.toml."
-    case "auth_config_invalid":
-      return "Sign-in is misconfigured on the server, so dux refuses this until the [server.auth] section of its config is fixed."
-    case "auth_required":
-      return "Your session ended. Sign in again, then try once more."
-    case "rate_limited":
-      return rateLimitSentence(
-        retryAfterSeconds(retryAfterHeader, body.json, Date.now()),
-        limitedFrom(body.json),
-      )
-  }
-  if (status === 429) {
-    return rateLimitSentence(
-      retryAfterSeconds(retryAfterHeader, body.json, Date.now()),
-      limitedFrom(body.json),
-    )
   }
   const message = str(body.json.message)
   if (message !== null) return message
   if (body.text !== "" && !looksLikeJson(body.text)) return body.text
-  return `dux refused to ${action} (HTTP ${status}).`
+  const status = String(outcome.reply.status)
+  return outcome.reason === null
+    ? `The request to ${action} was answered with HTTP ${status}.`
+    : `dux refused to ${action} (HTTP ${status}).`
 }

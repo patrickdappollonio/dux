@@ -178,40 +178,17 @@ describe("an answer with no reason", () => {
   })
 
   it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])(
-    "reads a failure header or code named %s as an answer with no known reason",
+    "reads a reason header named %s as an answer with no known reason",
     async (name) => {
-      const byHeader = await readReply(reply(400, "No.", { "x-dux-failure": name }), change)
-      const byCode = await readReply(json(400, { error: name }), change)
-      for (const outcome of [byHeader, byCode]) {
-        expect(outcome).toMatchObject({ kind: "wrong", reason: null, subject: null })
-      }
+      const outcome = await readReply(reply(400, "No.", { "x-dux-reason": name }), change)
+      expect(outcome).toMatchObject({ kind: "wrong", reason: null, subject: null })
     },
   )
 })
 
-describe("the older answers", () => {
-  it.each([
-    ["refused", 400, "wrong", "refused"],
-    ["half-saved", 500, "failed", "half-saved"],
-    ["no-answer", 503, "no-answer", "no-answer"],
-    ["not-sent", 503, "no-answer", "not-sent"],
-    ["in-the-way", 409, "try-again", "in-the-way"],
-  ])("reads x-dux-failure %s as %s", async (token, status, kind, reason) => {
-    const outcome = await readReply(
-      reply(status, "The sentence.", { "x-dux-failure": token, "x-dux-field": "env" }),
-      change,
-    )
-    expect(outcome).toMatchObject({ kind, reason, field: "env", message: "The sentence." })
-  })
-
-  it("reads a 202 still writing as running under its record", async () => {
-    const outcome = await readReply(
-      reply(202, "Saving.", {
-        "x-dux-failure": "still-writing",
-        "x-dux-operation": "op-3",
-      }),
-      change,
-    )
+describe("the answers that carry no reason", () => {
+  it("reads a 202 under its record", async () => {
+    const outcome = await readReply(reply(202, "Saving.", { "x-dux-operation": "op-3" }), change)
     expect(outcome).toMatchObject({ kind: "running", operation: "op-3", taken: true })
   })
 
@@ -243,23 +220,25 @@ describe("the older answers", () => {
   })
 
   it.each([
-    [409, { error: "changed", message: "The list changed." }, "try-again", "changed", null],
-    [409, { error: "config_changed", message: "m" }, "try-again", "changed", "config-file"],
-    [409, { error: "attached", blockers: [] }, "try-again", "attached", null],
-    [404, { error: "unknown_operation" }, "wrong", "unknown", "operation"],
-    [404, { error: "not_found" }, "wrong", "unknown", "route"],
-    [422, { error: "unmappable", message: "m" }, "wrong", "unmappable", null],
-    [409, { existing_branch: { name: "f", location: "local" } }, "try-again", "existing-branch", null],
-    [409, { modified: null, size: null, deleted: true }, "try-again", "changed", "file"],
-    [409, { message: "Another create runs.", operation: "op-2" }, "try-again", "create-in-flight", null],
-    [401, { error: "auth_required" }, "auth", "auth-required", null],
-    [403, { error: "blocked" }, "auth", "blocked", null],
-    [503, { error: "auth_config_invalid" }, "auth", "auth-config-invalid", null],
-    [401, { error: "wrong_password", message: "m" }, "wrong", "wrong-password", null],
-  ])("reads a %i %j as %s, never with its JSON as the sentence", async (status, body, kind, reason, subject) => {
+    [409, { error: "changed", message: "The list changed." }, "try-again"],
+    [409, { error: "config_changed", message: "m" }, "try-again"],
+    [409, { error: "attached", blockers: [] }, "try-again"],
+    [404, { error: "unknown_operation" }, "wrong"],
+    [404, { error: "not_found" }, "wrong"],
+    [422, { error: "unmappable", message: "m" }, "wrong"],
+    [409, { existing_branch: { name: "f", location: "local" } }, "try-again"],
+    [409, { modified: null, size: null, deleted: true }, "try-again"],
+    [409, { message: "Another create runs.", operation: "op-2" }, "try-again"],
+    [401, { error: "auth_required" }, "wrong"],
+    [403, { error: "blocked" }, "wrong"],
+    [503, { error: "auth_config_invalid" }, "no-answer"],
+    [401, { error: "wrong_password", message: "m" }, "wrong"],
+    [429, { error: "rate_limited", message: "m" }, "try-again"],
+  ])("reads a %i %j from its status alone, never from its JSON code or shape", async (status, body, kind) => {
     const said = "message" in body ? body.message : `request failed (${String(status)})`
     const outcome = await readReply(json(status, body), change)
-    expect(outcome).toMatchObject({ kind, reason, subject, body, message: said, prose: said })
+    expect(outcome).toMatchObject({ kind, subject: null, body, message: said, prose: said })
+    expect(outcome.reason).toBe(status === 429 ? "rate-limited" : null)
   })
 
   it("reads a 2xx that skipped fields as partly done, still taken", async () => {

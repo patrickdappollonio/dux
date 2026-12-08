@@ -239,8 +239,13 @@ describe("sessionsApi", () => {
         ok: false,
         status: 409,
         text: async () =>
-          JSON.stringify({ existing_branch: { name: "feature-x", location: "local" } }),
-        headers: { get: () => null },
+          JSON.stringify({
+            error: "existing-branch",
+            message:
+              "A branch named feature-x already exists (local), so dux did not create the agent. Create it on that branch, or choose another name.",
+            existing_branch: { name: "feature-x", location: "local" },
+          }),
+        headers: { get: (name: string) => (name === "x-dux-reason" ? "existing-branch" : null) },
       })) as unknown as typeof fetch,
     )
     const err = await sessionsApi

@@ -150,7 +150,7 @@ describe("tabsApi", () => {
         ok: false,
         status: 409,
         text: async () => JSON.stringify({ error: "attached", blockers: [blocker] }),
-        headers: { get: () => null },
+        headers: { get: (name: string) => (name === "x-dux-reason" ? "attached" : null) },
       })) as unknown as typeof fetch,
     )
     const refused = await tabsApi.remove("s1", "b2").catch((e) => e)

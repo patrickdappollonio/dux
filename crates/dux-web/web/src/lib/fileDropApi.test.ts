@@ -34,7 +34,6 @@ describe("uploadDroppedFile", () => {
     [423, {}],
     [429, {}],
     [500, {}],
-    [400, { "x-dux-failure": "refused" }],
     [422, { "x-dux-reason": "refused" }],
   ])("says the server refused the upload for an empty %i with %j", async (status, headers) => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status, headers })))

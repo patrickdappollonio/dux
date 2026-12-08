@@ -5,9 +5,8 @@
 //
 // A reply that names its reason in `x-dux-reason` is read by that reason, whose
 // kind `crates/dux-core/tests/fixtures/answer_reasons.json` fixes. A reply
-// without one is read from the forms routes still answer in: the
-// `x-dux-failure` header, the JSON codes, a 202 with a sentence, and the bare
-// status.
+// without one did not come from dux's routes (a proxy, a network device) and is
+// read from its status alone.
 
 import { REASON_HEADER, apiFetch, isAuthInterruption } from "./apiFetch"
 import { stampConnectionId } from "./connection"
@@ -178,7 +177,6 @@ export type Outcome<T = unknown> =
       cause: unknown
     })
 
-const LEGACY_FAILURE_HEADER = "x-dux-failure"
 const SUBJECT_HEADER = "x-dux-subject"
 const FIELD_HEADER = "x-dux-field"
 const DONE_HEADER = "x-dux-done"
@@ -383,58 +381,9 @@ function statedSentence(common: Common, body: unknown): Pick<Common, "message" |
   return { message, prose: message }
 }
 
-// Maps, so a token that names an object's own property (`constructor`) finds nothing.
-const LEGACY_FAILURES: ReadonlyMap<string, Reason> = new Map<string, Reason>([
-  ["refused", "refused"],
-  ["half-saved", "half-saved"],
-  ["no-answer", "no-answer"],
-  ["not-sent", "not-sent"],
-  ["in-the-way", "in-the-way"],
-])
-
-const LEGACY_CODES: ReadonlyMap<string, { reason: Reason; subject: Subject | null }> = new Map<
-  string,
-  { reason: Reason; subject: Subject | null }
->([
-  ["changed", { reason: "changed", subject: null }],
-  ["config_changed", { reason: "changed", subject: "config-file" }],
-  ["attached", { reason: "attached", subject: null }],
-  ["unknown_operation", { reason: "unknown", subject: "operation" }],
-  ["not_found", { reason: "unknown", subject: "route" }],
-  ["unmappable", { reason: "unmappable", subject: null }],
-  ["auth_required", { reason: "auth-required", subject: null }],
-  ["blocked", { reason: "blocked", subject: null }],
-  ["auth_config_invalid", { reason: "auth-config-invalid", subject: null }],
-  ["wrong_password", { reason: "wrong-password", subject: null }],
-  ["rate_limited", { reason: "rate-limited", subject: null }],
-])
-
-/** The reason an older answer gives by its header or its JSON body, if any. */
-function legacyReason(
-  reply: Reply,
-  body: unknown,
-): { reason: Reason; subject: Subject | null } | null {
-  const stated = header(reply, LEGACY_FAILURE_HEADER)
-  const failure = stated === null ? undefined : LEGACY_FAILURES.get(stated)
-  if (failure !== undefined) return { reason: failure, subject: null }
-  if (!isRecord(body)) return null
-  const code = typeof body.error === "string" ? LEGACY_CODES.get(body.error) : undefined
-  if (code !== undefined) return code
-  if (reply.status === 409 && isRecord(body.existing_branch)) {
-    return { reason: "existing-branch", subject: null }
-  }
-  if (reply.status === 409 && "deleted" in body) {
-    return { reason: "changed", subject: "file" }
-  }
-  if (reply.status === 409 && typeof body.operation === "string") {
-    return { reason: "create-in-flight", subject: null }
-  }
-  return null
-}
-
 /** The sentence of an answer that names no reason: its JSON body's `message`,
  * or a plain-text body; a JSON body without one is data, never the sentence. */
-function olderSentence(reply: Reply, body: unknown): string {
+function bareSentence(reply: Reply, body: unknown): string {
   if (isRecord(body) && typeof body.message === "string") return body.message
   if (reply.text === "" || body !== undefined) return fallbackSentence(reply.status)
   return reply.text
@@ -450,7 +399,7 @@ function statusKind(status: number): FailureKind {
 
 function failedOutcome(reply: Reply, body: unknown, change: boolean): Outcome {
   const common = base(reply, body, false)
-  const sentence = olderSentence(reply, body)
+  const sentence = bareSentence(reply, body)
   const stated = header(reply, REASON_HEADER)
   if (isReason(stated)) {
     const subjectHeader = header(reply, SUBJECT_HEADER)
@@ -464,12 +413,7 @@ function failedOutcome(reply: Reply, body: unknown, change: boolean): Outcome {
     return failure(said, kind, stated, change)
   }
   const said: Common = { ...common, message: sentence, prose: sentence }
-  const legacy = legacyReason(reply, body)
   const done = said.stopped?.done ?? []
-  if (legacy !== null) {
-    const kind = done.length > 0 ? "partly-done" : REASON_KINDS[legacy.reason]
-    return failure({ ...said, subject: legacy.subject }, kind, legacy.reason, change)
-  }
   if (done.length > 0) return failure(said, "partly-done", null, change)
   return failure(said, statusKind(reply.status), STATUS_REASONS[reply.status] ?? null, change)
 }
@@ -700,6 +644,20 @@ export function acceptedOr(
 /** True when no reply came back at all. */
 export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
   return outcome.kind === "no-answer" && outcome.reply.status === 0
+}
+
+/** True when the answer is a 200: the one status a route that answers with a
+ * document sends. */
+export function answeredOk(outcome: Outcome<unknown>): boolean {
+  return outcome.reply.status === 200
+}
+
+/** True when an answer that names no reason refuses with a 401, 404 or 405: what
+ * a proxy or another server sends to a route dux's own never refuses that way. */
+export function isStrangerRefusal(outcome: Outcome<unknown>): boolean {
+  if (outcome.taken || outcome.reason !== null) return false
+  const { status } = outcome.reply
+  return status === 401 || status === 404 || status === 405
 }
 
 /** True when no reply came, whatever the reason: the request timed out, the

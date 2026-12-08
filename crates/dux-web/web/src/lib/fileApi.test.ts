@@ -182,9 +182,10 @@ describe("fileApi structured answers", () => {
         { status: 409, headers: { "content-type": "application/json" } },
       ),
     )
-    const legacyFlat = await fileApi.write(root, "a.txt", "x").catch((e: unknown) => e)
-    expect(legacyFlat).toBeInstanceOf(FileApiError)
-    expect(legacyFlat).not.toBeInstanceOf(FileConflictError)
+    const flat = await fileApi.write(root, "a.txt", "x").catch((e: unknown) => e)
+    expect(flat).toBeInstanceOf(FileApiError)
+    expect(flat).not.toBeInstanceOf(FileConflictError)
+    expect(flat).toMatchObject({ reason: null, subject: null })
 
     fetchMock.mockResolvedValueOnce(
       new Response(

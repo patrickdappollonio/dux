@@ -57,7 +57,7 @@ describe("postLogout", () => {
   })
 
   it("reads an already-ended session as done", async () => {
-    reply = async () => json(401, { error: "auth_required" })
+    reply = async () => json(401, { error: "auth_required" }, { "x-dux-reason": "auth-required" })
     const { a } = await load()
     expect(await a.postLogout()).toEqual({ kind: "ok" })
   })
@@ -66,7 +66,8 @@ describe("postLogout", () => {
     reply = async () => json(500, { error: "config_write_failed" })
     const { a } = await load()
     const answer = await a.postLogout()
-    expect(answer).toEqual({ kind: "refused", message: "dux refused to sign out (HTTP 500)." })
+    expect(answer).toEqual({ kind: "refused", message: "The request to sign out was answered with HTTP 500.",
+    })
   })
 
   it("gives up after the request deadline", async () => {
@@ -101,11 +102,15 @@ describe("postPassword", () => {
 
   it("reads the contract's weak-password refusal with its score and feedback", async () => {
     reply = async () =>
-      json(400, {
-        error: "weak_password",
-        score: 1,
-        feedback: { warning: "This is a top-100 common password.", suggestions: [] },
-      })
+      json(
+        400,
+        {
+          error: "weak_password",
+          score: 1,
+          feedback: { warning: "This is a top-100 common password.", suggestions: [] },
+        },
+        { "x-dux-reason": "invalid" },
+      )
     const { a } = await load()
     expect(await a.postPassword({ next: "password1" })).toEqual({
       kind: "refused",
@@ -116,7 +121,11 @@ describe("postPassword", () => {
 
   it("marks the first-password refusal as dux's own wording, and no other", async () => {
     reply = async () =>
-      json(403, { error: "first_password_not_here", message: "Use `dux config set x`." })
+      json(
+        403,
+        { error: "first_password_not_here", message: "Use `dux config set x`." },
+        { "x-dux-reason": "forbidden" },
+      )
     const { a } = await load()
     expect(await a.postPassword({ next: "a first password here" })).toEqual({
       kind: "refused",
@@ -127,26 +136,48 @@ describe("postPassword", () => {
     reply = async () => json(400, { message: "the policy is invalid (bad `x`)" })
     const answer = await a.postPassword({ next: "a first password here" })
     expect(answer).not.toHaveProperty("ownWording")
+    reply = async () =>
+      json(403, { error: "first_password_not_here", message: "Use `dux config set x`." })
+    expect(await a.postPassword({ next: "a first password here" })).not.toHaveProperty(
+      "ownWording",
+    )
   })
 
   it("reads a password stored but not in force as its own answer, never a success", async () => {
+    const notInForce = { "x-dux-reason": "refused", "x-dux-done": "file" }
     reply = async () =>
-      json(409, { error: "password_not_in_force", message: "Saved, but not in force: x." })
+      json(422, { error: "password_not_in_force", message: "Saved, but not in force: x." }, notInForce)
     const { a, gate } = await load()
     expect(await a.postPassword({ next: "a long new passphrase here" })).toEqual({
       kind: "stored_not_in_force",
       message: "Saved, but not in force: x.",
     })
     expect(gate.getAuthPhase().kind).toBe("open")
-    reply = async () => json(409, { error: "password_not_in_force" })
+    reply = async () => json(422, { error: "password_not_in_force" }, notInForce)
     expect(await a.postPassword({ next: "a long new passphrase here" })).toEqual({
       kind: "stored_not_in_force",
       message: null,
     })
   })
 
-  it("reads a wrong current password, even as a 401, without signing out", async () => {
-    reply = async () => json(401, { error: "wrong_current_password" })
+  it("never reads a password as stored but not in force from an answer with no reason", async () => {
+    reply = async () => json(422, { error: "password_not_in_force", message: "Saved, but not in force: x." })
+    const { a } = await load()
+    expect(await a.postPassword({ next: "a long new passphrase here" })).toEqual({
+      kind: "refused",
+      message: "Saved, but not in force: x.",
+      score: null,
+    })
+    reply = async () => json(422, { error: "password_not_in_force" })
+    expect(await a.postPassword({ next: "a long new passphrase here" })).toEqual({
+      kind: "refused",
+      message: "The request to change the password was answered with HTTP 422.",
+      score: null,
+    })
+  })
+
+  it("reads a wrong current password without signing out", async () => {
+    reply = async () => json(403, { error: "wrong_current_password" }, { "x-dux-reason": "forbidden" })
     const { a, gate } = await load()
     expect(await a.postPassword({ current: "a", next: "b" })).toEqual({
       kind: "refused",
@@ -156,11 +187,22 @@ describe("postPassword", () => {
     expect(gate.getAuthPhase().kind).toBe("open")
   })
 
-  it("reads auth_required as signed out, and the gate hears it", async () => {
-    reply = async () => json(401, { error: "auth_required" })
+  it("reads the auth-required reason as signed out, and the gate hears it", async () => {
+    reply = async () => json(401, { error: "auth_required" }, { "x-dux-reason": "auth-required" })
     const { a, gate } = await load()
     expect(await a.postPassword({ current: "a", next: "b" })).toEqual({ kind: "signed_out" })
     expect(gate.getAuthPhase().kind).toBe("signed_out")
+  })
+
+  it("reads a 401 with only the auth_required code as something that is not dux's, leaving the gate open", async () => {
+    reply = async () => json(401, { error: "auth_required" })
+    const { a, gate } = await load()
+    expect(await a.postPassword({ current: "a", next: "b" })).toEqual({
+      kind: "refused",
+      message: "The request to change the password was answered with HTTP 401.",
+      score: null,
+    })
+    expect(gate.getAuthPhase().kind).toBe("open")
   })
 })
 
@@ -177,7 +219,7 @@ describe("postDismissNoAuthWarning", () => {
     reply = async () => json(500, { error: "config_write_failed" })
     const { a } = await load()
     await expect(a.postDismissNoAuthWarning()).rejects.toThrow(
-      "dux refused to save that choice (HTTP 500).",
+      "The request to save that choice was answered with HTTP 500.",
     )
   })
 })

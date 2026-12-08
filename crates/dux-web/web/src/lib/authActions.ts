@@ -1,7 +1,15 @@
 // Protected auth routes (logout, password change, warning dismissal) via apiFetch with request deadlines.
 
 import { apiFetch, isAuthInterruption } from "./apiFetch"
-import { type ErrorBody, count, isOwnWording, record, refusalSentence, str } from "./authErrors"
+import {
+  type ErrorBody,
+  count,
+  isOwnWording,
+  record,
+  refusalSentence,
+  signInCode,
+  str,
+} from "./authErrors"
 import { getConnectionId } from "./connection"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { isDeadline, withDeadline } from "./deadline"
@@ -51,7 +59,7 @@ export async function postLogout(): Promise<LogoutAnswer> {
   if (outcome.taken) return { kind: "ok" }
   return {
     kind: "refused",
-    message: refusalSentence(outcome.reply.status, errorBody(outcome), "sign out"),
+    message: refusalSentence(outcome, "sign out"),
   }
 }
 
@@ -85,20 +93,15 @@ export async function postPassword(change: {
   }
   if (outcome.taken) return { kind: "ok" }
   const err = errorBody(outcome)
-  if (err.json.error === "password_not_in_force") {
+  if (signInCode(outcome) === "password_not_in_force") {
     // Server's problem summary; formatted with its lead-in by storedNotInForceSentence.
     return { kind: "stored_not_in_force", message: str(err.json.message) }
   }
   return {
     kind: "refused",
-    message: refusalSentence(
-      outcome.reply.status,
-      err,
-      "change the password",
-      outcome.reply.headers?.get("retry-after") ?? null,
-    ),
+    message: refusalSentence(outcome, "change the password"),
     score: count(err.json.score),
-    ...(isOwnWording(err) ? { ownWording: true as const } : {}),
+    ...(isOwnWording(outcome) ? { ownWording: true as const } : {}),
   }
 }
 
@@ -116,6 +119,6 @@ export async function postDismissNoAuthWarning(): Promise<void> {
     )
   }
   if (!outcome.taken) {
-    throw new Error(refusalSentence(outcome.reply.status, errorBody(outcome), "save that choice"))
+    throw new Error(refusalSentence(outcome, "save that choice"))
   }
 }

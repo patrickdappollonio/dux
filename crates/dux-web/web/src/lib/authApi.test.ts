@@ -120,18 +120,44 @@ describe("fetchAuthStatus", () => {
   })
 
   it("answers blocked, carrying nothing from the body", async () => {
-    // A field an older server still sends is not read: the page names the
+    // A field the body carries beyond the code is not read: the page names the
     // setting itself.
-    stubFetch(reply(403, { error: "blocked", where: "/home/u/.config/dux/config.toml" }))
+    stubFetch(
+      reply(
+        403,
+        { error: "blocked", where: "/home/u/.config/dux/config.toml" },
+        { "x-dux-reason": "blocked" },
+      ),
+    )
     expect(await fetchAuthStatus()).toStrictEqual({ kind: "blocked" })
   })
 
   it("answers broken with the server's detail", async () => {
-    stubFetch(reply(503, { error: "auth_config_invalid", detail: "password_hash is not a PHC string" }))
+    stubFetch(
+      reply(
+        503,
+        { error: "auth_config_invalid", detail: "password_hash is not a PHC string" },
+        { "x-dux-reason": "auth-config-invalid" },
+      ),
+    )
     expect(await fetchAuthStatus()).toEqual({
       kind: "broken",
       detail: "password_hash is not a PHC string",
     })
+  })
+
+  it("reads a JSON code with no reason as the answer of something that is not dux", async () => {
+    stubFetch(reply(403, { error: "blocked" }))
+    expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
+    stubFetch(reply(503, { error: "auth_config_invalid", detail: "bad" }))
+    expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
+    stubFetch(reply(401, { error: "auth_required" }))
+    expect(await fetchAuthStatus()).toEqual({ kind: "not_dux" })
+  })
+
+  it("answers unknown, never not dux, for dux's own unknown answer to the status route", async () => {
+    stubFetch(reply(404, { error: "unknown" }, { "x-dux-reason": "unknown", "x-dux-subject": "route" }))
+    expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
   })
 
   it("answers unreachable when the server cannot be reached", async () => {
@@ -196,9 +222,9 @@ describe("fetchAuthStatus", () => {
     }
   })
 
-  it("answers blocked from the reason header without the old code", async () => {
-    stubFetch(reply(403, { message: "Blocked." }, { "x-dux-reason": "blocked" }))
-    expect(await fetchAuthStatus()).toStrictEqual({ kind: "blocked" })
+  it("answers unknown for a 2xx that is not a 200", async () => {
+    stubFetch(reply(204, undefined))
+    expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
   })
 
   it("answers unknown for a gateway's page while dux restarts behind it", async () => {
@@ -244,34 +270,84 @@ describe("postLogin", () => {
     })
   })
 
-  it("reads 401 as a wrong password", async () => {
-    stubFetch(reply(401, { error: "auth_required" }))
+  it("reads the wrong-password reason as a wrong password", async () => {
+    stubFetch(
+      reply(
+        401,
+        { error: "wrong_password", message: "That password is not right." },
+        { "x-dux-reason": "wrong-password" },
+      ),
+    )
     expect(await postLogin("x")).toEqual({ kind: "wrong" })
   })
 
-  it("reads 429 with the wait the server asks for", async () => {
-    stubFetch(reply(429, { error: "rate_limited" }, { "retry-after": "12" }))
-    expect(await postLogin("x")).toEqual({ kind: "rate_limited", retryAfterSeconds: 12, from: null })
+  it("reads a 401 with no reason as a refusal, not a wrong password", async () => {
+    stubFetch(new Response("Unauthorized", { status: 401 }))
+    expect(await postLogin("x")).toEqual({ kind: "refused", message: "Unauthorized" })
   })
 
-  it("reads a bare 429, with no code, as too many attempts", async () => {
+  it("reads the rate-limited reason with the wait the server asks for", async () => {
+    stubFetch(
+      reply(
+        429,
+        { error: "rate_limited", retry_after_seconds: 12, from: "from this address" },
+        { "x-dux-reason": "rate-limited", "retry-after": "12" },
+      ),
+    )
+    expect(await postLogin("x")).toEqual({
+      kind: "rate_limited",
+      retryAfterSeconds: 12,
+      from: "from this address",
+    })
+  })
+
+  it("reads a bare 429, with no reason, as too many attempts", async () => {
     stubFetch(new Response(null, { status: 429, headers: { "retry-after": "5" } }))
     expect(await postLogin("x")).toEqual({ kind: "rate_limited", retryAfterSeconds: 5, from: null })
   })
 
-  it("reads 403 as blocked", async () => {
-    stubFetch(reply(403, { error: "blocked" }))
+  it("reads the blocked reason as blocked, and a 403 with only the code as a refusal", async () => {
+    stubFetch(reply(403, { error: "blocked" }, { "x-dux-reason": "blocked" }))
     expect(await postLogin("x")).toStrictEqual({ kind: "blocked" })
+    stubFetch(reply(403, { error: "blocked" }))
+    expect(await postLogin("x")).toEqual({
+      kind: "refused",
+      message: "The request to sign in was answered with HTTP 403.",
+    })
   })
 
-  it("reads 503 as a broken auth config", async () => {
-    stubFetch(reply(503, { error: "auth_config_invalid", detail: "bad" }))
+  it("reads the auth-config-invalid reason as a broken auth config, and a 503 with only the code as a refusal", async () => {
+    stubFetch(
+      reply(503, { error: "auth_config_invalid", detail: "bad" }, { "x-dux-reason": "auth-config-invalid" }),
+    )
     expect(await postLogin("x")).toEqual({ kind: "broken", detail: "bad" })
+    stubFetch(reply(503, { error: "auth_config_invalid", detail: "bad" }))
+    expect(await postLogin("x")).toEqual({
+      kind: "refused",
+      message: "The request to sign in was answered with HTTP 503.",
+    })
   })
 
-  it("reads a 503 with no detail (a visitor the server tells no reason) as no detail", async () => {
-    stubFetch(reply(503, { error: "auth_config_invalid" }))
+  it("reads a broken config with no detail (a visitor the server tells no reason) as no detail", async () => {
+    stubFetch(reply(503, { error: "auth_config_invalid" }, { "x-dux-reason": "auth-config-invalid" }))
     expect(await postLogin("x")).toEqual({ kind: "broken", detail: "" })
+  })
+
+  it("reads a sign-in on a dux with no password as the server's sentence", async () => {
+    stubFetch(
+      reply(
+        422,
+        {
+          error: "no_password",
+          message: "No password is set on this dux, so there is nothing to sign in to.",
+        },
+        { "x-dux-reason": "refused" },
+      ),
+    )
+    expect(await postLogin("x")).toEqual({
+      kind: "refused",
+      message: "No password is set on this dux, so there is nothing to sign in to.",
+    })
   })
 
   it("reads a network failure as unreachable", async () => {
@@ -297,21 +373,8 @@ describe("postLogin", () => {
     stubFetch(reply(500, { error: "something_else" }))
     expect(await postLogin("x")).toEqual({
       kind: "refused",
-      message: "dux refused to sign in (HTTP 500).",
+      message: "The request to sign in was answered with HTTP 500.",
     })
-  })
-
-  it("reads blocked and broken from the reason header without the old codes", async () => {
-    stubFetch(reply(403, { message: "Blocked." }, { "x-dux-reason": "blocked" }))
-    expect(await postLogin("x")).toStrictEqual({ kind: "blocked" })
-    stubFetch(
-      reply(
-        503,
-        { error: "auth-config-invalid", message: "Broken.", detail: "bad" },
-        { "x-dux-reason": "auth-config-invalid" },
-      ),
-    )
-    expect(await postLogin("x")).toEqual({ kind: "broken", detail: "bad" })
   })
 
   it("reads any other refusal with the server's words", async () => {

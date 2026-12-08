@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react"
 import { chip } from "@/lib/prose"
-import { duxAnswer } from "@/test/duxAnswer"
+import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The dialog runs against the real store: what it promises is how typing, the
@@ -72,7 +72,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   // The record a started clone is followed through; these tests are about the
   // dialog, so it is one the server no longer knows.
   if (u.includes("/api/v1/operations/")) {
-    return reply(404, JSON.stringify({ error: "unknown_operation" }))
+    return goneAnswer("operation")
   }
   if (u.endsWith("/api/v1/pull-requests/clone-destination")) {
     checked.push(JSON.parse(String(init?.body)))

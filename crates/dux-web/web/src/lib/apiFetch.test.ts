@@ -147,13 +147,26 @@ describe("apiFetch", () => {
     routes = async (url) =>
       url.endsWith("/auth/status")
         ? json(200, { required_here: true, signed_in: false, password_set: true })
-        : json(401, { error: "auth_required" })
+        : reasoned(401, "auth-required", { error: "auth_required" })
     const err = await api.apiFetch("/api/v1/workspace").catch((e: unknown) => e)
     expect(api.isAuthInterruption(err)).toBe(true)
     expect(gate.getAuthPhase().kind).toBe("signed_out")
   })
 
-  it("never reads a 401 without dux's code as this browser's session ending, and lets the status route decide", async () => {
+  it("never reads a 401 with only dux's code as this browser's session ending", async () => {
+    const { api, gate } = await load()
+    await gate.initAuthGate()
+    routes = async (url) =>
+      url.endsWith("/auth/status")
+        ? json(200, { required_here: true, signed_in: true, password_set: true })
+        : json(401, { error: "auth_required" })
+    const resp = await api.apiFetch("/api/v1/workspace")
+    expect(resp.status).toBe(401)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(gate.getAuthPhase().kind).toBe("open")
+  })
+
+  it("never reads a 401 without dux's reason as this browser's session ending, and lets the status route decide", async () => {
     const { api, gate } = await load()
     await gate.initAuthGate()
     // An auth proxy in front of a dux that is still fine: the page stays.
@@ -171,22 +184,32 @@ describe("apiFetch", () => {
     await vi.waitFor(() => expect(gate.getAuthPhase()).toEqual({ kind: "not_dux" }))
   })
 
-  it("leaves a 401 that is about something else to its caller", async () => {
+  it("leaves a refusal that is about something else to its caller", async () => {
     const { api, gate } = await load()
     await gate.initAuthGate()
-    routes = async () => json(401, { error: "wrong_current_password" })
+    routes = async () => reasoned(403, "forbidden", { error: "wrong_current_password" })
     const resp = await api.apiFetch("/api/v1/auth/password")
-    expect(resp.status).toBe(401)
+    expect(resp.status).toBe(403)
     expect(gate.getAuthPhase().kind).toBe("open")
   })
 
   it("turns a blocked 403 into the blocked page", async () => {
     const { api, gate } = await load()
     await gate.initAuthGate()
-    routes = async () => json(403, { error: "blocked" })
+    routes = async () => reasoned(403, "blocked", { error: "blocked" })
     const err = await api.apiFetch("/api/v1/workspace").catch((e: unknown) => e)
     expect(api.isAuthInterruption(err)).toBe(true)
     expect(gate.getAuthPhase()).toStrictEqual({ kind: "blocked" })
+  })
+
+  it("leaves a 403 and a 503 with only dux's code to their caller", async () => {
+    const { api, gate } = await load()
+    await gate.initAuthGate()
+    routes = async () => json(403, { error: "blocked" })
+    expect((await api.apiFetch("/api/v1/workspace")).status).toBe(403)
+    routes = async () => json(503, { error: "auth_config_invalid", detail: "bad hash" })
+    expect((await api.apiFetch("/api/v1/workspace")).status).toBe(503)
+    expect(gate.getAuthPhase().kind).toBe("open")
   })
 
   it("leaves any other 403 to its caller, its body still readable", async () => {
@@ -246,7 +269,8 @@ describe("apiFetch", () => {
   it("turns a broken-auth 503 into the broken page", async () => {
     const { api, gate } = await load()
     await gate.initAuthGate()
-    routes = async () => json(503, { error: "auth_config_invalid", detail: "bad hash" })
+    routes = async () =>
+      reasoned(503, "auth-config-invalid", { error: "auth_config_invalid", detail: "bad hash" })
     const err = await api.apiFetch("/api/v1/workspace").catch((e: unknown) => e)
     expect(api.isAuthInterruption(err)).toBe(true)
     expect(gate.getAuthPhase()).toEqual({ kind: "broken", detail: "bad hash" })
@@ -308,7 +332,9 @@ describe("apiFetch", () => {
   })
 
   it("does not let an ended session's 401 sign the new session out", async () => {
-    const { api, gate, result } = await straddle(json(401, { error: "auth_required" }))
+    const { api, gate, result } = await straddle(
+      reasoned(401, "auth-required", { error: "auth_required" }),
+    )
     expect(api.isAuthInterruption(result)).toBe(true)
     expect(gate.getAuthPhase().kind).toBe("open")
   })
