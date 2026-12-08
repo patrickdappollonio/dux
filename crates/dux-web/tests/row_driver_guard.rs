@@ -2651,3 +2651,111 @@ async fn assert_editor_link_landing_checks(
     assert!(std::fs::symlink_metadata(root.join("link-renamed")).is_ok());
     assert!(std::fs::symlink_metadata(driven.join("moved-into-driven")).is_err());
 }
+
+/// Discarding a file or folder through the git discard route checks where the
+/// target lands with the same destructive landing check the editor uses: an
+/// untracked file or folder inside another device's driven agent is refused
+/// with 423, never deleted.
+#[tokio::test]
+async fn git_discard_refuses_targets_landing_in_a_driven_nested_agent() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let wt = root.join("wt");
+    let nested = wt.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let run = |args: &[&str]| {
+        let ok = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(&wt)
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "t"]);
+    std::fs::write(wt.join("f.txt"), "one\n").unwrap();
+    run(&["add", "f.txt"]);
+    run(&["commit", "-q", "-m", "init"]);
+    std::fs::write(nested.join("draft.txt"), "keep\n").unwrap();
+
+    let paths = paths_in(&root);
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: root.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::new(),
+            })
+            .expect("save project");
+        store
+            .create_session(&managed_agent("s1", "feat", &wt))
+            .expect("save s1");
+        let now = chrono::Utc::now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: "s_nested".to_string(),
+                slot_tab_id: "s_nested-slot".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: Some("nested-agent".to_string()),
+                started_providers: Vec::new(),
+                desired_running: true,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(nested.to_string_lossy().into_owned()),
+                ),
+            })
+            .expect("save s_nested");
+    }
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = router(handle);
+    let addr = serve_on_loopback(app).await;
+
+    let mut owner_page = Page::open(addr, FIREFOX).await;
+    let socket = owner_page.show(addr, "/ws/sessions/s_nested/pty").await;
+    owner_page.type_into(socket).await;
+    wait_until_driving(addr, &owner_page.events, 1).await;
+
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sessions/s1/git/discard",
+        Some(&json!({ "path": "nested/draft.txt", "kind": "file" })),
+        As::Nobody,
+    )
+    .await;
+    assert_refused("git discard file inside driven nested agent", &answer);
+    assert!(nested.join("draft.txt").exists());
+
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sessions/s1/git/discard",
+        Some(&json!({ "path": "nested", "kind": "directory", "files": 1 })),
+        As::Nobody,
+    )
+    .await;
+    assert_refused("git discard folder holding driven nested agent", &answer);
+    assert!(nested.join("draft.txt").exists());
+}

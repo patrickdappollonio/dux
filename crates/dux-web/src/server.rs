@@ -105,7 +105,13 @@ pub struct AppState {
     /// Flips to `true` when the core serving this router starts handing the
     /// engine to the next one; a long operation wait then answers at once.
     pub(crate) hand_over: Arc<tokio::sync::watch::Sender<bool>>,
+    /// Supplies installed editors for `/files/open-in-editor`.
+    pub(crate) detect_editors: EditorDetector,
 }
+
+/// Detector closure behind `/files/open-in-editor`.
+pub(crate) type EditorDetector =
+    Arc<dyn Fn() -> Vec<dux_core::editor::DetectedEditor> + Send + Sync>;
 
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,6 +134,25 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn give_input_to(&self, pty_id: &str, conn_id: u64) {
         let _ = self.pty_size_owners.claim(pty_id, conn_id);
+    }
+
+    /// Place `pty_id` in `row` and hand driving of it to `conn_id` from `device`, for tests.
+    #[cfg(test)]
+    pub(crate) fn drive_row(
+        &self,
+        pty_id: &str,
+        row: dux_core::pty_owners::RowKey,
+        conn_id: u64,
+        device: &str,
+    ) {
+        self.pty_size_owners.join_row(pty_id, row);
+        let _ = self.pty_size_owners.claim_for_resize(
+            pty_id,
+            conn_id,
+            dux_core::pty_owners::ResizeIntent::Plain,
+            Some(device),
+            |_| {},
+        );
     }
 }
 
@@ -382,6 +407,8 @@ pub struct RouterParams {
     /// The hand-over signal of the core that serves this router (see
     /// [`AppState::hand_over`]). A router nobody hands over gets its own.
     pub(crate) hand_over: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    /// Detector closure for `/files/open-in-editor`.
+    pub(crate) detect_editors: EditorDetector,
 }
 
 impl std::fmt::Debug for RouterParams {
@@ -448,6 +475,7 @@ impl RouterParams {
             ownership_publisher: None,
             connections_gauge: None,
             hand_over: None,
+            detect_editors: Arc::new(dux_core::editor::detect_installed_editors),
         }
     }
 
@@ -485,6 +513,17 @@ impl RouterParams {
     #[must_use]
     pub fn with_release_notes_api_base(mut self, base: impl Into<String>) -> Self {
         self.release_notes_api_base = base.into();
+        self
+    }
+
+    /// Supply the editor detector `/files/open-in-editor` asks; defaults to
+    /// [`dux_core::editor::detect_installed_editors`].
+    #[must_use]
+    pub fn with_editor_detector(
+        mut self,
+        detector: impl Fn() -> Vec<dux_core::editor::DetectedEditor> + Send + Sync + 'static,
+    ) -> Self {
+        self.detect_editors = Arc::new(detector);
         self
     }
 
@@ -927,6 +966,7 @@ pub fn build_app(
             .hand_over
             .clone()
             .unwrap_or_else(|| Arc::new(tokio::sync::watch::Sender::new(false))),
+        detect_editors: Arc::clone(&params.detect_editors),
     };
 
     let router = gated_routes(state, extra_gated);
@@ -5237,11 +5277,9 @@ mod tests {
     }
 
     /// A nested git route with a KNOWN seeded session id resolves the worktree
-    /// from `:id` and gets past routing: the path-validation step rejects it as a
-    /// non-changed file (400), proving `:id` was extracted rather than 404-ing on
-    /// an unknown session. (The seeded worktree is not a real git repo, so the
-    /// changed-file membership check fails: a non-routing outcome, which is the
-    /// point.)
+    /// from `:id` and gets past routing: the seeded folder is not a real git repo,
+    /// so the changed-file check fails in git (500 failed), proving `:id` was
+    /// extracted rather than 404-ing on an unknown session.
     #[tokio::test]
     async fn nested_git_stage_resolves_known_session() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5262,8 +5300,8 @@ mod tests {
         );
         assert_eq!(
             status,
-            StatusCode::BAD_REQUEST,
-            "the seeded worktree is not a git repo, so the changed-file guard rejects it as 400"
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the seeded worktree is not a git repo, so git fails as 500"
         );
     }
 

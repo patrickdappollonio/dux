@@ -6,7 +6,6 @@
 //! one folder's contents a level at a time.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -808,64 +807,79 @@ pub enum FolderAction {
     Delete,
 }
 
-/// The sentence for a folder `action` would do nothing to, because all it holds
-/// are `repositories` of their own and `worktrees` of this repository, which the
-/// action leaves alone, besides files the repository ignores. One builder, so
-/// the refusal a surface raises up front and the one the core answers agree.
-pub fn nothing_in_folder(
+/// The sentence for a folder `action` would do nothing to, built as prose with
+/// the folder path as a name chip.
+pub fn nothing_in_folder_prose(
     path: &str,
     repositories: usize,
     worktrees: usize,
     action: FolderAction,
-) -> String {
+) -> crate::prose::Prose {
+    let dir = format!("{path}/");
     let holds = match (repositories > 0, worktrees > 0) {
         (true, false) => "only repositories of their own",
         (false, true) => "only worktrees of this repository",
         (true, true) => "only repositories of their own and worktrees of this repository",
         (false, false) => {
             return match action {
-                FolderAction::Stage => {
-                    format!("There is nothing in \"{path}/\" to stage: git ignores all it holds.")
-                }
-                FolderAction::Delete => format!(
-                    "There is nothing in \"{path}/\" that a delete would remove: it holds only \
-                     files the repository ignores, which a delete keeps."
-                ),
+                FolderAction::Stage => crate::prose::Prose::new()
+                    .text("There is nothing in ")
+                    .name(dir)
+                    .text(" to stage: git ignores all it holds."),
+                FolderAction::Delete => crate::prose::Prose::new()
+                    .text("There is nothing in ")
+                    .name(dir)
+                    .text(
+                        " that a delete would remove: it holds only files the repository ignores, \
+                         which a delete keeps.",
+                    ),
             };
         }
     };
-    let (opening, verb, worktree_verb) = match action {
+    let (mut prose, verb, worktree_verb) = match action {
         FolderAction::Stage => (
-            format!(
-                "There is nothing in \"{path}/\" to stage: it holds {holds}, which staging a \
-                 folder leaves out."
-            ),
+            crate::prose::Prose::new()
+                .text("There is nothing in ")
+                .name(dir)
+                .text(format!(
+                    " to stage: it holds {holds}, which staging a folder leaves out."
+                )),
             "Stage",
             "Manage",
         ),
         FolderAction::Delete => (
-            format!(
-                "There is nothing in \"{path}/\" that a delete would remove: it holds {holds}, \
-                 which a delete keeps, besides any files the repository ignores."
-            ),
+            crate::prose::Prose::new()
+                .text("There is nothing in ")
+                .name(dir)
+                .text(format!(
+                    " that a delete would remove: it holds {holds}, which a delete keeps, besides \
+                     any files the repository ignores."
+                )),
             "Delete",
             "Remove",
         ),
     };
-    let mut sentence = opening;
     if repositories > 0 {
-        let _ = write!(
-            sentence,
+        prose.push_text(format!(
             " {verb} a nested repository from its own row after expanding the folder."
-        );
+        ));
     }
     if worktrees > 0 {
-        let _ = write!(
-            sentence,
+        prose.push_text(format!(
             " {worktree_verb} a worktree of this repository from the worktree manager."
-        );
+        ));
     }
-    sentence
+    prose
+}
+
+/// The sentence for a folder `action` would do nothing to, as plain text.
+pub fn nothing_in_folder(
+    path: &str,
+    repositories: usize,
+    worktrees: usize,
+    action: FolderAction,
+) -> String {
+    nothing_in_folder_prose(path, repositories, worktrees, action).plain()
 }
 
 /// git's own test for a git directory (`is_git_directory` in git's `setup.c`),
@@ -2072,7 +2086,7 @@ mod tests {
 
         assert!(!root.join("loose.txt").exists());
         assert!(root.join("dir/a.txt").exists());
-        assert!(refusal.to_string().contains("\"dir/\""), "{refusal}");
+        assert!(refusal.to_string().contains("Folder dir/"), "{refusal}");
     }
 
     /// A folder `git status` listed but that is gone by the time it is
@@ -2258,7 +2272,7 @@ mod tests {
             let refusal = stage_with_report(root, &[folder.to_string()]).unwrap_err();
             let text = refusal.to_string();
             assert!(
-                text.contains(&format!("nothing in \"{folder}/\" to stage")),
+                text.contains(&format!("nothing in {folder}/ to stage")),
                 "{text}"
             );
             assert!(text.contains(holds), "{text}");
@@ -3200,7 +3214,7 @@ mod tests {
         assert!(
             refusal
                 .to_string()
-                .contains("nothing in \"vendor/\" that a delete would remove"),
+                .contains("nothing in vendor/ that a delete would remove"),
             "{refusal}"
         );
         assert!(nested.join("own.txt").exists());

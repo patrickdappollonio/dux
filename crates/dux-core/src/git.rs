@@ -28,7 +28,7 @@ pub(crate) use clone::{
 };
 pub use folding::{
     ChangesSide, FolderAction, UntrackedDirectoryKind, changed_dir_children, nothing_in_folder,
-    rows_answering, untracked_directory_kind,
+    nothing_in_folder_prose, rows_answering, untracked_directory_kind,
 };
 
 /// Run `read` as a folder expansion: a git child of it stopped at its deadline
@@ -1174,6 +1174,7 @@ fn pull_origin_branch(
     if !output.status.success() {
         return Err(lock.explain(
             git_failure("git merge --ff-only", repo_path, &output),
+            &output,
             Some(repo_path),
         ));
     }
@@ -2105,6 +2106,7 @@ pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()>
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --keep", worktree, &out),
+            &out,
             Some(worktree),
         ));
     }
@@ -2140,6 +2142,7 @@ pub(crate) fn rewind_worktree(worktree: &Path, from: &str, to: &str) -> Result<(
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --hard", worktree, &out),
+            &out,
             Some(worktree),
         ));
     }
@@ -4076,37 +4079,38 @@ pub struct KeptBranch {
     pub provenance: Option<crate::model::BranchProvenance>,
 }
 
-/// `a`, `a and b`, `a, b and c`.
-fn and_list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => (*only).to_string(),
-        [head @ .., last] => format!("{} and {last}", head.join(", ")),
-    }
-}
-
-impl std::fmt::Display for LeftoverWorktreeFolder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let path = crate::home_path::shorten_home(&self.path);
-        write!(f, "something kept writing into {path}")?;
+impl LeftoverWorktreeFolder {
+    /// The sentence for a worktree git unregistered whose folder stayed on disk,
+    /// with the folder, leftovers, branches and commands as chips.
+    pub fn prose(&self) -> crate::prose::Prose {
+        let mut prose = crate::prose::Prose::new()
+            .text("Something kept writing into ")
+            .name(crate::home_path::shorten_home(&self.path));
         if !self.leftovers.is_empty() {
-            write!(f, " ({}", self.leftovers.join(", "))?;
+            prose.push_text(" (");
             if self.more > 0 {
-                write!(f, " and {} more", self.more)?;
+                for (index, name) in self.leftovers.iter().enumerate() {
+                    if index > 0 {
+                        prose.push_text(", ");
+                    }
+                    prose.push_name(name);
+                }
+                prose.push_text(format!(" and {} more", self.more));
+            } else {
+                let names: Vec<&str> = self.leftovers.iter().map(String::as_str).collect();
+                prose.push_names(&names);
             }
-            write!(f, ")")?;
+            prose.push_text(")");
         }
         if self.in_manager {
-            write!(
-                f,
+            prose.push_text(
                 ", so the folder is still there. Stop it, then delete the folder from the \
-                 project's worktree manager."
-            )?;
+                 project's worktree manager.",
+            );
         } else {
-            write!(
-                f,
-                ", so the folder is still there. Stop it, then delete the folder yourself."
-            )?;
+            prose.push_text(
+                ", so the folder is still there. Stop it, then delete the folder yourself.",
+            );
         }
         let kept: Vec<&str> = self
             .kept_branches
@@ -4120,34 +4124,40 @@ impl std::fmt::Display for LeftoverWorktreeFolder {
             } else {
                 ("Branches", "were", "them")
             };
-            write!(
-                f,
-                " {noun} {} {verb} kept because the folder is still on disk; ",
-                and_list(&kept)
-            )?;
+            prose.push_text(format!(" {noun} "));
+            prose.push_names(&kept);
+            prose.push_text(format!(
+                " {verb} kept because the folder is still on disk; "
+            ));
             if self.in_manager {
-                write!(
-                    f,
+                prose.push_text(format!(
                     "the worktree manager can delete {pronoun} with the folder."
-                )?;
+                ));
             } else {
-                write!(
-                    f,
-                    "delete {pronoun} with git branch -D once the folder is gone."
-                )?;
+                prose.push_text(format!("delete {pronoun} with "));
+                prose.push_name("git branch -D");
+                prose.push_text(" once the folder is gone.");
             }
         }
         for name in &self.gone_branches {
-            write!(f, " Branch {name} was already gone.")?;
+            prose.push_text(" Branch ");
+            prose.push_name(name);
+            prose.push_text(" was already gone.");
         }
-        for (name, reason) in &self.unchecked_branches {
-            write!(
-                f,
-                " git could not check branch {name} ({reason}), so it was kept; delete it \
-                 with git branch -D once the folder is gone."
-            )?;
+        for (name, _) in &self.unchecked_branches {
+            prose.push_text(" Git could not check branch ");
+            prose.push_name(name);
+            prose.push_text(", so it was kept; delete it with ");
+            prose.push_name(branch_delete_command(name));
+            prose.push_text(" once the folder is gone.");
         }
-        Ok(())
+        prose
+    }
+}
+
+impl std::fmt::Display for LeftoverWorktreeFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.prose().plain())
     }
 }
 
@@ -5594,23 +5604,23 @@ pub fn stage_with_report(worktree_path: &Path, file_paths: &[String]) -> Result<
     let plan = plan_stage(worktree_path, file_paths)?;
     // One path is the whole request: a path that must not be staged refuses
     // it before anything reaches the index.
-    if let Some((_, sentence)) = plan.refused.first() {
-        return Err(anyhow::Error::new(Refusal(sentence.clone())));
+    if let Some((_, prose)) = plan.refused.first() {
+        return Err(anyhow::Error::new(Refusal::prose(prose.clone())));
     }
     run_stage_plan(worktree_path, &plan)?;
     Ok(plan.report)
 }
 
 /// What [`stage_partitioned`] did: the paths it staged, what it left out of
-/// them on purpose, and each path it refused with the sentence that says why.
+/// them on purpose, and each path it refused with the prose that says why.
 #[derive(Debug, Default)]
 pub struct StagePartition {
     /// The paths staged.
     pub staged: Vec<String>,
     /// What staging left out of those paths on purpose.
     pub report: StageReport,
-    /// Each refused path, with the sentence that says why.
-    pub refused: Vec<(String, String)>,
+    /// Each refused path, with the prose that says why.
+    pub refused: Vec<(String, crate::prose::Prose)>,
 }
 
 /// Stage every path that may be staged and refuse the rest one by one, so a
@@ -5638,7 +5648,7 @@ struct StagePlan {
     staged: Vec<String>,
     excludes: Vec<Vec<u8>>,
     report: StageReport,
-    refused: Vec<(String, String)>,
+    refused: Vec<(String, crate::prose::Prose)>,
 }
 
 fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> {
@@ -5655,8 +5665,8 @@ fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> 
     };
     for path in file_paths {
         refuse_unplain_path(path, "stage")?;
-        if let Some(sentence) = stage_refusal(worktree_path, path) {
-            plan.refused.push((path.clone(), sentence));
+        if let Some(prose) = stage_refusal_prose(worktree_path, path) {
+            plan.refused.push((path.clone(), prose));
             continue;
         }
         let is_dir = fs::symlink_metadata(worktree_path.join(path)).is_ok_and(|meta| meta.is_dir());
@@ -5684,7 +5694,7 @@ fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> 
         {
             plan.refused.push((
                 path.clone(),
-                nothing_in_folder(path, repositories, worktrees, FolderAction::Stage),
+                nothing_in_folder_prose(path, repositories, worktrees, FolderAction::Stage),
             ));
             continue;
         }
@@ -5803,16 +5813,25 @@ fn refuse_unplain_path(path: &str, what: &str) -> Result<()> {
     }
 }
 
+/// Why `path` must not be staged, as prose with the folder as a chip, or `None`
+/// when it may be.
+pub fn stage_refusal_prose(worktree_path: &Path, path: &str) -> Option<crate::prose::Prose> {
+    let dir = worktree_path.join(path);
+    folding::is_linked_worktree_dir(worktree_path, &dir).then(|| {
+        crate::prose::Prose::new()
+            .text("Folder ")
+            .name(format!("{path}/"))
+            .text(
+                " is a worktree of this same repository; staging it would record a link to it, \
+                 not its files. Manage it from the worktree manager.",
+            )
+    })
+}
+
 /// Why `path` must not be staged, or `None` when it may be: today a linked worktree
 /// of this same repository, refused so the browser gets a refusal, not a git failure.
 pub fn stage_refusal(worktree_path: &Path, path: &str) -> Option<String> {
-    let dir = worktree_path.join(path);
-    folding::is_linked_worktree_dir(worktree_path, &dir).then(|| {
-        format!(
-            "\"{path}/\" is a worktree of this same repository; staging it would record a link \
-             to it, not its files. Manage it from the worktree manager."
-        )
-    })
+    stage_refusal_prose(worktree_path, path).map(|prose| prose.plain())
 }
 
 fn run_pathspec_batch(
@@ -5912,7 +5931,7 @@ fn run_pathspecs_output<P: AsRef<[u8]>>(
     if !output.status.success() {
         let error = anyhow!("{what} failed: {}", String::from_utf8_lossy(&output.stderr));
         return Err(match lock {
-            Some(lock) => lock.explain(error, None),
+            Some(lock) => lock.explain(error, &output, None),
             None => error,
         });
     }
@@ -5951,6 +5970,7 @@ pub fn unstage_file(worktree_path: &Path, file_path: &str) -> Result<()> {
                 "git reset failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ),
+            &output,
             None,
         ));
     }
@@ -5967,7 +5987,7 @@ fn refuse_empty_untracked_folder(worktree_path: &Path, dir: &str) -> Result<fold
     }
     // The bare repositories a delete keeps are repositories of their own too.
     let (repositories, worktrees) = inside.counts();
-    Err(anyhow::Error::new(Refusal(nothing_in_folder(
+    Err(anyhow::Error::new(Refusal::prose(nothing_in_folder_prose(
         dir,
         repositories + inside.bare.len(),
         worktrees,
@@ -6070,19 +6090,142 @@ pub enum ConfirmedEntry {
     Repository,
 }
 
-/// A git action refused on purpose, with the sentence that says why: a delete of an
+/// Why a git action was refused on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// Refused on its merits (`422 refused`).
+    Refused,
+    /// The target on disk changed since the client last read it (`409 changed`,
+    /// subject `file`).
+    Changed,
+}
+
+/// A git action refused on purpose, with prose that says why: a delete of an
 /// entry that is no longer what the user confirmed, or a folder action that would
-/// do nothing. A route answers it as a 400 carrying the sentence.
+/// do nothing.
 #[derive(Debug)]
-pub struct Refusal(pub String);
+pub struct Refusal {
+    kind: RefusalKind,
+    prose: crate::prose::Prose,
+}
+
+impl Refusal {
+    /// Build a refusal on its merits (`422 refused`) from structured prose.
+    pub fn prose(prose: crate::prose::Prose) -> Self {
+        Self {
+            kind: RefusalKind::Refused,
+            prose,
+        }
+    }
+
+    /// Build a refusal because the target changed since the client looked
+    /// (`409 changed`, subject `file`).
+    pub fn changed(prose: crate::prose::Prose) -> Self {
+        Self {
+            kind: RefusalKind::Changed,
+            prose,
+        }
+    }
+
+    /// Whether this refusal is on its merits or because the target changed.
+    pub fn kind(&self) -> RefusalKind {
+        self.kind
+    }
+
+    /// The structured prose carrying this refusal's sentence and name chips.
+    pub fn as_prose(&self) -> &crate::prose::Prose {
+        &self.prose
+    }
+
+    /// The prose segments of this refusal with `worktree` redacted out.
+    pub fn redacted(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
+        redact_prose(&self.prose, worktree, canonical)
+    }
+}
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.prose.plain())
     }
 }
 
 impl std::error::Error for Refusal {}
+
+/// Why [`discard_classify`] refused a discard before any git or filesystem write.
+#[derive(Debug)]
+pub enum DiscardClassifyError {
+    /// The path is empty or not lexically normal inside the worktree.
+    InvalidPath(crate::prose::Prose),
+    /// The path has no unstaged change git lists.
+    NotChanged(crate::prose::Prose),
+    /// Discarding is refused on its merits (e.g. staged-only or inside a nested `.git`).
+    Refused(crate::prose::Prose),
+}
+
+impl DiscardClassifyError {
+    /// The structured prose carrying this refusal's sentence and name chips.
+    pub fn as_prose(&self) -> &crate::prose::Prose {
+        match self {
+            Self::InvalidPath(p) | Self::NotChanged(p) | Self::Refused(p) => p,
+        }
+    }
+}
+
+impl std::fmt::Display for DiscardClassifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath(p) | Self::NotChanged(p) | Self::Refused(p) => {
+                f.write_str(&p.plain())
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiscardClassifyError {}
+
+/// A git failure whose worktree's `index.lock` was present right after git exited.
+#[derive(Debug)]
+pub struct IndexLocked {
+    detail: String,
+    note: crate::prose::Prose,
+}
+
+impl IndexLocked {
+    /// The user-facing lock explanation with `worktree` redacted out.
+    pub fn redacted_note(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
+        redact_prose(&self.note, worktree, canonical)
+    }
+}
+
+impl std::fmt::Display for IndexLocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.detail, self.note.plain())
+    }
+}
+
+impl std::error::Error for IndexLocked {}
+
+/// Redact `worktree` (and its canonical form) from every segment of `prose`.
+pub fn redact_prose(
+    prose: &crate::prose::Prose,
+    worktree: &Path,
+    canonical: Option<&Path>,
+) -> crate::prose::Prose {
+    let segments: Vec<_> = prose
+        .segments()
+        .iter()
+        .map(|seg| match seg {
+            crate::prose::ProseSegment::Text(text) => crate::prose::ProseSegment::Text(
+                redact_resolved_worktree_path(text, worktree, canonical),
+            ),
+            crate::prose::ProseSegment::Name { name, quoted } => crate::prose::ProseSegment::Name {
+                name: redact_resolved_worktree_path(name, worktree, canonical),
+                quoted: *quoted,
+            },
+        })
+        .collect();
+    crate::prose::Prose::from_segments(segments)
+}
 
 /// Whether git tracks a path being discarded: an untracked one is deleted, a
 /// tracked one restored.
@@ -6152,10 +6295,15 @@ pub fn discard_confirmed<'c>(
         confirmed,
         Some(ConfirmedEntry::Folder { .. } | ConfirmedEntry::Repository)
     ) {
-        return Err(anyhow::Error::new(Refusal(format!(
-            "\"{file_path}\" changed since you looked: it is now a tracked file. Nothing was \
-             discarded; refresh the changes and look again before discarding it."
-        ))));
+        return Err(anyhow::Error::new(Refusal::changed(
+            crate::prose::Prose::new()
+                .text("Entry ")
+                .name(file_path)
+                .text(
+                    " changed since you looked: it is now a tracked file. Nothing was discarded; \
+                     refresh the changes and look again before discarding it.",
+                ),
+        )));
     }
     refuse_ancestors_in_the_way(worktree_path, file_path)?;
     let full = worktree_path.join(file_path);
@@ -6164,10 +6312,15 @@ pub fn discard_confirmed<'c>(
             clear().map_err(anyhow::Error::new)?.require(&full)?;
         }
         Ok(meta) if meta.is_dir() => {
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{file_path}\" is now a folder, so dux did not restore the file over it; move \
-                 or delete the folder first if you mean to. Nothing was deleted."
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Path ")
+                    .name(file_path)
+                    .text(
+                        " is now a folder, so dux did not restore the file over it. Move or \
+                         delete the folder first if you mean to; nothing was deleted.",
+                    ),
+            )));
         }
         _ => {}
     }
@@ -6183,6 +6336,7 @@ pub fn discard_confirmed<'c>(
                 "git checkout failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ),
+            &output,
             None,
         ));
     }
@@ -6216,9 +6370,14 @@ fn refuse_root_or_git(
         _ => false,
     };
     if lands_on_root || lands_in_git {
-        return Err(anyhow!(
-            "refusing to discard {file_path:?}: it resolves to the worktree itself or into .git"
-        ));
+        return Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Cannot discard ")
+                .name(file_path)
+                .text(" because it resolves to this working copy itself or inside its ")
+                .name(".git")
+                .text(" directory. Nothing was discarded."),
+        )));
     }
     Ok((root, entry))
 }
@@ -6248,17 +6407,25 @@ fn discard_untracked<'c>(
     // worktree; a link at the end is not followed, so deleting it removes the link.
     let inside = matches!((root, entry), (Some(root), Some(entry)) if entry.starts_with(root));
     if !inside {
-        return Err(anyhow!(
-            "refusing to delete \"{file_path}\": it resolves outside the worktree"
-        ));
+        return Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Cannot delete ")
+                .name(file_path)
+                .text(" because it resolves outside this working copy. Nothing was deleted."),
+        )));
     }
     // `symlink_metadata`, so a link to a directory is removed as the link.
     let meta = fs::symlink_metadata(&full)?;
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal(format!(
-            "\"{file_path}/\" changed since you looked: it is now {now}. Nothing was \
-             deleted; refresh the changes and look again before deleting it."
-        )))
+        anyhow::Error::new(Refusal::changed(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(format!(
+                    " changed since you looked: it is now {now}. Nothing was deleted; refresh \
+                     the changes and look again before deleting it."
+                )),
+        ))
     };
     if meta.is_dir() {
         return delete_untracked_directory(worktree_path, file_path, confirmed, clear);
@@ -6299,10 +6466,15 @@ fn delete_untracked_directory<'c>(
 ) -> Result<usize> {
     let full = worktree_path.join(file_path);
     let changed = |now: &str| {
-        anyhow::Error::new(Refusal(format!(
-            "\"{file_path}/\" changed since you looked: it is now {now}. Nothing was \
-             deleted; refresh the changes and look again before deleting it."
-        )))
+        anyhow::Error::new(Refusal::changed(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(format!(
+                    " changed since you looked: it is now {now}. Nothing was deleted; refresh \
+                     the changes and look again before deleting it."
+                )),
+        ))
     };
     // A directory goes only when the delete names what it is: a request that says
     // nothing must not clean a folder nobody was shown.
@@ -6311,21 +6483,29 @@ fn delete_untracked_directory<'c>(
         Some(ConfirmedEntry::Repository) => (true, 0),
         Some(ConfirmedEntry::File) => return Err(changed("a folder, not one file")),
         None => {
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{file_path}/\" is a folder; a folder is deleted only when the \
-                 delete names it as one. Refresh the changes and delete it from its own \
-                 row."
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Folder ")
+                    .name(format!("{file_path}/"))
+                    .text(
+                        " is deleted only when the delete names it as a folder. Refresh the \
+                         changes and delete it from its own row.",
+                    ),
+            )));
         }
     };
     // Re-derived now from git the way the listing decided it: a folder that only
     // looks like a repository must be cleaned, not removed whole.
     match untracked_directory_kind(worktree_path, file_path)? {
-        UntrackedDirectoryKind::LinkedWorktree => Err(anyhow!(
-            "\"{file_path}/\" is a worktree of this same repository, not a \
-                 repository of its own; remove it from the worktree manager so git \
-                 forgets it too"
-        )),
+        UntrackedDirectoryKind::LinkedWorktree => Err(anyhow::Error::new(Refusal::prose(
+            crate::prose::Prose::new()
+                .text("Folder ")
+                .name(format!("{file_path}/"))
+                .text(
+                    " is a worktree of this same repository, not a repository of its own. Remove \
+                     it from the worktree manager so git forgets it too.",
+                ),
+        ))),
         // A repository of its own is one row, and deleting it removes
         // it whole, history included; both surfaces' dialogs say so.
         UntrackedDirectoryKind::Repository => {
@@ -6343,13 +6523,17 @@ fn delete_untracked_directory<'c>(
             let inside = refuse_empty_untracked_folder(worktree_path, file_path)?;
             let going = inside.deletable_files().count();
             if going > promised {
-                return Err(anyhow::Error::new(Refusal(format!(
-                    "\"{file_path}/\" changed since you looked: it now holds {}, more \
-                     than the {} you agreed to delete. Nothing was deleted; refresh the \
-                     changes and look again before deleting it.",
-                    crate::model::count_words(going, "file", "files"),
-                    promised
-                ))));
+                return Err(anyhow::Error::new(Refusal::changed(
+                    crate::prose::Prose::new()
+                        .text("Folder ")
+                        .name(format!("{file_path}/"))
+                        .text(format!(
+                            " changed since you looked: it now holds {}, more than the {promised} \
+                             you agreed to delete. Nothing was deleted; refresh the changes and \
+                             look again before deleting it.",
+                            crate::model::count_words(going, "file", "files"),
+                        )),
+                )));
             }
             clear().map_err(anyhow::Error::new)?.require(&full)?;
             clean_untracked_folder(worktree_path, file_path, &inside)?;
@@ -6382,12 +6566,17 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
             } else {
                 "a file"
             };
-            return Err(anyhow::Error::new(Refusal(format!(
-                "\"{}\" is now {what}, so dux did not restore \"{file_path}\" beneath it (git \
-                 would remove it to make room); move it first if you mean to. Nothing was \
-                 deleted.",
-                ancestor.display()
-            ))));
+            return Err(anyhow::Error::new(Refusal::prose(
+                crate::prose::Prose::new()
+                    .text("Path ")
+                    .name(ancestor.display().to_string())
+                    .text(format!(" is now {what}, so dux did not restore "))
+                    .name(file_path)
+                    .text(
+                        " beneath it (git would remove it to make room). Move it first if you \
+                         mean to; nothing was deleted.",
+                    ),
+            )));
         }
     }
     Ok(())
@@ -6406,7 +6595,23 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
 /// Fails when the path is not plain, git status cannot be read, the file is staged, or it has no
 /// working-tree change.
 pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
-    refuse_unplain_path(path, "discard")?;
+    if path.is_empty() {
+        return Err(anyhow::Error::new(DiscardClassifyError::InvalidPath(
+            crate::prose::Prose::new()
+                .text("Name a file path inside this working copy to discard."),
+        )));
+    }
+    if !crate::model::is_lexically_normal_path(path) {
+        return Err(anyhow::Error::new(DiscardClassifyError::InvalidPath(
+            crate::prose::Prose::new()
+                .text("Cannot discard ")
+                .name(path)
+                .text(
+                    " because it is not a plain path inside this working copy. Choose a changed \
+                     file from the list and try again.",
+                ),
+        )));
+    }
     let (staged, unstaged) = changed_files_for_decisions(worktree_path)?;
     // A path inside a folded folder is answered for by that folder's row, but only
     // a path git itself lists there is a change: an ignored, missing or nested-repo
@@ -6433,25 +6638,38 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
         && let Some(repository) =
             folding::git_directory_above(worktree_path, path, &mut HashMap::new())
     {
-        anyhow::bail!(
-            "\"{path}\" is inside \"{repository}/\", a repository's own git directory, which \
-             a delete keeps, so there is nothing to discard."
-        );
+        return Err(anyhow::Error::new(DiscardClassifyError::Refused(
+            crate::prose::Prose::new()
+                .text("File ")
+                .name(path)
+                .text(" is inside ")
+                .name(format!("{repository}/"))
+                .text(", a repository's own git directory, which a delete keeps. Nothing was discarded."),
+        )));
     }
     if under_a_folder && staged_row.is_none() && unstaged_row.is_none() {
-        anyhow::bail!(
-            "\"{path}\" is not a change git lists: it may be ignored, missing, or inside a \
-             repository of its own, so there is nothing to discard."
-        );
+        return Err(anyhow::Error::new(DiscardClassifyError::NotChanged(
+            crate::prose::Prose::new().text("File ").name(path).text(
+                " is not a change git lists; it may be ignored, missing, or inside a \
+                     repository of its own. Refresh the changes and try again.",
+            ),
+        )));
     }
     // Reject a staged file with no separate unstaged change; both surfaces say
     // "Unstage the file first to discard changes." for this case.
     if staged_row.is_some() && unstaged_row.is_none() {
-        anyhow::bail!("Unstage the file first to discard changes.");
+        return Err(anyhow::Error::new(DiscardClassifyError::Refused(
+            crate::prose::Prose::new().text("Unstage the file first to discard changes."),
+        )));
     }
     match unstaged_row {
         Some(file) => Ok(file.status == "?"),
-        None => anyhow::bail!("No unstaged changes to discard for \"{path}\"."),
+        None => Err(anyhow::Error::new(DiscardClassifyError::NotChanged(
+            crate::prose::Prose::new()
+                .text("No unstaged changes to discard for ")
+                .name(path)
+                .text(". Refresh the changes and try again."),
+        ))),
     }
 }
 
@@ -6646,7 +6864,7 @@ impl IndexLockWait {
 
     /// The sentence a change git refused adds when the lock is there right after:
     /// another program is using the worktree, or the lock may be a crash's leftover.
-    fn refusal_note(&self) -> Option<String> {
+    fn refusal_note(&self) -> Option<crate::prose::Prose> {
         let path = self.lock.as_ref()?;
         let meta = fs::symlink_metadata(path).ok()?;
         let old = meta
@@ -6655,11 +6873,12 @@ impl IndexLockWait {
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > LEFTOVER_LOCK_AGE);
         Some(if old {
-            leftover_lock_sentence(path)
+            leftover_lock_prose(path)
         } else {
-            "Another git program, such as the agent, a terminal or an editor, is using this \
-             worktree right now. Wait for it to finish, then try again."
-                .to_string()
+            crate::prose::Prose::new().text(
+                "Another git program, such as the agent, a terminal or an editor, is using this \
+                 worktree right now. Wait for it to finish, then try again.",
+            )
         })
     }
 
@@ -6673,35 +6892,57 @@ impl IndexLockWait {
             .ok()?
             .elapsed()
             .ok()?;
-        (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_sentence(path))
+        (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_prose(path).plain())
     }
 
-    /// `error` with the refusal note appended, when there is one; `redact` is the
-    /// worktree whose path git's own text had stripped, so it reads the same way.
-    pub(crate) fn explain(&self, error: anyhow::Error, redact: Option<&Path>) -> anyhow::Error {
+    /// `error` with the refusal note appended when git exited because `index.lock`
+    /// stopped it and the lock is still on disk; `redact` strips the worktree path.
+    pub(crate) fn explain(
+        &self,
+        error: anyhow::Error,
+        output: &std::process::Output,
+        redact: Option<&Path>,
+    ) -> anyhow::Error {
+        if !stopped_by_index_lock(output) {
+            return error;
+        }
         let Some(note) = self.refusal_note() else {
             return error;
         };
         let note = match redact {
-            Some(worktree) => redact_resolved_worktree_path(
-                &note,
-                worktree,
-                fs::canonicalize(worktree).ok().as_deref(),
-            ),
+            Some(worktree) => {
+                redact_prose(&note, worktree, fs::canonicalize(worktree).ok().as_deref())
+            }
             None => note,
         };
-        anyhow!("{error:#} {note}")
+        anyhow::Error::new(IndexLocked {
+            detail: format!("{error:#}"),
+            note,
+        })
     }
+}
+
+/// Git's lockfile refusal calls `die()` (exit 128) and names `index.lock` on
+/// stderr; other failures (hooks, missing identity) never match even when a lock
+/// happens to exist at the same time.
+fn stopped_by_index_lock(output: &std::process::Output) -> bool {
+    output.status.code() == Some(128)
+        && output
+            .stderr
+            .windows(b"index.lock".len())
+            .any(|window| window == b"index.lock")
 }
 
 /// What to do about an index lock over a minute old, which may be a crash's leftover;
 /// dux never deletes it, because whether a git program still runs is the user's to know.
-fn leftover_lock_sentence(path: &Path) -> String {
-    format!(
-        "The lock file has been there for over a minute, so it may be left over from a git \
-         program that crashed. If nothing is using git in this worktree, delete {} and try again.",
-        path.display()
-    )
+fn leftover_lock_prose(path: &Path) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(
+            "The lock file has been there for over a minute, so it may be left over from a git \
+             program that crashed. If nothing is using git in this worktree, delete ",
+        )
+        .name(path.display().to_string())
+        .text(" and try again.")
 }
 
 /// Build the error for a failed git subprocess, carrying BOTH streams: a hook's
@@ -6748,6 +6989,7 @@ pub fn commit(worktree_path: &Path, message: &str) -> Result<String> {
     if !output.status.success() {
         return Err(lock.explain(
             git_failure("git commit", worktree_path, &output),
+            &output,
             Some(worktree_path),
         ));
     }
@@ -6930,39 +7172,39 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
         }));
     }
     let joined = worktree.join(rel_path);
+    let real_worktree = std::fs::canonicalize(worktree)
+        .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    match walk_worktree_path(&real_worktree, rel_path) {
+        WalkOutcome::EscapesWorktree => {
+            return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                path: rel_path.to_string(),
+            }));
+        }
+        WalkOutcome::GitDirectory => {
+            return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                path: rel_path.to_string(),
+            }));
+        }
+        WalkOutcome::StaysInside => {}
+    }
     match std::fs::canonicalize(&joined) {
         Ok(real) => {
             check_canonical_under_worktree(worktree, &real, rel_path)?;
         }
-        Err(err) => {
-            let real_worktree = std::fs::canonicalize(worktree)
-                .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
-            match walk_worktree_path(&real_worktree, rel_path) {
-                WalkOutcome::EscapesWorktree => {
-                    return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
-                        path: rel_path.to_string(),
-                    }));
-                }
-                WalkOutcome::GitDirectory => {
-                    return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
-                        path: rel_path.to_string(),
-                    }));
-                }
-                WalkOutcome::StaysInside => match std::fs::symlink_metadata(&joined) {
-                    // An unfollowable leaf symlink (dangling, looping, or pointing into an
-                    // unreadable in-worktree folder) still resolves at the link itself.
-                    Ok(meta) if meta.file_type().is_symlink() => {}
-                    // Neither a target nor a link exists yet; create callers check parent containment.
-                    Err(sym_err)
-                        if err.kind() == std::io::ErrorKind::NotFound
-                            && sym_err.kind() == std::io::ErrorKind::NotFound => {}
-                    _ => {
-                        return Err(anyhow::Error::new(err)
-                            .context(format!("cannot resolve path {rel_path}")));
-                    }
-                },
+        Err(err) => match std::fs::symlink_metadata(&joined) {
+            // An unfollowable leaf symlink (dangling, looping, or pointing into an
+            // unreadable in-worktree folder) still resolves at the link itself.
+            Ok(meta) if meta.file_type().is_symlink() => {}
+            // Neither a target nor a link exists yet; create callers check parent containment.
+            Err(sym_err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && sym_err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(
+                    anyhow::Error::new(err).context(format!("cannot resolve path {rel_path}"))
+                );
             }
-        }
+        },
     }
     Ok(joined)
 }
@@ -7002,6 +7244,7 @@ enum WalkStep {
     Root,
     Parent,
     Normal(std::ffi::OsString),
+    EndLink { must_be_inside: bool },
 }
 
 fn push_path_steps_front(path: &Path, queue: &mut std::collections::VecDeque<WalkStep>) {
@@ -7038,83 +7281,168 @@ fn normalize_remaining(base: &Path, steps: impl IntoIterator<Item = WalkStep>) -
                 out.pop();
             }
             WalkStep::Normal(name) => out.push(name),
+            WalkStep::EndLink { .. } => {}
         }
     }
     out
 }
 
-fn classify_stopped_walk(
-    real_worktree: &Path,
-    cur: &Path,
-    name: std::ffi::OsString,
+struct WorktreeWalk<'a> {
+    real_worktree: &'a Path,
+    cur: PathBuf,
     queue: std::collections::VecDeque<WalkStep>,
-) -> WalkOutcome {
-    // Once the walk has left the worktree and hit an unreadable or missing step,
-    // never let unverified `..` segments claim to return.
-    if !cur.starts_with(real_worktree) {
-        return WalkOutcome::EscapesWorktree;
-    }
-    let dest = normalize_remaining(cur, std::iter::once(WalkStep::Normal(name)).chain(queue));
-    classify_path(real_worktree, &dest)
+    active_links: Vec<PathBuf>,
+    hops: usize,
+    saw_git: bool,
 }
 
-/// Walk `rel_path` from `real_worktree`, expanding symlinks manually so dangling,
-/// looping, or unreadable paths are still classified as inside, `.git`, or escaping.
-pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOutcome {
-    const MAX_SYMLINK_HOPS: usize = 40;
-    let mut cur = real_worktree.to_path_buf();
-    let mut queue = std::collections::VecDeque::new();
-    push_path_steps_front(Path::new(rel_path), &mut queue);
-    let mut link_chain: Vec<PathBuf> = Vec::new();
+impl<'a> WorktreeWalk<'a> {
+    fn new(real_worktree: &'a Path, rel_path: &str) -> Self {
+        let mut queue = std::collections::VecDeque::new();
+        push_path_steps_front(Path::new(rel_path), &mut queue);
+        Self {
+            real_worktree,
+            cur: real_worktree.to_path_buf(),
+            queue,
+            active_links: Vec::new(),
+            hops: 0,
+            saw_git: false,
+        }
+    }
 
-    while let Some(step) = queue.pop_front() {
-        match step {
-            WalkStep::Root => cur = PathBuf::from("/"),
-            WalkStep::Parent => {
-                cur.pop();
+    fn finish_with_git(&self, outcome: WalkOutcome) -> WalkOutcome {
+        if outcome == WalkOutcome::StaysInside && self.saw_git {
+            WalkOutcome::GitDirectory
+        } else {
+            outcome
+        }
+    }
+
+    fn stopped(&mut self, name: std::ffi::OsString) -> WalkOutcome {
+        // Once the walk has left the worktree and hit an unreadable or missing step,
+        // never let unverified `..` segments claim to return.
+        if !self.cur.starts_with(self.real_worktree) {
+            return WalkOutcome::EscapesWorktree;
+        }
+        let rest = std::mem::take(&mut self.queue);
+        let dest = normalize_remaining(
+            &self.cur,
+            std::iter::once(WalkStep::Normal(name)).chain(rest),
+        );
+        self.finish_with_git(classify_path(self.real_worktree, &dest))
+    }
+
+    fn step_symlink(&mut self, name: std::ffi::OsString, next: PathBuf) -> Option<WalkOutcome> {
+        const MAX_SYMLINK_HOPS: usize = 40;
+        if let Some(cycle_start) = self.active_links.iter().position(|p| p == &next) {
+            let cycle = &self.active_links[cycle_start..];
+            if cycle.iter().any(|p| !p.starts_with(self.real_worktree)) {
+                return Some(WalkOutcome::EscapesWorktree);
             }
-            WalkStep::Normal(name) => {
-                let next = cur.join(&name);
-                match std::fs::symlink_metadata(&next) {
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        if let Some(cycle_start) = link_chain.iter().position(|p| p == &next) {
-                            let cycle = &link_chain[cycle_start..];
-                            if cycle.iter().any(|p| !p.starts_with(real_worktree)) {
-                                return WalkOutcome::EscapesWorktree;
-                            }
-                            if cycle
-                                .iter()
-                                .any(|p| p.strip_prefix(real_worktree).is_ok_and(has_git_component))
-                            {
-                                return WalkOutcome::GitDirectory;
-                            }
-                            return WalkOutcome::StaysInside;
+            if self.saw_git
+                || cycle.iter().any(|p| {
+                    p.strip_prefix(self.real_worktree)
+                        .is_ok_and(has_git_component)
+                })
+            {
+                return Some(WalkOutcome::GitDirectory);
+            }
+            return Some(WalkOutcome::StaysInside);
+        }
+        if self.hops >= MAX_SYMLINK_HOPS {
+            if self
+                .active_links
+                .iter()
+                .any(|p| !p.starts_with(self.real_worktree))
+                || !next.starts_with(self.real_worktree)
+            {
+                return Some(WalkOutcome::EscapesWorktree);
+            }
+            let rest = std::mem::take(&mut self.queue);
+            let dest = normalize_remaining(
+                &self.cur,
+                std::iter::once(WalkStep::Normal(name)).chain(rest),
+            );
+            return Some(self.finish_with_git(classify_path(self.real_worktree, &dest)));
+        }
+        let must_be_inside = next.starts_with(self.real_worktree);
+        match std::fs::read_link(&next) {
+            Ok(target) => {
+                self.hops += 1;
+                self.active_links.push(next);
+                self.queue.push_front(WalkStep::EndLink { must_be_inside });
+                push_path_steps_front(&target, &mut self.queue);
+                None
+            }
+            Err(_) => Some(self.stopped(name)),
+        }
+    }
+
+    fn run(mut self) -> WalkOutcome {
+        while let Some(step) = self.queue.pop_front() {
+            match step {
+                WalkStep::EndLink { must_be_inside } => {
+                    self.active_links.pop();
+                    if must_be_inside {
+                        if !self.cur.starts_with(self.real_worktree) {
+                            return WalkOutcome::EscapesWorktree;
                         }
-                        if link_chain.len() >= MAX_SYMLINK_HOPS {
-                            let rest = normalize_remaining(
-                                &cur,
-                                std::iter::once(WalkStep::Normal(name)).chain(queue),
-                            );
-                            if link_chain.iter().any(|p| !p.starts_with(real_worktree)) {
-                                return WalkOutcome::EscapesWorktree;
-                            }
-                            return classify_path(real_worktree, &rest);
+                        if self
+                            .cur
+                            .strip_prefix(self.real_worktree)
+                            .is_ok_and(has_git_component)
+                        {
+                            self.saw_git = true;
                         }
-                        link_chain.push(next.clone());
-                        match std::fs::read_link(&next) {
-                            Ok(target) => push_path_steps_front(&target, &mut queue),
-                            Err(_) => {
-                                return classify_stopped_walk(real_worktree, &cur, name, queue);
-                            }
-                        }
+                    } else if !self.real_worktree.starts_with(&self.cur) {
+                        // An external symlink is allowed only when it resolves an ancestor
+                        // prefix of the worktree (such as `/var` -> `/private/var`) or the
+                        // worktree itself.
+                        return WalkOutcome::EscapesWorktree;
                     }
-                    Ok(_) => cur = next,
-                    Err(_) => return classify_stopped_walk(real_worktree, &cur, name, queue),
+                }
+                WalkStep::Root => self.cur = PathBuf::from("/"),
+                WalkStep::Parent => {
+                    self.cur.pop();
+                    if self.active_links.is_empty() && !self.cur.starts_with(self.real_worktree) {
+                        return WalkOutcome::EscapesWorktree;
+                    }
+                }
+                WalkStep::Normal(name) => {
+                    let next = self.cur.join(&name);
+                    if next
+                        .strip_prefix(self.real_worktree)
+                        .is_ok_and(has_git_component)
+                    {
+                        self.saw_git = true;
+                    }
+                    match std::fs::symlink_metadata(&next) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            if let Some(outcome) = self.step_symlink(name, next) {
+                                return outcome;
+                            }
+                        }
+                        Ok(_) => {
+                            if !next.starts_with(self.real_worktree)
+                                && !self.real_worktree.starts_with(&next)
+                            {
+                                return WalkOutcome::EscapesWorktree;
+                            }
+                            self.cur = next;
+                        }
+                        Err(_) => return self.stopped(name),
+                    }
                 }
             }
         }
+        self.finish_with_git(classify_path(self.real_worktree, &self.cur))
     }
-    classify_path(real_worktree, &cur)
+}
+
+/// Walk `rel_path` from `real_worktree`, expanding symlinks manually so dangling,
+/// looping, escaping, or unreadable paths are classified as inside, `.git`, or escaping.
+pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOutcome {
+    WorktreeWalk::new(real_worktree, rel_path).run()
 }
 
 /// Whether `path` has a `.git` component, ignoring case.
@@ -7274,8 +7602,11 @@ pub(crate) const AGENT_NAME_RULE: &str = "An agent name must be a name git accep
 
 /// The sentence a create refuses an invalid agent name with, the same for a
 /// managed agent and a standalone one.
-pub fn invalid_agent_name_refusal(name: &str) -> String {
-    format!("Invalid agent name \"{name}\". {AGENT_NAME_RULE}")
+pub fn invalid_agent_name_refusal(name: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Invalid agent name ")
+        .name(name)
+        .text(format!(". {AGENT_NAME_RULE}"))
 }
 
 /// A random two-word name joined by a dash, as a new agent's default name.
@@ -11289,7 +11620,7 @@ mod tests {
         };
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat (.astro/collections, dist and 3 more), \
+            "Something kept writing into /work/wt-feat (.astro/collections, dist and 3 more), \
              so the folder is still there. Stop it, then delete the folder from the project's \
              worktree manager. Branch feat was kept because the folder is still on disk; the \
              worktree manager can delete it with the folder."
@@ -11305,7 +11636,7 @@ mod tests {
         leftover.gone_branches.push("gone".to_string());
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat, so the folder is still there. \
+            "Something kept writing into /work/wt-feat, so the folder is still there. \
              Stop it, then delete the folder yourself. Branches feat and feat-old were kept \
              because the folder is still on disk; delete them with git branch -D once the \
              folder is gone. Branch gone was already gone."
@@ -11332,10 +11663,10 @@ mod tests {
         };
         assert_eq!(
             leftover.to_string(),
-            "something kept writing into /work/wt-feat, so the folder is still there. Stop it, \
-             then delete the folder from the project's worktree manager. git could not check \
-             branch feat (fatal: bad object), so it was kept; delete it with git branch -D once \
-             the folder is gone."
+            "Something kept writing into /work/wt-feat, so the folder is still there. Stop it, \
+             then delete the folder from the project's worktree manager. Git could not check \
+             branch feat, so it was kept; delete it with git branch -D 'feat' once the folder is \
+             gone."
         );
         let not_a_repo = tempfile::tempdir().unwrap();
         assert!(resolve_branch_oid(not_a_repo.path(), "feat").is_err());
@@ -16859,6 +17190,128 @@ mod tests {
                 .find_map(|c| c.downcast_ref::<std::io::Error>())
                 .expect("a vanished worktree must carry its io::Error");
             assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
+        }
+
+        #[test]
+        fn a_path_through_an_escaping_link_pointing_back_in_is_refused() {
+            let parent = tempfile::tempdir().unwrap();
+            let wt = parent.path().join("wt");
+            let outside = parent.path().join("outside");
+            std::fs::create_dir_all(wt.join("sub")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(wt.join("inside.txt"), "hi\n").unwrap();
+            std::fs::write(wt.join("sub/file.txt"), "hi\n").unwrap();
+
+            std::os::unix::fs::symlink(&outside, wt.join("out")).unwrap();
+            std::os::unix::fs::symlink(wt.join("inside.txt"), outside.join("back")).unwrap();
+            std::os::unix::fs::symlink(wt.join("sub"), outside.join("back_dir")).unwrap();
+            std::os::unix::fs::symlink("..", wt.join("up")).unwrap();
+
+            for rel in ["out/back", "out/back_dir/file.txt", "up/wt/inside.txt"] {
+                let err = resolve_worktree_path(&wt, rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                        Some(crate::worktree_file::WorktreePathError::EscapesWorktree { .. })
+                    ),
+                    "{rel}: expected EscapesWorktree, got {err:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_non_looping_link_visited_twice_is_not_treated_as_a_loop() {
+            let wt = tempfile::tempdir().unwrap();
+            let real_wt = std::fs::canonicalize(wt.path()).unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::create_dir(wt.path().join("dir")).unwrap();
+            std::fs::write(wt.path().join("dir/real.txt"), "ok\n").unwrap();
+            std::os::unix::fs::symlink("dir", wt.path().join("a")).unwrap();
+            std::os::unix::fs::symlink("../a/escape", wt.path().join("dir/b")).unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("missing.txt"),
+                wt.path().join("dir/escape"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink("../a/real.txt", wt.path().join("dir/ok")).unwrap();
+
+            assert_eq!(
+                walk_worktree_path(&real_wt, "a/b"),
+                WalkOutcome::EscapesWorktree,
+                "a -> dir -> b -> ../a/escape -> outside must not be misread as an in-tree loop"
+            );
+            let err = resolve_worktree_path(wt.path(), "a/b").expect_err("a/b escapes");
+            assert!(
+                matches!(
+                    err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                    Some(crate::worktree_file::WorktreePathError::EscapesWorktree { .. })
+                ),
+                "expected EscapesWorktree, got {err:?}"
+            );
+            assert_eq!(
+                walk_worktree_path(&real_wt, "a/ok"),
+                WalkOutcome::StaysInside,
+                "a -> dir -> ok -> ../a/real.txt stays inside"
+            );
+        }
+
+        #[test]
+        fn link_through_external_alias_to_worktree_matches_alias_to_parent() {
+            let parent = tempfile::tempdir().unwrap();
+            let wt = parent.path().join("wt");
+            std::fs::create_dir_all(wt.join(".git")).unwrap();
+            std::fs::write(wt.join("inside.txt"), "inside\n").unwrap();
+            std::fs::write(wt.join(".git/config"), "[core]\n").unwrap();
+            std::fs::write(parent.path().join("outside.txt"), "outside\n").unwrap();
+
+            let wtlink = parent.path().join("wtlink");
+            let plink = parent.path().join("plink");
+            std::os::unix::fs::symlink(&wt, &wtlink).unwrap();
+            std::os::unix::fs::symlink(parent.path(), &plink).unwrap();
+
+            std::os::unix::fs::symlink(wtlink.join("inside.txt"), wt.join("self_in")).unwrap();
+            std::os::unix::fs::symlink(plink.join("wt/inside.txt"), wt.join("p_in")).unwrap();
+            std::os::unix::fs::symlink(wtlink.join("../outside.txt"), wt.join("self_out")).unwrap();
+            std::os::unix::fs::symlink(plink.join("outside.txt"), wt.join("p_out")).unwrap();
+            std::os::unix::fs::symlink(wtlink.join(".git/config"), wt.join("self_git")).unwrap();
+            std::os::unix::fs::symlink(plink.join("wt/.git/config"), wt.join("p_git")).unwrap();
+
+            for rel in ["self_in", "p_in"] {
+                assert!(
+                    resolve_worktree_path(&wt, rel).is_ok(),
+                    "{rel} resolves inside the worktree and must be allowed"
+                );
+                let (_, is_git, is_outside) =
+                    crate::worktree_file::resolve_worktree_path_for_read(&wt, rel)
+                        .expect("in-tree link readable");
+                assert!(!is_git && !is_outside, "{rel}: must stay inside");
+            }
+
+            for rel in ["self_out", "p_out"] {
+                let err = resolve_worktree_path(&wt, rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                        Some(crate::worktree_file::WorktreePathError::EscapesWorktree { .. })
+                    ),
+                    "{rel}: expected EscapesWorktree, got {err:?}"
+                );
+                let (_, _, is_outside) =
+                    crate::worktree_file::resolve_worktree_path_for_read(&wt, rel)
+                        .expect("read reports outside");
+                assert!(is_outside, "{rel}: must report outside");
+            }
+
+            for rel in ["self_git", "p_git"] {
+                let err = resolve_worktree_path(&wt, rel).expect_err(rel);
+                assert!(
+                    matches!(
+                        err.downcast_ref::<crate::worktree_file::WorktreePathError>(),
+                        Some(crate::worktree_file::WorktreePathError::GitDirectory { .. })
+                    ),
+                    "{rel}: expected GitDirectory, got {err:?}"
+                );
+            }
         }
     }
 }

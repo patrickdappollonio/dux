@@ -800,34 +800,6 @@ pub enum LeftoverAdmission {
     Admitted(Box<AdmittedLeftoverRemoval>),
 }
 
-/// `a`, `a and b`, `a, b and c`, each a name.
-fn push_names(text: &mut crate::status_text::StatusText, names: &[&str]) {
-    for (index, name) in names.iter().enumerate() {
-        if index > 0 {
-            text.push(if index + 1 == names.len() {
-                " and "
-            } else {
-                ", "
-            });
-        }
-        text.push_name(name);
-    }
-}
-
-/// [`push_names`] for a dialog's prose.
-fn prose_names(prose: &mut Prose, names: &[&str]) {
-    for (index, name) in names.iter().enumerate() {
-        if index > 0 {
-            prose.push_text(if index + 1 == names.len() {
-                " and "
-            } else {
-                ", "
-            });
-        }
-        prose.push_name(*name);
-    }
-}
-
 /// Whether a left-over folder is still on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderOnDisk {
@@ -904,7 +876,7 @@ pub fn delete_dialog_branch_fate(
 ) -> Prose {
     let one = branches.len() == 1;
     let mut prose = Prose::new().text(if one { "The branch " } else { "The branches " });
-    prose_names(&mut prose, branches);
+    prose.push_names(branches);
     prose.text(match (choice, folder, one) {
         (BranchChoice::Keep, _, true) => " is kept.",
         (BranchChoice::Keep, _, false) => " are kept.",
@@ -963,6 +935,17 @@ pub fn in_use_sentence(reason: &str) -> String {
     format!("In use: {reason}. Delete it once that has stopped.")
 }
 
+fn logged_warning(
+    log_line: &str,
+    message: crate::status_text::StatusText,
+) -> crate::worktree_manager::RemovalReport {
+    crate::logger::warn(log_line);
+    crate::worktree_manager::RemovalReport {
+        message,
+        warning: true,
+    }
+}
+
 /// What a surface says about a Delete folder request: the sentence, and
 /// whether it is a warning. Built once, for both surfaces.
 pub fn leftover_removal_report(
@@ -990,24 +973,28 @@ pub fn leftover_removal_report(
             n(path),
             "; refresh the worktree manager."
         ]),
-        LeftoverRemovalOutcome::Unreadable { reason } => warning(crate::status_text![
-            "Nothing was deleted: dux could not read ",
-            n(path),
-            format!(" ({reason}).")
-        ]),
+        LeftoverRemovalOutcome::Unreadable { reason } => logged_warning(
+            &format!("left-over folder delete could not read {path}: {reason}"),
+            crate::status_text![
+                "Nothing was deleted: could not read ",
+                n(path),
+                ". Check its permissions and try again; dux's log has the details."
+            ],
+        ),
         LeftoverRemovalOutcome::Symlink => warning(crate::status_text![
             "Nothing was deleted: ",
             n(path),
             " is reached through a symbolic link, and dux deletes only a real folder it made."
         ]),
-        LeftoverRemovalOutcome::GitUnknown { reason } => warning(crate::status_text![
-            "Nothing was deleted: git could not say whether ",
-            n(path),
-            format!(
-                " is or holds a worktree ({}). Check the repository and try again.",
-                reason.trim_end_matches('.')
-            )
-        ]),
+        LeftoverRemovalOutcome::GitUnknown { reason } => logged_warning(
+            &format!("left-over folder delete could not ask git about {path}: {reason}"),
+            crate::status_text![
+                "Nothing was deleted: git could not tell whether ",
+                n(path),
+                " is or holds a worktree. Check the repository and try again; dux's log has the \
+                 details."
+            ],
+        ),
         LeftoverRemovalOutcome::Registered => warning(crate::status_text![
             "Nothing was deleted: git lists ",
             n(path),
@@ -1023,13 +1010,19 @@ pub fn leftover_removal_report(
         LeftoverRemovalOutcome::Unlookable {
             path: inner,
             reason,
-        } => warning(crate::status_text![
-            "Nothing was deleted: dux could not look inside ",
-            n(inner.display()),
-            format!(" ({reason}), so it cannot tell whether another checkout is in "),
-            n(path),
-            "."
-        ]),
+        } => logged_warning(
+            &format!(
+                "left-over folder delete could not look inside {} (for {path}): {reason}",
+                inner.display()
+            ),
+            crate::status_text![
+                "Nothing was deleted: could not look inside ",
+                n(inner.display()),
+                ", so dux cannot tell whether another checkout is in ",
+                n(path),
+                ". Check its permissions and try again; dux's log has the details."
+            ],
+        ),
         LeftoverRemovalOutcome::BeingRemoved => warning(crate::status_text![
             "Nothing was deleted: ",
             n(path),
@@ -1044,7 +1037,10 @@ pub fn leftover_removal_report(
             leftovers,
             more,
             error,
-        } => warning(still_there_message(path, leftovers, *more, error)),
+        } => logged_warning(
+            &format!("left-over folder delete could not empty {path}: {error}"),
+            still_there_message(path, leftovers, *more),
+        ),
         LeftoverRemovalOutcome::Removed { branches } => branches_report(
             crate::status_text!["Deleted the left-over folder at ", n(path)],
             FolderOnDisk::Present,
@@ -1062,21 +1058,28 @@ fn still_there_message(
     path: &str,
     leftovers: &[String],
     more: usize,
-    error: &str,
 ) -> crate::status_text::StatusText {
-    let mut message = crate::status_text!["dux could not delete everything in ", n(path)];
+    let mut message = crate::status_text!["Could not delete everything in ", n(path)];
     if !leftovers.is_empty() {
         message.push(" (");
-        let names: Vec<&str> = leftovers.iter().map(String::as_str).collect();
-        push_names(&mut message, &names);
         if more > 0 {
+            for (index, name) in leftovers.iter().enumerate() {
+                if index > 0 {
+                    message.push(", ");
+                }
+                message.push_name(name);
+            }
             message.push(format!(" and {more} more"));
+        } else {
+            let names: Vec<&str> = leftovers.iter().map(String::as_str).collect();
+            message.push_names(&names);
         }
         message.push(")");
     }
-    message.push(format!(
-        ": {error}. Stop whatever is still writing there, then delete the folder again."
-    ));
+    message.push(
+        ". Stop whatever is still writing there, then delete the folder again; dux's log has the \
+         details.",
+    );
     message
 }
 
@@ -1112,22 +1115,22 @@ fn branches_report(
         } else {
             plural(&deleted, " Deleted its branch ", " Deleted its branches ")
         });
-        push_names(&mut message, &deleted);
+        message.push_names(&deleted);
         message.push(".");
     }
     if !kept.is_empty() {
         message.push(plural(&kept, " Kept its branch ", " Kept its branches "));
-        push_names(&mut message, &kept);
+        message.push_names(&kept);
         message.push(", as you chose.");
     }
     if !gone.is_empty() {
         message.push(plural(&gone, " Branch ", " Branches "));
-        push_names(&mut message, &gone);
+        message.push_names(&gone);
         message.push(plural(&gone, " was already gone.", " were already gone."));
     }
     if !moved.is_empty() {
         message.push(plural(&moved, " Branch ", " Branches "));
-        push_names(&mut message, &moved);
+        message.push_names(&moved);
         message.push(plural(
             &moved,
             " changed since the folder was left behind, so it was kept.",
@@ -1858,5 +1861,53 @@ mod tests {
             })
             .unwrap();
         assert!(!written);
+    }
+
+    #[test]
+    fn leftover_error_reports_are_full_sentences_without_raw_errors() {
+        for (label, outcome, leaked) in [
+            (
+                "Unreadable",
+                LeftoverRemovalOutcome::Unreadable {
+                    reason: "EACCES permission denied".into(),
+                },
+                "EACCES",
+            ),
+            (
+                "GitUnknown",
+                LeftoverRemovalOutcome::GitUnknown {
+                    reason: "fatal: not a git repository".into(),
+                },
+                "fatal:",
+            ),
+            (
+                "Unlookable",
+                LeftoverRemovalOutcome::Unlookable {
+                    path: PathBuf::from("/wt/proj/stuck/sub"),
+                    reason: "EPERM denied".into(),
+                },
+                "EPERM",
+            ),
+            (
+                "StillThere",
+                LeftoverRemovalOutcome::StillThere {
+                    leftovers: vec!["a.lock".into(), "b.tmp".into()],
+                    more: 1,
+                    error: "ENOTEMPTY directory not empty".into(),
+                },
+                "ENOTEMPTY",
+            ),
+        ] {
+            let report = leftover_removal_report("/wt/proj/stuck", &outcome);
+            let message = report.message.message();
+            assert!(
+                message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+                "{label}: {message}"
+            );
+            assert!(
+                !message.contains(leaked),
+                "{label} must not embed raw error {leaked:?}: {message}"
+            );
+        }
     }
 }

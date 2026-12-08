@@ -4227,7 +4227,10 @@ impl Engine {
             None
         } else {
             if !crate::git::is_valid_agent_name(trimmed) {
-                anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(trimmed));
+                return Err(
+                    crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                        .into(),
+                );
             }
             Some(trimmed.to_string())
         };
@@ -5471,7 +5474,10 @@ impl Engine {
             None
         } else {
             if !crate::git::is_valid_agent_name(trimmed) {
-                anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(trimmed));
+                return Err(
+                    crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                        .into(),
+                );
             }
             Some(trimmed.to_string())
         };
@@ -5528,7 +5534,10 @@ impl Engine {
             anyhow::bail!("Agent name cannot be empty.");
         }
         if !crate::git::is_valid_agent_name(trimmed) {
-            anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(trimmed));
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                    .into(),
+            );
         }
         let name = trimmed.to_string();
         let busy_message = crate::status_text![
@@ -5586,7 +5595,10 @@ impl Engine {
             anyhow::bail!("Agent name cannot be empty.");
         }
         if !crate::git::is_valid_agent_name(trimmed) {
-            anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(trimmed));
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(trimmed))
+                    .into(),
+            );
         }
         let display_name = trimmed.to_string();
         let busy_message = crate::status_text![
@@ -6269,7 +6281,7 @@ mod tests {
         };
         assert_eq!(
             message,
-            crate::git::invalid_agent_name_refusal("Sort the downloads!"),
+            crate::git::invalid_agent_name_refusal("Sort the downloads!").plain(),
             "with the sentence every other create refuses an invalid name with"
         );
         assert!(

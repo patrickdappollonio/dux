@@ -672,29 +672,31 @@ pub(crate) enum HoldTargetsError {
 }
 
 /// Check whether any of `paths` lands in the folder of an agent another device
-/// drives, resolving paths off the runtime.
+/// drives, resolving paths off the runtime. Returns `folders` on success so a
+/// caller that also checks a nested target can reuse it without re-asking.
 pub(crate) async fn check_landing(
     folders: dux_core::engine::DrivenFolders,
     paths: Vec<std::path::PathBuf>,
     landing: Landing,
-) -> Result<(), LandingError> {
+) -> Result<dux_core::engine::DrivenFolders, LandingError> {
     if folders.is_empty() {
-        return Ok(());
+        return Ok(folders);
     }
-    let refusal = tokio::task::spawn_blocking(move || {
-        paths.iter().find_map(|path| {
+    let result = tokio::task::spawn_blocking(move || {
+        let refusal = paths.iter().find_map(|path| {
             match landing {
                 Landing::At => folders.refusal_inside(path),
                 Landing::Taking => folders.refusal_touching(path),
                 Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
             }
             .map(ToString::to_string)
-        })
+        });
+        (folders, refusal)
     })
     .await;
-    match refusal {
-        Ok(None) => Ok(()),
-        Ok(Some(sentence)) => Err(LandingError::Driven(sentence)),
+    match result {
+        Ok((folders, None)) => Ok(folders),
+        Ok((_, Some(sentence))) => Err(LandingError::Driven(sentence)),
         Err(e) => Err(LandingError::TaskFailed(e)),
     }
 }
@@ -727,7 +729,13 @@ pub(crate) async fn acquire_target_holds(
     root: &std::path::Path,
     targets: &[&str],
     kind: dux_core::worktree_ops::WorktreeOpKind,
-) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, HoldTargetsError> {
+) -> Result<
+    (
+        Vec<dux_core::worktree_ops::WorktreeOpGuard>,
+        dux_core::engine::DrivenFolders,
+    ),
+    HoldTargetsError,
+> {
     let folders = state
         .engine
         .admit_write(row.clone())
@@ -740,12 +748,13 @@ pub(crate) async fn acquire_target_holds(
     } else {
         paths[1..].to_vec()
     };
-    check_landing(folders, landing, Landing::At)
+    let folders = check_landing(folders, landing, Landing::At)
         .await
         .map_err(HoldTargetsError::Landing)?;
-    acquire_path_holds(state, paths, kind)
+    let holds = acquire_path_holds(state, paths, kind)
         .await
-        .map_err(HoldTargetsError::Hold)
+        .map_err(HoldTargetsError::Hold)?;
+    Ok((holds, folders))
 }
 
 fn answered_landing_error(err: LandingError) -> RouteRejection {
@@ -785,6 +794,42 @@ pub(crate) fn hold_refusal_answer(
     }
 }
 
+/// The `409 in-the-way` answer when a destructive claim on `path` is refused.
+pub(crate) fn claim_destructive_refusal(
+    what: &str,
+    path: &std::path::Path,
+    refused: &dux_core::worktree_ops::ClaimRefused,
+) -> crate::answer::Answer {
+    crate::answer::Answer::prose(
+        dux_core::answer::Reason::InTheWay,
+        refused.prose(what, path),
+    )
+}
+
+/// Hold `root` for a write after refusing where another device drives the row or `root`.
+pub(crate) async fn hold_root_answered(
+    state: &crate::server::AppState,
+    row: &dux_core::engine::RowChange,
+    root: &std::path::Path,
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+    what: &str,
+) -> Result<
+    (
+        dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::engine::DrivenFolders,
+    ),
+    RouteRejection,
+> {
+    let (mut holds, folders) = acquire_target_holds(state, row, root, &[], kind)
+        .await
+        .map_err(|err| match err {
+            HoldTargetsError::Admit(r) => r,
+            HoldTargetsError::Landing(e) => answered_landing_error(e),
+            HoldTargetsError::Hold(e) => answered_hold_error(e, what),
+        })?;
+    Ok((holds.swap_remove(0), folders))
+}
+
 /// Hold every path an editor operation touches, not its root, after refusing the
 /// write where another device drives the row or an agent whose folder a target lands in.
 pub(crate) async fn hold_targets_answered(
@@ -797,6 +842,7 @@ pub(crate) async fn hold_targets_answered(
 ) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
     acquire_target_holds(state, row, root, targets, kind)
         .await
+        .map(|(holds, _)| holds)
         .map_err(|err| match err {
             HoldTargetsError::Admit(r) => r,
             HoldTargetsError::Landing(e) => answered_landing_error(e),
@@ -813,7 +859,122 @@ pub(crate) async fn refuse_landing_answered(
 ) -> Result<(), RouteRejection> {
     check_landing(folders, paths, landing)
         .await
+        .map(|_| ())
         .map_err(answered_landing_error)
+}
+
+/// Judge a delete or move against folders another device drives: removing or moving
+/// a link is checked at its own path and parent, never its target; anything else is
+/// checked as taking everything under it.
+pub(crate) async fn refuse_destructive_landing_answered(
+    folders: dux_core::engine::DrivenFolders,
+    source: std::path::PathBuf,
+    destination: Option<std::path::PathBuf>,
+) -> Result<(), RouteRejection> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let refusal = tokio::task::spawn_blocking(move || {
+        folders
+            .refusal_deleting(&source)
+            .or_else(|| {
+                destination
+                    .as_deref()
+                    .and_then(|dest| folders.refusal_touching(dest))
+            })
+            .map(ToString::to_string)
+    })
+    .await;
+    match refusal {
+        Ok(None) => Ok(()),
+        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
+        Err(e) => Err(answered_landing_error(LandingError::TaskFailed(e))),
+    }
+}
+
+/// What a destructive file operation holds while it runs. Dropping it releases
+/// both the root hold and every target claim.
+pub(crate) struct DestructiveGuard {
+    _root: dux_core::worktree_ops::WorktreeOpGuard,
+    pub(crate) claims: Vec<dux_core::worktree_ops::DestructiveClaim>,
+}
+
+/// Hold `root` and claim every target in `targets` off the runtime so nothing
+/// lands there before the destructive operation finishes.
+pub(crate) async fn guard_destructive_targets_answered(
+    state: &crate::server::AppState,
+    root: std::path::PathBuf,
+    targets: Vec<std::path::PathBuf>,
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+    as_what: &'static str,
+    what: &str,
+) -> Result<DestructiveGuard, RouteRejection> {
+    let ops = state.engine.worktree_ops().clone();
+    let doing = what.to_string();
+    let doing_for_task = doing.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = DestructiveGuard {
+            _root: ops.hold(&root, kind).map_err(|refused| {
+                RouteRejection::from(hold_refusal_answer(&refused, &doing).into_response())
+            })?,
+            claims: Vec::new(),
+        };
+        let root_key = dux_core::worktree_ops::lexical_key(&root);
+        for path in targets {
+            if dux_core::worktree_ops::spelled_same(
+                &dux_core::worktree_ops::lexical_key(&path),
+                &root_key,
+            ) {
+                continue;
+            }
+            match ops.claim_for_destructive_as(
+                &path,
+                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
+                as_what,
+            ) {
+                Ok(claim) => guard.claims.push(claim),
+                Err(reason) => {
+                    return Err(claim_destructive_refusal(&doing, &path, &reason)
+                        .into_response()
+                        .into());
+                }
+            }
+        }
+        Ok(guard)
+    })
+    .await
+    .map_err(|e| {
+        RouteRejection::from(crate::answer::task_failed(&doing_for_task, &e).into_response())
+    })?
+}
+
+/// Claim `target` for a delete whose caller already holds the root, off the runtime.
+pub(crate) async fn claim_destructive_target_answered(
+    state: &crate::server::AppState,
+    target: std::path::PathBuf,
+    as_what: &'static str,
+    what: &str,
+) -> Result<dux_core::worktree_ops::DestructiveClaim, RouteRejection> {
+    let ops = state.engine.worktree_ops().clone();
+    let claimed = target.clone();
+    let doing = what.to_string();
+    match tokio::task::spawn_blocking(move || {
+        ops.claim_for_destructive_as(
+            &claimed,
+            dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
+            as_what,
+        )
+    })
+    .await
+    {
+        Ok(Ok(claim)) => Ok(claim),
+        Ok(Err(reason)) => Err(claim_destructive_refusal(&doing, &target, &reason)
+            .into_response()
+            .into()),
+        Err(e) => Err(crate::answer::task_failed(&doing, &e)
+            .into_response()
+            .into()),
+    }
 }
 
 /// The answer to a JSON body axum could not read: 413 `too-large` over the
@@ -1731,5 +1892,100 @@ mod tests {
         drop(first);
         assert!(matches!(cache.claim_at("k", later), Claimed::Taking));
         drop(second);
+    }
+
+    #[tokio::test]
+    async fn claim_destructive_refusal_never_repeats_the_path_or_doubles_instructions() {
+        use axum::response::IntoResponse;
+        use dux_core::worktree_ops::{
+            ClaimRefused, OverlappingOperation, WorktreeOpKind, WorktreeOps,
+        };
+
+        async fn answer_message(target: &std::path::Path, refused: &ClaimRefused) -> String {
+            let response = claim_destructive_refusal("delete", target, refused).into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            body["message"].as_str().unwrap().to_string()
+        }
+
+        let target = std::path::PathBuf::from("/tmp/wt/same-target");
+        let parent = std::path::PathBuf::from("/tmp/wt");
+
+        // 1. Live claim refusal against an announced removal on the exact same path.
+        let ops = WorktreeOps::new();
+        let _removal = ops.announce_removal(&target);
+        let refused = ops
+            .claim_for_destructive_as(&target, Duration::ZERO, "a delete")
+            .unwrap_err();
+        let msg = answer_message(&target, &refused).await;
+        assert_eq!(msg.matches("/tmp/wt/same-target").count(), 1, "{msg}");
+        assert_eq!(msg.to_lowercase().matches("try again").count(), 1, "{msg}");
+
+        // 2. Live claim refusal against an active holder inside the target.
+        let ops_hold = WorktreeOps::new();
+        let _hold = ops_hold
+            .hold(target.join("sub"), WorktreeOpKind::GitChange)
+            .unwrap();
+        let refused = ops_hold
+            .claim_for_destructive_as(&target, Duration::ZERO, "a delete")
+            .unwrap_err();
+        let msg = answer_message(&target, &refused).await;
+        assert_eq!(msg.matches("/tmp/wt/same-target").count(), 1, "{msg}");
+        assert_eq!(msg.to_lowercase().matches("try again").count(), 1, "{msg}");
+
+        // 3. Every ClaimRefused variant (including OverlappingWaitExpired, which
+        // carries its own instruction by type, never by string search).
+        let cases = [
+            ClaimRefused::CoveredByRemoval {
+                by: None,
+                covering: Some(parent.clone()),
+            },
+            ClaimRefused::CoveredByRemoval {
+                by: Some("an editor delete or move"),
+                covering: None,
+            },
+            ClaimRefused::CoveredByRemoval {
+                by: Some("an editor delete or move"),
+                covering: Some(parent.clone()),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Removal(parent.clone()),
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Destructive {
+                    by: "an editor delete or move",
+                    path: None,
+                },
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Destructive {
+                    by: "an editor delete or move",
+                    path: Some(parent.clone()),
+                },
+                wait: Duration::from_secs(5),
+            },
+            ClaimRefused::OverlappingWaitExpired {
+                overlap: OverlappingOperation::Other,
+                wait: Duration::from_secs(5),
+            },
+        ];
+        for refused in cases {
+            let msg = answer_message(&target, &refused).await;
+            assert_eq!(
+                msg.matches("/tmp/wt/same-target").count(),
+                1,
+                "{refused:?} => {msg}"
+            );
+            assert_eq!(
+                msg.to_lowercase().matches("try again").count(),
+                1,
+                "{refused:?} => {msg}"
+            );
+        }
     }
 }

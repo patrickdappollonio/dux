@@ -829,7 +829,7 @@ async fn standalone_new_folder(
 ) -> Response {
     let typed = query.name.trim();
     if !typed.is_empty() && !dux_core::git::is_valid_agent_name(typed) {
-        return Answer::new(
+        return Answer::prose(
             Reason::Invalid,
             dux_core::git::invalid_agent_name_refusal(typed),
         )
@@ -5048,7 +5048,13 @@ mod tests {
         assert_eq!(body["error"], "invalid");
         assert_eq!(
             body["message"],
-            dux_core::git::invalid_agent_name_refusal(".."),
+            dux_core::git::invalid_agent_name_refusal("..").plain(),
+            "{body}"
+        );
+        assert!(
+            body["segments"].as_array().is_some_and(
+                |segs| segs.contains(&serde_json::json!({ "name": "..", "quoted": false }))
+            ),
             "{body}"
         );
     }

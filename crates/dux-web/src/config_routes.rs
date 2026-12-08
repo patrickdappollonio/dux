@@ -908,7 +908,7 @@ async fn set_tailscale_mode(
             Some(segments) => answer.segments(segments),
             None => answer,
         }
-        .done(["mode"])
+        .done([dux_core::answer::DonePart::Mode])
         .into_response();
     }
     Json(TailscaleModeReply {

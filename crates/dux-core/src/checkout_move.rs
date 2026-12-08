@@ -109,7 +109,7 @@ impl CheckoutMoveGuard {
                     crate::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
                     CLAIMED_BY,
                 )
-                .map_err(|reason| refusal(checkout, location, what, &reason))?;
+                .map_err(|reason| refusal(checkout, location, what, &reason.to_string()))?;
             claims.push(claim);
         }
         // Wait for in-flight spawns started before the claims to register before checking.

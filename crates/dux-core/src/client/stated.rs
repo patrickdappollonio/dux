@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use super::transport::Response;
-use crate::answer::{REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
+use crate::answer::{DonePart, REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 
 /// Names what came of the change, as one of [`Failure::token`]'s values.
 pub const FAILURE_HEADER: &str = "x-dux-failure";
@@ -184,6 +184,11 @@ impl Answered {
                 .header("retry-after")
                 .and_then(|seconds| seconds.trim().parse().ok()),
         })
+    }
+
+    /// The non-field [`DonePart`] entries recognised in [`Self::done`].
+    pub fn done_parts(&self) -> impl Iterator<Item = DonePart> + '_ {
+        self.done.iter().filter_map(|token| DonePart::parse(token))
     }
 
     /// The sentence a command prints for a request the engine was never handed

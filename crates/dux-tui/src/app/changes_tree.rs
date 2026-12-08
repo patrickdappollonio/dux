@@ -3,7 +3,7 @@
 //! the UI thread, since a folder can hold tens of thousands of files.
 
 use super::{
-    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
+    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, FolderOpError, ListingStatus,
     PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
 };
 use crate::git;
@@ -113,11 +113,7 @@ fn run_plain_folder_discard(
         .map_err(|err| dux_core::status_text::StatusText::from(err.into_prose(path)))?;
     let target = prepared.target();
     let driven = if prepared.is_symlink() {
-        folders.refusal_unlinking_link(target).or_else(|| {
-            target
-                .parent()
-                .and_then(|parent| folders.refusal_inside(parent))
-        })
+        folders.refusal_unlinking_link(target)
     } else {
         folders.refusal_touching(target)
     };
@@ -996,6 +992,13 @@ impl App {
         // project, something dux started) is asked of the engine's state here; the
         // blocking part of the answer is read on the worker.
         let destructive = self.engine.destructive_check(&target);
+        let driven = if op == FolderOp::Delete {
+            self.engine
+                .admit_write(&dux_core::engine::RowChange::NoRow)
+                .unwrap_or_default()
+        } else {
+            dux_core::engine::DrivenFolders::default()
+        };
         let confirmed = confirmed_entry(folder);
         // In line with every other git change to this worktree, from either
         // surface: it runs after the ones asked for before it.
@@ -1005,9 +1008,16 @@ impl App {
             .spawn(move || {
                 let _hold = hold;
                 let _turn = ticket.wait();
-                let outcome =
-                    run_folder_op(op, &worktree, path, confirmed, &destructive, claim.as_ref());
-                let _ = tx.send(outcome.map_err(|err| format!("{err:#}")));
+                let outcome = run_folder_op(
+                    op,
+                    &worktree,
+                    path,
+                    confirmed,
+                    &driven,
+                    &destructive,
+                    claim.as_ref(),
+                );
+                let _ = tx.send(outcome.map_err(|err| folder_op_error(&err)));
             });
         self.changes_tree.pending_ops.push(PendingFolderOp {
             session_id,
@@ -1209,81 +1219,24 @@ impl App {
                     index += 1;
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Err("the worker running it stopped before answering".to_string())
-                }
+                Err(mpsc::TryRecvError::Disconnected) => Err(FolderOpError::Plain(
+                    "the worker running it stopped before answering".to_string(),
+                )),
             };
             landed.push((self.changes_tree.pending_ops.remove(index), outcome));
         }
         let any = !landed.is_empty();
         let mut reload = false;
         for (pending, outcome) in landed {
-            let label = &pending.label;
-            let count = &pending.count_words;
-            let (tone, message) = match (pending.op, outcome) {
-                (FolderOp::Stage, Ok(_)) if pending.repository => (
-                    StatusTone::Info,
-                    format!(
-                        "Staged \"{label}\" as a link to the repository inside it (a \
-                         submodule-style entry recording its current commit), not as its files."
-                    ),
-                ),
-                (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
-                    StatusTone::Info,
-                    format!(
-                        "Staged \"{label}\" without the repositories inside it: left out {}, \
-                         which staging would record as links to repositories, not as files.",
-                        done.report.left_out_words()
-                    ),
-                ),
-                (FolderOp::Stage, Ok(_)) => (
-                    StatusTone::Info,
-                    format!(
-                        "Staged \"{label}\" ({count}): the whole folder is in the staged changes \
-                         now."
-                    ),
-                ),
-                (FolderOp::Unstage, Ok(_)) => (
-                    StatusTone::Info,
-                    format!(
-                        "Unstaged \"{label}\" ({count}): the whole folder is back in the unstaged \
-                         changes."
-                    ),
-                ),
-                (FolderOp::Delete, Ok(_)) if pending.repository => (
-                    StatusTone::Info,
-                    format!(
-                        "Deleted \"{label}\", a repository of its own, with its history. This \
-                         cannot be undone."
-                    ),
-                ),
-                // What actually went, which may be fewer than the dialog said.
-                (FolderOp::Delete, Ok(done)) => (
-                    StatusTone::Info,
-                    format!(
-                        "Deleted the untracked files in \"{label}\" ({}). Files the repository \
-                         ignores and repositories of their own inside it are kept. This cannot \
-                         be undone.",
-                        dux_core::model::count_words(done.deleted_files, "file", "files")
-                    ),
-                ),
-                (op, Err(err)) => {
-                    let verb = match op {
-                        FolderOp::Stage => "stage",
-                        FolderOp::Unstage => "unstage",
-                        FolderOp::Delete => "delete",
-                    };
-                    (
-                        StatusTone::Error,
-                        format!(
-                            "Could not {verb} \"{label}\": {}.",
-                            err.trim().trim_end_matches('.')
-                        ),
-                    )
-                }
-            };
-            self.status
-                .set(Instant::now(), Some(pending.status_key), tone, message);
+            let (tone, message) = folder_op_outcome_status(&pending, outcome);
+            self.status.set_scoped(
+                Instant::now(),
+                Some(pending.status_key),
+                tone,
+                message,
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
+            );
             reload |= self
                 .selected_session()
                 .is_some_and(|session| session.id == pending.session_id);
@@ -1346,6 +1299,104 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
     }
 }
 
+fn folder_op_outcome_status(
+    pending: &PendingFolderOp,
+    outcome: Result<FolderOpDone, FolderOpError>,
+) -> (StatusTone, dux_core::status_text::StatusText) {
+    let label = &pending.label;
+    let count = &pending.count_words;
+    match (pending.op, outcome) {
+        (FolderOp::Stage, Ok(_)) if pending.repository => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Staged ",
+                q(label),
+                " as a link to the repository inside it (a submodule-style entry \
+                 recording its current commit), not as its files."
+            ],
+        ),
+        (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Staged ",
+                q(label),
+                format!(
+                    " without the repositories inside it: left out {}, which staging \
+                     would record as links to repositories, not as files.",
+                    done.report.left_out_words()
+                )
+            ],
+        ),
+        (FolderOp::Stage, Ok(_)) => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Staged ",
+                q(label),
+                format!(" ({count}): the whole folder is in the staged changes now.")
+            ],
+        ),
+        (FolderOp::Unstage, Ok(_)) => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Unstaged ",
+                q(label),
+                format!(" ({count}): the whole folder is back in the unstaged changes.")
+            ],
+        ),
+        (FolderOp::Delete, Ok(_)) if pending.repository => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Deleted ",
+                q(label),
+                ", a repository of its own, with its history. This cannot be undone."
+            ],
+        ),
+        // What actually went, which may be fewer than the dialog said.
+        (FolderOp::Delete, Ok(done)) => (
+            StatusTone::Info,
+            dux_core::status_text![
+                "Deleted the untracked files in ",
+                q(label),
+                format!(
+                    " ({}). Files the repository ignores and repositories of their \
+                     own inside it are kept. This cannot be undone.",
+                    dux_core::model::count_words(done.deleted_files, "file", "files")
+                )
+            ],
+        ),
+        (_, Err(FolderOpError::Prose(prose))) => (StatusTone::Error, prose.into()),
+        (op, Err(FolderOpError::Plain(err))) => {
+            let verb = match op {
+                FolderOp::Stage => "stage",
+                FolderOp::Unstage => "unstage",
+                FolderOp::Delete => "delete",
+            };
+            (
+                StatusTone::Error,
+                dux_core::status_text![
+                    format!("Could not {verb} "),
+                    q(label),
+                    format!(": {}.", err.trim().trim_end_matches('.'))
+                ],
+            )
+        }
+    }
+}
+
+fn folder_op_error(err: &anyhow::Error) -> FolderOpError {
+    if let Some(refusal) = err.downcast_ref::<git::Refusal>() {
+        FolderOpError::Prose(refusal.as_prose().clone())
+    } else if let Some(classify) = err.downcast_ref::<git::DiscardClassifyError>() {
+        FolderOpError::Prose(classify.as_prose().clone())
+    } else if let Some(driven) = err.downcast_ref::<dux_core::engine::RowDriven>() {
+        FolderOpError::Prose(dux_core::prose::Prose::from(driven.to_string().as_str()))
+    } else if let Some(segments) = dux_core::answer::reason_of(err).segments {
+        FolderOpError::Prose(dux_core::prose::Prose::from_segments(segments))
+    } else {
+        FolderOpError::Plain(format!("{err:#}"))
+    }
+}
+
 /// The worker's half of a folder operation: stage, unstage or delete `path`
 /// in `worktree`.
 fn run_folder_op(
@@ -1353,6 +1404,7 @@ fn run_folder_op(
     worktree: &Path,
     path: String,
     confirmed: git::ConfirmedEntry,
+    driven: &dux_core::engine::DrivenFolders,
     destructive: &dux_core::destructive::DestructiveCheck,
     claim: Option<&dux_core::worktree_ops::DestructiveClaim>,
 ) -> anyhow::Result<FolderOpDone> {
@@ -1362,11 +1414,14 @@ fn run_folder_op(
             deleted_files: 0,
         }),
         FolderOp::Unstage => git::unstage_file(worktree, &path).map(|()| FolderOpDone::default()),
-        FolderOp::Delete => delete_untracked_folder(worktree, &path, confirmed, destructive, claim)
-            .map(|deleted_files| FolderOpDone {
-                deleted_files,
-                ..FolderOpDone::default()
-            }),
+        FolderOp::Delete => {
+            delete_untracked_folder(worktree, &path, confirmed, driven, destructive, claim).map(
+                |deleted_files| FolderOpDone {
+                    deleted_files,
+                    ..FolderOpDone::default()
+                },
+            )
+        }
     }
 }
 
@@ -1377,9 +1432,13 @@ fn delete_untracked_folder(
     worktree: &Path,
     path: &str,
     confirmed: git::ConfirmedEntry,
+    driven: &dux_core::engine::DrivenFolders,
     check: &dux_core::destructive::DestructiveCheck,
     claim: Option<&dux_core::worktree_ops::DestructiveClaim>,
 ) -> anyhow::Result<usize> {
+    if let Some(refused) = driven.refusal_deleting(&worktree.join(path)) {
+        return Err(anyhow::Error::new(refused.clone()));
+    }
     if !git::discard_classify(worktree, path)? {
         anyhow::bail!(
             "it is no longer untracked, so dux left it alone; refresh the changes and look again"
@@ -2138,10 +2197,11 @@ mod tests {
         assert!(
             app.status
                 .text()
-                .contains("nothing in \"vendor/\" that a delete would remove"),
+                .contains("nothing in vendor/ that a delete would remove"),
             "{}",
             app.status.text()
         );
+        assert_status_chip(&mut app, "vendor/");
 
         app.files_index = 1;
         app.confirm_discard_selected_file();
@@ -2151,6 +2211,7 @@ mod tests {
             "{}",
             app.status.text()
         );
+        assert_status_chip(&mut app, "inner-wt/");
     }
 
     /// Rows holding nothing but repositories, of each kind and a mix, for the
@@ -2691,6 +2752,323 @@ mod tests {
             hint_word(&app),
             None,
             "the key does nothing here, so the hints do not offer it"
+        );
+    }
+
+    fn assert_status_chip(app: &mut App, name: &str) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let entry = app.status.most_recent().expect("status entry present");
+        let segments = entry
+            .segments
+            .as_deref()
+            .expect("status sentence must carry prose segments");
+        assert!(
+            segments.iter().any(|seg| matches!(
+                seg,
+                dux_core::prose::ProseSegment::Name { name: n, .. } if n == name
+            )),
+            "expected {name:?} as a name segment in {segments:?}"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render app");
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (22..24)
+            .map(|y| (0..140).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains(&format!("\"{name}\"")),
+            "status line must not quote {name:?}:\n{joined}"
+        );
+        let theme = &app.theme;
+        let chars: Vec<String> = name.chars().map(|c| c.to_string()).collect();
+        let len = u16::try_from(chars.len()).unwrap();
+        let mut found = false;
+        for y in 22..24u16 {
+            for x in 0..140u16.saturating_sub(len) {
+                if (0..len).all(|i| buf[(x + i, y)].symbol() == chars[usize::from(i)]) {
+                    found = true;
+                    for cx in x..x + len {
+                        let cell = &buf[(cx, y)];
+                        assert_eq!(
+                            (cell.fg, cell.bg),
+                            (theme.overlay_bg, theme.text_fg),
+                            "{name:?} at ({x},{y}) col {cx} is not in chip colors:\n{joined}"
+                        );
+                        assert!(
+                            !cell.modifier.contains(ratatui::style::Modifier::BOLD),
+                            "{name:?} at ({x},{y}) col {cx} is bold:\n{joined}"
+                        );
+                    }
+                    assert!(
+                        x > 0
+                            && buf[(x - 1, y)].symbol() == " "
+                            && buf[(x - 1, y)].bg == theme.text_fg,
+                        "{name:?} missing left chip pad:\n{joined}"
+                    );
+                    assert!(
+                        buf[(x + len, y)].symbol() == " " && buf[(x + len, y)].bg == theme.text_fg,
+                        "{name:?} missing right chip pad:\n{joined}"
+                    );
+                }
+            }
+        }
+        assert!(found, "{name:?} not rendered on status line:\n{joined}");
+    }
+
+    fn drain_engine_until_error(app: &mut App, label: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.drain_events();
+            if app.status.tone() == crate::statusline::StatusTone::Error {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label}: engine refusal never arrived; status={:?}",
+                app.status.most_recent()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn changes_refusals_draw_names_as_chips_on_the_status_line() {
+        // 1. "There is nothing in <folder> that a delete would remove" and "... to stage"
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![ChangedFile {
+            kind: ChangedFileKind::Directory(dux_core::model::FolderContents {
+                file_count: 0,
+                nested_repositories: 1,
+                ..Default::default()
+            }),
+            ..file("vendor", "?")
+        }];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+
+        app.confirm_discard_selected_file();
+        assert_status_chip(&mut app, "vendor/");
+
+        let mut app = test_app(default_bindings());
+        repositories_only_rows(&mut app);
+        app.files_index = 0;
+        app.handle_key(space()).unwrap();
+        assert_status_chip(&mut app, "a-repos/");
+
+        // 2. Engine stage refusal (linked worktree inside the working copy)
+        let (mut app, worktree) = repo_app();
+        run_git(
+            &worktree,
+            &["worktree", "add", "-q", "-b", "linked-chip-wt", "inner-wt"],
+        );
+        let reaction = app
+            .engine
+            .apply(dux_core::engine::Command::StageFile {
+                worktree_path: worktree.clone(),
+                path: "inner-wt".into(),
+            })
+            .expect("stage dispatched");
+        app.apply_reaction(reaction);
+        drain_engine_until_error(&mut app, "stage linked worktree");
+        assert_status_chip(&mut app, "inner-wt/");
+
+        // 3. Engine unstage failure (git failure keeps path as chip)
+        let (mut app, worktree) = repo_app();
+        std::fs::write(worktree.join(".git/index"), b"not-a-git-index").unwrap();
+        let reaction = app
+            .engine
+            .apply(dux_core::engine::Command::UnstageFile {
+                worktree_path: worktree.clone(),
+                path: "notes.md".into(),
+            })
+            .expect("unstage dispatched");
+        app.apply_reaction(reaction);
+        drain_engine_until_error(&mut app, "unstage failure");
+        assert_status_chip(&mut app, "notes.md");
+
+        // 4. Engine discard refusal (DiscardClassifyError and git::Refusal)
+        let (mut app, worktree) = repo_app();
+        let reaction = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFileLive {
+                worktree_path: worktree.clone(),
+                path: "README".into(),
+            })
+            .expect("discard dispatched");
+        app.apply_reaction(reaction);
+        drain_engine_until_error(&mut app, "discard classify");
+        assert_status_chip(&mut app, "README");
+
+        let (mut app, worktree) = repo_app();
+        let reaction = app
+            .engine
+            .apply(dux_core::engine::Command::DiscardFile {
+                worktree_path: worktree.clone(),
+                path: "notes.md".into(),
+                is_untracked: true,
+                confirmed: git::ConfirmedEntry::Folder { files: 1 },
+            })
+            .expect("discard dispatched");
+        app.apply_reaction(reaction);
+        drain_engine_until_error(&mut app, "discard changed folder");
+        assert_status_chip(&mut app, "notes.md/");
+    }
+
+    fn app_with_driven_nested_agent() -> (App, PathBuf) {
+        use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
+
+        let (mut app, worktree) = repo_app();
+        let nested = worktree.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("tracked.txt"), "committed\n").unwrap();
+        run_git(&worktree, &["add", "nested/tracked.txt"]);
+        run_git(
+            &worktree,
+            &["commit", "-q", "-m", "add tracked nested file"],
+        );
+        std::fs::write(nested.join("tracked.txt"), "edited-by-nested\n").unwrap();
+        std::fs::write(nested.join("untracked.txt"), "draft-by-nested\n").unwrap();
+
+        let mut nested_agent = app.engine.sessions[0].clone();
+        nested_agent.id = "s_nested".to_string();
+        nested_agent.slot_tab_id = "s_nested-slot".to_string();
+        nested_agent.title = Some("nested-agent".to_string());
+        nested_agent.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(nested.to_string_lossy().into_owned()),
+        );
+        app.engine.sessions.push(nested_agent);
+        app.engine.attachments.register(
+            "browser-nested",
+            ConnectionFacts {
+                surface: Surface::Browser,
+                device: Some("Firefox".to_string()),
+                address: Some("10.0.0.7".parse().unwrap()),
+                verified: false,
+                events: true,
+                browser: None,
+            },
+            None,
+        );
+        app.engine
+            .attachments
+            .attach(
+                "browser-nested",
+                Target {
+                    kind: TargetKind::Tab,
+                    id: "s_nested-slot".to_string(),
+                    agent: Some("s_nested".to_string()),
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let owners = std::sync::Arc::new(dux_core::pty_owners::PtySizeOwners::default());
+        app.engine
+            .attachments
+            .use_owners(std::sync::Arc::clone(&owners));
+        let browser_conn = owners.next_conn_id();
+        owners.join_row(
+            "s_nested-slot",
+            dux_core::pty_owners::RowKey::Agent("s_nested".to_string()),
+        );
+        owners.claim_for_resize(
+            "s_nested-slot",
+            browser_conn,
+            dux_core::pty_owners::ResizeIntent::TakeOver {
+                expected_owner: None,
+            },
+            Some("Firefox"),
+            |_| {},
+        );
+        assert!(
+            !app.engine
+                .admit_write(&dux_core::engine::RowChange::NoRow)
+                .unwrap()
+                .is_empty(),
+            "s_nested must be driven by the browser"
+        );
+        (app, nested)
+    }
+
+    #[test]
+    fn tui_discard_refuses_entries_inside_a_driven_nested_agent_folder() {
+        let (mut app, nested) = app_with_driven_nested_agent();
+
+        // 1. Untracked file inside the driven nested agent's folder.
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/untracked.txt".to_string(),
+            kind: ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drain_engine_until_error(&mut app, "discard untracked in driven nested folder");
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("untracked.txt")).unwrap(),
+            "draft-by-nested\n",
+            "untracked file inside driven nested folder must not be deleted"
+        );
+
+        // 2. Tracked modified file inside the driven nested agent's folder.
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/tracked.txt".to_string(),
+            kind: ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drain_engine_until_error(&mut app, "discard tracked in driven nested folder");
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("tracked.txt")).unwrap(),
+            "edited-by-nested\n",
+            "tracked file inside driven nested folder must not be restored"
+        );
+
+        // 3. Untracked folder inside the driven nested agent's folder (FolderOp::Delete).
+        let sub = nested.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "keep-sub\n").unwrap();
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "nested/sub".to_string(),
+            kind: ChangedFileKind::Directory(dux_core::model::FolderContents {
+                file_count: 1,
+                ..Default::default()
+            }),
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        settle(&mut app, idle);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status.text().contains("being driven from"),
+            "expected driven refusal for folder delete, got: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            std::fs::read_to_string(sub.join("a.txt")).unwrap(),
+            "keep-sub\n",
+            "folder inside driven nested folder must not be deleted"
         );
     }
 }

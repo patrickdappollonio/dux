@@ -182,12 +182,7 @@ pub(crate) fn prepare_clone(
     let typed = request.agent_name.as_deref().unwrap_or("").trim();
     let agent_name = if !typed.is_empty() {
         if !crate::git::is_valid_agent_name(typed) {
-            return Err(crate::status_text![
-                "Invalid agent name ",
-                q(typed),
-                ". ",
-                crate::git::AGENT_NAME_RULE
-            ]);
+            return Err(crate::git::invalid_agent_name_refusal(typed).into());
         }
         typed.to_string()
     } else if request.pull_request.is_some() {

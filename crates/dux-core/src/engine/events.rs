@@ -955,6 +955,36 @@ pub(crate) fn standalone_processes_keep_in(
     })
 }
 
+/// Why a removal kept a folder, carrying whether the reason already tells the
+/// user what to do so callers never search its words for instructions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KeptReason {
+    /// Reason alone; callers append their own next-step instruction.
+    NeedsInstruction(String),
+    /// Reason already tells the user what to do next.
+    AlreadyInstructs(String),
+}
+
+impl KeptReason {
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::NeedsInstruction(text) | Self::AlreadyInstructs(text) => text,
+        }
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            Self::NeedsInstruction(text) | Self::AlreadyInstructs(text) => text,
+        }
+    }
+}
+
+impl std::fmt::Display for KeptReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What still occupies a folder after a removal has waited: an agent being
 /// created in it, or a process that was already running there. `None` when free.
 pub(crate) fn occupant_after_wait(
@@ -963,12 +993,14 @@ pub(crate) fn occupant_after_wait(
     live: &crate::process_sessions::AgentProcessRegistry,
     processes: &crate::engine::RemovalProcesses,
     stored: Option<(&std::path::Path, Option<&str>)>,
-) -> Option<String> {
+) -> Option<KeptReason> {
     if lease
         .holders()
         .contains(&crate::worktree_ops::WorktreeOpKind::CreateAgent)
     {
-        return Some("an agent is being created in it".to_string());
+        return Some(KeptReason::NeedsInstruction(
+            "an agent is being created in it".to_string(),
+        ));
     }
     // The one occupancy rule over the agents and projects as the session
     // database has them now; `stored` names the database and the agent being
@@ -976,9 +1008,9 @@ pub(crate) fn occupant_after_wait(
     if let Some((db_path, removing)) = stored {
         match super::pending_removals::stored_occupant(db_path, lease.ops(), lease.path(), removing)
         {
-            Ok(Some(occupant)) => return Some(occupant.reason()),
+            Ok(Some(occupant)) => return Some(occupant.reason_for(lease.path())),
             Ok(None) => {}
-            Err(message) => return Some(message),
+            Err(message) => return Some(KeptReason::NeedsInstruction(message)),
         }
     }
     let unknown: Vec<_> = registry
@@ -989,18 +1021,19 @@ pub(crate) fn occupant_after_wait(
     if !unknown.is_empty() {
         let alive = match registry.running_members(&unknown, &[]) {
             Ok(alive) => alive,
-            Err(reason) => return Some(reason),
+            Err(reason) => return Some(KeptReason::AlreadyInstructs(reason)),
         };
         if !alive.is_empty() {
-            return Some(format!(
+            return Some(KeptReason::NeedsInstruction(format!(
                 "something dux started there after the delete is running in it ({})",
                 crate::process_sessions::describe(&alive)
-            ));
+            )));
         }
     }
     // Where every process dux follows is standing NOW: a shell that was
     // `cd`'d into the folder while the removal waited occupies it too.
     live.cwd_occupant(lease.path(), &processes.sessions)
+        .map(KeptReason::AlreadyInstructs)
 }
 
 /// How long a removal waits for the registry's writer to save what it knows
@@ -1075,7 +1108,7 @@ pub(crate) fn wait_then_last_look(
     wait: std::time::Duration,
     on_waiting: impl FnOnce(&[crate::worktree_ops::WorktreeOpKind]),
     registries: &[&crate::process_sessions::AgentProcessRegistry],
-    last_look: impl FnOnce() -> Option<String>,
+    last_look: impl FnOnce() -> Option<KeptReason>,
 ) -> Result<(), String> {
     wait_then_last_look_in(
         lease,
@@ -1086,6 +1119,7 @@ pub(crate) fn wait_then_last_look(
         RemovalPlace::Worktree,
         last_look,
     )
+    .map_err(KeptReason::into_text)
 }
 
 /// [`wait_then_last_look`], worded for `place`.
@@ -1096,8 +1130,8 @@ pub(crate) fn wait_then_last_look_in(
     on_waiting: impl FnOnce(&[crate::worktree_ops::WorktreeOpKind]),
     registries: &[&crate::process_sessions::AgentProcessRegistry],
     place: RemovalPlace,
-    last_look: impl FnOnce() -> Option<String>,
-) -> Result<(), String> {
+    last_look: impl FnOnce() -> Option<KeptReason>,
+) -> Result<(), KeptReason> {
     #[cfg(test)]
     removal_steps::note("holds");
     let holders = lease.holders();
@@ -1107,13 +1141,13 @@ pub(crate) fn wait_then_last_look_in(
     if let Err(still) = lease.wait_for_holders(wait) {
         let still = crate::worktree_ops::describe_holders(&still);
         return Err(match place {
-            RemovalPlace::Worktree => {
-                crate::engine::removal::removal_wait_expired_message(lease.path(), wait, &still)
-            }
-            RemovalPlace::CreatedFolder => format!(
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(
+                crate::engine::removal::removal_wait_expired_message(lease.path(), wait, &still),
+            ),
+            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(format!(
                 "dux waited {} seconds for {still} in it to finish and it had not",
                 wait.as_secs()
-            ),
+            )),
         });
     }
     // A removal of a folder around this one, or inside it, never runs at the
@@ -1122,16 +1156,16 @@ pub(crate) fn wait_then_last_look_in(
     removal_steps::note("claims");
     if !lease.wait_for_overlapping_removals(wait) {
         return Err(match place {
-            RemovalPlace::Worktree => format!(
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(format!(
                 "the worktree at {} was kept: a removal of a folder around or inside it was still \
                  running after {}s. Remove it from the worktree manager once that has finished.",
                 crate::home_path::shorten_home(std::path::Path::new(folder)),
                 wait.as_secs()
-            ),
-            RemovalPlace::CreatedFolder => format!(
+            )),
+            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(format!(
                 "a removal of a folder around or inside it was still running after {}s",
                 wait.as_secs()
-            ),
+            )),
         });
     }
     // A spawn that began before the claim registers its session in a
@@ -1146,7 +1180,9 @@ pub(crate) fn wait_then_last_look_in(
             return Err(kept_after_wait(
                 place,
                 folder,
-                "something dux is starting in it has not finished starting",
+                KeptReason::NeedsInstruction(
+                    "something dux is starting in it has not finished starting".to_string(),
+                ),
             ));
         }
     }
@@ -1155,7 +1191,10 @@ pub(crate) fn wait_then_last_look_in(
     #[cfg(test)]
     removal_steps::note("flush");
     if let Some(message) = record_not_saved(registries, folder, place) {
-        return Err(message);
+        return Err(match place {
+            RemovalPlace::Worktree => KeptReason::AlreadyInstructs(message),
+            RemovalPlace::CreatedFolder => KeptReason::NeedsInstruction(message),
+        });
     }
     #[cfg(test)]
     removal_steps::note("look");
@@ -1163,17 +1202,19 @@ pub(crate) fn wait_then_last_look_in(
     // found here arrived before it and has not gone, and keeps the folder.
     let looked = last_look();
     match looked {
-        Some(occupant) => Err(kept_after_wait(place, folder, &occupant)),
+        Some(occupant) => Err(kept_after_wait(place, folder, occupant)),
         None => Ok(()),
     }
 }
 
 /// [`occupied_after_wait_message`] for a worktree; the occupant alone for a
 /// folder dux created.
-fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: &str) -> String {
+fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match place {
-        RemovalPlace::Worktree => occupied_after_wait_message(folder, occupant),
-        RemovalPlace::CreatedFolder => occupant.to_string(),
+        RemovalPlace::Worktree => {
+            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, occupant.as_str()))
+        }
+        RemovalPlace::CreatedFolder => occupant,
     }
 }
 

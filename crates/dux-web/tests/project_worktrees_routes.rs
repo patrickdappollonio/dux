@@ -729,7 +729,7 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     let path = PathBuf::from(row["path"].as_str().unwrap());
 
     // While the subfolder is still read-only, deleting the leftover folder fails
-    // with 500 failed + x-dux-done: folder + leftovers/more data, never 200.
+    // with 500 failed + x-dux-done: folder-partly + leftovers/more data, never 200.
     let (status, headers, still) = delete_leftover_with_headers(f.addr, &path, &["free"]).await;
     assert_eq!(status, 500, "{still}");
     assert_eq!(
@@ -738,7 +738,7 @@ async fn a_folder_a_removal_left_behind_is_listed_and_deleted_with_its_branch() 
     );
     assert_eq!(
         header(&headers, dux_core::client::stated::DONE_HEADER),
-        Some("folder")
+        Some("folder-partly")
     );
     assert_eq!(still["error"], "failed", "{still}");
     assert!(still["leftovers"].is_array(), "{still}");
@@ -997,7 +997,7 @@ async fn cli_reader_handles_real_leftover_delete_route_answers() {
     let path_str = path.to_string_lossy().into_owned();
     let addr = f.addr;
 
-    // 1. Folder still read-only -> real 500 failed + x-dux-done: folder -> CLI Exit::Failed (1).
+    // 1. Folder still read-only -> real 500 failed + x-dux-done: folder-partly -> CLI Exit::Failed (1).
     let tmp_dir = f.tmp.path().to_path_buf();
     let (still_err, planned) = tokio::task::spawn_blocking(move || {
         let client = cli_client_for(addr, &tmp_dir);
@@ -1015,7 +1015,7 @@ async fn cli_reader_handles_real_leftover_delete_route_answers() {
     .unwrap();
     assert_eq!(still_err.exit, Exit::Failed, "{still_err}");
     assert!(
-        still_err.message.contains("could not delete everything"),
+        still_err.message.contains("Could not delete everything"),
         "{still_err}"
     );
 

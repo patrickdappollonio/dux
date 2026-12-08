@@ -102,9 +102,9 @@ pub use events::{
 };
 pub use events::{FolderFate, FolderOnDelete};
 pub(crate) use events::{
-    RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in, end_agent_processes_before_removal,
-    occupant_after_wait, perform_deferred_removal, remove_after_last_look_with,
-    wait_then_last_look, wait_then_last_look_in,
+    KeptReason, RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in,
+    end_agent_processes_before_removal, occupant_after_wait, perform_deferred_removal,
+    remove_after_last_look_with, wait_then_last_look, wait_then_last_look_in,
 };
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};
@@ -6158,7 +6158,9 @@ impl Engine {
         // this is the check the command line cannot route around.
         let typed = name.trim();
         if !typed.is_empty() && !crate::git::is_valid_agent_name(typed) {
-            anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(typed));
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(typed)).into(),
+            );
         }
         let title = crate::git::standalone_agent_title(typed, &folder);
         // The GLOBAL default provider, the same source the config's own default
@@ -6233,7 +6235,9 @@ impl Engine {
             );
         }
         if !crate::git::is_valid_agent_name(name) {
-            anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(name));
+            return Err(
+                crate::answer::Refused::prose(crate::git::invalid_agent_name_refusal(name)).into(),
+            );
         }
         let provider = self.standalone_provider(provider)?;
         let root = self.standalone_agents_root();

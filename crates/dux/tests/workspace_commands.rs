@@ -997,13 +997,11 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     );
 }
 
-/// A worktree whose removal git could not finish leaves its folder behind:
-/// the removal's outcome is unknown, the folder is listed with the branch it
-/// keeps, and deleting it asks first, naming the folder and the branch, which
-/// goes only when named, since nothing records who made it.
-fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
+/// Remove a worktree whose read-only subfolder stops git from emptying it,
+/// returning the left-over folder path once it is writable again.
+fn leave_worktree_folder_behind(root: &Path, branch: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let folder = worktree_left_by(root, "feat-d");
+    let folder = worktree_left_by(root, branch);
     // Something git cannot empty, so its removal leaves the folder.
     let held = Path::new(&folder).join(".astro");
     std::fs::create_dir_all(&held).expect("make a folder in the worktree");
@@ -1017,7 +1015,7 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
             "worktrees",
             "rm",
             "hello",
-            "feat-d",
+            branch,
             "--delete-branch",
             "--yes",
         ],
@@ -1046,6 +1044,15 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     );
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755))
         .expect("make the folder writable again");
+    folder
+}
+
+/// A worktree whose removal git could not finish leaves its folder behind:
+/// the removal's outcome is unknown, the folder is listed with the branch it
+/// keeps, and deleting it asks first, naming the folder and the branch, which
+/// goes only when named, since nothing records who made it.
+fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
+    let folder = leave_worktree_folder_behind(root, "feat-d");
 
     let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello"], "")).stdout();
     assert!(listed.contains(&folder), "{listed}");

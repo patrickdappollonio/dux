@@ -196,6 +196,13 @@ impl StatusText {
     pub fn push_name(&mut self, name: impl fmt::Display) {
         self.push(Prose::new().name(name.to_string()));
     }
+
+    /// Append `a`, `a and b`, or `a, b and c`, each as an unquoted name chip.
+    pub fn push_names(&mut self, names: &[&str]) {
+        let mut prose = Prose::new();
+        prose.push_names(names);
+        self.push(prose);
+    }
 }
 
 /// Build a [`StatusText`] from its parts, in reading order.

@@ -323,6 +323,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "what kind of thing an answer is about: its header token and the subject a token names",
     ),
     (
+        "dux_core::answer::DonePart",
+        Vetted::Type("crates/dux-core/src/answer.rs", "DonePart"),
+        "a non-field part a partial change applied: its x-dux-done token and the part a token names",
+    ),
+    (
         "dux_core::answer::Refused",
         Vetted::Type("crates/dux-core/src/answer.rs", "Refused"),
         "a change dux will not make, with the reason, subject and field a route answers it by",

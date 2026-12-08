@@ -465,9 +465,12 @@ fn perform_created_folder_removal(
                     &nothing_ended,
                     Some((&db_path, Some(session_id))),
                 )
-                .or_else(|| program_working_in(folder))
+                .or_else(|| {
+                    program_working_in(folder).map(super::events::KeptReason::NeedsInstruction)
+                })
             },
-        )?;
+        )
+        .map_err(super::events::KeptReason::into_text)?;
         crate::agent_folders::remove_created_folder(folder, identity)
     }))
     .unwrap_or_else(|payload| {

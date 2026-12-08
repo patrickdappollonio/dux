@@ -1981,11 +1981,13 @@ pub(crate) fn parse_attach_pull_request_lookup(
 }
 
 /// The refusal for a pull request on a host `gh` is not signed in to, naming
-/// the command that signs in as a chip.
+/// the host and the command that signs in as chips.
 pub fn host_not_signed_in(host: &str) -> StatusText {
     crate::status_text![
-        format!("dux cannot look up pull requests on {host}. Sign in to that host with "),
-        q(format!("gh auth login --hostname {host}")),
+        "Cannot look up pull requests on ",
+        n(host),
+        ". Sign in to that host with ",
+        n(format!("gh auth login --hostname {host}")),
         ", or paste a reference from a host you are already signed in to."
     ]
 }
@@ -3728,7 +3730,7 @@ mod tests {
         // The host is now READ rather than left unparsed, so the refusal can say
         // which host it is and what would make it work.
         assert!(
-            err.contains("cannot look up pull requests on gitlab.com"),
+            err.contains("Cannot look up pull requests on gitlab.com"),
             "{err}"
         );
     }
@@ -4137,14 +4139,16 @@ mod tests {
         )
         .expect_err("a typed host the policy denies is refused");
         assert!(err.contains("git.company.example"), "got {err}");
-        // The sign-in command is a chip, quoted in the plain spelling, never
-        // between backticks, which no status surface renders.
+        // The host and sign-in command are unquoted chips, never between backticks.
         assert!(!err.contains('`'), "got {err}");
         assert!(
             err.segments()
                 .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
                     name: "gh auth login --hostname git.company.example".to_string(),
-                    quoted: true,
+                    quoted: false,
+                }) && parts.contains(&crate::prose::ProseSegment::Name {
+                    name: "git.company.example".to_string(),
+                    quoted: false,
                 })),
             "got {err:?}"
         );
@@ -5258,6 +5262,34 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             described(&questions),
             vec!["github.com acme/infra #77"],
             "refreshes the attached PR by number with zero branch discovery"
+        );
+    }
+
+    #[test]
+    fn host_not_signed_in_carries_host_and_command_as_unquoted_chips() {
+        let (message, segments) = host_not_signed_in("git.acme.test").into_parts();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase) && message.ends_with('.'),
+            "{message}"
+        );
+        assert!(
+            !message.bytes().any(|b| b == b'\x22'),
+            "no quotes around names: {message}"
+        );
+        let segments = segments.expect("host_not_signed_in builds structured prose");
+        assert!(
+            segments.contains(&crate::prose::ProseSegment::Name {
+                name: "git.acme.test".to_string(),
+                quoted: false,
+            }),
+            "{segments:?}"
+        );
+        assert!(
+            segments.contains(&crate::prose::ProseSegment::Name {
+                name: "gh auth login --hostname git.acme.test".to_string(),
+                quoted: false,
+            }),
+            "{segments:?}"
         );
     }
 }

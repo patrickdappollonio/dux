@@ -1,11 +1,12 @@
 //! The words every dux answer that is not a 2xx is told apart by: one
 //! [`Reason`] per answer, carried in [`REASON_HEADER`], which fixes the HTTP
-//! status, and a [`Subject`] in [`SUBJECT_HEADER`] where the reason needs one.
+//! status, a [`Subject`] in [`SUBJECT_HEADER`] where the reason needs one, and
+//! [`DonePart`] for the non-field parts `x-dux-done` names.
 //! The engine raises [`Refused`] and [`Failed`]; [`reason_of`] reads the
 //! reason off any engine error.
 //!
-//! `tests/fixtures/answer_reasons.json` lists the same reasons and subjects for
-//! the browser and the command line.
+//! `tests/fixtures/answer_reasons.json` lists the same reasons, subjects and
+//! done parts for the browser and the command line.
 
 use crate::attachments::Blocker;
 
@@ -252,6 +253,54 @@ impl Subject {
     }
 }
 
+enum_with_all! {
+/// A non-field part of a multi-step request that took effect before the
+/// request stopped, carried in `x-dux-done` alongside request field names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DonePart {
+    /// Some paths in a batch succeeded before the rest were refused.
+    Paths,
+    /// The worktree was removed before its branch deletion was refused.
+    Worktree,
+    /// The Tailscale mode was saved before the listener failed to follow.
+    Mode,
+    /// The left-over folder was removed before a branch deletion was refused.
+    Folder,
+    /// Part of the left-over folder was removed before deletion stopped.
+    FolderPartly,
+    /// The file was written before the new setting could take effect.
+    File,
+    /// Git unregistered the worktree before removing its folder failed.
+    Registration,
+}
+}
+
+impl DonePart {
+    /// The value of `x-dux-done` that names it.
+    pub fn token(self) -> &'static str {
+        match self {
+            DonePart::Paths => "paths",
+            DonePart::Worktree => "worktree",
+            DonePart::Mode => "mode",
+            DonePart::Folder => "folder",
+            DonePart::FolderPartly => "folder-partly",
+            DonePart::File => "file",
+            DonePart::Registration => "registration",
+        }
+    }
+
+    /// The part `token` names, when it names one.
+    pub fn parse(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|part| part.token() == token)
+    }
+}
+
+impl From<DonePart> for String {
+    fn from(part: DonePart) -> Self {
+        part.token().to_string()
+    }
+}
+
 /// A change the engine will not make, with the reason a route answers it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -422,6 +471,7 @@ mod tests {
     struct Fixture {
         reasons: Vec<Row>,
         subjects: Vec<String>,
+        done_parts: Vec<String>,
     }
 
     #[derive(serde::Deserialize)]
@@ -484,8 +534,28 @@ mod tests {
         for token in &fixture.subjects {
             assert!(Subject::parse(token).is_some(), "{token}");
         }
+        for part in DonePart::ALL {
+            assert_eq!(DonePart::parse(part.token()), Some(part));
+            assert_eq!(
+                fixture
+                    .done_parts
+                    .iter()
+                    .filter(|token| *token == part.token())
+                    .count(),
+                1,
+                "{part:?}"
+            );
+        }
+        for token in &fixture.done_parts {
+            assert!(DonePart::parse(token).is_some(), "{token}");
+        }
+        assert_eq!(
+            DonePart::parse("folder-partly"),
+            Some(DonePart::FolderPartly)
+        );
         assert_eq!(Reason::parse("still-writing"), None);
         assert_eq!(Subject::parse(""), None);
+        assert_eq!(DonePart::parse("unknown-part"), None);
     }
 
     #[test]

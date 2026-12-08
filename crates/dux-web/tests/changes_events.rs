@@ -516,25 +516,33 @@ async fn rest_changes_200_lists_unstaged_and_404_unknown() {
 }
 
 #[tokio::test]
-async fn rest_changes_409_with_retry_after_on_git_error() {
+async fn rest_changes_503_with_retry_after_on_git_error() {
     let (addr, _tmp) = boot().await;
     let client = reqwest::Client::new();
 
     // `s_nonrepo`'s worktree exists (so the 404 worktree-resolve passes) but is not
-    // a git repo, so the changed-files compute fails -> 409 + Retry-After.
+    // a git repo, so the changed-files compute fails -> 503 unavailable + Retry-After.
     let resp = client
         .get(format!("http://{addr}/api/v1/sessions/s_nonrepo/changes"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.status(), 503);
+    assert_eq!(
+        resp.headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok()),
+        Some("unavailable")
+    );
     assert!(
         resp.headers().get(reqwest::header::RETRY_AFTER).is_some(),
-        "a 409 must carry Retry-After"
+        "a 503 unavailable must carry Retry-After"
     );
-    let body = resp.text().await.unwrap();
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "unavailable");
+    let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        body.contains("dux.log") && !body.contains("busy"),
+        msg.contains("dux.log") && !msg.contains("busy"),
         "the refusal points to dux.log and does not guess the repository is busy: {body}"
     );
 }

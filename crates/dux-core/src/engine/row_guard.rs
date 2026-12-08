@@ -147,12 +147,29 @@ impl DrivenFolders {
     }
 
     /// The refusal for unlinking a link at `path`, judged at the link's own
-    /// lexical path (never its target); reads the disk, so call it off-thread.
+    /// lexical path and its parent (never its target); reads the disk, so call it off-thread.
     pub fn refusal_unlinking_link(&self, path: &Path) -> Option<&RowDriven> {
         self.0
             .iter()
             .find(|(folder, _)| crate::worktree_ops::folder_contains_lexical(folder, path))
             .map(|(_, refusal)| refusal)
+            .or_else(|| path.parent().and_then(|parent| self.refusal_inside(parent)))
+    }
+
+    /// The refusal for a destructive change (delete, discard, move source) at
+    /// `path`: a symbolic link is judged at its own path and parent, any other
+    /// entry by containment in either direction. Reads the disk; call off-thread.
+    pub fn refusal_deleting(&self, path: &Path) -> Option<&RowDriven> {
+        if self.is_empty() {
+            return None;
+        }
+        let is_link =
+            std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+        if is_link {
+            self.refusal_unlinking_link(path)
+        } else {
+            self.refusal_touching(path)
+        }
     }
 }
 
@@ -879,6 +896,35 @@ mod tests {
         let link = outside.path().join("link");
         std::os::unix::fs::symlink(worktree.path(), &link).expect("a link to the folder");
         assert!(watcher.refusal_inside(&link.join("new.rs")).is_some());
+        assert!(
+            watcher.refusal_unlinking_link(&link).is_none(),
+            "unlinking an outside link that only points at the driven folder is allowed"
+        );
+        let inner_link = worktree.path().join("inner-link");
+        std::os::unix::fs::symlink(outside.path(), &inner_link).expect("an inner link");
+        assert!(
+            watcher.refusal_unlinking_link(&inner_link).is_some(),
+            "unlinking a link directly inside the driven folder is refused"
+        );
+        assert!(
+            watcher
+                .refusal_unlinking_link(&link.join("inner-link"))
+                .is_some(),
+            "unlinking a link inside the driven folder via a symlinked ancestor is refused"
+        );
+        // A symlink inside the driven folder pointing outside: unlinking a link
+        // through it still touches a path whose parent is inside the driven folder.
+        let sub_to_outside = worktree.path().join("sub-to-outside");
+        std::os::unix::fs::symlink(outside.path(), &sub_to_outside)
+            .expect("a link from inside to outside");
+        let outside_link = outside.path().join("outside-link");
+        std::os::unix::fs::symlink(outside.path(), &outside_link).expect("an outside link");
+        assert!(
+            watcher
+                .refusal_unlinking_link(&sub_to_outside.join("outside-link"))
+                .is_some(),
+            "unlinking a link reached through a symlink inside the driven folder is refused"
+        );
         // Deleting or moving a folder takes an agent's folder inside it along.
         let parent = worktree.path().parent().expect("a parent");
         assert!(watcher.refusal_inside(parent).is_none());

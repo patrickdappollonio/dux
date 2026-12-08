@@ -196,14 +196,17 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
             state.event_bus.emit(crate::server::config_changed_event());
             StatusCode::OK.into_response()
         }
-        Err(crate::engine_actor::NotDone::Said(err)) => crate::answer::Answer::new(
-            dux_core::answer::Reason::Failed,
-            format!(
-                "dux could not record that this screen was dismissed: {err}, so it stays \
-                 open. Dismiss it again."
-            ),
-        )
-        .into_response(),
+        Err(crate::engine_actor::NotDone::Said(err)) => {
+            dux_core::logger::warn(&format!(
+                "[server] could not record first-load dismissal: {err}"
+            ));
+            crate::answer::Answer::new(
+                dux_core::answer::Reason::Failed,
+                "Could not record that this screen was dismissed, so it stays open. Dismiss it \
+                 again; dux's log has the details.",
+            )
+            .into_response()
+        }
         Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
         Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
     }
@@ -245,9 +248,8 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
             if let Ok(permit) = Arc::clone(sem).acquire_owned().await {
                 Some(permit)
             } else {
-                let message = "dux could not fetch the release notes because its concurrency \
-                               limiter closed unexpectedly. Try again; if it keeps happening, \
-                               restart dux.";
+                let message = "Could not fetch the release notes because the concurrency limiter \
+                               closed unexpectedly. Try again; if it keeps happening, restart dux.";
                 final_status("error", message.to_string());
                 return Answer::new(Reason::Failed, message).into_response();
             }
@@ -281,18 +283,17 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
                 .into_response()
         }
         Ok(Err(release_notes::FetchError::Transient(err))) => {
-            let message = format!(
-                "dux could not fetch the release notes right now: {err:#}. Check your network \
-                 connection and try again."
-            );
-            final_status("error", message.clone());
+            dux_core::logger::warn(&format!("[server] could not fetch release notes: {err:#}"));
+            let message = "Could not fetch the release notes right now. Check your network \
+                           connection and try again; dux's log has the details.";
+            final_status("error", message.to_string());
             Answer::new(Reason::Unavailable, message).into_response()
         }
         Err(err) => {
             final_status(
                 "error",
-                "dux could not fetch the release notes because its background work stopped \
-                 unexpectedly. Try again; if it keeps happening, dux's log has the details."
+                "Could not fetch the release notes because background work stopped unexpectedly. \
+                 Try again; if it keeps happening, dux's log has the details."
                     .to_string(),
             );
             answer::task_failed("fetch the release notes", &err).into_response()
@@ -335,10 +336,56 @@ mod tests {
         assert_eq!(body["error"], "failed");
         let message = body["message"].as_str().unwrap_or_default();
         assert!(
-            message.starts_with("dux could not record that this screen was dismissed: "),
+            message.chars().next().is_some_and(char::is_uppercase)
+                && message.starts_with("Could not record that this screen was dismissed"),
             "{message}"
         );
-        assert!(message.ends_with("Dismiss it again."), "{message}");
+        assert!(
+            !message.contains("no such table"),
+            "must not embed raw SQLite error: {message}"
+        );
+        assert!(message.ends_with('.'), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_transient_release_notes_failure_answers_unavailable_without_raw_error() {
+        use tower::ServiceExt as _;
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let engine = crate::test_support::test_engine_handle(tmp.path());
+        let app = crate::server::build_app(
+            engine,
+            axum::Router::new(),
+            crate::server::RouterParams::plain_http()
+                .with_release_notes_api_base("http://127.0.0.1:1"),
+        );
+
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/api/v1/release-notes")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["x-dux-reason"], "unavailable");
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.chars().next().is_some_and(char::is_uppercase),
+            "must start with a capital: {message}"
+        );
+        assert!(
+            !message.contains("127.0.0.1") && !message.contains("refused"),
+            "must not embed raw network error: {message}"
+        );
+        assert!(message.ends_with('.'), "{message}");
     }
 
     #[test]
