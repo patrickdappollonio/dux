@@ -5387,23 +5387,40 @@ export function reportDiscard(
     const failedSet = new Set(failed.map((entry) => entry.path))
     const stoppedPaths =
       stopped.paths ?? paths.filter((path) => !doneSet.has(path) && !failedSet.has(path))
-    const what =
-      stoppedPaths.length === 1
-        ? discardWhat(byPath.get(stoppedPaths[0]!), plainFolder)
-        : plainFolder
-          ? "delete the files"
-          : "discard the files"
-    const reason =
-      stopped.error !== undefined
-        ? confirmSentence(stopped.error, what)
-        : (stopped.said ?? stopped.message)
-    for (const path of stoppedPaths) {
-      entries.push({
-        kind: "unsent",
-        path,
-        row: byPath.get(path),
-        reason,
-      })
+    // A stopped discard answers for the first path and never sends the rest.
+    const [heldPath, ...notSentPaths] = stoppedPaths
+    if (heldPath !== undefined) {
+      const row = byPath.get(heldPath)
+      entries.push(
+        classifyDiscardFailure(
+          sessionId,
+          heldPath,
+          row,
+          stopped.error,
+          discardWhat(row, plainFolder),
+          stopped.said ?? stopped.message,
+        ),
+      )
+    }
+    if (notSentPaths.length > 0) {
+      const what =
+        notSentPaths.length === 1
+          ? discardWhat(byPath.get(notSentPaths[0]!), plainFolder)
+          : plainFolder
+            ? "delete the files"
+            : "discard the files"
+      const reason =
+        stopped.error !== undefined
+          ? confirmSentence(stopped.error, what)
+          : (stopped.said ?? stopped.message)
+      for (const path of notSentPaths) {
+        entries.push({
+          kind: "unsent",
+          path,
+          row: byPath.get(path),
+          reason,
+        })
+      }
     }
   }
   return discardReport(entries, { plainFolder })

@@ -2400,7 +2400,7 @@ describe("the multi-file discard confirm", () => {
       }
     })
 
-    it("handles all held by another device (not sent) alone", async () => {
+    it("handles all held by another device alone", async () => {
       const run = await runThreeFileDiscard([() => Promise.resolve(drivenResponse())])
       try {
         const alert = await within(run.dialog).findByRole("alert")
@@ -2412,9 +2412,10 @@ describe("the multi-file discard confirm", () => {
         ).toHaveLength(1)
         expect(alert.className).not.toContain("border-dux-warning")
         expect(alert.textContent).toBe(
-          "3 files were not sent (a.ts, b.ts and c.ts): This agent is being driven from Firefox on Linux right now.",
+          "1 file could not be discarded. a.ts: This agent is being driven from Firefox on Linux right now. 2 files were not sent (b.ts and c.ts): This agent is being driven from Firefox on Linux right now.",
         )
-        expect(alert.textContent).not.toContain("could not be discarded")
+        expect(alert.textContent).not.toContain("not sent (a.ts")
+        expect(alert.textContent).not.toContain("b.ts: This agent")
         expect(notifySuccess).not.toHaveBeenCalled()
         expect(notifyWarning).not.toHaveBeenCalled()
         expect(notifyError).not.toHaveBeenCalled()
@@ -2538,7 +2539,7 @@ describe("the multi-file discard confirm", () => {
         expect(notifyWarning).not.toHaveBeenCalled()
         const notice = notifyError.mock.calls[0]![0] as Prose
         expect(proseText(notice)).toBe(
-          "Discarded the unstaged changes to a.ts. Staged changes, if any, are kept. 1 file could not be discarded. b.ts: Unstage b.ts before discarding it. 1 file was not sent (c.ts): This agent is being driven from Firefox on Linux right now.",
+          "Discarded the unstaged changes to a.ts. Staged changes, if any, are kept. 2 files could not be discarded. b.ts: Unstage b.ts before discarding it. c.ts: This agent is being driven from Firefox on Linux right now.",
         )
         expect(notice).toContainEqual(chip("a.ts"))
         expect(notice).toContainEqual(chip("b.ts"))

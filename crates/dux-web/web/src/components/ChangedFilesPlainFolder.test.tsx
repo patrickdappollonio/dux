@@ -902,7 +902,7 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
       }
     })
 
-    it("handles all held by another device (not sent) alone", async () => {
+    it("handles all held by another device alone", async () => {
       const run = await runThreePlainDiscard([() => Promise.resolve(drivenResponse())])
       try {
         const alert = await within(run.dialog).findByRole("alert")
@@ -914,9 +914,10 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
         ).toHaveLength(1)
         expect(alert.className).not.toContain("border-dux-warning")
         expect(alert.textContent).toBe(
-          "3 files were not sent (a.txt, b.txt and c.txt): This agent is being driven from Firefox on Linux right now.",
+          "1 file could not be discarded. a.txt: This agent is being driven from Firefox on Linux right now. 2 files were not sent (b.txt and c.txt): This agent is being driven from Firefox on Linux right now.",
         )
-        expect(alert.textContent).not.toContain("could not be discarded")
+        expect(alert.textContent).not.toContain("not sent (a.txt")
+        expect(alert.textContent).not.toContain("b.txt: This agent")
         expect(notifySuccess).not.toHaveBeenCalled()
         expect(notifyWarning).not.toHaveBeenCalled()
         expect(notifyError).not.toHaveBeenCalled()
@@ -1040,7 +1041,7 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
         expect(notifyWarning).not.toHaveBeenCalled()
         const notice = notifyError.mock.calls[0]![0] as Prose
         expect(proseText(notice)).toBe(
-          "Deleted a.txt from disk. 1 file could not be discarded. b.txt: Cannot delete b.txt while it is protected. 1 file was not sent (c.txt): This agent is being driven from Firefox on Linux right now.",
+          "Deleted a.txt from disk. 2 files could not be discarded. b.txt: Cannot delete b.txt while it is protected. c.txt: This agent is being driven from Firefox on Linux right now.",
         )
         expect(notice).toContainEqual(chip("a.txt"))
         expect(notice).toContainEqual(chip("b.txt"))
