@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { git } from "./git"
+import { GitRequestError, git } from "./git"
 import { FileApiError, FileConflictError, FileUnmappableError, fileApi } from "./fileApi"
 import { agentRoot } from "@/lib/editorRoot"
+import { chip } from "./prose"
+import { duxAnswer } from "@/test/duxAnswer"
 
 // The git/file mutation clients are nested under the session resource: the
 // session id is the `:id` path segment (`/api/v1/sessions/:id/git/*` and
@@ -335,6 +337,82 @@ describe("the batch stage and unstage clients", () => {
     batchResponse(["a.txt"], ["gone.txt"])
     const result = await git.stageMany("s1", ["a.txt", "gone.txt"])
     expect(result).toEqual({ done: ["a.txt"], refused: ["gone.txt"] })
+  })
+
+  it("reads a 422 refused partial batch with x-dux-done: paths as a BatchResult instead of throwing", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "refused",
+          message: "Staged 1 file, but could not stage only. Refresh the changes to see what remains.",
+          done: ["a.txt"],
+          refused: ["only"],
+          reasons: { only: "There is nothing in only/ to stage." },
+          left_out_repositories: 0,
+          left_out_worktrees: 0,
+        }),
+        {
+          status: 422,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-reason": "refused",
+            "x-dux-done": "paths",
+          },
+        },
+      ),
+    )
+    const result = await git.stageMany("s1", ["a.txt", "only"])
+    expect(result).toEqual({
+      done: ["a.txt"],
+      refused: ["only"],
+      reasons: { only: "There is nothing in only/ to stage." },
+      left_out_repositories: 0,
+      left_out_worktrees: 0,
+    })
+  })
+
+  it("rejects with structured ReplyError fields on 409 changed/paths, 422 refused (all refused), and 413 too-large", async () => {
+    const stale = [
+      "None of the 2 selected files are in this worktree's unstaged changes any more, starting with ",
+      chip("a.txt"),
+      ". Refresh the changes and try again.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "paths" }, stale),
+    )
+    const staleErr = await git.stageMany("s1", ["a.txt", "b.txt"]).catch((e: unknown) => e)
+    expect(staleErr).toBeInstanceOf(GitRequestError)
+    expect(staleErr).toMatchObject({
+      kind: "try-again",
+      reason: "changed",
+      subject: "paths",
+      said: stale,
+    })
+
+    const refused = ["There is nothing in ", chip("only/"), " to stage."]
+    fetchMock.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, refused))
+    const refusedErr = await git.stageMany("s1", ["only"]).catch((e: unknown) => e)
+    expect(refusedErr).toBeInstanceOf(GitRequestError)
+    expect(refusedErr).toMatchObject({
+      kind: "wrong",
+      reason: "refused",
+      said: refused,
+    })
+
+    const tooLarge = [
+      "2001 files were named, which is more than the 2000 one request may carry. Select fewer files, or filter the list and act on it in batches.",
+    ]
+    fetchMock.mockResolvedValueOnce(
+      duxAnswer(413, { "x-dux-reason": "too-large", "x-dux-field": "paths" }, tooLarge),
+    )
+    const tooLargeErr = await git.stageMany("s1", ["a.txt"]).catch((e: unknown) => e)
+    expect(tooLargeErr).toBeInstanceOf(GitRequestError)
+    expect(tooLargeErr).toMatchObject({
+      kind: "wrong",
+      reason: "too-large",
+      field: "paths",
+      said: tooLarge,
+    })
   })
 })
 

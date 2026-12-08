@@ -12,6 +12,7 @@ import { NO_EXPANSIONS, loadedChildren, type Expansions } from "@/lib/changesTre
 import { refreshExpandedParents } from "@/lib/changesExpansion"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import { git, type BatchResult, type DiscardConfirmation } from "@/lib/git"
+import { ReplyError, errorNotice } from "@/lib/jsonRequest"
 import { notifyError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notify"
 import { chip, joinProse, prose, type Prose } from "@/lib/prose"
 import {
@@ -24,7 +25,7 @@ import {
   stageLeftOutReason,
 } from "@/lib/discardOutcome"
 import { discardActsOn, stageActsOn } from "@/lib/changedFiles"
-import type { ChangesSlice } from "@/lib/store"
+import { reconcileChanges, type ChangesSlice } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 
 export type ChangesBulkVerb = "stage" | "unstage"
@@ -152,9 +153,11 @@ function bulkResultToast(
 ): void {
   const past = verb === "stage" ? "staged" : "unstaged"
   const notice = verb === "stage" ? leftOutNotice(result) : null
-  if (notice) notifyInfo(notice)
   // Clean stage/unstage stays silent: rows moving between sections is the feedback.
-  if (result.refused.length === 0) return
+  if (result.refused.length === 0) {
+    if (notice) notifyInfo(notice)
+    return
+  }
   const done = selectedFileCount(new Set(result.done), rows)
   const reasons = result.reasons ?? {}
   const gone = result.refused.filter((path) => reasons[path] === undefined)
@@ -172,6 +175,7 @@ function bulkResultToast(
       parts.push(prose`${more} more ${more === 1 ? "row was" : "rows were"} refused too.`)
     }
   }
+  if (notice) parts.push(Array.isArray(notice) ? notice : [notice])
   notifyWarning(joinProse(parts, " "))
 }
 
@@ -250,18 +254,42 @@ async function runBulkTransaction({
   dropActed,
 }: BulkTransaction): Promise<boolean> {
   const section = verb === "stage" ? "unstaged" : "staged"
+  const fallback = `could not ${verb} the files`
   try {
     const result =
       verb === "stage"
         ? await git.stageMany(sessionId, paths)
         : await git.unstageMany(sessionId, paths)
     dropActed(section, paths)
+    if (result.refused.length > 0) {
+      void reconcileChanges(sessionId, { force: false })
+      if (result.done.length > 0) refreshExpandedParents(sessionId, section, result.done)
+    }
     bulkResultToast(verb, result, rows)
     return true
   } catch (error) {
-    notifyError(
-      error instanceof Error ? error.message : `could not ${verb} the files`,
-    )
+    if (error instanceof ReplyError) {
+      const notice = errorNotice(error, fallback)
+      if (error.kind === "partly-done") {
+        dropActed(section, paths)
+        void reconcileChanges(sessionId, { force: false })
+        notifyWarning(notice)
+        return true
+      }
+      if (error.reason === "changed" && error.subject === "paths") {
+        dropActed(section, paths)
+        void reconcileChanges(sessionId)
+        notifyInfo(notice)
+        return false
+      }
+      if (error.reason === "in-the-way") {
+        notifyWarning(notice)
+        return false
+      }
+      notifyError(notice)
+      return false
+    }
+    notifyError(errorNotice(error, fallback))
     return false
   }
 }

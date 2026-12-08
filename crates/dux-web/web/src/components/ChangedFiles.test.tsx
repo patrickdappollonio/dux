@@ -16,6 +16,7 @@ import type * as React from "react"
 
 import type { ChangesSlice, DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW } from "@/lib/hoverReveal"
+import { duxAnswer } from "@/test/duxAnswer"
 import { stubMatchMedia, type MatchMediaStub } from "@/test/matchMedia"
 import { toastText } from "@/test/toastText"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
@@ -29,6 +30,7 @@ import { menuLayout, separatorProblems } from "@/test/menuLayout"
 
 const forceRefreshChanges = vi.fn(() => Promise.resolve())
 const refreshChanges = vi.fn()
+const reconcileChanges = vi.fn(() => Promise.resolve())
 const openEditor = vi.fn()
 const toggleChangesPane = vi.fn()
 const openCommit = vi.fn()
@@ -59,6 +61,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
       useSyncExternalStore(subscribe, () => select(mockState)),
     forceRefreshChanges: () => forceRefreshChanges(),
     refreshChanges: () => refreshChanges(),
+    reconcileChanges: (...args: unknown[]) => reconcileChanges(...args),
     openEditor: (...args: unknown[]) => openEditor(...args),
     toggleChangesPane: (...args: unknown[]) => toggleChangesPane(...args),
     openCommit: (...args: unknown[]) => openCommit(...args),
@@ -206,6 +209,7 @@ beforeEach(() => {
   installBootStubs()
   forceRefreshChanges.mockClear()
   refreshChanges.mockClear()
+  reconcileChanges.mockClear()
   openEditor.mockClear()
   toggleChangesPane.mockClear()
   openCommit.mockClear()
@@ -1211,6 +1215,126 @@ describe("the changes pane's multi-select", () => {
     const button = selectionMenu().getByRole("menuitem", { name: "Stage 1" })
     expect(button.getAttribute("aria-busy")).toBe("false")
     expect(button.hasAttribute("disabled")).toBe(false)
+  })
+
+  it("handles 422 partial batch (x-dux-done: paths), 409 changed/paths, 422 all refused, and 413 too-large through the real git client", async () => {
+    const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
+    const prevStageMany = stageMany.getMockImplementation()
+    const prevUnstageMany = unstageMany.getMockImplementation()
+    stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
+    unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
+
+    const fetchStub = vi.fn()
+    vi.stubGlobal("fetch", fetchStub)
+
+    try {
+      // 1) Partial batch: 422 refused with x-dux-done: paths -> warning once + reconcileChanges, never error or success.
+      fetchStub.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "refused",
+            message: "Staged 1 file, but could not stage b.ts.",
+            done: ["a.ts"],
+            refused: ["b.ts"],
+            reasons: { "b.ts": "There is nothing in b.ts to stage." },
+          }),
+          {
+            status: 422,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "refused",
+              "x-dux-done": "paths",
+            },
+          },
+        ),
+      )
+      render(<ChangedFiles />)
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain("1 file staged.")
+      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain(
+        "There is nothing in b.ts to stage.",
+      )
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(notifySuccess).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
+
+      // 2) Every path already left its section: 409 changed/paths -> info (not error) + reconcileChanges.
+      notifyWarning.mockClear()
+      notifyInfo.mockClear()
+      reconcileChanges.mockClear()
+      const stale: Prose = [
+        "None of the 2 selected files are in this worktree's unstaged changes any more, starting with ",
+        chip("a.ts"),
+        ". Refresh the changes and try again.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "paths" }, stale),
+      )
+      check("a.ts")
+      check("b.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 2" }))
+      await waitFor(() => expect(notifyInfo).toHaveBeenCalledTimes(1))
+      expect(notifyInfo).toHaveBeenCalledWith(stale)
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1")
+
+      // 3) Every path refused: 422 refused without x-dux-done -> dux's reason with chips once.
+      notifyInfo.mockClear()
+      notifyError.mockClear()
+      const allRefused: Prose = ["There is nothing in ", chip("a.ts"), " to stage."]
+      fetchStub.mockResolvedValueOnce(duxAnswer(422, { "x-dux-reason": "refused" }, allRefused))
+      check("a.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(allRefused)
+
+      // 4) Too many files at once: 413 too-large -> dux's sentence naming the limit.
+      notifyError.mockClear()
+      const tooLarge: Prose = [
+        "2001 files were named, which is more than the 2000 one request may carry.",
+      ]
+      fetchStub.mockResolvedValueOnce(
+        duxAnswer(413, { "x-dux-reason": "too-large", "x-dux-field": "paths" }, tooLarge),
+      )
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Stage 1" }))
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyError).toHaveBeenCalledWith(tooLarge)
+
+      // 5) Partial unstage: 422 refused with x-dux-done: paths -> warning once + reconcileChanges.
+      notifyWarning.mockClear()
+      notifyError.mockClear()
+      reconcileChanges.mockClear()
+      fetchStub.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "refused",
+            message: "Unstaged 1 file, but could not unstage other.ts.",
+            done: ["staged.ts"],
+            refused: ["other.ts"],
+          }),
+          {
+            status: 422,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "refused",
+              "x-dux-done": "paths",
+            },
+          },
+        ),
+      )
+      check("staged.ts")
+      fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Unstage 1" }))
+      await waitFor(() => expect(notifyWarning).toHaveBeenCalledTimes(1))
+      expect(proseText(notifyWarning.mock.calls[0]![0] as Prose)).toContain("1 file unstaged.")
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(reconcileChanges).toHaveBeenCalledWith("s1", { force: false })
+    } finally {
+      if (prevStageMany) stageMany.mockImplementation(prevStageMany)
+      if (prevUnstageMany) unstageMany.mockImplementation(prevUnstageMany)
+    }
   })
 })
 

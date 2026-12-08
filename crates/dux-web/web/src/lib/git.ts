@@ -66,12 +66,53 @@ export interface BatchResult extends LeftOut {
   reasons?: Record<string, string>
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string")
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  return Object.values(value).every((item) => typeof item === "string")
+}
+
+function readBatchResult(body: unknown): BatchResult | null {
+  if (typeof body !== "object" || body === null) return null
+  const record = body as Record<string, unknown>
+  if (!isStringArray(record.done) || !isStringArray(record.refused)) return null
+  return {
+    done: record.done,
+    refused: record.refused,
+    ...(isStringRecord(record.reasons) ? { reasons: record.reasons } : {}),
+    ...(typeof record.left_out_repositories === "number"
+      ? { left_out_repositories: record.left_out_repositories }
+      : {}),
+    ...(typeof record.left_out_worktrees === "number"
+      ? { left_out_worktrees: record.left_out_worktrees }
+      : {}),
+  }
+}
+
 async function postGitJson<T>(
   path: string,
   body: Record<string, unknown>,
 ): Promise<T> {
   const outcome = await send<T>("POST", path, { change: true, json: body })
   return jsonBodyOr(outcome, refusal)
+}
+
+/** Sends a bulk stage or unstage: accepts both an all-done reply and a partly-done
+ * refusal carrying `x-dux-done: paths` with the done and refused lists. */
+async function postBatchGit(
+  path: string,
+  body: Record<string, unknown>,
+): Promise<BatchResult> {
+  const outcome = await send<BatchResult>("POST", path, { change: true, json: body })
+  if (outcome.taken) return jsonBodyOr(outcome, refusal)
+  if (outcome.kind === "partly-done" && outcome.stopped?.done.includes("paths")) {
+    const partial = readBatchResult(outcome.body)
+    if (partial !== null) return partial
+  }
+  throw refusal(outcome)
 }
 
 const gitUrl = (sessionId: string, action: string) =>
@@ -87,9 +128,9 @@ export const git = {
     postGit(gitUrl(sessionId, "unstage"), { path }),
   // Stages all paths in one git call and one changed-files broadcast.
   stageMany: (sessionId: string, paths: string[]) =>
-    postGitJson<BatchResult>(gitUrl(sessionId, "stage-files"), { paths }),
+    postBatchGit(gitUrl(sessionId, "stage-files"), { paths }),
   unstageMany: (sessionId: string, paths: string[]) =>
-    postGitJson<BatchResult>(gitUrl(sessionId, "unstage-files"), { paths }),
+    postBatchGit(gitUrl(sessionId, "unstage-files"), { paths }),
   // Sequential per-file requests because parallel git checkouts contend on index.lock and
   // one refusal should not block the rest; stops early only on a row-driven refusal.
   discardMany: async (
