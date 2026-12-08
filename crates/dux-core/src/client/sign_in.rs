@@ -3,8 +3,8 @@
 //! `remotes.toml` and sent as a bearer token with every request.
 
 use super::connect::{
-    answered_for_legacy_reason, legacy_json_reason, rate_limited_error, refusal_for_reason,
-    reply_sentence,
+    answered_for_legacy_reason, legacy_json_reason, rate_limited_error, reasonless_not_found,
+    refusal_for_reason, reply_sentence,
 };
 use super::remotes::Remote;
 use super::transport::{HttpTransport, Method, Request, Response, Transport, TransportError};
@@ -152,7 +152,7 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
             {
                 return None;
             }
-            Ok(reply) => reply_sentence(&reply),
+            Ok(reply) => sign_in_refused(name, &target, &reply).message,
             Err(error) => error.message,
         };
         Some(format!(
@@ -195,6 +195,9 @@ fn sign_in_refused(name: &str, target: &str, reply: &Response) -> CliError {
             Exit::NotRunning,
             format!("{target} does not answer: HTTP status {}", reply.status),
         );
+    }
+    if let Some(sentence) = reasonless_not_found(target, reply) {
+        return CliError::new(Exit::Failed, sentence);
     }
     CliError::new(Exit::Failed, reply_sentence(reply))
 }
@@ -652,7 +655,6 @@ mod tests {
             ("broken config plain (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#, Exit::Failed, broken_plain),
             ("broken config (json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
-            ("bare 404 json", 404, &[], r#"{"error":"not_found"}"#, Exit::Failed, "not_found"),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
             ("refused host (legacy plain)", 403, &[], "this dux server does not serve the requested host", Exit::Failed, "this dux server does not serve the requested host"),
         ];
@@ -665,12 +667,74 @@ mod tests {
             ("banned (reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("broken config (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
-            ("bare 404 json", 404, &[], r#"{"error":"not_found"}"#, Exit::Failed, "not_found"),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
         ];
         assert_refusal_cases("look", status_cases, |remote| {
             look("work", remote).unwrap_err()
         });
+
+        // A 404 without dux's reason is told as a full sentence naming the remote and status,
+        // never the bare token `not_found`, for status reads, sign-in/sign-out, and ordinary
+        // commands alike.
+        let (_fake, addr) = FakeDux::tcp(|_| Reply::json(404, r#"{"error":"not_found"}"#));
+        let remote = Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: Some("T0K".to_string()),
+            instance: None,
+        };
+        let want_404 = format!(
+            "work (http://{addr}) answered with HTTP status 404 and no dux reason; the address \
+             may not be a dux, or it may be an older one."
+        );
+        for (kind, err) in [
+            ("look", look("work", &remote).unwrap_err()),
+            ("login", login("work", &remote, "pw").unwrap_err()),
+            ("logout", logout("work", &remote, "T0K").unwrap_err()),
+        ] {
+            assert_eq!(
+                (err.exit, err.message.as_str()),
+                (Exit::Failed, want_404.as_str()),
+                "{kind} bare 404 json"
+            );
+        }
+
+        let (_fake_ord, ord_addr) = FakeDux::tcp(|seen| match seen.path.as_str() {
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":true,"required_here":true,"signed_in":true}"#,
+            ),
+            "/api/v1/build" => Reply::json(200, r#"{"version":"v1.2.3","process":"p","api":1}"#),
+            _ => Reply::json(404, r#"{"error":"not_found"}"#),
+        });
+        let ord_remote = Remote {
+            url: format!("http://{ord_addr}"),
+            insecure: false,
+            token: Some("T0K".to_string()),
+            instance: None,
+        };
+        let client = crate::client::connect::connect(
+            &crate::client::connect::Target::Remote {
+                name: "work".into(),
+                remote: ord_remote,
+            },
+            std::path::Path::new("/nonexistent/dux.lock"),
+        )
+        .expect("connect for ordinary 404");
+        let ord_err = client
+            .get_json::<serde_json::Value>("/api/v1/projects")
+            .unwrap_err();
+        assert_eq!(
+            (ord_err.exit, ord_err.message.as_str()),
+            (
+                Exit::Failed,
+                format!(
+                    "work (http://{ord_addr}) answered with HTTP status 404 and no dux reason; \
+                     the address may not be a dux, or it may be an older one."
+                )
+                .as_str()
+            )
+        );
     }
 
     #[test]

@@ -173,6 +173,9 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
         let dux_refusal = serde_json::from_slice::<serde_json::Value>(&reply.body)
             .is_ok_and(|json| json.get("error").is_some_and(serde_json::Value::is_string));
         if dux_refusal {
+            if let Some(sentence) = reasonless_not_found(target, reply) {
+                return Err(CliError::new(Exit::Failed, sentence));
+            }
             return Err(CliError::new(Exit::Failed, reply_sentence(reply)));
         }
         // No dux route answers these without its error code.
@@ -442,6 +445,9 @@ impl Client {
                 .sentence(&self.target)
                 .unwrap_or_else(|| reply_sentence(reply));
             return CliError::new(exit, sentence);
+        }
+        if let Some(sentence) = reasonless_not_found(&self.target, reply) {
+            return CliError::new(Exit::Failed, sentence);
         }
         let exit = match reply.status {
             409 => Exit::Refused,
@@ -728,6 +734,26 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+pub(crate) fn reasonless_not_found(target: &str, reply: &Response) -> Option<String> {
+    if reply.status != 404 {
+        return None;
+    }
+    let sentence = format!(
+        "{target} answered with HTTP status 404 and no dux reason; the address may not be a dux, \
+         or it may be an older one."
+    );
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
+        let has_message = json
+            .get("message")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty());
+        return (!has_message).then_some(sentence);
+    }
+    let text = String::from_utf8_lossy(&reply.body);
+    let trimmed = text.trim();
+    (trimmed.is_empty() || trimmed.starts_with('<') || trimmed == "not_found").then_some(sentence)
 }
 
 /// The sentence a refusal carries: a JSON `message`, a known auth `error`
@@ -1441,7 +1467,10 @@ mod tests {
             (remote, 503, vec![], "Service Unavailable".into(), Exit::NotRunning, "Service Unavailable".into()),
             (remote, 504, vec![], "Gateway Timeout".into(), Exit::NotRunning, "Gateway Timeout".into()),
             (remote, 404, vec![(REASON, "unknown"), (crate::answer::SUBJECT_HEADER, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#.into(), Exit::Failed, "That address is not one dux answers.".into()),
-            (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "not_found".into()),
+            (remote, 404, vec![], r#"{"error":"not_found"}"#.into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
+            (remote, 404, vec![], "not_found".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
+            (remote, 404, vec![], String::new(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
+            (remote, 404, vec![], "<html><body>Not Found</body></html>".into(), Exit::Failed, "work (http://box:3890) answered with HTTP status 404 and no dux reason; the address may not be a dux, or it may be an older one.".into()),
             (remote, 404, vec![], r#"{"error":"not_found","message":"No such endpoint."}"#.into(), Exit::Failed, "No such endpoint.".into()),
         ];
         for (remote, status, headers, body, exit, message) in cases {
