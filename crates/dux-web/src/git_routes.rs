@@ -303,10 +303,7 @@ async fn validate_changed_path(
                 };
                 Ok(on_staged || on_unstaged)
             });
-        result.map_err(|e| {
-            let lock_state = index_lock_state(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), lock_state)
-        })
+        result.map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
     .await;
     match checked {
@@ -320,12 +317,11 @@ async fn validate_changed_path(
         .subject(Subject::File)
         .into_response()
         .into()),
-        Ok(Err((e, canonical, locked))) => Err(git_error_response(
+        Ok(Err((e, canonical))) => Err(git_error_response(
             "read this worktree's changed files",
             worktree,
             &e,
             canonical.as_deref(),
-            locked,
         )),
         Err(e) => Err(task_failed("check the changed files", &e)
             .into_response()
@@ -392,26 +388,11 @@ async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, Rout
         })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IndexLockState {
-    Locked,
-    Unlocked,
-}
-
-fn index_lock_state(worktree: &Path) -> IndexLockState {
-    if dux_core::git::index_is_locked(worktree) {
-        IndexLockState::Locked
-    } else {
-        IndexLockState::Unlocked
-    }
-}
-
 fn git_error_response(
     action: &str,
     worktree: &Path,
     e: &anyhow::Error,
     canonical: Option<&Path>,
-    lock_state: IndexLockState,
 ) -> RouteRejection {
     if let Some(refusal) = e.downcast_ref::<dux_core::git::Refusal>() {
         return Answer::prose(Reason::Refused, refusal.redacted(worktree, canonical))
@@ -438,19 +419,6 @@ fn git_error_response(
             .retry_after(INDEX_LOCK_RETRY_AFTER_SECS)
             .into_response()
             .into();
-    }
-    if lock_state == IndexLockState::Locked {
-        dux_core::logger::warn(&format!("[web] could not {action} (index locked): {e:#}"));
-        return Answer::new(
-            Reason::InTheWay,
-            format!(
-                "Could not {action}. Another git program, such as the agent, a terminal or an \
-                 editor, is using this worktree right now. Wait for it to finish, then try again."
-            ),
-        )
-        .retry_after(INDEX_LOCK_RETRY_AFTER_SECS)
-        .into_response()
-        .into();
     }
     dux_core::logger::warn(&format!("[web] could not {action}: {e:#}"));
     let detail =
@@ -484,26 +452,22 @@ where
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
         let _turn = turn;
-        op().map_err(|e| {
-            let lock_state = index_lock_state(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), lock_state)
-        })
+        op().map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
     .await
     {
         Ok(Ok(value)) => Ok(value),
         // Something lives where the operation would delete: a conflict, named in the sentence.
-        Ok(Err((e, _, _))) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
+        Ok(Err((e, _))) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
             Err(Answer::new(Reason::InTheWay, e.to_string())
                 .into_response()
                 .into())
         }
-        Ok(Err((e, canonical, lock_state))) => Err(git_error_response(
+        Ok(Err((e, canonical))) => Err(git_error_response(
             action,
             &worktree,
             &e,
             canonical.as_deref(),
-            lock_state,
         )),
         Err(e) => Err(task_failed(action, &e).into_response().into()),
     }
@@ -528,20 +492,12 @@ where
         let _turn = turn;
         let mut refused_prose = None;
         let res = op(&mut refused_prose);
-        res.map_err(|e| {
-            let lock_state = index_lock_state(&wt);
-            (
-                e,
-                refused_prose,
-                std::fs::canonicalize(&wt).ok(),
-                lock_state,
-            )
-        })
+        res.map_err(|e| (e, refused_prose, std::fs::canonicalize(&wt).ok()))
     })
     .await
     {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err((e, refused_prose, _, _)))
+        Ok(Err((e, refused_prose, _)))
             if e.downcast_ref::<dux_core::destructive::Refused>().is_some() =>
         {
             let answer = match refused_prose {
@@ -550,12 +506,11 @@ where
             };
             Err(answer.into_response().into())
         }
-        Ok(Err((e, _, canonical, lock_state))) => Err(git_error_response(
+        Ok(Err((e, _, canonical))) => Err(git_error_response(
             action,
             &worktree,
             &e,
             canonical.as_deref(),
-            lock_state,
         )),
         Err(e) => Err(task_failed(action, &e).into_response().into()),
     }
@@ -647,15 +602,13 @@ async fn unstage(
 async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRejection> {
     let wt = worktree.to_path_buf();
     match tokio::task::spawn_blocking(move || {
-        dux_core::git::discard_classify(&wt, &path).map_err(|e| {
-            let lock_state = index_lock_state(&wt);
-            (e, std::fs::canonicalize(&wt).ok(), lock_state)
-        })
+        dux_core::git::discard_classify(&wt, &path)
+            .map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
     .await
     {
         Ok(Ok(untracked)) => Ok(untracked),
-        Ok(Err((e, canonical, locked))) => {
+        Ok(Err((e, canonical))) => {
             if let Some(classified) = e.downcast_ref::<dux_core::git::DiscardClassifyError>() {
                 let answer = match classified {
                     dux_core::git::DiscardClassifyError::InvalidPath(prose) => Answer::prose(
@@ -680,7 +633,6 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
                 worktree,
                 &e,
                 canonical.as_deref(),
-                locked,
             ))
         }
         Err(e) => Err(task_failed("check the file to discard", &e)
@@ -922,20 +874,16 @@ async fn partition_batch(
                 }
                 Ok((done, refused))
             })
-            .map_err(|e| {
-                let lock_state = index_lock_state(&wt);
-                (e, std::fs::canonicalize(&wt).ok(), lock_state)
-            })
+            .map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
     .await;
     match partition {
         Ok(Ok(split)) => Ok(split),
-        Ok(Err((e, canonical, locked))) => Err(git_error_response(
+        Ok(Err((e, canonical))) => Err(git_error_response(
             "read this worktree's changed files",
             worktree,
             &e,
             canonical.as_deref(),
-            locked,
         )),
         Err(e) => Err(task_failed("read this worktree's changed files", &e)
             .into_response()
@@ -3786,6 +3734,31 @@ mod tests {
         let (status, headers, body) = post_answer(&app, uri, r#"{"message":"hook fails"}"#).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(hdr(&headers, "x-dux-reason"), Some("failed"));
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("lint check failed on f.txt")),
+            "{body}"
+        );
+
+        // A failing hook while index.lock happens to exist (as when an agent's
+        // `git status` takes the lock while the hook runs) must still answer 500
+        // failed with the hook's message intact, never 409 in-the-way.
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ntouch .git/index.lock\necho 'lint check failed on f.txt' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let (status, headers, body) =
+            post_answer(&app, uri, r#"{"message":"hook fails with lock"}"#).await;
+        assert!(
+            worktree.join(".git/index.lock").exists(),
+            "the lock file existed when git commit exited"
+        );
+        std::fs::remove_file(worktree.join(".git/index.lock")).unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(hdr(&headers, "x-dux-reason"), Some("failed"));
+        assert!(headers.get("retry-after").is_none(), "{body}");
         assert!(
             body["message"]
                 .as_str()

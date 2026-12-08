@@ -1174,6 +1174,7 @@ fn pull_origin_branch(
     if !output.status.success() {
         return Err(lock.explain(
             git_failure("git merge --ff-only", repo_path, &output),
+            &output,
             Some(repo_path),
         ));
     }
@@ -2105,6 +2106,7 @@ pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()>
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --keep", worktree, &out),
+            &out,
             Some(worktree),
         ));
     }
@@ -2140,6 +2142,7 @@ pub(crate) fn rewind_worktree(worktree: &Path, from: &str, to: &str) -> Result<(
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --hard", worktree, &out),
+            &out,
             Some(worktree),
         ));
     }
@@ -5928,7 +5931,7 @@ fn run_pathspecs_output<P: AsRef<[u8]>>(
     if !output.status.success() {
         let error = anyhow!("{what} failed: {}", String::from_utf8_lossy(&output.stderr));
         return Err(match lock {
-            Some(lock) => lock.explain(error, None),
+            Some(lock) => lock.explain(error, &output, None),
             None => error,
         });
     }
@@ -5967,6 +5970,7 @@ pub fn unstage_file(worktree_path: &Path, file_path: &str) -> Result<()> {
                 "git reset failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ),
+            &output,
             None,
         ));
     }
@@ -6193,11 +6197,6 @@ pub fn redact_prose(
     crate::prose::Prose::from_segments(segments)
 }
 
-/// Whether `worktree`'s git `index.lock` file currently exists on disk.
-pub fn index_is_locked(worktree: &Path) -> bool {
-    index_lock_path(worktree).is_some_and(|path| fs::symlink_metadata(path).is_ok())
-}
-
 /// Whether git tracks a path being discarded: an untracked one is deleted, a
 /// tracked one restored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6307,6 +6306,7 @@ pub fn discard_confirmed<'c>(
                 "git checkout failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ),
+            &output,
             None,
         ));
     }
@@ -6857,9 +6857,17 @@ impl IndexLockWait {
         (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_prose(path).plain())
     }
 
-    /// `error` with the refusal note appended, when there is one; `redact` is the
-    /// worktree whose path git's own text had stripped, so it reads the same way.
-    pub(crate) fn explain(&self, error: anyhow::Error, redact: Option<&Path>) -> anyhow::Error {
+    /// `error` with the refusal note appended when git exited because `index.lock`
+    /// stopped it and the lock is still on disk; `redact` strips the worktree path.
+    pub(crate) fn explain(
+        &self,
+        error: anyhow::Error,
+        output: &std::process::Output,
+        redact: Option<&Path>,
+    ) -> anyhow::Error {
+        if !stopped_by_index_lock(output) {
+            return error;
+        }
         let Some(note) = self.refusal_note() else {
             return error;
         };
@@ -6874,6 +6882,17 @@ impl IndexLockWait {
             note,
         })
     }
+}
+
+/// Git's lockfile refusal calls `die()` (exit 128) and names `index.lock` on
+/// stderr; other failures (hooks, missing identity) never match even when a lock
+/// happens to exist at the same time.
+fn stopped_by_index_lock(output: &std::process::Output) -> bool {
+    output.status.code() == Some(128)
+        && output
+            .stderr
+            .windows(b"index.lock".len())
+            .any(|window| window == b"index.lock")
 }
 
 /// What to do about an index lock over a minute old, which may be a crash's leftover;
@@ -6932,6 +6951,7 @@ pub fn commit(worktree_path: &Path, message: &str) -> Result<String> {
     if !output.status.success() {
         return Err(lock.explain(
             git_failure("git commit", worktree_path, &output),
+            &output,
             Some(worktree_path),
         ));
     }
