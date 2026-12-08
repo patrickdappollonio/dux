@@ -16,8 +16,16 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     created.push(body)
     if (!body.use_existing_branch) {
       return new Response(
-        JSON.stringify({ existing_branch: { name: "feature-old", location: "local" } }),
-        { status: 409, headers: { "content-type": "application/json" } },
+        JSON.stringify({
+          error: "existing-branch",
+          message:
+            "A branch named feature-old already exists (local), so dux did not create the agent. Create it on that branch, or choose another name.",
+          existing_branch: { name: "feature-old", location: "local" },
+        }),
+        {
+          status: 409,
+          headers: { "content-type": "application/json", "x-dux-reason": "existing-branch" },
+        },
       )
     }
     return new Response(JSON.stringify({ id: "op-1" }), {

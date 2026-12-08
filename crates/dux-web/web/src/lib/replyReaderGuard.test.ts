@@ -20,6 +20,7 @@ const ALLOWED = new Set(["lib/reply.ts", "lib/apiFetch.ts"])
 
 const SENDS = /\b(?:api)?[fF]etch\(/
 const READS = /\.ok\b|\.json\(\)|\.text\(\)|\breadErrorBody\(/g
+const STATUS_COMPARED = /\b(?:reply|resp|response)\.status\s*(?:===|!==|==|!=|<=|>=|<|>)/g
 
 describe("the one reader of dux's replies", () => {
   it("is the only place a module that sends a request reads its reply", () => {
@@ -30,6 +31,17 @@ describe("the one reader of dux's replies", () => {
       const source = withoutComments(readFileSync(path, "utf8"))
       if (!SENDS.test(source)) continue
       for (const match of source.matchAll(READS)) findings.push(`${file}: ${match[0]}`)
+    }
+    expect(findings).toEqual([])
+  })
+
+  it("is the only place that decides anything from a reply's status number", () => {
+    const findings: string[] = []
+    for (const path of sourceFilesUnder(root)) {
+      const file = relative(root, path)
+      if (ALLOWED.has(file)) continue
+      const source = withoutComments(readFileSync(path, "utf8"))
+      for (const match of source.matchAll(STATUS_COMPARED)) findings.push(`${file}: ${match[0]}`)
     }
     expect(findings).toEqual([])
   })

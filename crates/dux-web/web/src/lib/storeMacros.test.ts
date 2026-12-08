@@ -85,6 +85,13 @@ function reply(status: number, body?: unknown): Response {
   } as unknown as Response
 }
 
+// The headers of dux's answer to a whole-set save whose list changed since the
+// dialog read it.
+const CHANGED_LIST_HEADERS: Record<string, string> = {
+  "x-dux-reason": "changed",
+  "x-dux-subject": "list",
+}
+
 // dux's answer to a whole-set save it could not write to config.toml.
 function notWritten(what: "macros were" | "global environment variables were"): Response {
   return duxAnswer(500, { "x-dux-reason": "failed" }, [
@@ -168,7 +175,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       status: 409,
       json: async () => JSON.parse(body),
       text: async () => body,
-      headers: { get: () => null },
+      headers: { get: (name: string) => CHANGED_LIST_HEADERS[name] ?? null },
     } as unknown as Response
   }
   if (u.includes("/api/v1/macros")) {
@@ -183,7 +190,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         status: 409,
         json: async () => JSON.parse(body),
         text: async () => body,
-        headers: { get: () => null },
+        headers: { get: (name: string) => CHANGED_LIST_HEADERS[name] ?? null },
       } as unknown as Response
     }
     if (failMacrosPut) {

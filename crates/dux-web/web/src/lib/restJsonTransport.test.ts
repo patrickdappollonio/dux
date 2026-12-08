@@ -8,7 +8,7 @@ import { SessionsApiError, sessionsApi } from "./sessionsApi"
 import { TabsApiError, tabsApi } from "./tabsApi"
 import { TerminalsApiError, terminalsApi } from "./terminalsApi"
 
-function stubResponse(status: number, body: string | Error) {
+function stubResponse(status: number, body: string | Error, headers: Record<string, string> = {}) {
   const text = vi.fn(async () => {
     if (body instanceof Error) throw body
     return body
@@ -17,6 +17,7 @@ function stubResponse(status: number, body: string | Error) {
     ok: status >= 200 && status < 300,
     status,
     text,
+    headers: { get: (name: string) => headers[name] ?? null },
   })) as unknown as typeof fetch
   vi.stubGlobal("fetch", fetchMock)
   return {
@@ -252,7 +253,15 @@ describe("tabsApi close", () => {
 
 describe("sessionsApi error bodies", () => {
   it("keeps parsed JSON on a failed response", async () => {
-    stubResponse(409, JSON.stringify({ existing_branch: { name: "feature" } }))
+    stubResponse(
+      409,
+      JSON.stringify({
+        error: "existing-branch",
+        message: "A branch named feature already exists (local).",
+        existing_branch: { name: "feature" },
+      }),
+      { "x-dux-reason": "existing-branch" },
+    )
 
     const error = await sessionsApi
       .create({ kind: "new", project_id: "p1" })
@@ -260,6 +269,7 @@ describe("sessionsApi error bodies", () => {
 
     expect(error).toBeInstanceOf(SessionsApiError)
     expect(error).toMatchObject({
+      reason: "existing-branch",
       body: { existing_branch: { name: "feature" } },
     })
   })

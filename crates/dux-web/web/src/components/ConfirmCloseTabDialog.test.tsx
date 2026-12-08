@@ -237,6 +237,7 @@ describe("ConfirmCloseTabDialog", () => {
     const answers = [
       {
         status: 409,
+        reason: "attached",
         body: {
           error: "attached",
           blockers: [
@@ -252,7 +253,7 @@ describe("ConfirmCloseTabDialog", () => {
           ],
         },
       },
-      { status: 200, body: { detached: true } },
+      { status: 200, reason: null, body: { detached: true } },
     ]
     // The real store behind the dialog keeps its own boot running on real
     // timers (its app socket reconnecting, then asking the sign-in status), and
@@ -266,7 +267,7 @@ describe("ConfirmCloseTabDialog", () => {
         ok: answer.status < 300,
         status: answer.status,
         text: async () => JSON.stringify(answer.body),
-        headers: { get: () => null },
+        headers: { get: (name: string) => (name === "x-dux-reason" ? answer.reason : null) },
       }
     })
     vi.stubGlobal("fetch", fetchMock)

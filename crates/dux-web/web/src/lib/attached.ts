@@ -73,13 +73,10 @@ export function forceConnectedQuery(
   return `${first ? "?" : "&"}force_connected=${keys}`
 }
 
-/** The blockers of an `attached` refusal, or `null` for any other answer. */
-export function attachedBlockers(
-  status: number,
-  body: unknown,
-): AttachedBlocker[] | null {
-  if (status !== 409 || !isRecord(body) || body.error !== "attached") return null
-  if (!Array.isArray(body.blockers)) return null
+/** The blockers in the body of an `attached` refusal, or `null` when the body
+ * names none. */
+export function attachedBlockers(body: unknown): AttachedBlocker[] | null {
+  if (!isRecord(body) || !Array.isArray(body.blockers)) return null
   return body.blockers
     .map(blockerFrom)
     .filter((b): b is AttachedBlocker => b !== null)

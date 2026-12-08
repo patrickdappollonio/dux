@@ -64,7 +64,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
 
 function saidIn(outcome: Outcome<unknown>): string | Prose | null {
   if (outcome.reason === "unbuilt") return outcome.prose
-  if (outcome.reply.status === 0) return null
+  if (unansweredOutcome(outcome)) return null
   const stated = statedMessage(outcome)
   if (stated !== null) return outcome.message === stated ? outcome.prose : stated
   // A plain-text body is the sentence; any other body is data, not words.
@@ -154,7 +154,7 @@ export function refusedReplyError(
   }
   const read = answerRead(outcome)
   if (outcome.reason === "attached") {
-    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
+    const blockers = attachedBlockers(outcome.body)
     if (blockers !== null) return new AttachedReplyError(blockers, read.said)
   }
   return toError(outcome)
