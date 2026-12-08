@@ -672,10 +672,10 @@ mod tests {
         assert_refusal_cases("look", status_cases, |remote| {
             look("work", remote).unwrap_err()
         });
+    }
 
-        // A 404 without dux's reason is told as a full sentence naming the remote and status,
-        // never the bare token `not_found`, for status reads, sign-in/sign-out, and ordinary
-        // commands alike.
+    #[test]
+    fn a_reasonless_404_is_told_as_a_full_sentence_naming_the_remote_and_status() {
         let (_fake, addr) = FakeDux::tcp(|_| Reply::json(404, r#"{"error":"not_found"}"#));
         let remote = Remote {
             url: format!("http://{addr}"),
@@ -766,19 +766,94 @@ mod tests {
         }
     }
 
+    type ExitCase = (
+        &'static str,
+        u16,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        Exit,
+        Exit,
+    );
+
+    fn assert_exit_case(case: ExitCase) {
+        use crate::client::connect::{Target, connect};
+
+        let (label, status, headers, body, want_exit, want_change_exit) = case;
+        let owned: Vec<(&'static str, String)> = headers
+            .iter()
+            .map(|(k, v)| (*k, (*v).to_string()))
+            .collect();
+        let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":true,"required_here":true,"signed_in":true}"#,
+            ),
+            "/api/v1/build" => Reply::json(200, r#"{"version":"v1.2.3","process":"p","api":1}"#),
+            _ => Reply::with_headers(status, &owned, body),
+        });
+        let remote = Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: Some("T0K".to_string()),
+            instance: None,
+        };
+        let unreachable_msg = format!("work (http://{addr}) does not answer: HTTP status {status}");
+
+        let client = connect(
+            &Target::Remote {
+                name: "work".into(),
+                remote: remote.clone(),
+            },
+            std::path::Path::new("/nonexistent/dux.lock"),
+        )
+        .expect("connect for ordinary command");
+
+        for (kind, err) in [
+            ("login", login("work", &remote, "pw").unwrap_err()),
+            ("logout", logout("work", &remote, "T0K").unwrap_err()),
+            (
+                "read",
+                client
+                    .get_json::<serde_json::Value>("/api/v1/projects")
+                    .unwrap_err(),
+            ),
+        ] {
+            assert_eq!(err.exit, want_exit, "{kind} {label}: {}", err.message);
+            if want_exit == Exit::NotRunning {
+                assert_eq!(err.message, unreachable_msg, "{kind} {label}");
+            }
+        }
+
+        let change_err = client
+            .change(Method::Post, "/api/v1/sessions/a1/kill", None)
+            .unwrap_err();
+        assert_eq!(
+            change_err.exit, want_change_exit,
+            "change {label}: {}",
+            change_err.message
+        );
+        match want_change_exit {
+            Exit::Unknown => {
+                for needle in [
+                    format!("server error {status}"),
+                    "whether the change was made is unknown".to_string(),
+                    "Check before running it again.".to_string(),
+                ] {
+                    assert!(
+                        change_err.message.contains(&needle),
+                        "change {label} missing {needle:?}: {}",
+                        change_err.message
+                    );
+                }
+            }
+            Exit::NotRunning => assert_eq!(change_err.message, unreachable_msg, "change {label}"),
+            _ => {}
+        }
+    }
+
     #[test]
     fn exit_codes_agree_across_login_logout_and_ordinary_commands() {
         use crate::answer::REASON_HEADER as R;
-        use crate::client::connect::{Target, connect};
-
-        type ExitCase = (
-            &'static str,
-            u16,
-            &'static [(&'static str, &'static str)],
-            &'static str,
-            Exit,
-            Exit,
-        );
 
         #[rustfmt::skip]
         let cases: &[ExitCase] = &[
@@ -791,109 +866,8 @@ mod tests {
             ("rate limited (429 reason)", 429, &[(R, "rate-limited"), ("retry-after", "5")], r#"{"error":"rate_limited","retry_after_seconds":5,"message":"Too many sign-in attempts."}"#, Exit::Refused, Exit::Refused),
             ("wrong password (401 reason)", 401, &[(R, "wrong-password")], r#"{"error":"wrong_password","message":"That password is not right."}"#, Exit::Failed, Exit::Failed),
         ];
-
-        let lock = std::path::Path::new("/nonexistent/dux.lock");
-        for &(label, status, headers, body, want_exit, want_change_exit) in cases {
-            let owned: Vec<(&'static str, String)> = headers
-                .iter()
-                .map(|(k, v)| (*k, (*v).to_string()))
-                .collect();
-            let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
-                "/api/v1/auth/status" => Reply::json(
-                    200,
-                    r#"{"password_set":true,"required_here":true,"signed_in":true}"#,
-                ),
-                "/api/v1/build" => {
-                    Reply::json(200, r#"{"version":"v1.2.3","process":"p","api":1}"#)
-                }
-                _ => Reply::with_headers(status, &owned, body),
-            });
-            let remote = Remote {
-                url: format!("http://{addr}"),
-                insecure: false,
-                token: Some("T0K".to_string()),
-                instance: None,
-            };
-            let unreachable_msg =
-                format!("work (http://{addr}) does not answer: HTTP status {status}");
-
-            let login_err = login("work", &remote, "pw").unwrap_err();
-            assert_eq!(
-                login_err.exit, want_exit,
-                "login {label}: {}",
-                login_err.message
-            );
-            if want_exit == Exit::NotRunning {
-                assert_eq!(login_err.message, unreachable_msg, "login {label}");
-            }
-
-            let logout_err = logout("work", &remote, "T0K").unwrap_err();
-            assert_eq!(
-                logout_err.exit, want_exit,
-                "logout {label}: {}",
-                logout_err.message
-            );
-            if want_exit == Exit::NotRunning {
-                assert_eq!(logout_err.message, unreachable_msg, "logout {label}");
-            }
-
-            let client = connect(
-                &Target::Remote {
-                    name: "work".into(),
-                    remote: remote.clone(),
-                },
-                lock,
-            )
-            .expect("connect for ordinary command");
-            let read_err = client
-                .get_json::<serde_json::Value>("/api/v1/projects")
-                .unwrap_err();
-            assert_eq!(
-                read_err.exit, want_exit,
-                "read {label}: {}",
-                read_err.message
-            );
-            if want_exit == Exit::NotRunning {
-                assert_eq!(read_err.message, unreachable_msg, "read {label}");
-            }
-
-            let change_err = client
-                .change(Method::Post, "/api/v1/sessions/a1/kill", None)
-                .unwrap_err();
-            assert_eq!(
-                change_err.exit, want_change_exit,
-                "change {label}: {}",
-                change_err.message
-            );
-            match want_change_exit {
-                Exit::Unknown => {
-                    assert!(
-                        change_err
-                            .message
-                            .contains(&format!("server error {status}")),
-                        "change {label}: {}",
-                        change_err.message
-                    );
-                    assert!(
-                        change_err
-                            .message
-                            .contains("whether the change was made is unknown"),
-                        "change {label}: {}",
-                        change_err.message
-                    );
-                    assert!(
-                        change_err
-                            .message
-                            .contains("Check before running it again."),
-                        "change {label}: {}",
-                        change_err.message
-                    );
-                }
-                Exit::NotRunning => {
-                    assert_eq!(change_err.message, unreachable_msg, "change {label}");
-                }
-                _ => {}
-            }
+        for &case in cases {
+            assert_exit_case(case);
         }
 
         // Reasonless 502/503/504 on /api/v1/auth/status (plain text, not HTML) also exits 4.
