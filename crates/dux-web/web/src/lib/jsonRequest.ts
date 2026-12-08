@@ -25,8 +25,8 @@ export interface AnswerRead {
   /** The operation record the answer names, or null. */
   operation: string | null
   /** dux's own sentence, with its names as chips when dux sent them, or the
-   * app's own for a request it could not send; null when the reply carried no
-   * sentence or no reply came. */
+   * app's own for a request it could not put together; null when the reply
+   * carried no sentence or no reply came. */
   said: string | Prose | null
   /** True when no answer says whether the change was made. */
   unsure: boolean
@@ -63,6 +63,7 @@ export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
 }
 
 function saidIn(outcome: Outcome<unknown>): string | Prose | null {
+  if (outcome.reason === "unbuilt") return outcome.prose
   if (outcome.reply.status === 0) return null
   const stated = statedMessage(outcome)
   if (stated !== null) return outcome.message === stated ? outcome.prose : stated
@@ -166,35 +167,10 @@ type RequestErrorFactory = (
   read: AnswerRead,
 ) => Error
 
-interface JsonRequestOptions {
-  mapSerializationErrors?: boolean
-}
-
 /** Per request: `read` marks a request that changes nothing, whatever its
  * method; every other request is sent as a change. */
 export interface RequestOptions {
   read?: boolean
-}
-
-// A request whose body could not be written was never sent, so nothing changed.
-const UNBUILT =
-  "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
-
-function serializeJsonBody(body: unknown): string | undefined {
-  return body === undefined ? undefined : JSON.stringify(body)
-}
-
-/** Serializes `body` as JSON, throwing `onError` with the unbuilt sentence if
- * serialization fails so no request goes out. */
-export function serializeJsonBodyOr(
-  body: unknown,
-  onError: (message: string, read: AnswerRead) => Error,
-): string | undefined {
-  try {
-    return serializeJsonBody(body)
-  } catch {
-    throw onError(UNBUILT, { ...answerRead(null), said: UNBUILT })
-  }
 }
 
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
@@ -206,31 +182,16 @@ function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactor
   })
 }
 
-export function createJsonRequest(
-  createError: RequestErrorFactory,
-  options: JsonRequestOptions = {},
-) {
-  const mapSerializationErrors = options.mapSerializationErrors ?? false
-
+export function createJsonRequest(createError: RequestErrorFactory) {
   return async function request<T>(
     method: string,
     path: string,
     body?: unknown,
     requestOptions: RequestOptions = {},
   ): Promise<T> {
-    const headers: Record<string, string> = {}
-    if (body !== undefined) {
-      headers["content-type"] = "application/json"
-    }
-
-    const payload = mapSerializationErrors
-      ? serializeJsonBodyOr(body, (message, read) => createError(message, 0, "", read))
-      : serializeJsonBody(body)
-
     const outcome = await send<T>(method, path, {
       change: requestOptions.read !== true,
-      raw: payload,
-      headers,
+      json: body,
       connection: true,
     })
     return bodyOr(outcome, (failed) => outcomeError(failed, createError))

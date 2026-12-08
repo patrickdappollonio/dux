@@ -101,13 +101,13 @@ const NOT_WRITTEN_ENV = [
 ]
 
 // dux's answer to a change it took whose config.toml write is followed by a record.
-function writeRecord(state: "running" | "failed", message: string): Response {
-  return new Response(JSON.stringify({ id: "op-7", state, kind: "config.write", message }), {
+function writeRecord(state: "running" | "failed", message: string, id = "op-7"): Response {
+  return new Response(JSON.stringify({ id, state, kind: "config.write", message }), {
     status: 202,
     headers: {
       "content-type": "application/json",
-      "x-dux-operation": "op-7",
-      location: "/api/v1/operations/op-7",
+      "x-dux-operation": id,
+      location: `/api/v1/operations/${id}`,
     },
   })
 }
@@ -573,8 +573,13 @@ describe("a whole-set save dux refuses", () => {
 
 // dux ends a write's record in a status keyed by the record's id, which reaches
 // the browser that asked as well as the answer does.
-function writeEnded(mod: Awaited<ReturnType<typeof loadStore>>, tone: string, message: string) {
-  mod.eventsSocket.onEvent({ event: "status", key: "op-7", tone, message })
+function writeEnded(
+  mod: Awaited<ReturnType<typeof loadStore>>,
+  tone: string,
+  message: string,
+  key = "op-7",
+) {
+  mod.eventsSocket.onEvent({ event: "status", key, tone, message })
 }
 
 describe("a whole-set save whose record already says it failed", () => {
@@ -638,6 +643,27 @@ describe("a whole-set save whose record already says it failed", () => {
       expect(toast.error).toHaveBeenCalledTimes(1)
     },
   )
+})
+
+describe("the writes whose failure was told here", () => {
+  it("forgets only the oldest once 20 are remembered, so the others are still not told twice", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    let next = 0
+    answerFor = (url, init) =>
+      url.includes("/api/v1/global-env") && init?.method === "PUT"
+        ? Promise.resolve(writeRecord("failed", "The save was not written: disk full.", `op-${next}`))
+        : undefined
+    mod.openGlobalEnv()
+    for (next = 1; next <= 21; next += 1) {
+      mod.saveGlobalEnv({ FOO: `edited-${next}` })
+      await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    }
+    writeEnded(mod, "error", "The save was not written: disk full.", "op-2")
+    expect(toast.error).not.toHaveBeenCalled()
+    writeEnded(mod, "error", "The save was not written: disk full.", "op-1")
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("a change dux took but has no record of", () => {

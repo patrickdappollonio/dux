@@ -104,8 +104,9 @@ export const SUBJECTS = [
 export type Subject = (typeof SUBJECTS)[number]
 
 /** Why no reply came: the client's own deadline passed, the network failed,
- * or the caller cancelled the request. */
-export type Unanswered = "timeout" | "network" | "aborted"
+ * the caller cancelled the request, or the body could not be written so the
+ * request was never sent. */
+export type Unanswered = "timeout" | "network" | "aborted" | "unbuilt"
 
 export interface Stopped {
   field: string | null
@@ -521,7 +522,7 @@ export function unanswered(
   return {
     kind: "no-answer",
     reason: why,
-    changed: options.change && why !== "aborted" ? "unknown" : "no",
+    changed: options.change && why !== "aborted" && why !== "unbuilt" ? "unknown" : "no",
     cause,
     taken: false,
     body: undefined,
@@ -543,6 +544,9 @@ function unansweredSentence(
 ): string {
   if (why === "network") return "Could not reach the server."
   if (why === "aborted") return "The request was cancelled before the server answered."
+  if (why === "unbuilt") {
+    return "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
+  }
   const after = String(Math.round((options.timeoutMs ?? 0) / 1000))
   return options.change
     ? `The server did not answer within ${after} seconds, so it is not known whether this was done. Look before trying it again.`
@@ -568,7 +572,8 @@ export interface SendOptions {
 }
 
 /** Sends one request to dux and reads its reply. Never rejects, except with
- * `AuthInterruptedError` when the sign-in gate stops the request. */
+ * `AuthInterruptedError` when the sign-in gate stops the request. A JSON body
+ * that cannot be written resolves as an `unbuilt` no-answer without sending. */
 export async function send<T = unknown>(
   method: string,
   path: string,
@@ -581,7 +586,11 @@ export async function send<T = unknown>(
   let body: BodyInit | undefined = options.raw
   if (options.json !== undefined) {
     headers["content-type"] = "application/json"
-    body = JSON.stringify(options.json)
+    try {
+      body = JSON.stringify(options.json)
+    } catch (e) {
+      return unanswered("unbuilt", e, { change })
+    }
   }
   const controller = new AbortController()
   let timedOut = false
@@ -693,7 +702,8 @@ export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
   return outcome.kind === "no-answer" && outcome.reply.status === 0
 }
 
-/** True when a `no-answer` reason is a client-side non-reply (timeout, network drop, or abort). */
+/** True when no reply came, whatever the reason: the request timed out, the
+ * network failed, the caller cancelled it, or it was never sent. */
 export function isUnansweredReason(reason: Reason | Unanswered | null): reason is Unanswered {
-  return reason === "timeout" || reason === "network" || reason === "aborted"
+  return reason === "timeout" || reason === "network" || reason === "aborted" || reason === "unbuilt"
 }

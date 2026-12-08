@@ -38,8 +38,6 @@ function asReplyError(outcome: Outcome<unknown>): Error {
  * `said`, dux's sentence, tells the person. */
 export type Taken = { kind: "done" } | { kind: "running" } | { kind: "unrecorded"; said: string }
 
-export { RecordFailedError } from "./jsonRequest"
-
 /** A change dux took and wrote or is writing; any other outcome throws: a
  * record of the write that already failed as `RecordFailedError`, the rest
  * as `toError` builds it. */

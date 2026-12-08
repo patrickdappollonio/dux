@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { setConnectionId } from "./connection"
+import { type ReplyError, isServerNoAnswer } from "./jsonRequest"
 import { PAGE_HEADER, pageSeatId } from "./pageSeat"
 import { ProjectsApiError, projectsApi } from "./projectsApi"
 import { SessionsApiError, sessionsApi } from "./sessionsApi"
@@ -38,7 +39,6 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       projectsApi.patch("p1", value as never),
     requestAnsweringBody: () => projectsApi.worktreeCounts(),
-    mapsSerializationFailure: false,
   },
   {
     name: "sessionsApi",
@@ -48,7 +48,6 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       sessionsApi.patch("s1", value as never),
     requestAnsweringBody: () => sessionsApi.startupLogs("s1"),
-    mapsSerializationFailure: false,
   },
   {
     name: "tabsApi",
@@ -59,7 +58,6 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       tabsApi.patch("s1", "tab1", value as never),
     requestAnsweringBody: () => tabsApi.reorder("s1", ["tab1"]),
-    mapsSerializationFailure: true,
   },
   {
     name: "terminalsApi",
@@ -69,7 +67,6 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       terminalsApi.reorder([value as never]),
     requestAnsweringBody: () => terminalsApi.list(),
-    mapsSerializationFailure: true,
   },
 ]
 
@@ -112,7 +109,7 @@ describe.each(clients)("$name JSON transport", (client) => {
     expect(JSON.parse(init.body as string)).toBeTypeOf("object")
   })
 
-  it("preserves the client's serialization-failure behavior", async () => {
+  it("rejects a body that cannot be serialized with the client's typed status-zero error, unsent", async () => {
     const serializationError = new Error("could not serialize")
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
@@ -127,15 +124,12 @@ describe.each(clients)("$name JSON transport", (client) => {
       .catch((reason: unknown) => reason)
 
     expect(fetchMock).not.toHaveBeenCalled()
-    if (client.mapsSerializationFailure) {
-      // Never sent, so nothing changed: said as such, never as dux not answering.
-      const unbuilt =
-        "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
-      expect(error).toBeInstanceOf(client.ErrorType)
-      expect(error).toMatchObject({ message: unbuilt, status: 0, said: unbuilt, unsure: false })
-    } else {
-      expect(error).toBe(serializationError)
-    }
+    // Never sent, so nothing changed: said as such, never as dux not answering.
+    const unbuilt =
+      "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
+    expect(error).toBeInstanceOf(client.ErrorType)
+    expect(error).toMatchObject({ message: unbuilt, status: 0, said: unbuilt, unsure: false })
+    expect(isServerNoAnswer(error as ReplyError)).toBe(false)
   })
 
   it("parses a successful JSON response", async () => {
