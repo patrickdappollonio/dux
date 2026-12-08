@@ -911,11 +911,7 @@ pub(crate) fn projects(
                 } else {
                     provider.map(Some)
                 },
-                auto_reopen: match (auto_reopen, no_auto_reopen) {
-                    (true, _) => Some(true),
-                    (_, true) => Some(false),
-                    _ => None,
-                },
+                auto_reopen: flag_pair_answer((auto_reopen, no_auto_reopen)),
                 startup_command: if no_startup_command {
                     Some(None)
                 } else {
