@@ -1038,6 +1038,7 @@ async fn integration_suite_router_checks_answer_contract() {
         "/api/v1/probe-unreasoned",
         axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "no reason").into_response() }),
     );
-    let app = dux_web::server::build_app(handle, probe, dux_web::server::RouterParams::plain_http());
+    let app =
+        dux_web::server::build_app(handle, probe, dux_web::server::RouterParams::plain_http());
     let _ = get(app, "/api/v1/probe-unreasoned").await;
 }

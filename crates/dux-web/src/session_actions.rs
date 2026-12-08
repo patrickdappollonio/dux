@@ -929,25 +929,23 @@ struct DeleteBody {
     branches: Option<dux_core::branch_history::BranchAnswersWire>,
 }
 
-async fn read_delete_body(body: axum::body::Body) -> Result<Vec<u8>, Response> {
+async fn read_delete_body(body: axum::body::Body) -> Result<Vec<u8>, Box<Answer>> {
     use futures_util::StreamExt;
     let mut out = Vec::new();
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let Ok(chunk) = chunk else {
-            return Err(Answer::new(
+            return Err(Box::new(Answer::new(
                 Reason::Invalid,
                 "The agent was not deleted: the request body could not be read.",
-            )
-            .into_response());
+            )));
         };
         if chunk.len() > DELETE_BODY_LIMIT.saturating_sub(out.len()) {
-            return Err(Answer::new(
+            return Err(Box::new(Answer::new(
                 Reason::TooLarge,
                 "The agent was not deleted: the request body is larger than this route takes. \
                  Make it smaller and send it again.",
-            )
-            .into_response());
+            )));
         }
         out.extend_from_slice(&chunk);
     }
@@ -970,7 +968,7 @@ async fn delete_session(
     let headers = parts.headers;
     let body = match read_delete_body(body).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(answer) => return answer.into_response(),
     };
     let body: DeleteBody = if body.is_empty() {
         DeleteBody::default()

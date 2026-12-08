@@ -285,9 +285,10 @@ nothing first.
 - A wait that runs out says the outcome is unknown, prints the id, and exits 6. The change
   has not been stopped: it carries on, and `dux operations show <id>` tells you how it
   ends.
-- A change whose answer is lost (the connection drops after the change was sent) or that
-  is answered with a server error, by dux or by a proxy in front of it, may or may not
-  have been made, so it also exits 6. Check before running it again.
+- A change whose answer is lost (the connection drops after the change was sent), whose
+  answer says dux stopped answering before reporting the outcome, or that is answered with
+  a server error carrying no dux reason (such as from a proxy in front of dux) may or may
+  not have been made, so it also exits 6. Check before running it again.
 
 > [!NOTE]
 > A second `dux agents add` that runs while another agent is still being created waits for
@@ -546,8 +547,8 @@ Scripts can rely on these:
 
 Too many sign-in attempts (rate limited) exits 3; a wrong password, a banned address or a
 broken `[server.auth]` on the server exits 1; a 502, 503 or 504 with no dux reason exits 4
-for a read, sign-in or sign-out and for a change answered 503, and exits 6 for a change
-answered 502 or 504.
+for a read, sign-in or sign-out and for a change answered 503, and a 500, 502 or 504 with
+no dux reason exits 6 for a change.
 
 `dux operations show <id>` exits 0 for a change that succeeded, 1 for one that failed or
 partly failed, and 6 for one still running.

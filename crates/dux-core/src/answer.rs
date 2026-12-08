@@ -553,7 +553,7 @@ mod tests {
             DonePart::parse("folder-partly"),
             Some(DonePart::FolderPartly)
         );
-        assert_eq!(Reason::parse("still-writing"), None);
+        assert_eq!(Reason::parse("not-a-reason"), None);
         assert_eq!(Subject::parse(""), None);
         assert_eq!(DonePart::parse("unknown-part"), None);
     }

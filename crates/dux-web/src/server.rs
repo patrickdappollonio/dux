@@ -980,8 +980,9 @@ async fn assert_answer_contract(request: Request, next: Next) -> Response {
         .get(REASON_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_else(|| panic!("{method} {uri}: {status} lacks {REASON_HEADER}"));
-    let reason = Reason::parse(token)
-        .unwrap_or_else(|| panic!("{method} {uri}: {status} carries unknown {REASON_HEADER}: {token:?}"));
+    let reason = Reason::parse(token).unwrap_or_else(|| {
+        panic!("{method} {uri}: {status} carries unknown {REASON_HEADER}: {token:?}")
+    });
     assert_eq!(
         status.as_u16(),
         reason.status(),
@@ -1029,6 +1030,7 @@ fn build_app_with_routes(
     let guard_allowed_hosts = live_limits.allowed_hosts();
     let live_auth = live_limits.auth();
     let auth = start_auth(&engine, &params, &live_auth);
+    let allowlist = build_host_allowlist(&params, guard_allowed_hosts, live_auth);
     let connections = Arc::new(match params.connections_gauge {
         Some(gauge) => crate::rest_common::ConnectionRegistry::with_events_gauge(gauge),
         None => crate::rest_common::ConnectionRegistry::new(),
@@ -1092,39 +1094,42 @@ fn build_app_with_routes(
     #[cfg(not(test))]
     let raw_routes = None;
     let router = gated_routes(state, extra_gated);
-
-    // Host allowlist, outermost so it runs before the access log; active when any bound
-    // address or configured host exists.
-    let host_rules = !params.bound_ips.is_empty() || !params.configured_hosts.is_empty();
-    let app = {
-        // Rule 4 reads the live limits' set rather than the list handed in, so a
-        // config reload rewrites `allowed_hosts` under this router.
-        let mut allowlist = crate::host_guard::HostAllowlist::new(
-            &params.bound_ips,
-            &[],
-            params.tailscale_host_literals,
-        )
-        .with_live_configured_hosts(guard_allowed_hosts);
-        if let Some(cell) = params.live_tailscale_host_literals {
-            allowlist = allowlist.with_live_tailscale_literals(cell);
-        }
-        if let Some(names) = params.live_own_magicdns_name {
-            allowlist = allowlist.with_live_own_magicdns_name(names);
-        }
-        if let Some(cell) = params.live_exposure {
-            allowlist = allowlist.with_exposure(cell, Arc::new(move || live_auth.has_password()));
-        }
-        if !host_rules {
-            allowlist = allowlist.without_host_rules();
-        }
-        crate::host_guard::host_allowlist_layer(router, allowlist)
-            // Outermost of all: the control socket's route set is decided before
-            // anything else reads the request.
-            .layer(middleware::from_fn(
-                crate::control_socket::control_socket_routes,
-            ))
-    };
+    let app = crate::host_guard::host_allowlist_layer(router, allowlist)
+        // Outermost of all: the control socket's route set is decided before
+        // anything else reads the request.
+        .layer(middleware::from_fn(
+            crate::control_socket::control_socket_routes,
+        ));
     (app, raw_routes)
+}
+
+fn build_host_allowlist(
+    params: &RouterParams,
+    guard_allowed_hosts: crate::host_guard::LiveHostNames,
+    live_auth: Arc<crate::auth::LiveAuth>,
+) -> crate::host_guard::HostAllowlist {
+    let host_rules = !params.bound_ips.is_empty() || !params.configured_hosts.is_empty();
+    // Rule 4 reads the live limits' set rather than the list handed in, so a
+    // config reload rewrites `allowed_hosts` under this router.
+    let mut allowlist = crate::host_guard::HostAllowlist::new(
+        &params.bound_ips,
+        &[],
+        params.tailscale_host_literals,
+    )
+    .with_live_configured_hosts(guard_allowed_hosts);
+    if let Some(cell) = params.live_tailscale_host_literals.clone() {
+        allowlist = allowlist.with_live_tailscale_literals(cell);
+    }
+    if let Some(names) = params.live_own_magicdns_name.clone() {
+        allowlist = allowlist.with_live_own_magicdns_name(names);
+    }
+    if let Some(cell) = params.live_exposure.clone() {
+        allowlist = allowlist.with_exposure(cell, Arc::new(move || live_auth.has_password()));
+    }
+    if !host_rules {
+        allowlist = allowlist.without_host_rules();
+    }
+    allowlist
 }
 
 /// Per-request access-log middleware: print `method path status latencyms` after the

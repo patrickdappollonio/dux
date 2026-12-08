@@ -1032,6 +1032,10 @@ mod tests {
 
         let unknown = client.operation("op-missing").unwrap_err();
         assert_eq!(unknown.exit, Exit::Failed);
-        assert!(unknown.message.contains("op-missing"), "{}", unknown.message);
+        assert!(
+            unknown.message.contains("op-missing"),
+            "{}",
+            unknown.message
+        );
     }
 }

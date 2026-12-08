@@ -1012,10 +1012,8 @@ pub struct DuxPath<T>(pub T);
 
 impl<T, S> axum::extract::FromRequestParts<S> for DuxPath<T>
 where
-    axum::extract::Path<T>: axum::extract::FromRequestParts<
-            S,
-            Rejection = axum::extract::rejection::PathRejection,
-        >,
+    axum::extract::Path<T>:
+        axum::extract::FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
     S: Send + Sync,
 {
     type Rejection = crate::answer::Answer;

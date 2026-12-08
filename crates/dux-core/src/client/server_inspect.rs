@@ -621,6 +621,17 @@ mod tests {
         );
     }
 
+    fn unknown_log_reply(subject: &str, body: &str) -> Reply {
+        Reply::with_headers(
+            404,
+            &[
+                (crate::answer::REASON_HEADER, "unknown".to_string()),
+                (crate::answer::SUBJECT_HEADER, subject.to_string()),
+            ],
+            body,
+        )
+    }
+
     #[test]
     fn with_dux_stopped_the_log_is_the_file_the_config_names() {
         let dir = private_dir();
@@ -640,12 +651,8 @@ mod tests {
         std::fs::write(dir.path().join("server.log"), "from file\n").unwrap();
         let (_fake, _lock, client) = local_dux(dir.path(), |path| {
             if path.starts_with("/api/v1/server/log") {
-                Reply::with_headers(
-                    404,
-                    &[
-                        (crate::answer::REASON_HEADER, "unknown".to_string()),
-                        (crate::answer::SUBJECT_HEADER, "server-log".to_string()),
-                    ],
+                unknown_log_reply(
+                    "server-log",
                     &serde_json::json!({ "error": "unknown", "message": NO_SERVER_LOG })
                         .to_string(),
                 )
@@ -679,14 +686,7 @@ mod tests {
                 "route"
             };
             if path.starts_with("/api/v1/server/log") {
-                Reply::with_headers(
-                    404,
-                    &[
-                        (crate::answer::REASON_HEADER, "unknown".to_string()),
-                        (crate::answer::SUBJECT_HEADER, subject.to_string()),
-                    ],
-                    "Nothing is logged here.",
-                )
+                unknown_log_reply(subject, "Nothing is logged here.")
             } else {
                 Reply::json(404, "{}")
             }
@@ -748,7 +748,10 @@ mod tests {
             body: NO_SERVER_LOG.as_bytes().to_vec(),
             ..Response::default()
         };
-        assert!(matches!(refused(&client, &reasonless), LogRefused::Other(_)));
+        assert!(matches!(
+            refused(&client, &reasonless),
+            LogRefused::Other(_)
+        ));
 
         let reasoned = Response {
             status: 404,

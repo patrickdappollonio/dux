@@ -596,13 +596,16 @@ fn a_config_reset_refuses_while_another_dux_holds_the_lock_and_touches_nothing()
     }
 }
 
+type FakeReply = (u16, &'static [(&'static str, &'static str)], &'static str);
+
 /// Answer each request on a socket in `dir` from `reply`, given its method and
 /// path, as a running dux would, and hold `dux.lock` naming that socket.
 fn serve_as_dux(
     dir: &std::path::Path,
-    reply: fn(&str, &str) -> (u16, &'static [(&'static str, &'static str)], &'static str),
+    reply: fn(&str, &str) -> FakeReply,
 ) -> dux_core::lockfile::SingleInstanceLock {
-    use std::io::{BufRead, BufReader, Write};
+    use std::fmt::Write as _;
+    use std::io::{BufRead, BufReader, Write as _};
     let socket = dir.join("dux.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind the socket");
     std::thread::spawn(move || {
@@ -626,7 +629,7 @@ fn serve_as_dux(
             };
             let mut extra = String::new();
             for (name, value) in headers {
-                extra.push_str(&format!("{name}: {value}\r\n"));
+                let _ = write!(extra, "{name}: {value}\r\n");
             }
             let _ = write!(
                 reader.get_mut(),

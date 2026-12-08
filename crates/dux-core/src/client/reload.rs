@@ -231,7 +231,8 @@ mod tests {
                 (
                     409,
                     Some("in-the-way"),
-                    r#"{"error":"in-the-way","message":"another change is in the way"}"#.to_string(),
+                    r#"{"error":"in-the-way","message":"another change is in the way"}"#
+                        .to_string(),
                 ),
                 String::new(),
                 ReloadAnswer::InTheWay("another change is in the way".to_string()),

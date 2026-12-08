@@ -19,9 +19,7 @@ use dux_core::storage::SessionStore;
 use tower::ServiceExt;
 
 use crate::auth::Arrival;
-use crate::server::{
-    AppState, RouterParams, build_app_and_routes, build_app_and_routes_unchecked,
-};
+use crate::server::{AppState, RouterParams, build_app_and_routes, build_app_and_routes_unchecked};
 use crate::test_support::{bootstrap_test_engine, sample_agent, spawn_test_engine, test_paths};
 
 /// Extract every registered path template from axum's `Router` debug output.
@@ -141,7 +139,9 @@ async fn check_response(label: &str, response: Response) -> Result<(), String> {
     }
     if status == StatusCode::ACCEPTED {
         if let Some(reason) = response.headers().get(REASON_HEADER) {
-            return Err(format!("{label}: 202 must not carry {REASON_HEADER}: {reason:?}"));
+            return Err(format!(
+                "{label}: 202 must not carry {REASON_HEADER}: {reason:?}"
+            ));
         }
         let without_record = response
             .headers()
@@ -219,49 +219,64 @@ async fn check_response(label: &str, response: Response) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum RequestShape {
+    UnknownId,
+    ValidForStopped,
+}
+
+#[derive(Clone, Copy)]
+enum Transport {
+    Http,
+    ControlSocket,
+}
+
 /// Build a request for `(method, template)` aimed at hitting either an unknown
 /// id or (with the engine stopped) a syntactically valid request that reaches
 /// the engine.
-fn request_for(method: &Method, template: &str, valid_for_stopped: bool) -> Request<Body> {
-    let uri = if !valid_for_stopped {
-        let path = fill_params(template, |_| "no-such-id-0000");
-        match template {
-            "/api/v1/sessions/{id}/files/raw"
-            | "/api/v1/terminals/{tid}/files/raw"
-            | "/api/v1/projects/{pid}/terminals/{tid}/files/raw" => {
-                format!("{path}?path=missing.txt")
+fn request_for(method: &Method, template: &str, shape: RequestShape) -> Request<Body> {
+    let uri = match shape {
+        RequestShape::UnknownId => {
+            let path = fill_params(template, |_| "no-such-id-0000");
+            match template {
+                "/api/v1/sessions/{id}/files/raw"
+                | "/api/v1/terminals/{tid}/files/raw"
+                | "/api/v1/projects/{pid}/terminals/{tid}/files/raw" => {
+                    format!("{path}?path=missing.txt")
+                }
+                "/api/v1/file-drop" => format!("{path}?pty=no-such-id-0000&filename=test.txt"),
+                "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
+                    format!("{path}?path=/tmp/no-such-worktree")
+                }
+                _ => path,
             }
-            "/api/v1/file-drop" => format!("{path}?pty=no-such-id-0000&filename=test.txt"),
-            "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
-                format!("{path}?path=/tmp/no-such-worktree")
-            }
-            _ => path,
         }
-    } else {
-        let path = fill_params(template, |param| match param {
-            "id" if template.starts_with("/api/v1/projects/") => "p1",
-            "id" if template.starts_with("/api/v1/operations/") => "op-1",
-            "id" => "s1",
-            "pid" => "p1",
-            "tab" => "s1-slot",
-            "tid" => "t1",
-            "row" => "trow-1",
-            "name" => "m1",
-            _ => "valid-id",
-        });
-        match template {
-            "/api/v1/sessions/{id}/files/raw"
-            | "/api/v1/terminals/{tid}/files/raw"
-            | "/api/v1/projects/{pid}/terminals/{tid}/files/raw" => {
-                format!("{path}?path=README.md")
+        RequestShape::ValidForStopped => {
+            let path = fill_params(template, |param| match param {
+                "id" if template.starts_with("/api/v1/projects/") => "p1",
+                "id" if template.starts_with("/api/v1/operations/") => "op-1",
+                "id" => "s1",
+                "pid" => "p1",
+                "tab" => "s1-slot",
+                "tid" => "t1",
+                "row" => "trow-1",
+                "name" => "m1",
+                _ => "valid-id",
+            });
+            match template {
+                "/api/v1/sessions/{id}/files/raw"
+                | "/api/v1/terminals/{tid}/files/raw"
+                | "/api/v1/projects/{pid}/terminals/{tid}/files/raw" => {
+                    format!("{path}?path=README.md")
+                }
+                "/api/v1/file-drop" => format!("{path}?pty=s1&filename=test.txt"),
+                "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
+                    format!("{path}?path=/tmp/wt-1")
+                }
+                "/api/v1/projects/inspect" => format!("{path}?path=/tmp"),
+                "/api/v1/sessions/{id}/changes/children" => format!("{path}?side=unstaged&dir=src"),
+                _ => path,
             }
-            "/api/v1/file-drop" => format!("{path}?pty=s1&filename=test.txt"),
-            "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
-                format!("{path}?path=/tmp/wt-1")
-            }
-            "/api/v1/projects/inspect" => format!("{path}?path=/tmp"),
-            "/api/v1/sessions/{id}/changes/children" => format!("{path}?side=unstaged&dir=src"),
-            _ => path,
         }
     };
 
@@ -271,10 +286,9 @@ fn request_for(method: &Method, template: &str, valid_for_stopped: bool) -> Requ
             Body::from("hello")
         } else {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
-            let payload = if valid_for_stopped {
-                valid_json_body(method, template)
-            } else {
-                "{}"
+            let payload = match shape {
+                RequestShape::ValidForStopped => valid_json_body(method, template),
+                RequestShape::UnknownId => "{}",
             };
             Body::from(payload)
         }
@@ -292,7 +306,9 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
         ("POST", "/api/v1/projects/reorder") => {
             r#"{"project_ids":["p1"],"expected_project_ids":["p1"]}"#
         }
-        ("PUT", "/api/v1/projects/{id}/env/{name}") => r#"{"value":"1"}"#,
+        ("PUT", "/api/v1/projects/{id}/env/{name}" | "/api/v1/global-env/{name}") => {
+            r#"{"value":"1"}"#
+        }
         ("POST", "/api/v1/projects/{id}/base-branch") => r#"{"branch":"main"}"#,
         ("POST", "/api/v1/projects/{id}/leftover-folders/delete") => {
             r#"{"path":"/tmp/wt-1","delete_branches":[]}"#
@@ -303,17 +319,16 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
         ("POST", "/api/v1/sessions/reorder-global") => {
             r#"{"session_ids":["s1"],"expected_session_ids":["s1"]}"#
         }
-        ("POST", "/api/v1/sidebar/order") => {
-            r#"{"rows":["s1"],"expected_rows":["s1"]}"#
-        }
-        ("POST", "/api/v1/sessions/{id}/pull-requests") => {
+        ("POST", "/api/v1/sidebar/order") => r#"{"rows":["s1"],"expected_rows":["s1"]}"#,
+        ("POST", "/api/v1/sessions/{id}/pull-requests" | "/api/v1/pull-requests/resolve") => {
             r#"{"reference":"owner/repo#1"}"#
         }
-        ("POST", "/api/v1/sessions/{id}/pull-requests/detach")
-        | ("POST", "/api/v1/sessions/{id}/pull-requests/hide")
-        | ("POST", "/api/v1/sessions/{id}/pull-requests/show") => {
-            r#"{"url":"https://github.com/owner/repo/pull/1"}"#
-        }
+        (
+            "POST",
+            "/api/v1/sessions/{id}/pull-requests/detach"
+            | "/api/v1/sessions/{id}/pull-requests/hide"
+            | "/api/v1/sessions/{id}/pull-requests/show",
+        ) => r#"{"url":"https://github.com/owner/repo/pull/1"}"#,
         ("POST", "/api/v1/sessions/{id}/pull-requests/move") => {
             r#"{"url":"https://github.com/owner/repo/pull/1","direction":"up"}"#
         }
@@ -321,7 +336,6 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
             r#"{"urls":["https://github.com/owner/repo/pull/1"]}"#
         }
         ("POST", "/api/v1/sessions/{id}/pull-requests/sort") => r#"{"sort":"manual"}"#,
-        ("POST", "/api/v1/pull-requests/resolve") => r#"{"reference":"owner/repo#1"}"#,
         ("POST", "/api/v1/pull-requests/clone-destination") => {
             r#"{"path":"/tmp/dst","host":"github.com","owner_repo":"owner/repo"}"#
         }
@@ -329,21 +343,21 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
             r#"{"tab_ids":["s1-slot"],"expected_tab_ids":["s1-slot"]}"#
         }
         ("PUT", "/api/v1/sessions/{id}/focused-tab") => r#"{"tab_id":"s1-slot"}"#,
-        ("POST", "/api/v1/terminals/reorder") => {
+        ("POST", "/api/v1/terminals/reorder" | "/api/v1/terminal-rows/{row}/reorder") => {
             r#"{"terminal_ids":["t1"],"expected_terminal_ids":["t1"]}"#
         }
         ("POST", "/api/v1/terminals/place") => r#"{"terminal_id":"t1","position":0}"#,
-        ("POST", "/api/v1/terminal-rows/{row}/reorder") => {
-            r#"{"terminal_ids":["t1"],"expected_terminal_ids":["t1"]}"#
-        }
-        ("POST", "/api/v1/sessions/{id}/git/stage")
-        | ("POST", "/api/v1/sessions/{id}/git/unstage")
-        | ("POST", "/api/v1/sessions/{id}/git/discard")
-        | ("POST", "/api/v1/sessions/{id}/changes/delete-file") => r#"{"path":"README.md"}"#,
-        ("POST", "/api/v1/sessions/{id}/git/stage-files")
-        | ("POST", "/api/v1/sessions/{id}/git/unstage-files") => {
-            r#"{"paths":["README.md"]}"#
-        }
+        (
+            "POST",
+            "/api/v1/sessions/{id}/git/stage"
+            | "/api/v1/sessions/{id}/git/unstage"
+            | "/api/v1/sessions/{id}/git/discard"
+            | "/api/v1/sessions/{id}/changes/delete-file",
+        ) => r#"{"path":"README.md"}"#,
+        (
+            "POST",
+            "/api/v1/sessions/{id}/git/stage-files" | "/api/v1/sessions/{id}/git/unstage-files",
+        ) => r#"{"paths":["README.md"]}"#,
         ("POST", "/api/v1/sessions/{id}/git/commit") => r#"{"message":"Commit message"}"#,
         ("POST", p)
             if p.ends_with("/files/read")
@@ -356,17 +370,12 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
         {
             r#"{"path":"README.md"}"#
         }
-        ("POST", p) if p.ends_with("/files/write") => {
-            r#"{"path":"README.md","content":"hello"}"#
-        }
-        ("POST", p) if p.ends_with("/files/rename") => {
-            r#"{"from":"a.txt","to":"b.txt"}"#
-        }
+        ("POST", p) if p.ends_with("/files/write") => r#"{"path":"README.md","content":"hello"}"#,
+        ("POST", p) if p.ends_with("/files/rename") => r#"{"from":"a.txt","to":"b.txt"}"#,
         ("POST", "/api/v1/browse/mkdir") => r#"{"parent":"/tmp","name":"sub"}"#,
         ("PUT", "/api/v1/macros") => r#"{"version":"v1","macros":[]}"#,
         ("PUT", "/api/v1/macros/{name}") => r#"{"text":"hi","surface":"both"}"#,
         ("PUT", "/api/v1/global-env") => r#"{"version":"v1","env":{}}"#,
-        ("PUT", "/api/v1/global-env/{name}") => r#"{"value":"1"}"#,
         ("PUT", "/api/v1/providers") => {
             r#"{"version":"v1","default_provider":"claude","providers":[]}"#
         }
@@ -375,9 +384,7 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
         ("POST", "/api/v1/config/instance-identity") => r#"{"label":"box"}"#,
         ("POST", "/api/v1/server/tailscale-mode") => r#"{"mode":"no"}"#,
         ("PUT", "/api/v1/config/raw") => r#"{"content":"","token":"t"}"#,
-        ("POST", "/api/v1/auth/login") | ("POST", "/api/v1/auth/cli-login") => {
-            r#"{"password":"secret"}"#
-        }
+        ("POST", "/api/v1/auth/login" | "/api/v1/auth/cli-login") => r#"{"password":"secret"}"#,
         ("POST", "/api/v1/auth/password") => r#"{"password":"a-strong-password-here-123"}"#,
         _ => "{}",
     }
@@ -386,21 +393,23 @@ fn valid_json_body(method: &Method, template: &str) -> &'static str {
 async fn walk_routes(
     app: &Router,
     routes: &[(Method, String)],
-    valid_for_stopped: bool,
-    over_control_socket: bool,
+    shape: RequestShape,
+    transport: Transport,
 ) -> Vec<String> {
     let mut violations = Vec::new();
     for (method, template) in routes {
-        let mut req = request_for(method, template, valid_for_stopped);
-        if over_control_socket {
+        let mut req = request_for(method, template, shape);
+        if matches!(transport, Transport::ControlSocket) {
             req.extensions_mut()
                 .insert(axum::extract::ConnectInfo(Arrival::Unix { uid: 1000 }));
         }
-        let mode = match (valid_for_stopped, over_control_socket) {
-            (false, false) => "unknown-id",
-            (false, true) => "unknown-id/control-socket",
-            (true, false) => "stopped-engine",
-            (true, true) => "stopped-engine/control-socket",
+        let mode = match (shape, transport) {
+            (RequestShape::UnknownId, Transport::Http) => "unknown-id",
+            (RequestShape::UnknownId, Transport::ControlSocket) => "unknown-id/control-socket",
+            (RequestShape::ValidForStopped, Transport::Http) => "stopped-engine",
+            (RequestShape::ValidForStopped, Transport::ControlSocket) => {
+                "stopped-engine/control-socket"
+            }
         };
         let label = format!("{mode} {method} {template}");
         let resp = app.clone().oneshot(req).await.unwrap();
@@ -446,8 +455,16 @@ async fn every_route_answers_within_the_scheme_for_unknown_ids_and_a_stopped_eng
     let (app, raw_routes) = build_app_and_routes(handle, Router::<AppState>::new(), test_params());
     let routes = discover_routes(&raw_routes).await;
 
-    let mut violations = walk_routes(&app, &routes, false, false).await;
-    violations.extend(walk_routes(&app, &routes, false, true).await);
+    let mut violations = walk_routes(&app, &routes, RequestShape::UnknownId, Transport::Http).await;
+    violations.extend(
+        walk_routes(
+            &app,
+            &routes,
+            RequestShape::UnknownId,
+            Transport::ControlSocket,
+        )
+        .await,
+    );
 
     // Static assets miss, unmatched /api/ path, and wrong-method requests.
     for (label, method, uri) in [
@@ -476,14 +493,33 @@ async fn every_route_answers_within_the_scheme_for_unknown_ids_and_a_stopped_eng
     let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
     let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
     let (stopped_handle, join) = spawn_test_engine(stopped_engine);
-    let (stopped_app, stopped_raw) =
-        build_app_and_routes(stopped_handle.clone(), Router::<AppState>::new(), test_params());
+    let (stopped_app, stopped_raw) = build_app_and_routes(
+        stopped_handle.clone(),
+        Router::<AppState>::new(),
+        test_params(),
+    );
     let stopped_routes = discover_routes(&stopped_raw).await;
     stopped_handle.shutdown().await;
     let _ = join.join();
 
-    violations.extend(walk_routes(&stopped_app, &stopped_routes, true, false).await);
-    violations.extend(walk_routes(&stopped_app, &stopped_routes, true, true).await);
+    violations.extend(
+        walk_routes(
+            &stopped_app,
+            &stopped_routes,
+            RequestShape::ValidForStopped,
+            Transport::Http,
+        )
+        .await,
+    );
+    violations.extend(
+        walk_routes(
+            &stopped_app,
+            &stopped_routes,
+            RequestShape::ValidForStopped,
+            Transport::ControlSocket,
+        )
+        .await,
+    );
 
     assert!(
         violations.is_empty(),
@@ -532,7 +568,7 @@ async fn a_route_added_without_the_scheme_fails_the_walk() {
         .into_iter()
         .filter(|(_, p)| p.starts_with("/api/v1/probe-"))
         .collect();
-    let violations = walk_routes(&app, &probe_only, false, false).await;
+    let violations = walk_routes(&app, &probe_only, RequestShape::UnknownId, Transport::Http).await;
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(
         violations
@@ -559,6 +595,70 @@ const ALLOWED_STATUS_CONSTS: &[&str] = &[
     "NOT_MODIFIED",
 ];
 
+fn mask_block_comment(bytes: &[u8], i: &mut usize, out: &mut String) {
+    out.push_str("  ");
+    *i += 2;
+    let mut depth = 1usize;
+    while *i < bytes.len() && depth > 0 {
+        if bytes[*i] == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'*' {
+            depth += 1;
+            out.push_str("  ");
+            *i += 2;
+        } else if bytes[*i] == b'*' && *i + 1 < bytes.len() && bytes[*i + 1] == b'/' {
+            depth -= 1;
+            out.push_str("  ");
+            *i += 2;
+        } else {
+            out.push(if bytes[*i] == b'\n' { '\n' } else { ' ' });
+            *i += 1;
+        }
+    }
+}
+
+fn try_mask_raw_string(bytes: &[u8], i: &mut usize, out: &mut String) -> bool {
+    let raw_start = if bytes[*i] == b'r' {
+        Some(*i)
+    } else if bytes[*i] == b'b' && *i + 1 < bytes.len() && bytes[*i + 1] == b'r' {
+        Some(*i + 1)
+    } else {
+        None
+    };
+    let Some(r_pos) = raw_start else {
+        return false;
+    };
+    let prev_ident = *i > 0 && (bytes[*i - 1].is_ascii_alphanumeric() || bytes[*i - 1] == b'_');
+    if prev_ident {
+        return false;
+    }
+    let mut j = r_pos + 1;
+    while j < bytes.len() && bytes[j] == b'#' {
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'"' {
+        return false;
+    }
+    let hashes = j - (r_pos + 1);
+    while *i <= j {
+        out.push(' ');
+        *i += 1;
+    }
+    while *i < bytes.len() {
+        if bytes[*i] == b'"'
+            && *i + hashes < bytes.len()
+            && bytes[*i + 1..=*i + hashes].iter().all(|&b| b == b'#')
+        {
+            for _ in 0..=hashes {
+                out.push(' ');
+                *i += 1;
+            }
+            break;
+        }
+        out.push(if bytes[*i] == b'\n' { '\n' } else { ' ' });
+        *i += 1;
+    }
+    true
+}
+
 /// Replace comments, string literals (including multi-line raw strings) and
 /// char literals with spaces while preserving newlines, so line numbers and
 /// brace nesting remain exact.
@@ -567,7 +667,6 @@ fn mask_non_code(source: &str) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        // Line comment `// ...`
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             while i < bytes.len() && bytes[i] != b'\n' {
                 out.push(' ');
@@ -575,67 +674,13 @@ fn mask_non_code(source: &str) -> String {
             }
             continue;
         }
-        // Nested block comment `/* ... */`
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            out.push_str("  ");
-            i += 2;
-            let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    out.push_str("  ");
-                    i += 2;
-                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    out.push_str("  ");
-                    i += 2;
-                } else {
-                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                    i += 1;
-                }
-            }
+            mask_block_comment(bytes, &mut i, &mut out);
             continue;
         }
-        // Raw string `r"..."`, `r#"..."#`, `br#"..."#`
-        let raw_start = if bytes[i] == b'r' {
-            Some(i)
-        } else if bytes[i] == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
-            Some(i + 1)
-        } else {
-            None
-        };
-        if let Some(r_pos) = raw_start {
-            let prev_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-            if !prev_ident {
-                let mut j = r_pos + 1;
-                while j < bytes.len() && bytes[j] == b'#' {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'"' {
-                    let hashes = j - (r_pos + 1);
-                    while i <= j {
-                        out.push(' ');
-                        i += 1;
-                    }
-                    while i < bytes.len() {
-                        if bytes[i] == b'"'
-                            && i + hashes < bytes.len()
-                            && bytes[i + 1..=i + hashes].iter().all(|&b| b == b'#')
-                        {
-                            for _ in 0..=hashes {
-                                out.push(' ');
-                                i += 1;
-                            }
-                            break;
-                        }
-                        out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                        i += 1;
-                    }
-                    continue;
-                }
-            }
+        if try_mask_raw_string(bytes, &mut i, &mut out) {
+            continue;
         }
-        // Regular string `"..."`
         if bytes[i] == b'"' {
             out.push(' ');
             i += 1;
@@ -655,7 +700,6 @@ fn mask_non_code(source: &str) -> String {
             }
             continue;
         }
-        // Char literal `'x'` or `'\n'` (distinguished from lifetimes `'a` / `'_`).
         if bytes[i] == b'\'' {
             if i + 2 < bytes.len() && bytes[i + 1] == b'\\' {
                 if let Some(end) = (i + 2..bytes.len().min(i + 10)).find(|&k| bytes[k] == b'\'') {
@@ -671,7 +715,6 @@ fn mask_non_code(source: &str) -> String {
                 continue;
             }
         }
-        // Advance one UTF-8 character.
         let ch = source[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
@@ -793,7 +836,7 @@ fn no_non_2xx_status_code_is_constructed_outside_answer_and_auth() {
 
 #[test]
 fn status_code_scanner_catches_real_constructions_and_skips_tests_and_comparisons() {
-    let sample = r#"
+    let sample = r"
 fn ok_route() -> StatusCode { StatusCode::OK }
 fn check(s: StatusCode) -> bool { s == StatusCode::PAYLOAD_TOO_LARGE }
 #[cfg(test)]
@@ -803,7 +846,7 @@ mod tests {
 fn after_tests_leak() -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
-"#;
+";
     let hits = scan_disallowed_status_codes("sample.rs", sample);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
