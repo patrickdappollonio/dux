@@ -165,7 +165,9 @@ impl DestructiveCheck {
                         &target.path,
                         None,
                     ) {
-                        Ok(occupant) => occupant.map(|occupant| occupant.prose_for(&target.path)),
+                        Ok(occupant) => {
+                            occupant.map(|occupant| occupant.prose_for(Some(&target.path)))
+                        }
                         Err(message) => Some(crate::prose::Prose::new().text(message)),
                     }
                 })

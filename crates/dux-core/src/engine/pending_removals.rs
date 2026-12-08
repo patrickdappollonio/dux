@@ -694,56 +694,14 @@ impl Occupant {
         }
     }
 
-    /// What is in the way, as structured prose for a refusal.
-    pub(crate) fn prose(&self) -> crate::prose::Prose {
+    /// What is in the way, as structured prose for a refusal. With a `target`
+    /// folder, the occupant's own folder is left out of the sentence when it
+    /// sits directly there, so none names it twice.
+    pub(crate) fn prose_for(&self, target: Option<&std::path::Path>) -> crate::prose::Prose {
+        let target_short = target.map(crate::home_path::shorten_home);
         let folder =
             |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
-        match self {
-            Occupant::Agent {
-                label,
-                directory,
-                standalone: true,
-                ..
-            } => crate::prose::Prose::new()
-                .text("standalone agent ")
-                .quoted(label)
-                .text(" runs in ")
-                .name(folder(directory))
-                .text("; delete that agent, or move its folder out, first"),
-            Occupant::Agent {
-                label,
-                directory,
-                standalone: false,
-                ..
-            } => crate::prose::Prose::new()
-                .text("agent ")
-                .quoted(label)
-                .text(" has its worktree at ")
-                .name(folder(directory))
-                .text("; delete that agent first"),
-            Occupant::Project { name, path } => crate::prose::Prose::new()
-                .text("project ")
-                .quoted(name)
-                .text(" has its repository at ")
-                .name(folder(path))
-                .text("; remove the project from dux first"),
-            Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
-            Occupant::Process(what) => crate::prose::Prose::from(*what),
-        }
-    }
-
-    /// What is in the way, as a phrase for the manager's row and refusal.
-    pub(crate) fn reason(&self) -> String {
-        self.prose().plain()
-    }
-
-    /// What is in the way of removing `target_folder`, as structured prose that
-    /// omits `target_folder` when the occupant sits directly at it so sentences
-    /// never name it twice.
-    pub(crate) fn prose_for(&self, target_folder: &std::path::Path) -> crate::prose::Prose {
-        let target_short = crate::home_path::shorten_home(target_folder);
-        let folder =
-            |directory: &str| crate::home_path::shorten_home(std::path::Path::new(directory));
+        let at_target = |dir: &str| target_short.as_deref() == Some(dir);
         match self {
             Occupant::Agent {
                 label,
@@ -756,7 +714,7 @@ impl Occupant {
                     .text("standalone agent ")
                     .quoted(label)
                     .text(" runs in ");
-                if dir == target_short {
+                if at_target(&dir) {
                     prose.push_text("it");
                 } else {
                     prose.push_name(dir);
@@ -771,7 +729,7 @@ impl Occupant {
             } => {
                 let dir = folder(directory);
                 let mut prose = crate::prose::Prose::new().text("agent ").quoted(label);
-                if dir == target_short {
+                if at_target(&dir) {
                     prose.push_text(" owns it");
                 } else {
                     prose.push_text(" has its worktree at ");
@@ -785,7 +743,7 @@ impl Occupant {
                     .text("project ")
                     .quoted(name)
                     .text(" has its repository ");
-                if dir == target_short {
+                if at_target(&dir) {
                     prose.push_text("here");
                 } else {
                     prose.push_text("at ");
@@ -798,11 +756,16 @@ impl Occupant {
         }
     }
 
+    /// What is in the way, as a phrase for the manager's row and refusal.
+    pub(crate) fn reason(&self) -> String {
+        self.prose_for(None).plain()
+    }
+
     /// What is in the way of removing `target_folder`, carrying whether the
     /// reason already tells the user what to do and omitting `target_folder`
     /// when the occupant sits directly at it so sentences never name it twice.
     pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
-        let phrase = self.prose_for(target_folder);
+        let phrase = self.prose_for(Some(target_folder));
         match self {
             Occupant::Agent { .. } | Occupant::Project { .. } => {
                 super::events::KeptReason::AlreadyInstructs(phrase)
@@ -956,7 +919,7 @@ impl Engine {
             self.folder_occupant(target, None, StoppingProcesses::Occupy)
         };
         let occupant = occupant
-            .map(|occupant| occupant.prose_for(target))
+            .map(|occupant| occupant.prose_for(Some(target)))
             .or_else(|| {
                 // Operations running in a link's target are not in a link
                 // removal's way: the target stays.
