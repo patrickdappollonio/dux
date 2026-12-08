@@ -315,7 +315,15 @@ pub fn perform_worktree_removal(
             .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
-    let removed: Removed = client.parse(&reply)?;
+    let removed: Removed = serde_json::from_slice(&reply.body).map_err(|error| {
+        client.error(
+            Exit::Unknown,
+            format!(
+                "took the removal, but its answer could not be read: {error}. Whether the \
+                 worktree was removed is therefore unknown. Check before running it again."
+            ),
+        )
+    })?;
     let Some(branch) = removed.branch else {
         return Ok(match &removal.branch {
             Some(kept) => format!(
@@ -517,7 +525,7 @@ pub fn leftovers_rm(
             entry.path
         )
     });
-    let question = capitalized(&match clauses.split_last() {
+    let question = super::sentence_start(&match clauses.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, init)) => format!("{}, and {last}", init.join(", ")),
         None => String::new(),
@@ -536,14 +544,6 @@ fn branch_clause(verb: &str, branches: &[String]) -> Option<String> {
         [one] => Some(format!("{verb} branch {one}")),
         [init @ .., last] => Some(format!("{verb} branches {} and {last}", init.join(", "))),
     }
-}
-
-/// `text` with its first letter in upper case.
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Send a planned left-over folder deletion and print the dux's sentence. The
@@ -575,7 +575,15 @@ pub fn perform_leftover_removal(
             .unexpected_change_reply(&reply)
             .unwrap_or_else(|| client.refusal(&reply)));
     }
-    let deleted: Deleted = client.parse(&reply)?;
+    let deleted: Deleted = serde_json::from_slice(&reply.body).map_err(|error| {
+        client.error(
+            Exit::Unknown,
+            format!(
+                "took the deletion, but its answer could not be read: {error}. Whether the \
+                 folder was removed is therefore unknown. Check before running it again."
+            ),
+        )
+    })?;
     // Every declined or partial deletion is a warning; a clean one, of a
     // folder that was there or already gone, is not.
     if deleted.warning {
@@ -790,6 +798,44 @@ mod tests {
         assert_eq!(
             perform_worktree_removal(c, &loose).unwrap_err().exit,
             Exit::Unknown
+        );
+    }
+
+    /// A 200 answer whose body cannot be read leaves the removal's outcome
+    /// unknown, so the sentence says so and sends the user to check before
+    /// running it again.
+    #[test]
+    fn an_unreadable_answer_to_a_removal_says_whether_it_happened_is_unknown() {
+        let dux = dux(|_| Reply::json(200, "not json"));
+        let c = &dux.client;
+        let removal = worktrees_rm(c, "app", "feat", BranchOnRemoval::Keep).unwrap();
+        let error = perform_worktree_removal(c, &removal).unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the removal, but its answer could not be read: expected \
+             ident at line 1 column 2. Whether the worktree was removed is therefore unknown. \
+             Check before running it again."
+        );
+        assert!(
+            !error.message.contains("then try again"),
+            "{}",
+            error.message
+        );
+
+        let planned = leftovers_rm(c, "app", "old", &LeftoverBranches::None).unwrap();
+        let error = perform_leftover_removal(c, &planned).unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "This machine's dux took the deletion, but its answer could not be read: expected \
+             ident at line 1 column 2. Whether the folder was removed is therefore unknown. \
+             Check before running it again."
+        );
+        assert!(
+            !error.message.contains("then try again"),
+            "{}",
+            error.message
         );
     }
 

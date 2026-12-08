@@ -519,6 +519,38 @@ fn a_macro_or_env_change_with_no_terminal_and_no_yes_is_refused_and_writes_nothi
     }
 }
 
+/// A lock that cannot be held while `config.toml` is edited changes nothing,
+/// and says what happened, that nothing was changed, and what to do next,
+/// naming the lock file's path once.
+#[test]
+fn a_config_edit_that_cannot_hold_the_lock_says_what_happened_and_what_is_next() {
+    let dir = home("config-edit-lock");
+    // A folder where the lock file goes cannot be opened as a lock.
+    std::fs::create_dir(dir.join("dux.lock")).expect("make the lock path a folder");
+    let run = dux_in(&dir, &["macros", "add", "m", "hi", "--yes"], &[]);
+    assert_eq!(run.code(), 1, "{}", run.stderr());
+    let said = run.stderr();
+    let start = format!(
+        "Could not keep dux from starting while {} is edited (",
+        dir.join("config.toml").display()
+    );
+    let (rest, cause_and_end) = said.split_once(&start).expect(&said);
+    let (cause, end) = cause_and_end.split_once(')').expect(&said);
+    assert!(!cause.is_empty(), "{said}");
+    assert!(rest.is_empty(), "{said}");
+    assert_eq!(
+        end,
+        format!(
+            "), so nothing was changed. Check that this user can write {}, then try again.\n",
+            dir.join("dux.lock").display()
+        ),
+        "{said}"
+    );
+    let lock = dir.join("dux.lock").display().to_string();
+    assert_eq!(said.matches(lock.as_str()).count(), 1, "{said}");
+    assert!(!dir.join("config.toml").exists(), "nothing was written");
+}
+
 #[test]
 fn config_arguments_that_look_like_dux_flags_reach_the_config_code_untouched() {
     for (args, word) in [

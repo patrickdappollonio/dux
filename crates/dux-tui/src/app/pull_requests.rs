@@ -150,6 +150,14 @@ impl App {
             .is_some_and(crate::model::AgentSession::supports_branch_git)
     }
 
+    /// Whether an agent names its own repository, so the attach prompt takes a
+    /// bare PR number; true for an agent the engine no longer has.
+    pub(crate) fn attach_pull_request_has_own_repo(&self, session_id: &str) -> bool {
+        self.engine
+            .session_by_id(session_id)
+            .is_none_or(crate::model::AgentSession::supports_branch_git)
+    }
+
     /// The branch list the Branches view reads, or nothing for an agent the
     /// engine refuses (gone, or standalone).
     fn pull_request_branches(&self, session_id: &str) -> Option<PrBranchesView> {

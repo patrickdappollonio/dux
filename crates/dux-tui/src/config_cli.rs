@@ -112,6 +112,14 @@ fn write_get_value(
     Ok(())
 }
 
+/// The name a surface is said by, as the sentences below print it.
+fn surface_name(surface: Surface) -> &'static str {
+    match surface {
+        Surface::TerminalUi => "the terminal UI",
+        Surface::DuxServer => "dux server",
+    }
+}
+
 /// One correction line of `dux config get`: what the load changes about the
 /// value, and which surface changes it.
 fn write_correction(
@@ -127,8 +135,7 @@ fn write_correction(
     // has one there, and what dux does with it.
     if correction.value_hidden {
         let who = match correction.surface {
-            Some(Surface::TerminalUi) => "the terminal UI",
-            Some(Surface::DuxServer) => "dux server",
+            Some(surface) => surface_name(surface),
             None => users,
         };
         match &correction.used {
@@ -146,10 +153,7 @@ fn write_correction(
     }
     // A correction only one surface makes is said for that surface.
     if let Some(surface) = correction.surface {
-        let name = match surface {
-            Surface::TerminalUi => "the terminal UI",
-            Surface::DuxServer => "dux server",
-        };
+        let name = surface_name(surface);
         match (&correction.in_file, &correction.used) {
             (Some(in_file), Some(used)) if !hide => writeln!(
                 err,
@@ -274,10 +278,7 @@ pub(crate) fn run_get(
         write_correction(correction, &raw, &wording, err)?;
     }
     for (surface, why) in &report.refused_by {
-        let name = match surface {
-            Surface::TerminalUi => "the terminal UI",
-            Surface::DuxServer => "dux server",
-        };
+        let name = surface_name(*surface);
         writeln!(
             err,
             "({name} will not start with this file, so it has no value in use for {path}: \
@@ -735,14 +736,14 @@ fn reload_sentence(answer: &ReloadAnswer, remaining: Remaining) -> String {
             clause(said)
         ),
         ReloadAnswer::NotReached(why) => format!(
-            "The edit is saved in config.toml, but the running dux was not asked to reload it: \
-             {}. Until it is reloaded (Reload config in dux) or restarted it keeps its current \
-             settings, the old web UI password and its signed-in sessions included.{then}",
+            "The edit is saved in config.toml, but the running dux was not asked to reload it. \
+             {}. Until it is reloaded or restarted it keeps its current settings, the old web UI \
+             password and its signed-in sessions included.{then}",
             clause(why)
         ),
         ReloadAnswer::Unknown(why) => format!(
             "The edit is saved in config.toml, but it is not known whether the running dux \
-             reloaded it: {}. Until that is known, the running dux may still be on its current \
+             reloaded it. {}. Until that is known, the running dux may still be on its current \
              settings.{then}",
             clause(why)
         ),
@@ -1484,6 +1485,32 @@ port = 3890
         }
     }
 
+    /// A reason that is itself one or more sentences stands as sentences of
+    /// their own, so the sentence never capitalizes after a colon and gives
+    /// one instruction: the reason's own.
+    #[test]
+    fn a_reload_sentence_with_a_multi_sentence_reason_gives_one_instruction() {
+        let why = "This machine's dux (PID 7) is running without a control socket: the path is \
+                   too long. Fix that and restart it, then try again.";
+        for (answer, keeps) in [
+            (
+                ReloadAnswer::NotReached(why.to_string()),
+                "Until it is reloaded or restarted it keeps its current settings",
+            ),
+            (
+                ReloadAnswer::Unknown(why.to_string()),
+                "Until that is known, the running dux may still be on its current settings",
+            ),
+        ] {
+            let said = reload_sentence(&answer, Remaining::Clean);
+            assert!(said.contains(&format!(". {why}")), "{said}");
+            assert!(!said.contains(": This machine's dux"), "{said}");
+            assert_eq!(said.matches("then try again").count(), 1, "{said}");
+            assert!(!said.contains("Reload config in dux"), "{said}");
+            assert!(said.contains(keeps), "{said}");
+        }
+    }
+
     /// A reload the running dux refused, or applied with a step failed, fails
     /// the command (exit 1); one with no answer in time ends it with the
     /// unknown code (6); every other answer does not fail it.
@@ -2078,7 +2105,7 @@ port = 3890
             assert!(
                 said.starts_with(
                     "The edit is saved in config.toml, but it is not known whether the running \
-                     dux reloaded it:"
+                     dux reloaded it. "
                 ),
                 "{case}: {said}"
             );

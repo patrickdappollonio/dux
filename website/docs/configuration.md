@@ -196,7 +196,7 @@ It then says which of these happened:
 - **dux is not running.** Nothing was asked. `set` prints "dux is not running, so the
   change applies the next time it starts." and exits with status **0**.
 - **dux is running but could not be asked.** The change is saved, and `set` prints "The
-  edit is saved in config.toml, but the running dux was not asked to reload it:" followed by
+  edit is saved in config.toml, but the running dux was not asked to reload it." followed by
   why (for example that dux is running without a control socket, is still starting, or
   does not answer on it, or that it could not hand the request to its engine). dux keeps its
   current settings until you reload it from the app or restart it. Exit status **0**.
@@ -204,7 +204,7 @@ It then says which of these happened:
   answered with a server error or with something `set` could not read, or was lost while
   `set` waited for the reload it had accepted. `set` waits up to
   `[cli] wait_timeout_seconds` (10 minutes by default) for the answer. `set` prints "The
-  edit is saved in config.toml, but it is not known whether the running dux reloaded it:"
+  edit is saved in config.toml, but it is not known whether the running dux reloaded it."
   followed by why; when the wait ran out, why names the operation it was following, which
   keeps running and can be looked up later with `dux operations show`. Until that is known,
   the running dux may still be on its current settings. Exit status **6**, the command

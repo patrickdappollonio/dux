@@ -88,18 +88,7 @@ pub(crate) fn kind_shape(kind: &ChangedFileKind) -> EntryShape {
 }
 
 pub(crate) fn folder_label(file: &ChangedFile) -> String {
-    entry_label(
-        &file.path,
-        if file.is_folder() {
-            EntryShape::Folder
-        } else {
-            EntryShape::File
-        },
-    )
-}
-
-fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
-    entry_label(file_path, kind_shape(kind))
+    entry_label(&file.path, kind_shape(&file.kind))
 }
 
 fn run_plain_folder_discard(
@@ -1038,7 +1027,7 @@ impl App {
         let Some((session_id, folder)) = self.plain_folder_discard_target(file_path) else {
             return;
         };
-        let label = plain_discard_entry_label(file_path, kind);
+        let label = entry_label(file_path, kind_shape(kind));
         let status_key = op_status_key(&session_id, file_path);
         if self
             .changes_tree

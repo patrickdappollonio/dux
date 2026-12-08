@@ -85,13 +85,7 @@ async fn list_startup_logs(
                 project_id,
                 session_id: id,
             };
-            match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
-                Ok(Ok(reply)) => Json(reply).into_response(),
-                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => {
-                    answer::task_failed("list startup command logs", &error).into_response()
-                }
-            }
+            listed_logs(paths, scope).await
         }
     }
 }
@@ -119,6 +113,28 @@ fn unknown_startup_log(name: &str) -> Response {
     }
 }
 
+/// `scope`'s logs newest first with the newest one's contents, read off the
+/// runtime.
+async fn listed_logs(paths: DuxPaths, scope: StartupCommandLogScope) -> Response {
+    match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+        Err(error) => answer::task_failed("list startup command logs", &error).into_response(),
+    }
+}
+
+/// `scope`'s log named `name`, or its newest when it names none, read off the
+/// runtime.
+async fn named_log(paths: DuxPaths, scope: StartupCommandLogScope, name: String) -> Response {
+    let requested = name.clone();
+    match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {
+        Ok(Ok(Some(reply))) => Json(reply).into_response(),
+        Ok(Ok(None)) => unknown_startup_log(&requested),
+        Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
+        Err(error) => answer::task_failed("read the startup command log", &error).into_response(),
+    }
+}
+
 async fn read_startup_log(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -135,16 +151,7 @@ async fn read_startup_log(
                 project_id,
                 session_id: id,
             };
-            let requested = query.name.clone();
-            let name = query.name;
-            match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {
-                Ok(Ok(Some(reply))) => Json(reply).into_response(),
-                Ok(Ok(None)) => unknown_startup_log(&requested),
-                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => {
-                    answer::task_failed("read the startup command log", &error).into_response()
-                }
-            }
+            named_log(paths, scope, query.name).await
         }
     }
 }
@@ -161,13 +168,7 @@ async fn list_project_startup_logs(
         Ok(None) => unknown_project(),
         Ok(Some(paths)) => {
             let scope = StartupCommandLogScope::Project { project_id: id };
-            match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
-                Ok(Ok(reply)) => Json(reply).into_response(),
-                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => {
-                    answer::task_failed("list startup command logs", &error).into_response()
-                }
-            }
+            listed_logs(paths, scope).await
         }
     }
 }
@@ -185,16 +186,7 @@ async fn read_project_startup_log(
         Ok(None) => unknown_project(),
         Ok(Some(paths)) => {
             let scope = StartupCommandLogScope::Project { project_id: id };
-            let requested = query.name.clone();
-            let name = query.name;
-            match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {
-                Ok(Ok(Some(reply))) => Json(reply).into_response(),
-                Ok(Ok(None)) => unknown_startup_log(&requested),
-                Ok(Err(message)) => Answer::new(Reason::Failed, message).into_response(),
-                Err(error) => {
-                    answer::task_failed("read the startup command log", &error).into_response()
-                }
-            }
+            named_log(paths, scope, query.name).await
         }
     }
 }

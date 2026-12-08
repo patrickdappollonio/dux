@@ -361,8 +361,7 @@ impl Client {
             };
             match self.try_send(read) {
                 Ok(reply) if reply.status == 200 => {
-                    record = self
-                        .parse(&reply)
+                    record = serde_json::from_slice(&reply.body)
                         .map_err(|error| unreadable(&record.id, &error))?;
                     if wait == 0 && !record.state.is_final() {
                         std::thread::sleep(RETRY_PAUSE.min(left));
@@ -445,21 +444,20 @@ fn unknown_after(id: &str, waited: Duration) -> CliError {
     CliError::new(
         Exit::Unknown,
         format!(
-            "operation {id} was still running after {seconds} {unit}, so its outcome is unknown; \
-             it has not been stopped. Look it up with \"dux operations show {id}\""
+            "Operation {id} was still running after {seconds} {unit}, so its outcome is unknown; \
+             it has not been stopped. Look it up with dux operations show {id}."
         ),
     )
 }
 
-/// A read of operation `id` whose answer could not be read: the change itself may
-/// have ended either way.
-fn unreadable(id: &str, error: &CliError) -> CliError {
+/// A read of operation `id` whose answer could not be read as a record: the
+/// change itself may have ended either way.
+fn unreadable(id: &str, error: &serde_json::Error) -> CliError {
     CliError::new(
         Exit::Unknown,
         format!(
-            "{}, so how operation {id} ended is unknown. Look it up with \
-             \"dux operations show {id}\"",
-            error.message
+            "Operation {id} could not be read ({error}), so how it ended is unknown. Look it \
+             up with dux operations show {id}."
         ),
     )
 }
@@ -474,7 +472,7 @@ fn read_refused(id: &str, refusal: CliError) -> CliError {
         Exit::Unknown,
         format!(
             "{}\nReading operation {id} was refused, so how it ended is unknown. Look it up \
-             with \"dux operations show {id}\"",
+             with dux operations show {id}.",
             refusal.message
         ),
     )
@@ -485,8 +483,8 @@ fn still_running(id: &str) -> CliError {
     CliError::new(
         Exit::Unknown,
         format!(
-            "operation {id} is still running, so its outcome is not known yet. Look it up again \
-             with \"dux operations show {id}\""
+            "Operation {id} is still running, so its outcome is not known yet. Look it up again \
+             with dux operations show {id}."
         ),
     )
 }
@@ -698,6 +696,58 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// The four sentences about a wait that could not follow a change to its
+    /// end: each opens with a capital, closes with a full stop, and names the
+    /// command that looks the operation up without quoting it.
+    #[test]
+    fn the_sentences_about_a_wait_that_could_not_follow_a_change_read_as_sentences() {
+        let unreadable_answer =
+            serde_json::from_slice::<serde_json::Value>(b"x").expect_err("not json");
+        let cases = [
+            (
+                "the wait ran out",
+                unknown_after("op-7", Duration::from_secs(2)),
+                "Operation op-7 was still running after 2 seconds, so its outcome is unknown; it \
+                 has not been stopped. Look it up with dux operations show op-7.",
+            ),
+            (
+                "the record could not be read",
+                unreadable("op-7", &unreadable_answer),
+                "Operation op-7 could not be read (expected value at line 1 column 1), so how it \
+                 ended is unknown. Look it up with dux operations show op-7.",
+            ),
+            (
+                "the read was refused",
+                read_refused(
+                    "op-7",
+                    CliError::new(
+                        Exit::Failed,
+                        "This machine's dux refused to read the record.".to_string(),
+                    ),
+                ),
+                "This machine's dux refused to read the record.\nReading operation op-7 was \
+                 refused, so how it ended is unknown. Look it up with dux operations show op-7.",
+            ),
+            (
+                "the record has no outcome yet",
+                still_running("op-7"),
+                "Operation op-7 is still running, so its outcome is not known yet. Look it up \
+                 again with dux operations show op-7.",
+            ),
+        ];
+        for (what, error, sentence) in cases {
+            assert_eq!(error.exit, Exit::Unknown, "{what}");
+            assert_eq!(error.message, sentence, "{what}");
+            assert!(
+                !error.message.contains("\"dux operations show"),
+                "the command is named bare: {what}"
+            );
+
+            assert!(!error.message.contains("then try again"), "{what}");
+            assert!(!error.message.contains(".,"), "{what}");
+        }
     }
 
     #[test]

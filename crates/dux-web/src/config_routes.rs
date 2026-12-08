@@ -39,7 +39,8 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    DuxJson, DuxPath as Path, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
+    DuxJson, DuxPath as Path, DuxQuery, OperationQuery, error_outcome, operation_accepted, refusal,
+    scope_from_headers,
 };
 use crate::server::AppState;
 
@@ -283,19 +284,10 @@ fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> 
 /// running, which `key` names; [`crate::answer::accepted_without_record`] when
 /// there is no such record.
 fn still_writing(operations: &dux_core::operations::Operations, key: Option<&str>) -> Response {
-    accepted(
+    operation_accepted(
         key.and_then(|key| operations.peek(key, std::time::Instant::now()))
             .as_ref(),
     )
-}
-
-/// `202` with `record`, or [`crate::answer::accepted_without_record`] when the
-/// record of a change dux accepted cannot be found.
-fn accepted(record: Option<&dux_core::operations::OperationView>) -> Response {
-    match record {
-        Some(record) => crate::answer::record(record),
-        None => crate::answer::accepted_without_record(),
-    }
 }
 
 /// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
@@ -324,7 +316,7 @@ async fn change_one_entry(
     if operation.asked() {
         return match state.engine.apply_wire_asked(cmd, scope, kind).await {
             Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
-            Ok(outcome) => accepted(outcome.operation.as_deref()),
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -505,7 +497,7 @@ async fn reload_config(
     };
     match outcome {
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
-        Ok(outcome) => accepted(outcome.operation.as_deref()),
+        Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }
@@ -557,7 +549,7 @@ async fn set_agent_sort(
         .apply_wire_asked(command, scope, OperationKind::SidebarSort)
         .await
     {
-        Ok(outcome) => accepted(outcome.operation.as_deref()),
+        Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }

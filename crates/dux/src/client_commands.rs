@@ -481,10 +481,13 @@ fn change_with(
         Reached::Dux(client) => client,
     };
     ask(question, &client.on_target(), flags.yes.consent(), stdin)?;
-    let wait = if flags.no_wait {
+    let wait = if flags.wait.no_wait {
         None
     } else {
-        Some(wait::wait_timeout(flags.wait_timeout, &paths.config_path))
+        Some(wait::wait_timeout(
+            flags.wait.wait_timeout,
+            &paths.config_path,
+        ))
     };
     change(Writer::Dux {
         client: &client,
@@ -521,12 +524,13 @@ fn reach<'a>(selection: &Selection, paths: &'a DuxPaths) -> Result<Reached<'a>, 
                     )
                 })
         }
-        Err(error) => Err(CliError::new(
+        Err(dux_core::lockfile::AcquireError::Io { err, .. }) => Err(CliError::new(
             Exit::Failed,
             format!(
-                "could not keep dux from starting while {} is edited, so nothing was \
-                 changed: {error}",
-                paths.config_path.display()
+                "Could not keep dux from starting while {} is edited ({err}), so nothing was \
+                 changed. Check that this user can write {}, then try again.",
+                paths.config_path.display(),
+                paths.lock_path.display()
             ),
         )),
     }
@@ -820,10 +824,13 @@ fn change_on_dux(
         flags.yes.consent(),
         Stdin::Free,
     )?;
-    let wait = if flags.no_wait {
+    let wait = if flags.wait.no_wait {
         None
     } else {
-        Some(wait::wait_timeout(flags.wait_timeout, &paths.config_path))
+        Some(wait::wait_timeout(
+            flags.wait.wait_timeout,
+            &paths.config_path,
+        ))
     };
     workspace::perform(&client, &planned, wait)
 }
@@ -910,11 +917,7 @@ pub(crate) fn projects(
                 } else {
                     provider.map(Some)
                 },
-                auto_reopen: match (auto_reopen, no_auto_reopen) {
-                    (true, _) => Some(true),
-                    (_, true) => Some(false),
-                    _ => None,
-                },
+                auto_reopen: flag_pair_answer((auto_reopen, no_auto_reopen)),
                 startup_command: if no_startup_command {
                     Some(None)
                 } else {

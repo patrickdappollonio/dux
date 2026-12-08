@@ -9836,7 +9836,10 @@ impl App {
                 self.engine.sync_has_active_processes();
                 self.rebuild_left_items();
                 if let Some(status) = outcome.status {
-                    self.set_info(status.message);
+                    self.set_info(dux_core::status_text::StatusText::from_parts(
+                        status.message,
+                        status.segments,
+                    ));
                 }
             }
             Err(error) => match super::attachment_presence::attached_refusal(error) {
@@ -10392,10 +10395,7 @@ impl App {
             _ => return,
         };
         if raw_input.is_empty() {
-            let has_own_repo = self
-                .engine
-                .session_by_id(&session_id)
-                .is_none_or(crate::model::AgentSession::supports_branch_git);
+            let has_own_repo = self.attach_pull_request_has_own_repo(&session_id);
             let msg = if has_own_repo {
                 "Enter a GitHub PR URL, owner/repo#123, or a PR number."
             } else {
