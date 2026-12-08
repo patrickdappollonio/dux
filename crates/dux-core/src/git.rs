@@ -4086,22 +4086,7 @@ impl LeftoverWorktreeFolder {
         let mut prose = crate::prose::Prose::new()
             .text("Something kept writing into ")
             .name(crate::home_path::shorten_home(&self.path));
-        if !self.leftovers.is_empty() {
-            prose.push_text(" (");
-            if self.more > 0 {
-                for (index, name) in self.leftovers.iter().enumerate() {
-                    if index > 0 {
-                        prose.push_text(", ");
-                    }
-                    prose.push_name(name);
-                }
-                prose.push_text(format!(" and {} more", self.more));
-            } else {
-                let names: Vec<&str> = self.leftovers.iter().map(String::as_str).collect();
-                prose.push_names(&names);
-            }
-            prose.push_text(")");
-        }
+        push_leftover_file_names(&mut prose, &self.leftovers, self.more);
         if self.in_manager {
             prose.push_text(
                 ", so the folder is still there. Stop it, then delete the folder from the \
@@ -4162,6 +4147,27 @@ impl std::fmt::Display for LeftoverWorktreeFolder {
 }
 
 impl std::error::Error for LeftoverWorktreeFolder {}
+
+/// Appends what is left in a kept folder, ` (a, b and 3 more)`, when anything is.
+pub(crate) fn push_leftover_file_names(prose: &mut crate::prose::Prose, leftovers: &[String], more: usize) {
+    if leftovers.is_empty() {
+        return;
+    }
+    prose.push_text(" (");
+    if more > 0 {
+        for (index, name) in leftovers.iter().enumerate() {
+            if index > 0 {
+                prose.push_text(", ");
+            }
+            prose.push_name(name);
+        }
+        prose.push_text(format!(" and {more} more"));
+    } else {
+        let names: Vec<&str> = leftovers.iter().map(String::as_str).collect();
+        prose.push_names(&names);
+    }
+    prose.push_text(")");
+}
 
 /// Whether the worktree has anything uncommitted: staged, unstaged or untracked.
 /// Untracked files count because `git worktree remove --force` deletes them and

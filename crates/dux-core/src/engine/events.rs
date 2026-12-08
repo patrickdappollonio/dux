@@ -934,22 +934,7 @@ fn leftover_reason_without_path(
     leftover: &crate::git::LeftoverWorktreeFolder,
 ) -> crate::prose::Prose {
     let mut prose = crate::prose::Prose::new().text("something kept writing into it");
-    if !leftover.leftovers.is_empty() {
-        prose.push_text(" (");
-        if leftover.more > 0 {
-            for (index, name) in leftover.leftovers.iter().enumerate() {
-                if index > 0 {
-                    prose.push_text(", ");
-                }
-                prose.push_name(name);
-            }
-            prose.push_text(format!(" and {} more", leftover.more));
-        } else {
-            let names: Vec<&str> = leftover.leftovers.iter().map(String::as_str).collect();
-            prose.push_names(&names);
-        }
-        prose.push_text(")");
-    }
+    crate::git::push_leftover_file_names(&mut prose, &leftover.leftovers, leftover.more);
     prose.push_text("; stop it, then delete the folder yourself");
     prose
 }
