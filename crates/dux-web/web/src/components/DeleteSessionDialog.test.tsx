@@ -263,16 +263,40 @@ describe("DeleteSessionDialog", () => {
     tickWorktree()
     const pill = screen.getByRole("status")
     expect(pill.textContent).toBe(
-      "dux could not check the branches (dux could not check branches for quacky-mallard: engine stopped.), so they will be kept.",
+      "dux could not check the branches (dux could not check branches for quacky-mallard: engine stopped), so they will be kept.",
     )
     expect(chipsIn(pill)).toEqual(["quacky-mallard"])
     const noteText =
-      "dux could not look for uncommitted files in quacky-mallard (dux could not check branches for quacky-mallard: engine stopped.); check it before deleting it."
+      "dux could not look for uncommitted files in quacky-mallard (dux could not check branches for quacky-mallard: engine stopped); check it before deleting it."
     const note = screen
       .getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
       .at(-1)!
     expect(chipsIn(note)).toEqual(["quacky-mallard", "quacky-mallard"])
     expect(note.closest("[role='alert'],[role='status']")).toBeNull()
+  })
+
+  it("formats a sentence-cased reason inside parentheses without a leading capital or trailing full stop", async () => {
+    branchUnpushed.mockRejectedValue(
+      new SessionsApiError("Could not reach the server.", 0, null, {
+        ...answerRead(null),
+        kind: "no-answer",
+        reason: "network",
+        said: null,
+      }),
+    )
+    seed("s1", [session1])
+    render(<DeleteSessionDialog />)
+    await act(async () => {})
+    tickWorktree()
+    expect(screen.getByRole("status").textContent).toBe(
+      "dux could not check the branches (could not reach the server), so they will be kept.",
+    )
+    const noteText =
+      "dux could not look for uncommitted files in quacky-mallard (could not reach the server); check it before deleting it."
+    expect(
+      screen.getAllByText((_, el) => el?.textContent === noteText && el.querySelector("svg") !== null)
+        .length,
+    ).toBeGreaterThan(0)
   })
 
   it("fails the first box alone when git could not read the current branch", async () => {

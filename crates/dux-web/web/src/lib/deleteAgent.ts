@@ -279,15 +279,39 @@ export function boxCountFailures(
   ]
 }
 
-export function branchesCheckFailedProse(reason: string): Prose {
-  return [`dux could not check the branches (${reason}), so they will be kept.`]
+// Fits a reason inside parentheses as part of a sentence: lowercases a
+// sentence-starting word and drops a trailing full stop, keeping chips intact.
+function parentheticalReason(reason: string | Prose): Prose {
+  const segments: Prose = typeof reason === "string" ? [reason] : [...reason]
+  if (segments.length === 0) return segments
+  if (typeof segments[0] === "string") {
+    const trimmed = segments[0].trimStart()
+    segments[0] = /^[A-Z][a-z]+(?=[\s,;:'’]|$)/.test(trimmed)
+      ? trimmed[0]!.toLowerCase() + trimmed.slice(1)
+      : trimmed
+  }
+  const last = segments.length - 1
+  if (typeof segments[last] === "string") {
+    segments[last] = segments[last].trimEnd().replace(/\.$/, "")
+  }
+  return segments
+}
+
+export function branchesCheckFailedProse(reason: string | Prose): Prose {
+  return joinProse(
+    [["dux could not check the branches ("], parentheticalReason(reason), ["), so they will be kept."]],
+    "",
+  )
 }
 
 export function currentBranchCheckFailedProse(
   branch: string,
-  reason: string,
+  reason: string | Prose,
 ): Prose {
-  return ["dux could not check ", chip(branch), ` (${reason}), so it will be kept.`]
+  return joinProse(
+    [["dux could not check ", chip(branch), " ("], parentheticalReason(reason), ["), so it will be kept."]],
+    "",
+  )
 }
 
 /** Mirrors dux-core's `protected_branches_prose`. */
@@ -300,7 +324,7 @@ export function protectedBranchesProse(branches: string[]): Prose {
   ]
 }
 
-export type UncommittedAnswer = { count: number } | { failed: string }
+export type UncommittedAnswer = { count: number } | { failed: string | Prose }
 
 /** Mirrors dux-core's `worktree_files_checking_prose`. */
 export function worktreeFilesCheckingProse(agent: string): Prose {
@@ -313,11 +337,14 @@ export function worktreeFilesProse(
   answer: UncommittedAnswer,
 ): Prose | null {
   if ("failed" in answer)
-    return [
-      "dux could not look for uncommitted files in ",
-      chip(agent),
-      ` (${answer.failed}); check it before deleting it.`,
-    ]
+    return joinProse(
+      [
+        ["dux could not look for uncommitted files in ", chip(agent), " ("],
+        parentheticalReason(answer.failed),
+        ["); check it before deleting it."],
+      ],
+      "",
+    )
   if (answer.count === 0) return null
   return answer.count === 1
     ? ["1 file in ", chip(agent), " isn't committed and will be deleted."]

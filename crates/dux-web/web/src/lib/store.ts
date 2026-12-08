@@ -1133,7 +1133,12 @@ function handleStatusEvent(event: EventsServerMessage): void {
     question = askReviewCopy(event)
     if (question === "opened") return
   }
-  if (question === null && event.key && toldHere.has(event.key)) return
+  if (question === null && event.key && toldHere.has(event.key)) {
+    if (event.tone !== "busy" && event.key !== RELEASE_NOTES_STATUS_KEY) {
+      toldHere.delete(event.key)
+    }
+    return
+  }
   // The final still reaches the toast; the dialog opens beside it.
   if (event.tone === "error") askReviewCopyForPrClone(event)
   forgetFinishedPrClone(event)
@@ -5753,6 +5758,10 @@ function tellingOperation(operation: string): void {
   dismissNotification(operation)
 }
 
+function forgetOperation(operation: string): void {
+  toldHere.delete(operation)
+}
+
 /** Takes away dux's status for a write whose already failed record `e` names,
  * and keeps its end from showing, since the caller tells that refusal. */
 function tellingFailedRecord(e: unknown): void {
@@ -9591,11 +9600,11 @@ export function openReleaseNotes(): void {
     })
     .catch((e) => {
       if (seq !== releaseNotesSeq) return
-      tellingOperation(RELEASE_NOTES_STATUS_KEY)
       const errorKind = readErrorKind(e, "release-notes")
       const message = errorNotice(e, "Could not load the release notes.")
       if (state.firstLoad === null || state.firstLoad.screen !== "whats_new") {
-        notifyError(message)
+        if (errorKind === "missing") notifyInfo(message)
+        else notifyError(message)
         return
       }
       setState({
@@ -9606,6 +9615,9 @@ export function openReleaseNotes(): void {
           errorKind,
         },
       })
+    })
+    .finally(() => {
+      if (seq === releaseNotesSeq) forgetOperation(RELEASE_NOTES_STATUS_KEY)
     })
 }
 

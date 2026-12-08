@@ -32,6 +32,10 @@ vi.mock("./notify", async (importOriginal) => {
       notices.push({ tone: "warning", message })
       return "id"
     },
+    notifyInfo: (message: unknown) => {
+      notices.push({ tone: "info", message })
+      return "id"
+    },
     notifySuccess: (message: unknown) => {
       notices.push({ tone: "success", message })
       return "id"
@@ -854,7 +858,7 @@ describe("missing subjects vs passing failures", () => {
       ),
     )
     await vi.waitFor(() => expect(notices).toHaveLength(1))
-    expect(notices[0]).toEqual({ tone: "error", message: missingTag })
+    expect(notices[0]).toEqual({ tone: "info", message: missingTag })
 
     notices.length = 0
     mod.openReleaseNotes()
@@ -864,6 +868,105 @@ describe("missing subjects vs passing failures", () => {
     await vi.waitFor(() => expect(notices).toHaveLength(1))
     expect(notices[0]).toEqual({ tone: "error", message: unavailable })
     expect(mod.getSnapshot().firstLoad?.screen).toBe("welcome")
+  })
+
+  it("shows only the second answer when release notes are reopened before the first fetch answers", async () => {
+    const resolvers: Array<(r: Response) => void> = []
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolvers.push(resolve)
+      })
+    }
+
+    const mod = await loadStore()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1))
+
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+
+    // The second fetch answers first; the late failure of the first must not overwrite it or toast.
+    resolvers[1]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Second notes."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Second notes."])
+
+    resolvers[0]!(duxAnswer(503, { "x-dux-reason": "unavailable" }, ["First failed."]))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Second notes."])
+    expect(mod.getSnapshot().firstLoad?.error).toBeNull()
+    expect(notices).toEqual([])
+
+    // Reopen again: late success from the first fetch must not clobber the second fetch's answer.
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3))
+    mod.closeFirstLoad()
+    mod.openReleaseNotes()
+    await vi.waitFor(() => expect(resolvers).toHaveLength(4))
+
+    resolvers[2]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Stale first."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().firstLoad?.loading).toBe(true)
+    expect(mod.getSnapshot().firstLoad?.notes).toBeNull()
+
+    resolvers[3]!(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Fresh second."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.notes?.paragraphs).toEqual(["Fresh second."])
+  })
+
+  it("forgets suppression of release-notes-fetch status once the read ends so a later notice is shown", async () => {
+    let resolveNotes: (r: Response) => void = () => {}
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolveNotes = resolve
+      })
+    }
+
+    const mod = await loadStore()
+    mod.openReleaseNotes()
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "busy",
+      message: "Fetching the release notes from GitHub...",
+    } as never)
+    expect(notices).toEqual([])
+
+    resolveNotes(
+      new Response(
+        JSON.stringify({ version: "v1.2.3", paragraphs: ["Notes."], sections: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    )
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: "Later release notes failure from another surface.",
+    } as never)
+    expect(notices).toEqual([
+      { tone: "error", message: "Later release notes failure from another surface." },
+    ])
   })
 
   it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {
