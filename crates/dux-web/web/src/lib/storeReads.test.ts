@@ -999,6 +999,118 @@ describe("missing subjects vs passing failures", () => {
     ])
   })
 
+  it("tells a release-notes failure once even when the HTTP error arrives before the websocket status, then tells a later separate read", async () => {
+    const transient = ["dux could not fetch the release notes right now. Try again."]
+    let resolveNotes: (r: Response) => void = () => {}
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => {
+        resolveNotes = resolve
+      })
+    }
+
+    const mod = await loadStore()
+    // 1) Dialog stays open: HTTP 503 arrives first, then the server's status for the same read.
+    mod.openReleaseNotes()
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "busy",
+      message: "Fetching the release notes from GitHub...",
+    } as never)
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(mod.getSnapshot().firstLoad?.loading).toBe(false))
+    expect(mod.getSnapshot().firstLoad?.error).toEqual(transient)
+    expect(notices).toEqual([])
+
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: proseText(transient),
+    } as never)
+    expect(notices).toEqual([])
+
+    // A later, separate read's status notice is told again.
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: "A later separate release-notes read failed.",
+    } as never)
+    expect(notices).toEqual([
+      { tone: "error", message: "A later separate release-notes read failed." },
+    ])
+
+    // 2) Dialog closed before HTTP 503 arrives, then the server's status arrives after: still told once.
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, transient))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: transient })
+
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: proseText(transient),
+    } as never)
+    expect(notices).toHaveLength(1)
+
+    // And a later separate read after that is told again.
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "release-notes-fetch",
+      tone: "error",
+      message: "Another separate read failed.",
+    } as never)
+    expect(notices).toHaveLength(2)
+    expect(notices[1]).toEqual({ tone: "error", message: "Another separate read failed." })
+  })
+
+  it("keeps other suppressed operation notices suppressed across repeated non-busy status events", async () => {
+    handler = (url, init) => {
+      if (url.includes("/api/v1/sessions/s1/git/push") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "op-push-1",
+            kind: "session.push",
+            state: "failed",
+            message: "Push rejected.",
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": "op-push-1",
+            },
+          },
+        )
+      }
+      return null
+    }
+
+    const mod = await loadStore()
+    await mod.pushAgentBranch("s1")
+    expect(notices).toEqual([{ tone: "error", message: "Push rejected." }])
+
+    // First and repeated final status events for the same operation stay suppressed.
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-push-1",
+      tone: "error",
+      message: "Push rejected.",
+    } as never)
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-push-1",
+      tone: "error",
+      message: "Push rejected.",
+    } as never)
+    expect(notices).toHaveLength(1)
+  })
+
   it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {
     const replies: Response[] = [
       duxAnswer(503, { "x-dux-reason": "unavailable" }, ["Temporarily unavailable."]),

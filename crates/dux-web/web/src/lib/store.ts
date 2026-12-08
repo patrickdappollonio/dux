@@ -36,6 +36,7 @@ import {
   type FailureKind,
   REASON_KINDS,
   type Subject,
+  isUnansweredReason,
 } from "./reply"
 import {
   type DeleteBranchAnswers,
@@ -1140,12 +1141,8 @@ function handleStatusEvent(event: EventsServerMessage): void {
     question = askReviewCopy(event)
     if (question === "opened") return
   }
-  if (question === null && event.key && toldHere.has(event.key)) {
-    if (event.tone !== "busy" && event.key !== RELEASE_NOTES_STATUS_KEY) {
-      toldHere.delete(event.key)
-    }
-    return
-  }
+  if (question === null && event.key && toldHere.has(event.key)) return
+  if (question === null && suppressReleaseNotesStatus(event)) return
   // The final still reaches the toast; the dialog opens beside it.
   if (event.tone === "error") askReviewCopyForPrClone(event)
   forgetFinishedPrClone(event)
@@ -5893,10 +5890,6 @@ function tellingOperation(operation: string): void {
   dismissNotification(operation)
 }
 
-function forgetOperation(operation: string): void {
-  toldHere.delete(operation)
-}
-
 /** Takes away dux's status for a write whose already failed record `e` names,
  * and keeps its end from showing, since the caller tells that refusal. */
 function tellingFailedRecord(e: unknown): void {
@@ -9706,13 +9699,48 @@ export function openWelcomeScreen(): void {
 
 const RELEASE_NOTES_STATUS_KEY = "release-notes-fetch"
 
+interface ReleaseNotesRead {
+  settled: boolean
+  finalSeen: boolean
+}
+
+// Tracks this tab's release-notes reads so HTTP and websocket can settle in either order without double-notifying.
+const releaseNotesReads: ReleaseNotesRead[] = []
+
+function removeReleaseNotesRead(read: ReleaseNotesRead): void {
+  const index = releaseNotesReads.indexOf(read)
+  if (index !== -1) releaseNotesReads.splice(index, 1)
+}
+
+function serverEmitsReleaseNotesStatus(error: unknown): boolean {
+  return (
+    error instanceof ReplyError &&
+    error.kind !== null &&
+    !isUnansweredReason(error.reason) &&
+    error.reason !== "not-sent" &&
+    error.reason !== "no-answer"
+  )
+}
+
+function suppressReleaseNotesStatus(event: EventsServerMessage): boolean {
+  if (event.key !== RELEASE_NOTES_STATUS_KEY || releaseNotesReads.length === 0) return false
+  if (event.tone === "busy") return true
+  const awaiting = releaseNotesReads.find((read) => !read.finalSeen)
+  if (awaiting === undefined) return false
+  if (awaiting.settled) removeReleaseNotesRead(awaiting)
+  else awaiting.finalSeen = true
+  return true
+}
+
 let releaseNotesSeq = 0
 
 /** Opens the What's new dialog on demand and fetches release notes (ignores `ui.disable_release_notes`). */
 export function openReleaseNotes(): void {
   const seq = ++releaseNotesSeq
-  // Suppress the server's status so the dialog (or our fallback notice after close) tells it once.
-  tellingOperation(RELEASE_NOTES_STATUS_KEY)
+  const read: ReleaseNotesRead = { settled: false, finalSeen: false }
+  if (releaseNotesReads.length >= 20) releaseNotesReads.shift()
+  releaseNotesReads.push(read)
+  dismissNotification(RELEASE_NOTES_STATUS_KEY)
   setState({
     firstLoad: {
       screen: "whats_new",
@@ -9726,6 +9754,8 @@ export function openReleaseNotes(): void {
   firstLoadApi
     .fetchReleaseNotes()
     .then((notes) => {
+      read.settled = true
+      removeReleaseNotesRead(read)
       if (seq !== releaseNotesSeq) return
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
@@ -9740,6 +9770,10 @@ export function openReleaseNotes(): void {
       })
     })
     .catch((e) => {
+      read.settled = true
+      if (read.finalSeen || !serverEmitsReleaseNotesStatus(e)) {
+        removeReleaseNotesRead(read)
+      }
       if (seq !== releaseNotesSeq) return
       const errorKind = readErrorKind(e, "release-notes")
       const message = errorNotice(e, "Could not load the release notes.")
@@ -9756,9 +9790,6 @@ export function openReleaseNotes(): void {
           errorKind,
         },
       })
-    })
-    .finally(() => {
-      if (seq === releaseNotesSeq) forgetOperation(RELEASE_NOTES_STATUS_KEY)
     })
 }
 
