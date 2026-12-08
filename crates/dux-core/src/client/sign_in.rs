@@ -220,18 +220,30 @@ fn token_may_go(name: &str, remote: &Remote) -> Result<(), CliError> {
     }
 }
 
+/// Whether a sign-out ended the sign-in on the remote, or the remote said it
+/// had already ended there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Logout {
+    /// The remote ended the sign-in when it heard the request.
+    Ended,
+    /// The remote said the sign-in had already ended there.
+    AlreadyEnded,
+}
+
 /// Ask the remote to end the sign-in `token`, once it is the dux that issued it.
 ///
 /// # Errors
 ///
 /// Fails when the remote cannot be reached, is not the dux that issued the token, or refuses to end
 /// it.
-pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<(), CliError> {
+pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<Logout, CliError> {
     token_may_go(name, remote)?;
     let reply = end_sign_in(name, remote, token)?;
     let target = format!("{name} ({})", remote.url);
-    if (200..300).contains(&reply.status) || is_auth_required(&reply) {
-        Ok(())
+    if (200..300).contains(&reply.status) {
+        Ok(Logout::Ended)
+    } else if is_auth_required(&reply) {
+        Ok(Logout::AlreadyEnded)
     } else {
         Err(sign_in_refused(name, &target, &reply))
     }
@@ -682,7 +694,11 @@ mod tests {
                 token: Some("EXPIRED".to_string()),
                 instance: None,
             };
-            assert_eq!(logout("work", &remote, "EXPIRED"), Ok(()), "{label}");
+            assert_eq!(
+                logout("work", &remote, "EXPIRED"),
+                Ok(Logout::AlreadyEnded),
+                "{label}"
+            );
         }
     }
 

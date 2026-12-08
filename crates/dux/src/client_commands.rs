@@ -380,7 +380,10 @@ fn remote_logout(
         Ok(())
     })?;
     match told {
-        Ok(()) => Ok(line(&format!("Signed out of {name}."))),
+        Ok(sign_in::Logout::Ended) => Ok(line(&format!("Signed out of {name}."))),
+        Ok(sign_in::Logout::AlreadyEnded) => Ok(line(&format!(
+            "The sign-in to {name} had already ended there, and was forgotten here."
+        ))),
         Err(error) => Err(CliError::new(
             error.exit,
             format!(

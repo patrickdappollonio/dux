@@ -480,7 +480,7 @@ and bans included.
 A sign-in stays good until:
 
 - it goes unused for `[server.auth] cli_token_idle_days` on that dux (30 by default);
-- you run `dux remote logout`;
+- you run `dux remote logout`, which says so when the sign-in had already ended there;
 - the password changes, which signs every command line out at once.
 
 Signing in again where you already were ends the earlier sign-in on that dux. If it cannot

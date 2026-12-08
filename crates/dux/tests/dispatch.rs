@@ -806,9 +806,13 @@ fn a_server_start_on_a_config_it_cannot_use_says_why_and_exits_one() {
     );
 }
 
-/// Answer each HTTP request on a loopback port from `reply`, as a remote dux
-/// would. Returns the port.
-fn serve_as_remote(reply: fn(&str) -> (u16, &'static str)) -> u16 {
+/// What the remote answers one request with: a status, headers and a body.
+type RemoteReply = (u16, &'static [(&'static str, &'static str)], &'static str);
+
+/// Answer each HTTP request on a loopback port from `reply`, with the answer
+/// headers it names, as a remote dux would. Returns the port.
+fn serve_as_remote(reply: fn(&str) -> RemoteReply) -> u16 {
+    use std::fmt::Write as _;
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let port = listener.local_addr().expect("the bound port").port();
@@ -833,13 +837,18 @@ fn serve_as_remote(reply: fn(&str) -> (u16, &'static str)) -> u16 {
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
             let path = request_line.split_whitespace().nth(1).unwrap_or_default();
-            let (status, body) = reply(path);
-            let _ = write!(
-                reader.get_mut(),
+            let (status, headers, body) = reply(path);
+            let mut answer = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-                 connection: close\r\n\r\n{body}",
+                 connection: close\r\n",
                 body.len()
             );
+            for (name, value) in headers {
+                let _ = write!(answer, "{name}: {value}\r\n");
+            }
+            answer.push_str("\r\n");
+            answer.push_str(body);
+            let _ = write!(reader.get_mut(), "{answer}");
         }
     });
     port
@@ -850,11 +859,12 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
     let port = serve_as_remote(|path| match path {
         "/api/v1/auth/status" => (
             200,
+            &[],
             r#"{"password_set":true,"required_here":true,"signed_in":false}"#,
         ),
-        "/api/v1/auth/cli-login" => (200, r#"{"token":"T0K","expires_at":null}"#),
-        "/api/v1/auth/cli-logout" => (500, r#"{"message":"the session store is busy"}"#),
-        _ => (404, "{}"),
+        "/api/v1/auth/cli-login" => (200, &[], r#"{"token":"T0K","expires_at":null}"#),
+        "/api/v1/auth/cli-logout" => (500, &[], r#"{"message":"the session store is busy"}"#),
+        _ => (404, &[], "{}"),
     });
     let dir = home("remote-login");
     let url = format!("http://127.0.0.1:{port}");
@@ -880,4 +890,40 @@ fn a_sign_in_over_plain_http_warns_first_and_a_previous_one_it_could_not_end_is_
          cli_token_idle_days.\n"
     );
     assert_eq!(run.stdout(), "Signed in to box.\n");
+}
+
+#[test]
+fn a_sign_in_the_remote_already_ended_is_told_apart_from_one_it_ends_now() {
+    let ended = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (204, &[], ""),
+        _ => (404, &[], "{}"),
+    });
+    let already = serve_as_remote(|path| match path {
+        "/api/v1/auth/cli-logout" => (
+            401,
+            &[(dux_core::answer::REASON_HEADER, "auth-required")],
+            r#"{"error":"auth_required"}"#,
+        ),
+        _ => (404, &[], "{}"),
+    });
+    let dir = home("remote-logout");
+    std::fs::write(
+        dir.join("remotes.toml"),
+        format!(
+            "[remotes.ended]\nurl = \"http://127.0.0.1:{ended}\"\ntoken = \"T0K\"\n\n\
+             [remotes.already]\nurl = \"http://127.0.0.1:{already}\"\ntoken = \"GONE\"\n"
+        ),
+    )
+    .expect("write the saved remotes");
+
+    let run = dux_in(&dir, &["remote", "logout", "ended"], &[]);
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.stdout(), "Signed out of ended.\n");
+
+    let run = dux_in(&dir, &["remote", "logout", "already"], &[]);
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(
+        run.stdout(),
+        "The sign-in to already had already ended there, and was forgotten here.\n"
+    );
 }
