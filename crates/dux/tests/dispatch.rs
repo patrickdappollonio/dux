@@ -530,12 +530,18 @@ fn a_config_edit_that_cannot_hold_the_lock_says_what_happened_and_what_is_next()
     let run = dux_in(&dir, &["macros", "add", "m", "hi", "--yes"], &[]);
     assert_eq!(run.code(), 1, "{}", run.stderr());
     let said = run.stderr();
+    let start = format!(
+        "Could not keep dux from starting while {} is edited (",
+        dir.join("config.toml").display()
+    );
+    let (rest, cause_and_end) = said.split_once(&start).expect(&said);
+    let (cause, end) = cause_and_end.split_once(')').expect(&said);
+    assert!(!cause.is_empty(), "{said}");
+    assert!(rest.is_empty(), "{said}");
     assert_eq!(
-        said,
+        end,
         format!(
-            "Could not keep dux from starting while {} is edited, so nothing was changed. \
-             Check that this user can write {}, then try again.\n",
-            dir.join("config.toml").display(),
+            "), so nothing was changed. Check that this user can write {}, then try again.\n",
             dir.join("dux.lock").display()
         ),
         "{said}"

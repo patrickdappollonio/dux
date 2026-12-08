@@ -521,11 +521,11 @@ fn reach<'a>(selection: &Selection, paths: &'a DuxPaths) -> Result<Reached<'a>, 
                     )
                 })
         }
-        Err(_) => Err(CliError::new(
+        Err(dux_core::lockfile::AcquireError::Io { err, .. }) => Err(CliError::new(
             Exit::Failed,
             format!(
-                "Could not keep dux from starting while {} is edited, so nothing was changed. \
-                 Check that this user can write {}, then try again.",
+                "Could not keep dux from starting while {} is edited ({err}), so nothing was \
+                 changed. Check that this user can write {}, then try again.",
                 paths.config_path.display(),
                 paths.lock_path.display()
             ),
