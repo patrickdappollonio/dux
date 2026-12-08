@@ -1088,14 +1088,7 @@ pub(crate) struct PendingFolderOp {
     pub(crate) repository: bool,
     pub(crate) status_key: String,
     /// What the operation did, or why it could not.
-    pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, FolderOpError>>,
-}
-
-/// Failure of a whole-folder worker: structured prose from a typed refusal
-/// (kept as segments so names render as chips), or plain text.
-pub(crate) enum FolderOpError {
-    Prose(dux_core::prose::Prose),
-    Plain(String),
+    pub(crate) rx: mpsc::Receiver<anyhow::Result<FolderOpDone>>,
 }
 
 /// A permanent plain-folder discard running on a worker thread.
@@ -6341,21 +6334,42 @@ impl App {
         self.set_status_text(StatusTone::Error, message.into());
     }
 
+    /// Structured refusal sentence for an engine error, or `None` for a plain
+    /// error so callers can add their own prefix before showing it.
+    pub(crate) fn engine_refusal_status(
+        &self,
+        error: &anyhow::Error,
+    ) -> Option<dux_core::status_text::StatusText> {
+        if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
+            Some(self.engine.terminal_refusal(in_the_way).into())
+        } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {
+            Some(refusal.as_prose().clone().into())
+        } else if let Some(classify) = error.downcast_ref::<dux_core::git::DiscardClassifyError>() {
+            Some(classify.as_prose().clone().into())
+        } else {
+            dux_core::answer::reason_of(error)
+                .segments
+                .map(|segments| dux_core::prose::Prose::from_segments(segments).into())
+        }
+    }
+
     /// Put an engine refusal on the status line; an in-the-way config write is
     /// named by what it is saving, not by a record id the terminal UI cannot look up.
     pub(crate) fn set_engine_error(&mut self, error: &anyhow::Error) {
-        if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
-            let sentence = self.engine.terminal_refusal(in_the_way);
-            self.set_error(sentence);
-        } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {
-            self.set_error(refusal.as_prose().clone());
-        } else if let Some(classify) = error.downcast_ref::<dux_core::git::DiscardClassifyError>() {
-            self.set_error(classify.as_prose().clone());
-        } else if let Some(segments) = dux_core::answer::reason_of(error).segments {
-            self.set_error(dux_core::prose::Prose::from_segments(segments));
-        } else {
-            self.set_error(format!("{error:#}"));
-        }
+        self.set_engine_error_or(error, |err| format!("{err:#}").into());
+    }
+
+    /// Like [`Self::set_engine_error`], letting the caller format a plain error
+    /// that is not a structured engine refusal (for example adding a prefix).
+    pub(crate) fn set_engine_error_or(
+        &mut self,
+        error: &anyhow::Error,
+        fallback: impl FnOnce(&anyhow::Error) -> dux_core::status_text::StatusText,
+    ) {
+        let message = self
+            .engine_refusal_status(error)
+            .unwrap_or_else(|| fallback(error));
+        self.set_error(message);
     }
 
     /// Show `error` when it is a refusal a person can act on; whether it was.

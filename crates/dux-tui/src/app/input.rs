@@ -10061,11 +10061,7 @@ impl App {
             match self.row_discard_file(&session_id, worktree, file_path) {
                 Some(Ok(reaction)) => self.apply_reaction(reaction),
                 Some(Err(e)) => {
-                    if let Some(segments) = dux_core::answer::reason_of(&e).segments {
-                        self.set_error(dux_core::prose::Prose::from_segments(segments));
-                    } else {
-                        self.set_error(format!("Discard failed: {e}"));
-                    }
+                    self.set_engine_error_or(&e, |err| format!("Discard failed: {err}").into());
                 }
                 None => {}
             }
@@ -10416,19 +10412,7 @@ impl App {
             Ok((_op_id, pending)) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
             }
-            Err(err) => {
-                if let Some(segments) = dux_core::answer::reason_of(&err).segments {
-                    self.set_status_text(
-                        StatusTone::Error,
-                        dux_core::status_text::StatusText::from_parts(
-                            err.to_string(),
-                            Some(segments),
-                        ),
-                    );
-                } else {
-                    self.set_error(format!("{err:#}"));
-                }
-            }
+            Err(err) => self.set_engine_error(&err),
         }
     }
 
@@ -42869,6 +42853,173 @@ cyan = "#00ffff"
         assert_eq!(
             super::clamp_right_width_pct(30, 90),
             super::MIN_RIGHT_WIDTH_PCT
+        );
+    }
+
+    #[test]
+    fn confirm_discard_file_shows_engine_refusal_through_set_engine_error_and_keeps_prefix() {
+        use crate::statusline::StatusTone;
+        use dux_core::operations::{InTheWay, OperationKind};
+        use dux_core::prose::{Prose, ProseSegment};
+
+        let mut app = test_app(default_bindings());
+        let worktree = app
+            .selected_session()
+            .expect("selected session")
+            .directory()
+            .to_string();
+        let short_wt = dux_core::home_path::shorten_home(std::path::Path::new(&worktree));
+
+        // 1. Structured refusal from row_discard_file (worktree held by a removal claim)
+        // shows the folder as a chip without adding "Discard failed: ".
+        let claim = app
+            .engine
+            .worktree_ops()
+            .claim_for_destructive(std::path::Path::new(&worktree))
+            .expect("claim worktree");
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "a.txt".to_string(),
+            kind: dux_core::model::ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drop(claim);
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(
+            !app.status.text().starts_with("Discard failed:"),
+            "structured refusal must not be wrapped: {}",
+            app.status.text()
+        );
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("discard refusal status");
+        let segments = status_text
+            .segments()
+            .expect("discard refusal must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: short_wt,
+                quoted: false,
+            }),
+            "folder must be a chip segment: {segments:?}"
+        );
+
+        // 2. Shared helper handles InTheWay and git::Refusal without "Discard failed: ",
+        // while keeping "Discard failed: " for plain errors.
+        app.set_engine_error_or(
+            &anyhow::Error::new(InTheWay {
+                id: "op-cfg-9".to_string(),
+                kind: OperationKind::ConfigWrite,
+            }),
+            |err| format!("Discard failed: {err}").into(),
+        );
+        assert!(
+            !app.status.text().contains("op-cfg-9")
+                && !app.status.text().starts_with("Discard failed:")
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
+            "InTheWay must go through terminal_refusal: {}",
+            app.status.text()
+        );
+
+        app.set_engine_error_or(
+            &anyhow::Error::new(dux_core::git::Refusal::prose(
+                Prose::new()
+                    .text("Cannot discard ")
+                    .name("a.txt")
+                    .text("."),
+            )),
+            |err| format!("Discard failed: {err}").into(),
+        );
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("git refusal status");
+        assert!(
+            status_text
+                .segments()
+                .is_some_and(|segs| segs.contains(&ProseSegment::Name {
+                    name: "a.txt".into(),
+                    quoted: false,
+                })),
+            "git::Refusal must keep its chips: {:?}",
+            status_text.segments()
+        );
+
+        app.set_engine_error_or(&anyhow::anyhow!("boom"), |err| {
+            format!("Discard failed: {err}").into()
+        });
+        assert_eq!(app.status.text(), "Discard failed: boom");
+    }
+
+    #[test]
+    fn confirm_attach_pull_request_shows_engine_refusal_through_set_engine_error() {
+        use crate::statusline::StatusTone;
+        use dux_core::prose::ProseSegment;
+
+        let mut app = test_app(default_bindings());
+        let mut standalone = app.selected_session().expect("selected session").clone();
+        standalone.id = "s-solo".to_string();
+        standalone.slot_tab_id = "s-solo-slot".to_string();
+        standalone.title = Some("solo".to_string());
+        standalone.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: "/tmp/solo".to_string(),
+                origin: dux_core::model::FolderOrigin::Chosen,
+            });
+        app.engine.sessions.push(standalone);
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+
+        let back = || crate::app::PullRequestsPrompt {
+            session_id: "s-solo".to_string(),
+            view: crate::app::PullRequestsView::PullRequests,
+            cursor: 0,
+            show_hidden: false,
+        };
+        let mut input = TextInput::default();
+        input.set_text("#42".to_string());
+        app.prompt = PromptState::AttachPullRequestInput {
+            session_id: "s-solo".to_string(),
+            input,
+            back: back(),
+        };
+        app.confirm_attach_pull_request_input();
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("attach PR refusal status");
+        let segments = status_text
+            .segments()
+            .expect("attach PR refusal must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "solo".to_string(),
+                quoted: true,
+            }),
+            "agent name must be a chip segment: {segments:?}"
+        );
+
+        // Plain error (gh disabled) falls through to plain status text.
+        app.engine.github_integration_enabled = false;
+        let mut input = TextInput::default();
+        input.set_text("#42".to_string());
+        app.prompt = PromptState::AttachPullRequestInput {
+            session_id: "s-solo".to_string(),
+            input,
+            back: back(),
+        };
+        app.confirm_attach_pull_request_input();
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(
+            app.status.text().contains("GitHub integration"),
+            "{}",
+            app.status.text()
         );
     }
 }

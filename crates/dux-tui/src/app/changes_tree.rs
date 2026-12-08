@@ -3,7 +3,7 @@
 //! the UI thread, since a folder can hold tens of thousands of files.
 
 use super::{
-    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, FolderOpError, ListingStatus,
+    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
     PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
 };
 use crate::git;
@@ -1018,7 +1018,7 @@ impl App {
                     &destructive,
                     claim.as_ref(),
                 );
-                let _ = tx.send(outcome.map_err(|err| folder_op_error(&err)));
+                let _ = tx.send(outcome);
             });
         self.changes_tree.pending_ops.push(PendingFolderOp {
             session_id,
@@ -1213,8 +1213,8 @@ impl App {
                     index += 1;
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Err(FolderOpError::Plain(
-                    "the worker running it stopped before answering".to_string(),
+                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(
+                    "the worker running it stopped before answering"
                 )),
             };
             landed.push((self.changes_tree.pending_ops.remove(index), outcome));
@@ -1222,7 +1222,7 @@ impl App {
         let any = !landed.is_empty();
         let mut reload = false;
         for (pending, outcome) in landed {
-            let (tone, message) = folder_op_outcome_status(&pending, outcome);
+            let (tone, message) = self.folder_op_outcome_status(&pending, outcome);
             self.status.set_scoped(
                 Instant::now(),
                 Some(pending.status_key),
@@ -1293,101 +1293,93 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
     }
 }
 
-fn folder_op_outcome_status(
-    pending: &PendingFolderOp,
-    outcome: Result<FolderOpDone, FolderOpError>,
-) -> (StatusTone, dux_core::status_text::StatusText) {
-    let label = &pending.label;
-    let count = &pending.count_words;
-    match (pending.op, outcome) {
-        (FolderOp::Stage, Ok(_)) if pending.repository => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                " as a link to the repository inside it (a submodule-style entry \
-                 recording its current commit), not as its files."
-            ],
-        ),
-        (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                format!(
-                    " without the repositories inside it: left out {}, which staging \
-                     would record as links to repositories, not as files.",
-                    done.report.left_out_words()
-                )
-            ],
-        ),
-        (FolderOp::Stage, Ok(_)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Staged ",
-                q(label),
-                format!(" ({count}): the whole folder is in the staged changes now.")
-            ],
-        ),
-        (FolderOp::Unstage, Ok(_)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Unstaged ",
-                q(label),
-                format!(" ({count}): the whole folder is back in the unstaged changes.")
-            ],
-        ),
-        (FolderOp::Delete, Ok(_)) if pending.repository => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Deleted ",
-                q(label),
-                ", a repository of its own, with its history. This cannot be undone."
-            ],
-        ),
-        // What actually went, which may be fewer than the dialog said.
-        (FolderOp::Delete, Ok(done)) => (
-            StatusTone::Info,
-            dux_core::status_text![
-                "Deleted the untracked files in ",
-                q(label),
-                format!(
-                    " ({}). Files the repository ignores and repositories of their \
-                     own inside it are kept. This cannot be undone.",
-                    dux_core::model::count_words(done.deleted_files, "file", "files")
-                )
-            ],
-        ),
-        (_, Err(FolderOpError::Prose(prose))) => (StatusTone::Error, prose.into()),
-        (op, Err(FolderOpError::Plain(err))) => {
-            let verb = match op {
-                FolderOp::Stage => "stage",
-                FolderOp::Unstage => "unstage",
-                FolderOp::Delete => "delete",
-            };
-            (
-                StatusTone::Error,
+impl App {
+    fn folder_op_outcome_status(
+        &self,
+        pending: &PendingFolderOp,
+        outcome: anyhow::Result<FolderOpDone>,
+    ) -> (StatusTone, dux_core::status_text::StatusText) {
+        let label = &pending.label;
+        let count = &pending.count_words;
+        match (pending.op, outcome) {
+            (FolderOp::Stage, Ok(_)) if pending.repository => (
+                StatusTone::Info,
                 dux_core::status_text![
-                    format!("Could not {verb} "),
+                    "Staged ",
                     q(label),
-                    format!(": {}.", err.trim().trim_end_matches('.'))
+                    " as a link to the repository inside it (a submodule-style entry \
+                     recording its current commit), not as its files."
                 ],
-            )
+            ),
+            (FolderOp::Stage, Ok(done)) if done.report.left_anything_out() => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Staged ",
+                    q(label),
+                    format!(
+                        " without the repositories inside it: left out {}, which staging \
+                         would record as links to repositories, not as files.",
+                        done.report.left_out_words()
+                    )
+                ],
+            ),
+            (FolderOp::Stage, Ok(_)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Staged ",
+                    q(label),
+                    format!(" ({count}): the whole folder is in the staged changes now.")
+                ],
+            ),
+            (FolderOp::Unstage, Ok(_)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Unstaged ",
+                    q(label),
+                    format!(" ({count}): the whole folder is back in the unstaged changes.")
+                ],
+            ),
+            (FolderOp::Delete, Ok(_)) if pending.repository => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Deleted ",
+                    q(label),
+                    ", a repository of its own, with its history. This cannot be undone."
+                ],
+            ),
+            // What actually went, which may be fewer than the dialog said.
+            (FolderOp::Delete, Ok(done)) => (
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Deleted the untracked files in ",
+                    q(label),
+                    format!(
+                        " ({}). Files the repository ignores and repositories of their \
+                         own inside it are kept. This cannot be undone.",
+                        dux_core::model::count_words(done.deleted_files, "file", "files")
+                    )
+                ],
+            ),
+            (op, Err(err)) => {
+                if let Some(refusal) = self.engine_refusal_status(&err) {
+                    return (StatusTone::Error, refusal);
+                }
+                let verb = match op {
+                    FolderOp::Stage => "stage",
+                    FolderOp::Unstage => "unstage",
+                    FolderOp::Delete => "delete",
+                };
+                let plain = format!("{err:#}");
+                (
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        format!("Could not {verb} "),
+                        q(label),
+                        format!(": {}.", plain.trim().trim_end_matches('.'))
+                    ],
+                )
+            }
         }
-    }
-}
-
-fn folder_op_error(err: &anyhow::Error) -> FolderOpError {
-    if let Some(refusal) = err.downcast_ref::<git::Refusal>() {
-        FolderOpError::Prose(refusal.as_prose().clone())
-    } else if let Some(classify) = err.downcast_ref::<git::DiscardClassifyError>() {
-        FolderOpError::Prose(classify.as_prose().clone())
-    } else if let Some(driven) = err.downcast_ref::<dux_core::engine::RowDriven>() {
-        FolderOpError::Prose(driven.prose())
-    } else if let Some(segments) = dux_core::answer::reason_of(err).segments {
-        FolderOpError::Prose(dux_core::prose::Prose::from_segments(segments))
-    } else {
-        FolderOpError::Plain(format!("{err:#}"))
     }
 }
 
@@ -3301,5 +3293,64 @@ mod tests {
             "start_plain_folder_discard hold refusal",
         );
         drop(plain_claim);
+    }
+
+    #[test]
+    fn folder_op_drain_shows_engine_refusals_through_shared_helper_and_keeps_plain_prefix() {
+        use dux_core::operations::{InTheWay, OperationKind};
+
+        let (mut app, _worktree) = repo_app();
+        let session_id = app.selected_session().expect("selected").id.clone();
+        let push_op = |app: &mut App, err: anyhow::Error| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Err(err)).unwrap();
+            app.changes_tree.pending_ops.push(PendingFolderOp {
+                session_id: session_id.clone(),
+                op: FolderOp::Stage,
+                label: "src/ui".to_string(),
+                count_words: "2 files".to_string(),
+                repository: false,
+                status_key: op_status_key(&session_id, "src/ui"),
+                rx,
+            });
+            assert!(app.drain_folder_ops());
+        };
+
+        // 1. InTheWay routes through App::engine_refusal_status.
+        push_op(
+            &mut app,
+            anyhow::Error::new(InTheWay {
+                id: "op-cfg-1".to_string(),
+                kind: OperationKind::ConfigWrite,
+            }),
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            !app.status.text().contains("op-cfg-1")
+                && !app.status.text().contains("Could not stage")
+                && app
+                    .status
+                    .text()
+                    .contains("still being written to config.toml"),
+            "folder op InTheWay must route through the shared engine refusal helper: {}",
+            app.status.text()
+        );
+
+        // 2. RowDriven routes through App::engine_refusal_status (no RowDriven special case)
+        // and preserves the driving device chip.
+        let driven = dux_core::engine::RowDriven {
+            row: dux_core::pty_owners::RowKey::Agent(session_id.clone()),
+            driver: Some("laptop".to_string()),
+            reach: dux_core::engine::Reach::Named,
+        };
+        push_op(&mut app, anyhow::Error::new(driven));
+        assert_status_has_prose_chips(&app, &["laptop"], "folder op RowDriven");
+
+        // 3. Plain error keeps the "Could not stage ..." wrapper.
+        push_op(&mut app, anyhow::anyhow!("permission denied"));
+        assert_eq!(
+            app.status.text(),
+            "Could not stage \"src/ui\": permission denied."
+        );
     }
 }
