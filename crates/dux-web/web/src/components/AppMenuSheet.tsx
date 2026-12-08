@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/sheet"
 import { appMenuModel, findSubmenu, type AppMenuEntry } from "@/lib/appMenu"
 import { hasSessionToEnd, useAuthPhase } from "@/lib/authGate"
-import { useDux } from "@/lib/store"
+import { isWorkspaceUnreachable, useDux } from "@/lib/store"
 import { useIsMobile, useLayoutChoice } from "@/hooks/use-mobile"
 
 function AppMenuRows({
@@ -73,11 +73,12 @@ export function AppMenuSheet({
     if (!open) setDrilled(null)
   }
 
-  const { bootstrap, spine, workspaceError } = useDux()
+  const dux = useDux()
+  const { bootstrap } = dux
   const ghAvailable = bootstrap?.gh_available ?? false
   const githubIntegrationEnabled = bootstrap?.github_integration ?? false
   const canSignOut = hasSessionToEnd(useAuthPhase())
-  const workspaceUnreachable = spine === null && (workspaceError ?? null) !== null
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   const layout = {
     shown: useIsMobile() ? ("phone" as const) : ("computer" as const),
     choice: useLayoutChoice(),

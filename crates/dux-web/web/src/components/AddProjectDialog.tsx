@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type Ref } from "react"
+import { renderNotice } from "@/components/renderNotice"
 import {
   AlertTriangle,
   Ban,
@@ -335,7 +336,7 @@ function SelectionDetails({
       ) : null}
       {inspectError !== null ? (
         <ErrorLine shape="block">
-          {typeof inspectError === "string" ? inspectError : renderProse(inspectError)}
+          {renderNotice(inspectError)}
         </ErrorLine>
       ) : null}
       <InspectionMessages {...messages} />

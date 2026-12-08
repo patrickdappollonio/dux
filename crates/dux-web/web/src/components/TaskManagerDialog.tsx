@@ -8,6 +8,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react"
+import { renderNotice } from "@/components/renderNotice"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { AttachedSection } from "@/components/AttachedSection"
@@ -247,7 +248,7 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
             <span>
-              {typeof pollError === "string" ? pollError : renderProse(pollError)}
+              {renderNotice(pollError)}
               {lastSuccessAt !== null
                 ? " Showing the last sample, not live numbers."
                 : ""}

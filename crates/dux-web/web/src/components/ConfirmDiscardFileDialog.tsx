@@ -1,7 +1,5 @@
-import { TriangleAlert } from "lucide-react"
-import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { ConfirmWaitRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
-import { Notice } from "@/components/Notice"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
 
@@ -81,19 +79,7 @@ export function ConfirmDiscardFileDialog() {
       }}
     >
       <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
-      {refusal !== null && (refusalRetryable || refusalTone === "warning") ? (
-        <Notice
-          shape="box"
-          tone="warning"
-          icon={TriangleAlert}
-          title={refusalRetryable ? "Try again in a moment" : undefined}
-          announce="alert"
-        >
-          {typeof refusal === "string" ? refusal : renderProse(refusal)}
-        </Notice>
-      ) : (
-        <ConfirmRefusal refusal={refusal} />
-      )}
+      <ConfirmWaitRefusal refusal={refusal} tone={refusalTone} retryable={refusalRetryable} />
     </Modal>
   )
 }

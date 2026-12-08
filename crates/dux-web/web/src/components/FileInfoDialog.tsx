@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { renderNotice } from "@/components/renderNotice"
 
 import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
@@ -10,7 +11,6 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { fileApi, isEntryGoneError } from "@/lib/fileApi"
 import { errorNotice } from "@/lib/jsonRequest"
 import { type Notice, notifyWarning } from "@/lib/notify"
-import { renderProse } from "@/lib/prose"
 import {
   entryKindLabel,
   formatBytes,
@@ -118,7 +118,7 @@ function FileInfoPanel({
     >
       {error !== null ? (
         <ErrorLine shape="block">
-          {typeof error === "string" ? error : renderProse(error)}
+          {renderNotice(error)}
         </ErrorLine>
       ) : info === null ? (
         <ListLine>

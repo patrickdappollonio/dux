@@ -1,8 +1,8 @@
 import { useLayoutEffect, type ReactNode } from "react"
+import { renderNotice } from "@/components/renderNotice"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 
 import { reasonWords, type MenuReasonHandle } from "@/hooks/use-menu-reason"
-import { renderProse } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 
 // Inline menu reasons for disabled items (disabled items take no pointer/hover).
@@ -22,7 +22,7 @@ function ReasonLine({ reason, beneathItem }: { reason: MenuReasonHandle; beneath
         data-slot="menu-reason"
         className={cn(LINE, beneathItem && "pl-7")}
       >
-        {typeof reason.text === "string" ? reason.text : renderProse(reason.text)}
+        {renderNotice(reason.text)}
       </MenuPrimitive.GroupLabel>
     </MenuPrimitive.Group>
   )
