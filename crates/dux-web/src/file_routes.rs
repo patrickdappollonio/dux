@@ -1579,12 +1579,34 @@ async fn entry_info<R: EditorRoot>(root: R, DuxJson(op): DuxJson<PathOp>) -> Res
     }
 }
 
-/// Create a new empty file at `op.path`; refuses an existing entry or a missing parent,
-/// same as `write_file`'s create arm, with containment in `worktree_file::create_file`.
-async fn create_file<R: EditorRoot>(
-    State(state): State<AppState>,
+/// The kind of entry a create makes: what dux calls it, what it blames when the
+/// entry is there already, and the core call that makes one.
+struct NewEntry {
+    subject: Subject,
+    doing: &'static str,
+    make: fn(&StdPath, &str) -> anyhow::Result<()>,
+}
+
+const NEW_FILE: NewEntry = NewEntry {
+    subject: Subject::File,
+    doing: "create the file",
+    make: dux_core::worktree_file::create_file,
+};
+
+const NEW_FOLDER: NewEntry = NewEntry {
+    subject: Subject::Folder,
+    doing: "create the folder",
+    make: dux_core::worktree_file::create_dir,
+};
+
+/// Create the empty entry at `op.path`: refuses an existing entry or a missing
+/// parent, same as `write_file`'s create arm, and refuses the `.dux-agent-folder`
+/// marker in a folder dux created.
+async fn create_entry<R: EditorRoot>(
+    state: AppState,
     root: R,
-    DuxJson(op): DuxJson<PathOp>,
+    op: PathOp,
+    new: NewEntry,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
@@ -1600,7 +1622,7 @@ async fn create_file<R: EditorRoot>(
         root.path(),
         &[&path],
         dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
-        "create the file",
+        new.doing,
     )
     .await
     {
@@ -1618,7 +1640,7 @@ async fn create_file<R: EditorRoot>(
             dux_core::plain_folder::MarkerAccess::EntryOnly,
         )
         .map_err(anyhow::Error::new)?;
-        dux_core::worktree_file::create_file(&wt, &path)
+        (new.make)(&wt, &path)
     })
     .await
     {
@@ -1628,16 +1650,25 @@ async fn create_file<R: EditorRoot>(
                 &e,
                 &path_for_err,
                 Some("path"),
-                Subject::File,
-                "create the file",
+                new.subject,
+                new.doing,
             );
         }
         Err(e) => {
-            return crate::answer::task_failed("create the file", &e).into_response();
+            return crate::answer::task_failed(new.doing, &e).into_response();
         }
     }
     refresh_root_changes(&state, &root, &worktree);
     StatusCode::OK.into_response()
+}
+
+/// Create a new empty file at `op.path`. See `dux_core::worktree_file::create_file`.
+async fn create_file<R: EditorRoot>(
+    State(state): State<AppState>,
+    root: R,
+    DuxJson(op): DuxJson<PathOp>,
+) -> Response {
+    create_entry(state, root, op, NEW_FILE).await
 }
 
 /// Create a new directory at `op.path`, creating missing intermediate
@@ -1647,58 +1678,7 @@ async fn create_dir<R: EditorRoot>(
     root: R,
     DuxJson(op): DuxJson<PathOp>,
 ) -> Response {
-    let worktree = root.path().to_path_buf();
-    let wt = worktree.clone();
-    let path = op.path;
-    let path_for_err = path.clone();
-    let created_folders = match protected_mark_folders(&state).await {
-        Ok(folders) => folders,
-        Err(r) => return r.into_response(),
-    };
-    let hold = match crate::rest_common::hold_targets_answered(
-        &state,
-        &root.row(),
-        root.path(),
-        &[&path],
-        dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
-        "create the folder",
-    )
-    .await
-    {
-        Ok(hold) => hold,
-        Err(r) => return r.into_response(),
-    };
-    match tokio::task::spawn_blocking(move || {
-        let _hold = hold;
-        check_editor_marker(
-            &wt,
-            &path,
-            &created_folders,
-            "path",
-            "replace",
-            dux_core::plain_folder::MarkerAccess::EntryOnly,
-        )
-        .map_err(anyhow::Error::new)?;
-        dux_core::worktree_file::create_dir(&wt, &path)
-    })
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return worktree_file_error_response(
-                &e,
-                &path_for_err,
-                Some("path"),
-                Subject::Folder,
-                "create the folder",
-            );
-        }
-        Err(e) => {
-            return crate::answer::task_failed("create the folder", &e).into_response();
-        }
-    }
-    refresh_root_changes(&state, &root, &worktree);
-    StatusCode::OK.into_response()
+    create_entry(state, root, op, NEW_FOLDER).await
 }
 
 /// Rename/move `op.from` to `op.to` (file or directory). See
