@@ -636,10 +636,11 @@ mod tests {
             ("no password (reason)", 422, &[(R, "refused")], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#, Exit::Failed, no_pw),
             ("no password (legacy 409)", 409, &[], r#"{"error":"no_password","message":"No password is set on this dux, so there is nothing to sign in to."}"#, Exit::Failed, no_pw),
             ("broken config detail (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
+            ("broken config detail with full stop (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1."}"#, Exit::Failed, broken_detail),
             ("broken config plain (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid"}"#, Exit::Failed, broken_plain),
             ("broken config (json code)", 503, &[], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
-            ("unknown route (json code)", 404, &[], r#"{"error":"not_found"}"#, Exit::Failed, unknown_route),
+            ("bare 404 json", 404, &[], r#"{"error":"not_found"}"#, Exit::Failed, "not_found"),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
             ("refused host (legacy plain)", 403, &[], "this dux server does not serve the requested host", Exit::Failed, "this dux server does not serve the requested host"),
         ];
@@ -652,6 +653,7 @@ mod tests {
             ("banned (reason)", 403, &[(R, "blocked")], r#"{"error":"blocked"}"#, Exit::Failed, blocked),
             ("broken config (reason)", 503, &[(R, "auth-config-invalid")], r#"{"error":"auth_config_invalid","detail":"session_idle_seconds must be at least 1"}"#, Exit::Failed, broken_detail),
             ("unknown route (reason)", 404, &[(R, "unknown"), (S, "route")], r#"{"error":"unknown","message":"That address is not one dux answers."}"#, Exit::Failed, unknown_route),
+            ("bare 404 json", 404, &[], r#"{"error":"not_found"}"#, Exit::Failed, "not_found"),
             ("refused host (reason)", 403, &[(R, "forbidden")], r#"{"error":"forbidden","message":"This dux server does not serve the requested host. Add it to [server] allowed_hosts if it should."}"#, Exit::Failed, refused_host),
         ];
         assert_refusal_cases("look", status_cases, |remote| {
