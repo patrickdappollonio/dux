@@ -122,6 +122,7 @@ import {
   workspaceProjectId, folderDisplayName } from "@/lib/agentWorkspace"
 import {
   agentSortValue,
+  isWorkspaceUnreachable,
   openAddProject,
   openNewAgentPicker,
   placeTerminalsInList,
@@ -957,7 +958,7 @@ function flatListEmptyState(input: {
 function flatAgentListModel(dux: DuxState) {
   const { spine, selectedTarget, agentSearch: rawAgentSearch } = dux
   const workspaceError = dux.workspaceError ?? null
-  const workspaceUnreachable = spine === null && workspaceError !== null
+  const workspaceUnreachable = isWorkspaceUnreachable(dux)
   const agentSort = agentSortValue(dux)
   const query = rawAgentSearch ?? ""
   const rawSessions = spine?.sessions ?? []
