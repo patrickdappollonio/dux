@@ -151,14 +151,7 @@ async fn close_upgrade(request: Request, code: u16) -> Response {
                     .await;
             })
             .into_response(),
-        Err(rejection) => crate::answer::Answer::new(
-            Reason::Invalid,
-            format!(
-                "Invalid WebSocket upgrade request: {}.",
-                rejection.body_text()
-            ),
-        )
-        .into_response(),
+        Err(rejection) => crate::server::ws_upgrade_rejection(rejection),
     }
 }
 
