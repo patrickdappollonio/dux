@@ -3608,13 +3608,26 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let op_id = op.id().to_string();
-        let reaction = match self.engine.apply(Command::PersistProject {
-            action: Box::new(ProjectPersistenceAction::UpdateAutoReopen {
+        self.persist_project_change(
+            ProjectPersistenceAction::UpdateAutoReopen {
                 project_id: project.id.clone(),
                 project_name: project.name.clone(),
                 auto_reopen_agents,
-            }),
+            },
+            op,
+        )
+    }
+
+    /// Send a project-persistence change under `op` and begin the status op that
+    /// answers it; an engine refusal is shown instead of the change.
+    fn persist_project_change(
+        &mut self,
+        action: ProjectPersistenceAction,
+        op: dux_core::engine::HandlerStatusOp<PersistFinalOutcome>,
+    ) -> Result<()> {
+        let op_id = op.id().to_string();
+        let reaction = match self.engine.apply(Command::PersistProject {
+            action: Box::new(action),
             status_op_id: Some(op_id.clone()),
         }) {
             Ok(reaction) => reaction,
@@ -3738,28 +3751,14 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let op_id = op.id().to_string();
-        let reaction = match self.engine.apply(Command::PersistProject {
-            action: Box::new(ProjectPersistenceAction::UpdateStartupCommand {
+        self.persist_project_change(
+            ProjectPersistenceAction::UpdateStartupCommand {
                 project_id,
                 project_name: project_name.clone(),
                 startup_command,
-            }),
-            status_op_id: Some(op_id.clone()),
-        }) {
-            Ok(reaction) => reaction,
-            Err(err) => {
-                if !self.show_engine_refusal(&err) {
-                    return Err(err);
-                }
-                return Ok(());
-            }
-        };
-        let pending = self.engine.begin_status_op(&op);
-        self.pending_persist_ops.insert(op_id, op);
-        self.apply_reaction(reaction);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
-        Ok(())
+            },
+            op,
+        )
     }
 
     /// `configure-project-env`: for the selected agent's project, or for one
@@ -3927,28 +3926,14 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let op_id = op.id().to_string();
-        let reaction = match self.engine.apply(Command::PersistProject {
-            action: Box::new(ProjectPersistenceAction::ChangeEnv {
+        self.persist_project_change(
+            ProjectPersistenceAction::ChangeEnv {
                 project_id,
                 project_name: project_name.clone(),
                 changes,
-            }),
-            status_op_id: Some(op_id.clone()),
-        }) {
-            Ok(reaction) => reaction,
-            Err(err) => {
-                if !self.show_engine_refusal(&err) {
-                    return Err(err);
-                }
-                return Ok(());
-            }
-        };
-        let pending = self.engine.begin_status_op(&op);
-        self.pending_persist_ops.insert(op_id, op);
-        self.apply_reaction(reaction);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
-        Ok(())
+            },
+            op,
+        )
     }
 
     /// The project a startup-command rerun runs for, its command and environment,
