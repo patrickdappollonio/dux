@@ -4228,3 +4228,121 @@ async fn sign_in_with_a_broken_auth_section_answers_503_auth_config_invalid() {
         }
     }
 }
+
+#[tokio::test]
+async fn sign_in_while_auth_is_broken_neither_checks_the_password_nor_counts_the_attempt() {
+    let second_network = Arrival::Tcp {
+        peer: SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 8)),
+            50001,
+        ),
+        local: SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10)),
+            3890,
+        ),
+    };
+    let dux = Dux::with_password("failed_login_delay_seconds = 60\nmax_failed_logins = 2");
+    let valid = dux_core::config::ServerAuthConfig {
+        password_hash: hash_of(PASSWORD),
+        failed_login_delay_seconds: 60,
+        max_failed_logins: 2,
+        ..dux_core::config::ServerAuthConfig::default()
+    };
+    let broken = dux_core::config::ServerAuthConfig {
+        session_idle_seconds: 0,
+        ..valid.clone()
+    };
+    dux.handle.live_limits().auth().store(&broken, None);
+
+    // Multiple wrong-password attempts while broken answer 503 and must not be counted.
+    for _ in 0..3 {
+        let login = dux.login(NETWORK, "wrong password").await;
+        assert_refusal(
+            &login,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auth-config-invalid",
+            "auth_config_invalid",
+        );
+        let cli = dux.cli_login(second_network, "wrong password").await;
+        assert_refusal(
+            &cli,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auth-config-invalid",
+            "auth_config_invalid",
+        );
+    }
+
+    // The right password and even a malformed body answer 503 before parsing or checking.
+    for path in ["/api/v1/auth/login", "/api/v1/auth/cli-login"] {
+        let right = dux
+            .send(
+                NETWORK,
+                Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
+            )
+            .await;
+        assert_refusal(
+            &right,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auth-config-invalid",
+            "auth_config_invalid",
+        );
+        assert!(right.set_cookie().is_empty(), "{path}: {}", right.body);
+        assert!(right.json().get("token").is_none(), "{path}: {}", right.body);
+
+        let malformed = dux
+            .send_with_body(
+                NETWORK,
+                Req::new(Method::POST, path),
+                Some(Body::from("{not json")),
+            )
+            .await;
+        assert_refusal(
+            &malformed,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auth-config-invalid",
+            "auth_config_invalid",
+        );
+    }
+
+    // Restore a valid section: neither address was delayed or banned by the attempts above.
+    dux.handle.live_limits().auth().store(&valid, None);
+    let cli_ok = dux.cli_login(second_network, PASSWORD).await;
+    assert_eq!(cli_ok.status, StatusCode::OK, "{}", cli_ok.body);
+
+    // One real wrong password now answers 401 (not 429/403) and opens the 60s delay window.
+    let first_wrong = dux.login(NETWORK, "wrong password").await;
+    assert_refusal(
+        &first_wrong,
+        StatusCode::UNAUTHORIZED,
+        "wrong-password",
+        "wrong_password",
+    );
+
+    // Break [server.auth] again while the delay window is active: sign-in still answers 503,
+    // never entering password verification / rate-limit checks.
+    dux.handle.live_limits().auth().store(&broken, None);
+    for path in ["/api/v1/auth/login", "/api/v1/auth/cli-login"] {
+        let while_delayed = dux
+            .send(
+                NETWORK,
+                Req::new(Method::POST, path).json(json!({ "password": PASSWORD })),
+            )
+            .await;
+        assert_refusal(
+            &while_delayed,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auth-config-invalid",
+            "auth_config_invalid",
+        );
+    }
+
+    // Restoring confirms the delay window was genuinely active the whole time.
+    dux.handle.live_limits().auth().store(&valid, None);
+    let limited = dux.login(NETWORK, PASSWORD).await;
+    assert_refusal(
+        &limited,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate-limited",
+        "rate_limited",
+    );
+}
