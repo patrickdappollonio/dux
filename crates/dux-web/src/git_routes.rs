@@ -1018,7 +1018,7 @@ async fn files_op(
     }
     let prose = partial_batch_prose(section, partition.staged.len(), &refused);
     let mut answer = Answer::prose(Reason::Refused, prose)
-        .done(["paths"])
+        .done([dux_core::answer::DonePart::Paths])
         .data("done", partition.staged)
         .data("refused", refused)
         .data("left_out_repositories", left_out.left_out_repositories)

@@ -1106,7 +1106,7 @@ mod tests {
     /// code.
     #[test]
     fn worktree_removal_answers_by_reason_and_exit_code() {
-        use crate::answer::SUBJECT_HEADER;
+        use crate::answer::{DonePart, SUBJECT_HEADER};
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
 
         let cases = vec![
@@ -1114,7 +1114,10 @@ mod tests {
                 "422 branch refused",
                 422,
                 "refused",
-                &[(DONE_HEADER, "worktree"), (FIELD_HEADER, "delete_branch")],
+                &[
+                    (DONE_HEADER, DonePart::Worktree.token()),
+                    (FIELD_HEADER, "delete_branch"),
+                ],
                 "Removed the worktree at /wt/app/feat, but its branch is still there.",
                 Exit::Failed,
                 "its branch is still there",
@@ -1150,7 +1153,7 @@ mod tests {
                 "500 failed leftover folder",
                 500,
                 "failed",
-                &[(DONE_HEADER, "registration")],
+                &[(DONE_HEADER, DonePart::Registration.token())],
                 "Git unregistered the worktree, but the folder is in the worktree manager.",
                 Exit::Failed,
                 "worktree manager",
@@ -1223,7 +1226,7 @@ mod tests {
     /// disk failure exits 1, engine stopped exits 4, unanswered exits 6.
     #[test]
     fn leftover_removal_answers_by_reason_and_exit_code() {
-        use crate::answer::SUBJECT_HEADER;
+        use crate::answer::{DonePart, SUBJECT_HEADER};
         use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
 
         let cases = vec![
@@ -1249,7 +1252,10 @@ mod tests {
                 "422 refused branch",
                 422,
                 "refused",
-                &[(DONE_HEADER, "folder"), (FIELD_HEADER, "delete_branches")],
+                &[
+                    (DONE_HEADER, DonePart::Folder.token()),
+                    (FIELD_HEADER, "delete_branches"),
+                ],
                 "Deleted the left-over folder at /wt/app/old. Branch old was kept.",
                 Exit::Failed,
                 "Branch old was kept",
@@ -1267,7 +1273,7 @@ mod tests {
                 "500 failed still there",
                 500,
                 "failed",
-                &[(DONE_HEADER, "folder-partly")],
+                &[(DONE_HEADER, DonePart::FolderPartly.token())],
                 "Could not delete everything in /wt/app/old (lock). Stop whatever is still writing there, then delete the folder again; dux's log has the details.",
                 Exit::Failed,
                 "Could not delete everything",

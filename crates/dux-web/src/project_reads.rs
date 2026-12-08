@@ -558,7 +558,7 @@ fn worktree_outcome_response(
                     &branch_outcome.deletion,
                 );
                 return Answer::status_text(Reason::Refused, report.message)
-                    .done(["worktree"])
+                    .done([dux_core::answer::DonePart::Worktree])
                     .field("delete_branch")
                     .data("branch", reply)
                     .into_response();
@@ -590,7 +590,7 @@ fn worktree_error_response(
                 Reason::Failed,
                 dux_core::worktree_manager::leftover_folder_prose(&leftover),
             )
-            .done(["registration"])
+            .done([dux_core::answer::DonePart::Registration])
             .into_response()
         }
         RemovalError::Failed(message) => {
@@ -1756,7 +1756,7 @@ fn leftover_outcome_response(
         LeftoverRemovalOutcome::StillThere {
             leftovers, more, ..
         } => Answer::status_text(Reason::Failed, report.message)
-            .done(["folder-partly"])
+            .done([dux_core::answer::DonePart::FolderPartly])
             .data("leftovers", leftovers)
             .data("more", more)
             .into_response(),
@@ -1764,7 +1764,7 @@ fn leftover_outcome_response(
         | LeftoverRemovalOutcome::FolderAlreadyGone { ref branches } => {
             if let Some(reason) = classify_leftover_branches(branches) {
                 return Answer::status_text(reason, report.message)
-                    .done(["folder"])
+                    .done([dux_core::answer::DonePart::Folder])
                     .field("delete_branches")
                     .data("branch", leftover_branch_views(branches))
                     .into_response();

@@ -47,5 +47,14 @@
     "config-file",
     "password",
     "paths"
+  ],
+  "done_parts": [
+    "paths",
+    "worktree",
+    "mode",
+    "folder",
+    "folder-partly",
+    "file",
+    "registration"
   ]
 }

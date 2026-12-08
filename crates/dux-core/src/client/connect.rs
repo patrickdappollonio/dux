@@ -1129,6 +1129,50 @@ mod tests {
         }
     }
 
+    /// Every non-field `x-dux-done` part declared in the shared fixture
+    /// (including `folder-partly`) is recognised by `DonePart` and read by the
+    /// command line as a partly applied change.
+    #[test]
+    fn every_done_part_in_the_fixture_is_read_by_the_command_line() {
+        use crate::answer::{DonePart, REASON_HEADER};
+        use crate::client::stated::{Answered, DONE_HEADER};
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            done_parts: Vec<String>,
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/answer_reasons.json");
+        let fixture: Fixture =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(fixture.done_parts.len(), DonePart::ALL.len());
+        assert!(
+            fixture
+                .done_parts
+                .iter()
+                .any(|token| token == DonePart::FolderPartly.token()),
+            "folder-partly must be declared in answer_reasons.json"
+        );
+        let client = client_of(Some("work"));
+        for token in &fixture.done_parts {
+            let part = DonePart::parse(token)
+                .unwrap_or_else(|| panic!("{token} must be a declared DonePart"));
+            let reply = answered(
+                503,
+                &[(REASON_HEADER, "not-sent"), (DONE_HEADER, token.as_str())],
+                &envelope("not-sent", "Stopped mid-way."),
+            );
+            let parsed = Answered::read(&reply).expect("parse answered reply");
+            assert_eq!(parsed.done, vec![token.clone()]);
+            assert_eq!(parsed.done_parts().collect::<Vec<_>>(), vec![part]);
+            let error = client.refusal(&reply);
+            assert_eq!(
+                error.exit,
+                Exit::Failed,
+                "not-sent with x-dux-done={token} must exit Failed (partly done), not NotRunning"
+            );
+        }
+    }
+
     /// The remote a client names, the reply's status, headers and body, and the
     /// exit code and sentence its refusal has.
     type RefusalCase<'a> = (
