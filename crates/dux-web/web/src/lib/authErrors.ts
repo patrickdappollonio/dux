@@ -93,8 +93,14 @@ function looksLikeJson(text: string): boolean {
 
 /** True when the refusal message is fixed server wording safe to render with backtick chips;
  *  password-policy refusals are excluded because they can echo user `config.toml` text. */
-export function isOwnWording(body: ErrorBody): boolean {
-  return body.json.error === "first_password_not_here"
+export function isOwnWording(outcome: Outcome<unknown>): boolean {
+  return signInCode(outcome) === "first_password_not_here"
+}
+
+/** The JSON `error` code of a refusal that carries dux's reason: dux sends its sign-in
+ *  codes only beside one, so an answer with no reason has none, whatever its body says. */
+export function signInCode(outcome: Outcome<unknown>): string | null {
+  return outcome.reason === null ? null : str(record(outcome.body).error)
 }
 
 /** Formats an auth refusal for `action` (e.g. "sign out") as a user-facing sentence. */
@@ -113,7 +119,7 @@ export function refusalSentence(outcome: Outcome<unknown>, action: string): stri
         limitedFrom(body.json),
       )
   }
-  switch (str(body.json.error)) {
+  switch (signInCode(outcome)) {
     case "wrong_current_password":
       return "The current password is not right, so nothing was changed."
     case "password_not_in_force":
@@ -139,5 +145,8 @@ export function refusalSentence(outcome: Outcome<unknown>, action: string): stri
   const message = str(body.json.message)
   if (message !== null) return message
   if (body.text !== "" && !looksLikeJson(body.text)) return body.text
-  return `dux refused to ${action} (HTTP ${String(outcome.reply.status)}).`
+  const status = String(outcome.reply.status)
+  return outcome.reason === null
+    ? `The request to ${action} was answered with HTTP ${status}.`
+    : `dux refused to ${action} (HTTP ${status}).`
 }

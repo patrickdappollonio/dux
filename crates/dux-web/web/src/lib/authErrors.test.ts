@@ -102,15 +102,35 @@ describe("refusalSentence", () => {
       [401, "auth_required"],
     ] as const) {
       expect(await sentence(status, { error: code }, "x")).toBe(
-        `dux refused to x (HTTP ${String(status)}).`,
+        `The request to x was answered with HTTP ${String(status)}.`,
+      )
+    }
+  })
+
+  it("reads no sign-in code from an answer with no reason, whatever its body says", async () => {
+    const bodies: [number, Record<string, unknown>][] = [
+      [403, { error: "wrong_current_password" }],
+      [422, { error: "password_not_in_force" }],
+      [400, { error: "weak_password", score: 1 }],
+      [400, { error: "password_too_short", minimum_length: 14 }],
+    ]
+    for (const [status, body] of bodies) {
+      expect(await sentence(status, body, "change the password")).toBe(
+        `The request to change the password was answered with HTTP ${String(status)}.`,
       )
     }
   })
 
   it("never shows raw JSON for a code it does not know", async () => {
     const s = await sentence(500, { error: "something_new", x: 1 }, "sign out")
-    expect(s).toBe("dux refused to sign out (HTTP 500).")
+    expect(s).toBe("The request to sign out was answered with HTTP 500.")
     expect(s).not.toContain("{")
+  })
+
+  it("names dux as the one that refused only when the answer carries dux's reason", async () => {
+    expect(
+      await sentence(500, { error: "something_new" }, "sign out", { "x-dux-reason": "failed" }),
+    ).toBe("dux refused to sign out (HTTP 500).")
   })
 
   it("passes a plain-text refusal through, and a server-written message", async () => {
@@ -123,7 +143,9 @@ describe("refusalSentence", () => {
   })
 
   it("never shows a JSON-looking text body even when it did not parse", async () => {
-    expect(await sentence(500, '{"error":', "save")).toBe("dux refused to save (HTTP 500).")
+    expect(await sentence(500, '{"error":', "save")).toBe(
+      "The request to save was answered with HTTP 500.",
+    )
   })
 })
 

@@ -89,7 +89,7 @@ function reply(status: number, body?: unknown): Response {
 // dialog read it.
 const CHANGED_LIST_HEADERS: Record<string, string> = {
   "x-dux-reason": "changed",
-  "x-dux-subject": "list",
+  "x-dux-subject": "set",
 }
 
 // dux's answer to a whole-set save it could not write to config.toml.

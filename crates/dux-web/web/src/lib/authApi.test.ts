@@ -155,6 +155,11 @@ describe("fetchAuthStatus", () => {
     expect(await fetchAuthStatus()).toEqual({ kind: "not_dux" })
   })
 
+  it("answers unknown, never not dux, for dux's own unknown answer to the status route", async () => {
+    stubFetch(reply(404, { error: "unknown" }, { "x-dux-reason": "unknown", "x-dux-subject": "route" }))
+    expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
+  })
+
   it("answers unreachable when the server cannot be reached", async () => {
     vi.stubGlobal(
       "fetch",
@@ -307,7 +312,7 @@ describe("postLogin", () => {
     stubFetch(reply(403, { error: "blocked" }))
     expect(await postLogin("x")).toEqual({
       kind: "refused",
-      message: "dux refused to sign in (HTTP 403).",
+      message: "The request to sign in was answered with HTTP 403.",
     })
   })
 
@@ -319,7 +324,7 @@ describe("postLogin", () => {
     stubFetch(reply(503, { error: "auth_config_invalid", detail: "bad" }))
     expect(await postLogin("x")).toEqual({
       kind: "refused",
-      message: "dux refused to sign in (HTTP 503).",
+      message: "The request to sign in was answered with HTTP 503.",
     })
   })
 
@@ -368,7 +373,7 @@ describe("postLogin", () => {
     stubFetch(reply(500, { error: "something_else" }))
     expect(await postLogin("x")).toEqual({
       kind: "refused",
-      message: "dux refused to sign in (HTTP 500).",
+      message: "The request to sign in was answered with HTTP 500.",
     })
   })
 
