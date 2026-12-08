@@ -197,7 +197,7 @@ pub(crate) fn scope_from_headers(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         // Bound length (chars, not bytes) before any registry lookup.
-        .filter(|id| id.chars().count() <= MAX_ID_LEN)
+        .filter(|id| id_within_bound(id))
         // Only Events-class connections are ever disclosed to clients; a PTY-class
         // id in the header must not scope-and-silence toasts.
         .filter(|id| registry.class_of(id) == Some(ConnClass::Events))
