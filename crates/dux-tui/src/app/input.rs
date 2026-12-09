@@ -973,9 +973,18 @@ fn sgr_button_code(button: MouseButton) -> u16 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has wrapped a startup log, so a test can tell
+    /// one wrap per frame from several.
+    pub(crate) static STARTUP_LOG_WRAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec<String> {
     use unicode_segmentation::UnicodeSegmentation;
 
+    #[cfg(test)]
+    STARTUP_LOG_WRAPS.with(|wraps| wraps.set(wraps.get() + 1));
     if width == 0 {
         return Vec::new();
     }

@@ -27676,6 +27676,83 @@ mod tests {
         );
     }
 
+    /// How many times drawing one frame of `app` on `terminal` wraps a startup log.
+    fn startup_log_wraps_in_a_frame(
+        app: &mut App,
+        terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> usize {
+        crate::app::input::STARTUP_LOG_WRAPS.with(|wraps| wraps.set(0));
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        crate::app::input::STARTUP_LOG_WRAPS.with(std::cell::Cell::get)
+    }
+
+    /// Opening a log, replacing its text and a resize each cost the frame that
+    /// follows one wrap of the log, in the picker and in the fullscreen viewer,
+    /// and a frame with nothing changed costs none: a log can be megabytes long.
+    #[test]
+    fn a_startup_log_frame_wraps_the_log_once_after_it_opens_changes_or_resizes() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut wide = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        let mut narrow = Terminal::new(TestBackend::new(90, 40)).expect("terminal");
+
+        let mut app = startup_log_picker_app("one\ntwo\nthree");
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after the picker opens wraps its output once"
+        );
+        let (wide_body, _) = startup_command_logs_rects(&app);
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            0,
+            "a frame with nothing changed wraps nothing"
+        );
+        app.apply_startup_command_log_content(
+            std::path::Path::new("/tmp/startup.log"),
+            Ok("fresh output\nand more".to_string()),
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after the output is replaced wraps it once"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            1,
+            "the frame after a resize wraps the output once"
+        );
+        let (narrow_body, _) = startup_command_logs_rects(&app);
+        assert_ne!(
+            wide_body.width, narrow_body.width,
+            "test premise: the resize changes the output's width"
+        );
+
+        app.promote_startup_command_log_to_fullscreen();
+        assert!(
+            app.startup_log_viewer.is_some(),
+            "test premise: the run opened fullscreen"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            1,
+            "the frame after the viewer opens wraps the log once"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            0,
+            "a frame with nothing changed wraps nothing"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after a resize wraps the log once"
+        );
+    }
+
     /// The picker, drawn after a width change, wraps its output at the new
     /// width and keeps those rows rather than drawing the old width's rows.
     #[test]
