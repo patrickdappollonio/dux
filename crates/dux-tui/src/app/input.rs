@@ -8177,9 +8177,10 @@ impl App {
     /// the list's first rows.
     fn changes_row_at(&self, section: RightSection, area: Rect, row: u16) -> Option<usize> {
         let rows = self.changes_row_count(section);
-        let selected = (self.focus == FocusPane::Files && self.right_section == section)
-            .then_some(self.files_index);
-        let start = super::render::list_window_start(rows, selected, usize::from(area.height));
+        let start = match section {
+            RightSection::Staged => self.staged_window_start,
+            _ => self.unstaged_window_start,
+        };
         let index = start.saturating_add(usize::from(row.saturating_sub(area.y)));
         (index < rows).then_some(index)
     }
@@ -20419,6 +20420,8 @@ not_a_real_action = ["x"]
         // Six rows, scrolled so the selected tenth file is the window's bottom row.
         app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
         app.mouse_layout.staged_list = Some(Rect::new(78, 10, 21, 6));
+        app.unstaged_window_start = 5;
+        app.staged_window_start = 5;
 
         assert_eq!(
             app.mouse_target(79, 6),
@@ -20436,38 +20439,135 @@ not_a_real_action = ["x"]
         );
     }
 
-    /// Double-clicking a row of a scrolled changes list opens the diff of the
-    /// file drawn there.
+    /// The file index a changes row draws: its `f<index>.txt` name in the pane.
+    fn drawn_changes_file(row: &str) -> Option<usize> {
+        let end = row.find(".txt")?;
+        row[..end]
+            .rsplit(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .filter(|digits| !digits.is_empty())?
+            .parse()
+            .ok()
+    }
+
+    /// A click on a row above the selection of a scrolled changes list selects
+    /// the file drawn there without scrolling the rows under the pointer, and the
+    /// keys still scroll the window far enough to keep the selected row on screen.
+    /// Rendered rather than reasoned about: the row under the pointer has to be
+    /// the one the frame buffer shows there.
     #[test]
-    fn mouse_double_click_on_a_scrolled_changes_row_opens_the_drawn_file() {
+    fn a_click_on_a_scrolled_changes_row_leaves_the_rows_where_they_are() {
         let mut app = test_app(default_bindings());
-        install_mouse_layout(&mut app);
-        init_git_repo_with_modified_file(
-            &app,
-            "src/main.rs",
-            "fn main() {}\n",
-            "fn main() { println!(\"hi\"); }\n",
-        );
-        let mut files = (0..20)
-            .map(|index| changed_file(&format!("f{index}.txt"), "M", 1, 0))
-            .collect::<Vec<_>>();
-        files[10] = changed_file("src/main.rs", "M", 1, 1);
-        app.engine.unstaged_files = files;
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
-        app.files_index = 10;
-        // Six rows, scrolled so the tenth file is the window's bottom row.
-        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
+        app.engine.unstaged_files = (0..60)
+            .map(|index| changed_file(&format!("f{index}.txt"), "M", 1, 0))
+            .collect();
+        app.files_index = 59;
 
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 6));
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 6));
+        let painted = render_at(&mut app, 120, 40);
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the unstaged list is drawn");
+        assert!(
+            usize::from(list.height) < 60,
+            "the pane is shorter than the list, so the list is scrolled"
+        );
+        let y = list.y + 1;
+        let painted_rows = screen(&painted);
+        let row = painted_rows.lines().nth(usize::from(y)).unwrap_or_default();
+        let drawn = drawn_changes_file(row)
+            .unwrap_or_else(|| panic!("row {y} draws a file name; got: {row}"));
+        assert!(
+            drawn < 59,
+            "the clicked row is above the selected last file; row {y} draws: {row}"
+        );
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 1,
+            y,
+        ));
+        assert_eq!(
+            app.engine.unstaged_files[app.files_index].path,
+            format!("f{drawn}.txt"),
+            "the click selects the file drawn on that row"
+        );
+        let after_rows = screen(&render_at(&mut app, 120, 40));
+        let row = after_rows.lines().nth(usize::from(y)).unwrap_or_default();
+        assert!(
+            row.contains(&format!("f{drawn}.txt")),
+            "the click leaves the rows where they were; row {y} now draws: {row}"
+        );
+
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+                .unwrap();
+        }
+        let moved_rows = screen(&render_at(&mut app, 120, 40));
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the unstaged list is drawn");
+        let selected = app.engine.unstaged_files[app.files_index].path.clone();
+        let visible = moved_rows
+            .lines()
+            .skip(usize::from(list.y))
+            .take(usize::from(list.height));
+        assert!(
+            visible.clone().any(|row| row.contains(&selected)),
+            "the keys keep {selected} on screen, which now draws: {visible:?}"
+        );
+    }
+
+    /// Double-clicking a row of a scrolled changes list opens the diff of the
+    /// file drawn there, even when the row is above the selected one.
+    #[test]
+    fn mouse_double_click_on_a_scrolled_changes_row_opens_the_drawn_file() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.engine.unstaged_files = (0..60)
+            .map(|index| changed_file(&format!("f{index}.txt"), "M", 1, 0))
+            .collect();
+        app.files_index = 59;
+
+        let painted = render_at(&mut app, 120, 40);
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the unstaged list is drawn");
+        let y = list.y + 1;
+        let painted_rows = screen(&painted);
+        let row = painted_rows.lines().nth(usize::from(y)).unwrap_or_default();
+        let drawn = drawn_changes_file(row)
+            .unwrap_or_else(|| panic!("row {y} draws a file name; got: {row}"));
+        let drawn_path = format!("f{drawn}.txt");
+        assert!(
+            drawn < 59,
+            "the clicked row is above the selected last file; row {y} draws: {row}"
+        );
+        init_git_repo_with_modified_file(&app, &drawn_path, "one\n", "two\n");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 1,
+            y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 1,
+            y,
+        ));
 
         let CenterMode::Diff { rel_path, .. } = &app.center_mode else {
             panic!("a double click opens the diff, got {:?}", app.center_mode);
         };
         assert_eq!(
-            rel_path, "src/main.rs",
+            rel_path, &drawn_path,
             "the diff is for the file drawn under the click"
         );
     }

@@ -5458,7 +5458,7 @@ impl App {
     }
 
     fn render_changes_rows(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         list_area: Rect,
         section: RightSection,
@@ -5475,7 +5475,7 @@ impl App {
         // files would otherwise allocate and measure every row on every frame.
         let selected = is_active_section.then_some(self.files_index);
         let viewport = usize::from(list_area.height);
-        let window_start = list_window_start(row_count, selected, viewport);
+        let window_start = self.advance_changes_window(section, selected, row_count, viewport);
         let window_end = window_start.saturating_add(viewport).min(row_count);
         let items = self
             .changes_rows_window(section, window_start, window_end)
@@ -5533,6 +5533,35 @@ impl App {
                 .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
         );
         StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+    }
+
+    /// The first row a changes list draws: the window it drew last frame, moved
+    /// only as far as the selection on screen needs, so a click above the
+    /// selection selects the row aimed at instead of scrolling it away.
+    fn advance_changes_window(
+        &mut self,
+        section: RightSection,
+        selected: Option<usize>,
+        row_count: usize,
+        viewport: usize,
+    ) -> usize {
+        let start = match section {
+            RightSection::Staged => &mut self.staged_window_start,
+            _ => &mut self.unstaged_window_start,
+        };
+        if viewport == 0 || row_count == 0 {
+            *start = 0;
+            return 0;
+        }
+        if let Some(selected) = selected.map(|index| index.min(row_count - 1)) {
+            if selected < *start {
+                *start = selected;
+            } else if selected >= start.saturating_add(viewport) {
+                *start = selected + 1 - viewport;
+            }
+        }
+        *start = (*start).min(row_count.saturating_sub(viewport));
+        *start
     }
 
     fn render_empty_plain_folder_card(&mut self, frame: &mut Frame<'_>, list_area: Rect) {

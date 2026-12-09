@@ -524,6 +524,10 @@ pub(crate) struct App {
     pub(crate) stopped_layout: Option<(String, DockLayout)>,
     pub(crate) right_section: RightSection,
     pub(crate) files_index: usize,
+    /// The first row each changes list drew, carried across frames so a click or
+    /// a key step moves the window only as far as the selection needs.
+    pub(crate) unstaged_window_start: usize,
+    pub(crate) staged_window_start: usize,
     pub(crate) files_search: TextInput,
     pub(crate) files_search_active: bool,
     pub(crate) commit_input: TextInput,
@@ -5027,6 +5031,8 @@ impl App {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
+            unstaged_window_start: 0,
+            staged_window_start: 0,
             files_search: TextInput::new(),
             files_search_active: false,
             commit_input: TextInput::new()
