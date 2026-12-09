@@ -4581,7 +4581,7 @@ impl Engine {
         let added = self.add_project_without_op(
             ProjectAdd {
                 path,
-                display_name,
+                display_name: display_name.clone(),
                 current_branch,
                 leading_branch,
                 status_message: status_message.clone(),
@@ -4596,19 +4596,44 @@ impl Engine {
         if let Some(id) = status_op_id
             && let Some(op) = self.pending_web_add_project_ops.remove(id)
         {
-            let outcome = match &added.added {
-                Some((_, success_message)) => crate::engine::WebAddProjectOutcome::Added {
+            // No project and no error status says nothing about a failed add: a
+            // save still being written has added the project, while a reload
+            // that put the command off has not run it at all.
+            let resolved = match &added.added {
+                Some((_, success_message)) => op.resolve(&crate::engine::WebAddProjectOutcome::Added {
                     status_message: success_message.clone(),
-                },
+                }),
+                None if added.statuses.is_empty() => crate::engine::ResolvedFinal::new(
+                    op.id(),
+                    crate::engine::Final::warning(crate::status_text![
+                        "dux is reloading ",
+                        n("config.toml"),
+                        ", so project ",
+                        q(&display_name),
+                        " is not added yet; the add runs when the reload finishes."
+                    ]),
+                )
+                .with_scope(op.scope().clone()),
+                None if !added.statuses.iter().any(|status| status.tone == "error") => {
+                    op.resolve(&crate::engine::WebAddProjectOutcome::Added {
+                        status_message: status_message.clone(),
+                    })
+                }
                 // Surface the same failure text the unkeyed statuses would have shown (the
                 // engine's rolled-back error or the apply error), now keyed to replace the busy.
-                None => crate::engine::WebAddProjectOutcome::AddFailed {
+                None => op.resolve(&crate::engine::WebAddProjectOutcome::AddFailed {
                     message: added.failure(&status_message),
-                },
+                }),
             };
             // The add-project op always resolves to a message, never a clear, so its reaction is
-            // a keyed status that `wire_statuses_from_reaction` renders directly.
-            return wire_statuses_from_reaction(&op.resolve(&outcome).into_reaction());
+            // a keyed status that `wire_statuses_from_reaction` renders directly. A project add
+            // whose config write is still running reports under a key of its own, so that
+            // progress status is kept beside the final rather than replaced by it.
+            let mut resolved = wire_statuses_from_reaction(&resolved.into_reaction());
+            let mut statuses: Vec<WireStatus> = added.statuses;
+            statuses.retain(|status| status.tone == "busy");
+            statuses.append(&mut resolved);
+            return statuses;
         }
         added.statuses
     }
@@ -11927,6 +11952,85 @@ mod tests {
         assert!(
             engine.projects.is_empty(),
             "a deferred add must not register the project yet"
+        );
+    }
+
+    /// A project add whose config write is still running has added the project:
+    /// it ends as the success it is, and the write's own progress status is
+    /// kept beside it instead of being dropped.
+    #[test]
+    fn finish_web_project_add_keeps_the_success_and_the_still_writing_status() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+        let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
+            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o));
+        let op_id = op.id().to_string();
+        engine.pending_web_add_project_ops.insert(op_id.clone(), op);
+
+        let statuses = engine.finish_web_project_add(WebProjectAdd {
+            path: "/p",
+            display_name: "Demo".to_string(),
+            current_branch: "main",
+            leading_branch: "main",
+            status_message: "Checked out \"main\" and added project \"Demo\" to the workspace."
+                .to_string()
+                .into(),
+            add_failed_prefix: "Checked out \"main\" but couldn't add the project",
+            status_op_id: &Some(op_id),
+        });
+        drop(held);
+
+        assert_eq!(engine.projects.len(), 1, "the project is added");
+        let final_status = statuses.last().expect("a final status");
+        assert_ne!(final_status.tone, "error", "{statuses:?}");
+        assert!(
+            final_status.message.contains("added project"),
+            "{statuses:?}"
+        );
+        assert!(
+            statuses
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "the write's own progress status must be kept: {statuses:?}"
+        );
+    }
+
+    /// A reload barrier puts the add off, so nothing is added yet: the op ends
+    /// on a status saying so, never on an error carrying the success sentence.
+    #[test]
+    fn finish_web_project_add_reports_a_deferred_add_as_not_done() {
+        let (mut engine, _tmp) = test_engine();
+        engine.reloading = true;
+        let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
+            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o));
+        let op_id = op.id().to_string();
+        engine.pending_web_add_project_ops.insert(op_id.clone(), op);
+
+        let statuses = engine.finish_web_project_add(WebProjectAdd {
+            path: "/p",
+            display_name: "Demo".to_string(),
+            current_branch: "main",
+            leading_branch: "main",
+            status_message: "Checked out \"main\" and added project \"Demo\" to the workspace."
+                .to_string()
+                .into(),
+            add_failed_prefix: "Checked out \"main\" but couldn't add the project",
+            status_op_id: &Some(op_id),
+        });
+
+        assert!(
+            engine.projects.is_empty(),
+            "a deferred add registers nothing yet"
+        );
+        let final_status = statuses.last().expect("a final status");
+        assert_ne!(final_status.tone, "error", "{statuses:?}");
+        assert!(
+            final_status.message.contains("not added yet"),
+            "{statuses:?}"
         );
     }
 
