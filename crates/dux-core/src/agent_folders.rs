@@ -1415,7 +1415,10 @@ mod tests {
         assert_eq!(taken.path, left.path);
         assert_ne!(taken.identity.mark, left.identity.mark);
         assert_eq!(marker_mark(&taken.path), taken.identity.mark);
-        assert!(!replacement.exists(), "the half-written replacement is gone");
+        assert!(
+            !replacement.exists(),
+            "the half-written replacement is gone"
+        );
         assert_eq!(
             std::fs::read_dir(&taken.path).unwrap().count(),
             1,
