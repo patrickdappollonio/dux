@@ -145,8 +145,10 @@ impl ServeShutdown {
 
     /// Trigger a graceful, non-error wind-down of the whole server: the parent lane
     /// plus every registered leg lane, so a leg added later stops too. Idempotent.
+    /// The parent lane stores the stop even with no receiver yet, since the serve
+    /// loop subscribes after the stop signals are spawned.
     pub(crate) fn trigger(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
         if let Ok(mut legs) = self.legs.lock() {
             for (_, tx) in legs.drain() {
                 let _ = tx.send(true);
@@ -2836,6 +2838,19 @@ mod tests {
         assert!(
             shutdown.take_error().is_none(),
             "the error slot is drained by take_error"
+        );
+    }
+
+    /// A stop raised before the serve loop has subscribed is still waiting on the
+    /// lane when it does; `spawn_stop_signals` runs before that subscription.
+    #[tokio::test]
+    async fn a_stop_raised_before_a_listener_subscribed_is_not_lost() {
+        let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
+        shutdown.trigger();
+        let mut waiter = shutdown.subscribe();
+        assert!(
+            *waiter.borrow_and_update(),
+            "a stop raised with no receiver must still be stored on the lane"
         );
     }
 
