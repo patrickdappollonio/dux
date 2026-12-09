@@ -3745,30 +3745,24 @@ impl EngineService {
         let mut still_writing = Vec::new();
         for pending in self.pending_raw_saves.drain(..) {
             let result = match pending.done.try_recv() {
-                Ok(result) => result,
+                Ok(result) => result.map_err(|failure| raw_write_error(&failure)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     still_writing.push(pending);
                     continue;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(
-                    "The config writer thread ended before it wrote this save, so \
-                     config.toml is unchanged."
-                )),
-            };
-            let answered = match result {
-                Ok(()) => {
-                    // A reload that ran after the write may already have taken
-                    // the saved text on.
-                    let in_force =
-                        dux_core::config_write::read_token(engine.config.source_text.as_str());
-                    if in_force != pending.saved_token {
-                        self.config_disk_ahead = true;
-                    }
-                    Ok(())
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err(RawWriteError::WriterEnded)
                 }
-                Err(failure) => Err(raw_write_error(&failure)),
             };
-            let _ = pending.reply.send(answered);
+            // A reload that ran after the write may already have taken the
+            // saved text on.
+            if result.is_ok()
+                && dux_core::config_write::read_token(engine.config.source_text.as_str())
+                    != pending.saved_token
+            {
+                self.config_disk_ahead = true;
+            }
+            let _ = pending.reply.send(result);
         }
         self.pending_raw_saves = still_writing;
     }
@@ -4830,6 +4824,9 @@ pub enum RawWriteError {
     InTheWay,
     /// dux could not write the file; why, as the system said it.
     NotWritten(String),
+    /// dux's config writer thread ended before it wrote the save, so nothing
+    /// was written.
+    WriterEnded,
     /// The save never reached the engine, so nothing was written.
     NotSent,
     /// The engine took the save and stopped answering, so nobody knows if it
@@ -4845,6 +4842,7 @@ impl std::fmt::Display for RawWriteError {
             | Self::Refused(message)
             | Self::NotWritten(message) => f.write_str(message),
             Self::InTheWay => f.write_str(&raw_config_lock_held().plain()),
+            Self::WriterEnded => f.write_str(&raw_config_writer_ended().plain()),
             Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
             Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
@@ -4862,6 +4860,15 @@ pub(crate) fn raw_config_lock_held() -> dux_core::prose::Prose {
             " was in progress the whole time this save waited, so nothing was saved. Save \
              again in a moment; your edits are still here.",
         )
+}
+
+/// What a raw config save says when dux's config writer thread ended before
+/// it wrote the save.
+pub(crate) fn raw_config_writer_ended() -> dux_core::prose::Prose {
+    dux_core::prose::Prose::new()
+        .text("The config writer thread ended before it wrote this save, so ")
+        .name("config.toml")
+        .text(" is unchanged. Restart dux and save again.")
 }
 
 /// Why the engine did not do what a request asked.
@@ -5759,11 +5766,7 @@ fn write_raw_config_checked(
         })?;
         Ok(())
     }) else {
-        return Err(RawWriteError::NotWritten(
-            "The config writer thread ended before it wrote this save, so config.toml is \
-             unchanged. Restart dux and save again."
-                .to_string(),
-        ));
+        return Err(RawWriteError::WriterEnded);
     };
     Ok(done)
 }

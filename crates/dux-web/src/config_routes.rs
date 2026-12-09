@@ -842,6 +842,11 @@ async fn write_raw_config(
             )
             .into_response()
         }
+        Err(RawWriteError::WriterEnded) => Answer::prose(
+            Reason::Failed,
+            crate::engine_actor::raw_config_writer_ended(),
+        )
+        .into_response(),
         Err(RawWriteError::NotSent) => crate::answer::not_sent().into_response(),
         Err(RawWriteError::NoAnswer) => crate::answer::no_answer().into_response(),
     }
@@ -2706,6 +2711,47 @@ mod tests {
         assert_eq!(
             message,
             crate::engine_actor::RawWriteError::InTheWay.to_string()
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
+    }
+
+    /// A raw save dux's config writer can no longer take is answered with the
+    /// one sentence that says so and what to do, not wrapped in the sentence
+    /// about a file or folder that cannot be written.
+    #[tokio::test]
+    async fn a_raw_save_after_the_config_writer_ended_says_so_in_one_sentence() {
+        let tmp = ScratchDir::new();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let token = raw_token_from(&app, None).await;
+        let body =
+            serde_json::json!({ "content": "[ui]\nleft_width_pct = 25\n", "token": token })
+                .to_string();
+        let resp = app
+            .oneshot(json_req("PUT", "/api/v1/config/raw", &body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["message"],
+            "The config writer thread ended before it wrote this save, so config.toml is \
+             unchanged. Restart dux and save again.",
+            "{body}"
+        );
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segments| segments.iter().any(|s| s["name"] == "config.toml")),
+            "{body}"
         );
         assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
     }
