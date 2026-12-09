@@ -68,16 +68,23 @@ impl ServeShutdown {
         self.failed.load(Ordering::SeqCst)
     }
 
-    /// Register a leg and return its stop lane; an address already registered has
-    /// its old lane tripped and replaced, so no listener is left unstoppable.
-    pub(crate) fn register_leg(&self, addr: SocketAddr) -> tokio::sync::watch::Receiver<bool> {
+    /// Register a leg and return its stop lane and the sender that names it in the
+    /// registry; an address already registered has its old lane tripped and
+    /// replaced, so no listener is left unstoppable.
+    pub(crate) fn register_leg(
+        &self,
+        addr: SocketAddr,
+    ) -> (
+        tokio::sync::watch::Receiver<bool>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         if let Ok(mut legs) = self.legs.lock()
-            && let Some(previous) = legs.insert(addr, tx)
+            && let Some(previous) = legs.insert(addr, tx.clone())
         {
             let _ = previous.send(true);
         }
-        rx
+        (rx, tx)
     }
 
     /// Stop one leg: trip its lane and forget it. Returns whether a live leg was
@@ -95,9 +102,13 @@ impl ServeShutdown {
         }
     }
 
-    /// Forget a leg whose task has already ended, without tripping anything.
-    pub(crate) fn forget_leg(&self, addr: SocketAddr) {
-        if let Ok(mut legs) = self.legs.lock() {
+    /// Forget a leg whose task has already ended, and only while `own` is still the
+    /// lane registered for `addr`: a replaced leg that ends must not remove the
+    /// listener that replaced it.
+    pub(crate) fn forget_leg(&self, addr: SocketAddr, own: &tokio::sync::watch::Sender<bool>) {
+        if let Ok(mut legs) = self.legs.lock()
+            && legs.get(&addr).is_some_and(|lane| lane.same_channel(own))
+        {
             legs.remove(&addr);
         }
     }
@@ -161,11 +172,12 @@ impl ServeShutdown {
         &self,
         addr: SocketAddr,
         err: &anyhow::Error,
+        own: &tokio::sync::watch::Sender<bool>,
     ) -> StatusText {
         let warning =
             best_effort_death_warning(addr, err, LegWatch::of_cell(&self.tailscale_watched));
         dux_core::logger::warn(&format!("[server] {warning}"));
-        self.forget_leg(addr);
+        self.forget_leg(addr, own);
         warning
     }
 }
@@ -2882,7 +2894,7 @@ mod tests {
     async fn stopping_one_leg_leaves_the_parent_and_its_siblings_alone() {
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let ts = addr("100.64.0.5:8080");
-        let leg = shutdown.register_leg(ts);
+        let (leg, _own) = shutdown.register_leg(ts);
         let parent = shutdown.subscribe();
 
         assert!(shutdown.stop_leg(ts), "a live leg is stopped");
@@ -2910,7 +2922,7 @@ mod tests {
         // when the TUI came back.
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let ts = addr("100.64.0.5:8080");
-        let leg = shutdown.register_leg(ts);
+        let (leg, _own) = shutdown.register_leg(ts);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
@@ -2941,11 +2953,11 @@ mod tests {
     async fn a_best_effort_leg_death_is_isolated_but_a_required_one_is_fatal() {
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let ts = addr("100.64.0.5:8080");
-        let _leg = shutdown.register_leg(ts);
+        let (_leg, own) = shutdown.register_leg(ts);
         let parent = shutdown.subscribe();
         assert!(shutdown.has_leg(ts), "a registered leg is live");
 
-        shutdown.record_best_effort_failure(ts, &anyhow::anyhow!("tailscale listener died"));
+        shutdown.record_best_effort_failure(ts, &anyhow::anyhow!("tailscale listener died"), &own);
         assert!(
             !shutdown.has_leg(ts),
             "the registry is what the serve loop reconciles against, so a leg that \
@@ -2981,11 +2993,35 @@ mod tests {
         // the listener behind the first lane must not be left unstoppable.
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let ts = addr("100.64.0.5:8080");
-        let first = shutdown.register_leg(ts);
+        let (first, _first_own) = shutdown.register_leg(ts);
         let _second = shutdown.register_leg(ts);
         tokio::time::timeout(Duration::from_secs(1), wait_for_shutdown(first))
             .await
             .expect("the replaced lane must be tripped");
+    }
+
+    /// A leg that ends after its address was given to a newer listener must not
+    /// remove the newer one's registration: the address stays listed, so the
+    /// watcher does not try to bind a port dux is serving itself.
+    #[tokio::test]
+    async fn a_replaced_leg_ending_leaves_the_new_listener_registered() {
+        let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
+        let ts = addr("100.64.0.5:8080");
+        let (_first_lane, first_own) = shutdown.register_leg(ts);
+        let (_second_lane, second_own) = shutdown.register_leg(ts);
+
+        // The replaced leg's task ends last, after the new listener registered.
+        shutdown.forget_leg(ts, &first_own);
+
+        assert!(
+            shutdown.has_leg(ts),
+            "the listener that replaced it is still serving"
+        );
+        assert_eq!(shutdown.leg_addrs(), Some(vec![ts]));
+
+        // The leg that owns the registration forgets it when it ends.
+        shutdown.forget_leg(ts, &second_own);
+        assert!(!shutdown.has_leg(ts), "a leg that ends forgets itself");
     }
 
     // ── Names in the Tailscale statuses ───────────────────────────────────

@@ -980,7 +980,7 @@ fn spawn_leg(
         console,
         status,
     } = shared.clone();
-    let leg_lane = shutdown.register_leg(addr);
+    let (leg_lane, own_lane) = shutdown.register_leg(addr);
     let parent_lane = shutdown.subscribe();
     tasks.spawn(async move {
         // Serve with each connection's ends recorded for the auth layer, and
@@ -995,7 +995,7 @@ fn spawn_leg(
         .with_graceful_shutdown(wait_for_leg_shutdown(parent_lane, leg_lane))
         .await;
         match (&result, need) {
-            (Ok(()), _) => shutdown.forget_leg(addr),
+            (Ok(()), _) => shutdown.forget_leg(addr, &own_lane),
             (Err(err), LegNeed::Required) => {
                 // The accept loop died while serving (graceful shutdown returns
                 // Ok). Record the error and trip the parent so the others wind down.
@@ -1006,7 +1006,7 @@ fn spawn_leg(
             }
             (Err(err), LegNeed::BestEffort) => {
                 let err = anyhow::anyhow!("{err}");
-                let warning = shutdown.record_best_effort_failure(addr, &err);
+                let warning = shutdown.record_best_effort_failure(addr, &err, &own_lane);
                 console.bind_degraded(&format!(
                     "the Tailscale listener on {addr} stopped serving: {err}"
                 ));
@@ -3500,7 +3500,7 @@ mod tests {
         let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
         let shutdown =
             crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
-        let leg_lane = shutdown.register_leg(ts);
+        let (leg_lane, own_lane) = shutdown.register_leg(ts);
         let console = crate::console::Console::capture(dux_core::activity::ActivityRing::default());
 
         // The leg's accept loop dies mid-run: exactly what `spawn_leg`'s
@@ -3509,10 +3509,12 @@ mod tests {
         let mut legs = tokio::task::JoinSet::new();
         {
             let shutdown = shutdown.clone();
+            let own_lane = own_lane.clone();
             legs.spawn(async move {
                 shutdown.record_best_effort_failure(
                     ts,
                     &anyhow::anyhow!("the interface went away mid-serve"),
+                    &own_lane,
                 );
             });
         }
