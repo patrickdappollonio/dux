@@ -6490,10 +6490,16 @@ mod tests {
     fn a_change_picked_up_by_the_background_server_is_announced_its_way() {
         let (_tmp, paths) = temp_paths();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
-        // A bind-time setting, the one whose restart sentence names the surface.
+        // A bind-time setting, the one whose restart sentence names the surface,
+        // and one a background serve never draws: it must name the first and
+        // say nothing about the second.
         let port = engine.config.server.port.wrapping_add(1);
-        std::fs::write(&paths.config_path, format!("[server]\nport = {port}\n"))
-            .expect("write the changed file");
+        let qr_codes = !engine.config.server.qr_codes;
+        std::fs::write(
+            &paths.config_path,
+            format!("[server]\nport = {port}\nqr_codes = {qr_codes}\n"),
+        )
+        .expect("write the changed file");
 
         let (_handle, ends) = build_actor_channels(&engine);
         let mut svc = crate::background::background_service(&engine, ends);
