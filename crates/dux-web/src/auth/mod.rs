@@ -480,7 +480,7 @@ impl AuthState {
             Err(error) => {
                 if !self.interface_read_failed.swap(true, Ordering::SeqCst) {
                     dux_core::logger::warn(&format!(
-                        "[server] could not re-read this machine's network addresses, so the auth \
+                        "[server] could not read this machine's network addresses, so the auth \
                          layer keeps judging requests against the old list: {error}"
                     ));
                 }
