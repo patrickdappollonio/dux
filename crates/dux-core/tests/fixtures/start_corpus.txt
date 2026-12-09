@@ -77,6 +77,11 @@
 # - `[ui] terminal_dock_pct` is checked like the other pane heights, so a
 #   value that fails its range or type check stops the terminal UI. 7437238c
 #   had no such key and ignored it.
+# - A retired or renamed action inside an inline `keys = { … }` table starts
+#   the terminal UI: the load-time migrations now reach that table, so the row
+#   is dropped or moved like the same row under `[keys]`. 7437238c migrated
+#   only a `[keys]` table, so the inline row reached the key check unchanged
+#   and was refused.
 #
 # The cases vary every setting 7437238c had (a valid other value and a value
 # of the wrong type), the stock and a custom provider field by field, env,
@@ -1252,7 +1257,7 @@ refuse start "keys = { quit = 5 }\n"
 refuse start "keys.quit = 5\n"
 refuse start "keys = { exit_interactive = [\"ctrl-g\", \"ctrl-\\\\\"] }\n"
 refuse start "keys.exit_interactive = [\"ctrl-g\", \"ctrl-\\\\\"]\n"
-start start "keys = { generate_commit_message = \"ctrl-y\" }\n"
+start(was:refuse) start "keys = { generate_commit_message = \"ctrl-y\" }\n"
 start start "keys.generate_commit_message = \"ctrl-y\"\n"
 refuse refuse "server = { host = \"localhost\" }\n"
 refuse refuse "server.host = \"localhost\"\n"
@@ -1346,7 +1351,7 @@ refuse refuse(was:start) "server = [{ auth = { password_hash = \"x\" } }]\n"
 refuse refuse(was:start) "[[server]]\nauth = { password_hash = \"x\" }\n"
 refuse refuse(was:start) "server = [{ auth = { require = \"network\" } }]\n"
 refuse refuse(was:start) "[[server]]\nauth = { require = \"network\" }\n"
-start start "keys = { exit_interactive = [\"ctrl-x\"] }\n"
+start(was:refuse) start "keys = { exit_interactive = [\"ctrl-x\"] }\n"
 start start "keys.exit_interactive = [\"ctrl-x\"]\n"
 refuse start "env = { \"ghp.SECRET 1\" = \"x\" }\n"
 refuse start "env.\"ghp.SECRET 1\" = \"x\"\n"

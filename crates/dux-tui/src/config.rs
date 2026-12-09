@@ -4391,6 +4391,43 @@ oneshot_output = "stdout"
         );
     }
 
+    /// The inline table already binds the action that absorbs the legacy one, so
+    /// the fold merges into that row rather than dropping either binding.
+    #[test]
+    fn the_key_migrations_merge_into_an_inline_keys_table_row() {
+        let mut doc: DocumentMut =
+            "keys = { exit_interactive = [\"ctrl-x\"], toggle_fullscreen = [\"ctrl-g\"] }\n"
+                .parse()
+                .expect("parse doc");
+
+        assert!(
+            fold_legacy_key_actions(&mut doc),
+            "the folded action should be merged"
+        );
+
+        assert!(
+            doc["keys"].get("exit_interactive").is_none(),
+            "the legacy action must be moved out of the inline table"
+        );
+        let merged = doc["keys"]["toggle_fullscreen"]
+            .as_array()
+            .expect("the merged row is a key list")
+            .iter()
+            .map(|key| key.as_str().expect("a key string").to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            merged,
+            vec!["ctrl-g".to_string(), "ctrl-x".to_string()],
+            "the table's own binding keeps its place and gains the legacy key"
+        );
+        let parsed: Config = toml::from_str(&doc.to_string()).expect("the merged file parses");
+        assert_eq!(
+            parsed.keys.bindings.get("toggle_fullscreen"),
+            Some(&vec!["ctrl-g".to_string(), "ctrl-x".to_string()]),
+            "the merged row is what the terminal UI reads"
+        );
+    }
+
     #[test]
     fn prune_retired_key_actions_drops_generate_commit_message() {
         // A binding for the retired action would abort startup at validate_keys...
