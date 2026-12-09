@@ -3326,6 +3326,11 @@ impl EngineService {
         // Memory now matches disk: any pending raw "Save" has been adopted, so
         // disk is no longer ahead.
         self.config_disk_ahead = false;
+        if arrival == ConfigArrival::Reload {
+            for pending in &mut self.pending_raw_saves {
+                pending.reloads_before_taken_on = pending.reloads_before_taken_on.saturating_sub(1);
+            }
+        }
         self.live_limits
             .store_from(&engine.config.server, engine.config.source_text.as_str());
         // Signal the web layer that config-static state changed; an `Err` only means no
@@ -3736,8 +3741,8 @@ impl EngineService {
     }
 
     /// Answer the raw saves the config writer thread has finished. A save that
-    /// wrote leaves the file ahead of memory, which a later config-static
-    /// mutation reconciles before its own write.
+    /// wrote leaves the file ahead of memory, unless a reload already took it
+    /// on, which a later config-static mutation reconciles before its own write.
     fn finish_raw_saves(&mut self) {
         let mut still_writing = Vec::new();
         for pending in self.pending_raw_saves.drain(..) {
@@ -3749,7 +3754,7 @@ impl EngineService {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(RawWriteError::WriterEnded),
             };
-            if result.is_ok() {
+            if result.is_ok() && pending.reloads_before_taken_on > 0 {
                 self.config_disk_ahead = true;
             }
             let _ = pending.reply.send(result);
@@ -5306,7 +5311,14 @@ fn handle_request(
         EngineRequest::ReadRawConfig(_) => unreachable!("ReadRawConfig handled in the loop"),
         EngineRequest::WriteRawConfig(content, token, reply) => {
             match write_raw_config_on_engine(engine, &content, token.as_deref()) {
-                Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
+                Ok(done) => raw_saves.push(PendingRawSave {
+                    done,
+                    reply,
+                    // The config writer runs this write only once a running
+                    // reload's barrier lets go, so that reload read the file
+                    // before it; the reload after it is the first to read it.
+                    reloads_before_taken_on: if engine.reloading { 2 } else { 1 },
+                }),
                 Err(error) => answer(reply, Err(error)),
             }
         }
@@ -5674,6 +5686,9 @@ const PASSWORD_EDIT_REFUSAL: &str = "The web password cannot be set, changed or 
 struct PendingRawSave {
     done: std::sync::mpsc::Receiver<anyhow::Result<()>>,
     reply: oneshot::Sender<Result<(), RawWriteError>>,
+    /// How many more reloads must come into force before one has read the
+    /// file this save writes; at zero memory holds what the save wrote.
+    reloads_before_taken_on: u8,
 }
 
 /// Validate a raw `config.toml` edit and queue its write on the config writer
@@ -10582,26 +10597,39 @@ mod tests {
         assert!(!running.show_changes_pane, "the next change was made");
     }
 
-    /// A reload that took a raw save's file on before the loop answered the
-    /// save leaves memory matching the file, so the save's answer must not
-    /// mark the file ahead of memory again: the next settings change is
-    /// applied without re-reading the file.
-    #[test]
-    fn a_raw_save_a_reload_already_took_on_does_not_leave_the_file_ahead() {
-        let (_tmp, paths) = temp_paths();
-        let before = "[ui]\nleft_width_pct = 20\n";
-        std::fs::write(&paths.config_path, before).unwrap();
-        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
-        let (_handle, ends) = build_actor_channels(&engine);
-        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+    /// An engine loop's service over a `config.toml` holding `text`, driven by
+    /// hand so a test decides when a reload lands and when the loop drains.
+    fn raw_save_loop(
+        text: &str,
+    ) -> (
+        tempfile::TempDir,
+        DuxPaths,
+        Engine,
+        EngineHandle,
+        EngineService,
+    ) {
+        let (tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, text).unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let (handle, ends) = build_actor_channels(&engine);
+        let svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        (tmp, paths, engine, handle, svc)
+    }
 
-        let saved = "[ui]\nleft_width_pct = 30\n";
-        let (reply, mut answer) = oneshot::channel();
+    /// Queue a raw save of `saved` over a file holding `over`, as the loop
+    /// does with the editor's save.
+    fn queue_raw_save(
+        engine: &mut Engine,
+        svc: &mut EngineService,
+        over: &str,
+        saved: &str,
+    ) -> oneshot::Receiver<Result<(), RawWriteError>> {
+        let (reply, answer) = oneshot::channel();
         handle_request(
-            &mut engine,
+            engine,
             EngineRequest::WriteRawConfig(
                 saved.to_string(),
-                Some(dux_core::config_write::read_token(Some(before))),
+                Some(dux_core::config_write::read_token(Some(over))),
                 reply,
             ),
             &mut svc.status,
@@ -10610,13 +10638,11 @@ mod tests {
             &mut svc.pending_raw_saves,
             &svc.pty_input_owners,
         );
-        assert_eq!(svc.pending_raw_saves.len(), 1, "the save is queued");
+        answer
+    }
 
-        // A reload waits for the queued save, so it reads the saved file; its
-        // event is handled before the loop next looks at the save.
-        engine
-            .apply(dux_core::engine::Command::ReloadConfig)
-            .expect("the reload starts");
+    /// Wait for the running reload's result and handle it as the loop does.
+    fn land_the_reload(engine: &mut Engine, svc: &mut EngineService) {
         let read = loop {
             let event = engine
                 .worker_rx
@@ -10627,20 +10653,98 @@ mod tests {
             }
         };
         let reaction = engine.process_worker_event(read);
-        svc.apply_reload_followup(&mut engine, reaction);
+        svc.apply_reload_followup(engine, reaction);
+    }
+
+    /// Drain the loop until the raw save is answered, as the loop does on
+    /// each turn.
+    fn drain_until_answered(
+        engine: &mut Engine,
+        svc: &mut EngineService,
+        answer: &mut oneshot::Receiver<Result<(), RawWriteError>>,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            svc.drain_requests(engine);
+            match answer.try_recv() {
+                Ok(result) => {
+                    assert!(result.is_ok(), "the save wrote: {result:?}");
+                    return;
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the save is never answered"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(oneshot::error::TryRecvError::Closed) => panic!("the save's reply was dropped"),
+            }
+        }
+    }
+
+    /// Edit `config.toml` by hand to `text`, then make a settings change
+    /// through the loop: a change that re-reads the file takes `text` on, and
+    /// one that does not leaves memory as it was.
+    fn hand_edit_then_change(
+        paths: &DuxPaths,
+        engine: &mut Engine,
+        handle: &EngineHandle,
+        svc: &mut EngineService,
+        text: &str,
+    ) {
+        std::fs::write(&paths.config_path, text).unwrap();
+        let (reply, mut changed) = oneshot::channel();
+        handle
+            .req_tx
+            .try_send(EngineRequest::ApplyWire(
+                WireCommand::SetChangesPaneVisible { visible: false },
+                reply,
+                StatusScope::All,
+                None,
+                RowAsker::default(),
+            ))
+            .expect("the change is sent");
+        svc.drain_requests(engine);
+        assert!(
+            matches!(changed.try_recv(), Ok(Ok(_))),
+            "the change is made"
+        );
+        assert!(!engine.config.ui.show_changes_pane, "the change is made");
+    }
+
+    /// A reload that took a raw save's file on before the loop answered the
+    /// save leaves memory matching the file, so the next settings change is
+    /// applied without re-reading the file.
+    #[test]
+    fn a_raw_save_a_reload_already_took_on_does_not_leave_the_file_ahead() {
+        let before = "[ui]\nleft_width_pct = 20\n";
+        let (_tmp, paths, mut engine, handle, mut svc) = raw_save_loop(before);
+        let saved = "[ui]\nleft_width_pct = 30\n";
+        let mut answer = queue_raw_save(&mut engine, &mut svc, before, saved);
+
+        // A reload waits for the queued save, so it reads the saved file; its
+        // event is handled before the loop next looks at the save.
+        engine
+            .apply(dux_core::engine::Command::ReloadConfig)
+            .expect("the reload starts");
+        land_the_reload(&mut engine, &mut svc);
         assert_eq!(
             engine.config.ui.left_width_pct, 30,
             "the reload took the save on"
         );
+        drain_until_answered(&mut engine, &mut svc, &mut answer);
 
-        svc.drain_requests(&mut engine);
-        assert!(
-            matches!(answer.try_recv(), Ok(Ok(()))),
-            "the save is answered"
+        hand_edit_then_change(
+            &paths,
+            &mut engine,
+            &handle,
+            &mut svc,
+            "[ui]\nleft_width_pct = 40\n",
         );
-        assert!(
-            !svc.config_disk_ahead,
-            "memory already holds the saved file, so it is not ahead of memory"
+        assert_eq!(
+            engine.config.ui.left_width_pct, 30,
+            "the change did not re-read the file"
         );
     }
 
