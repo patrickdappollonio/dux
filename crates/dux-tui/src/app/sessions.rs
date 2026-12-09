@@ -3140,13 +3140,17 @@ impl App {
         let tab_id = self.focused_tab_id(&session.id);
         let current = self.configured_tab_provider(&session, TabIdRef::new(&tab_id));
         let options = self.change_agent_provider_options(&session, current);
+        let selected = options
+            .iter()
+            .position(|option| option.is_current)
+            .unwrap_or(0);
         self.prompt = PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
             session_id: session.id.clone(),
             tab_id,
             session_label: session.display_label(),
             worktree_path: session.directory().to_string(),
             options,
-            selected: 0,
+            selected,
             mode: ChangeAgentProviderMode::Retarget,
         });
         self.set_prompt_hint(

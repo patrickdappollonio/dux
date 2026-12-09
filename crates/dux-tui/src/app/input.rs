@@ -28175,6 +28175,22 @@ cyan = "#00ffff"
     }
 
     #[test]
+    fn change_agent_provider_picker_opens_on_the_agents_current_provider() {
+        let mut app = test_app(default_bindings());
+        // The session runs codex, which is not the first provider the config
+        // lists, so opening on the first entry would offer a change the user
+        // never asked for.
+        app.open_change_agent_provider_prompt();
+
+        let PromptState::ChangeAgentProvider(prompt) = &app.prompt else {
+            panic!("expected the change-agent-provider picker");
+        };
+        let chosen = &prompt.options[prompt.selected];
+        assert!(chosen.is_current, "the picker opens on a current provider");
+        assert_eq!(chosen.provider.as_str(), "codex");
+    }
+
+    #[test]
     fn new_tab_picker_confirm_creates_tab_with_chosen_provider() {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
