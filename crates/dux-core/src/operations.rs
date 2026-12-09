@@ -1606,8 +1606,7 @@ impl crate::engine::Engine {
             .note(id, &before.changes_to(&IdSnapshot::of(self)));
         let said = result
             .as_ref()
-            .map(crate::wire::wire_statuses_from_reaction)
-            .unwrap_or_default();
+            .map_or_else(|_| Vec::new(), crate::wire::wire_statuses_from_reaction);
         let added = result.as_ref().ok().and_then(crate::wire::added_project);
         let outcome = match (&added, result) {
             (Some((_, status_message)), _) => WebAddProjectOutcome::Added {
