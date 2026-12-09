@@ -1535,9 +1535,9 @@ async fn write_file<R: EditorRoot>(
 /// Turn a save-route body rejection into a response by the shared scheme: the size case
 /// names the cap in MB and says the file can still be edited outside dux.
 fn write_rejection(rejection: &JsonRejection) -> Response {
-    let too_large = matches!(rejection, JsonRejection::BytesRejection(_))
-        || rejection.status() == StatusCode::PAYLOAD_TOO_LARGE;
-    if too_large {
+    // Only the length limit is the too-large case; a body that failed to buffer
+    // is answered like any other unreadable request.
+    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
         let limit_mb = MAX_EDIT_WRITE_BYTES / (1024 * 1024);
         return Answer::new(
             Reason::TooLarge,
@@ -3372,6 +3372,39 @@ mod tests {
             );
             assert!(
                 !wt.join("huge.txt").exists(),
+                "a refused save must write nothing"
+            );
+        }
+
+        /// A save whose body stopped arriving is the shared "could not read the
+        /// request" answer, not the size sentence: sending it again is what helps.
+        #[tokio::test]
+        async fn a_save_whose_body_failed_to_arrive_is_a_bad_request() {
+            let (_tmp, wt, app) = router_with_session();
+            let body = axum::body::Body::from_stream(futures_util::stream::once(async {
+                Err::<axum::body::Bytes, _>(std::io::Error::other("connection reset"))
+            }));
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/v1/sessions/s1/files/write")
+                .header("content-type", "application/json")
+                .body(body)
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.contains("could not read the request") && !msg.contains("too large"),
+                "a body that failed to arrive is not a size problem: {body}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(wt.join("hello.txt")).unwrap(),
+                "hi\n",
                 "a refused save must write nothing"
             );
         }
