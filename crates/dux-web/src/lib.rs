@@ -1003,7 +1003,9 @@ fn spawn_leg(
         .with_graceful_shutdown(wait_for_leg_shutdown(parent_lane, leg_lane))
         .await;
         match (&result, need) {
-            (Ok(()), _) => shutdown.forget_leg(addr, &own_lane),
+            (Ok(()), _) => {
+                shutdown.forget_leg(addr, &own_lane);
+            }
             (Err(err), LegNeed::Required) => {
                 // The accept loop died while serving (graceful shutdown returns
                 // Ok). Record the error and trip the parent so the others wind down.
@@ -1013,17 +1015,38 @@ fn spawn_leg(
                 shutdown.record_failure(anyhow::anyhow!("web server listener failed: {err}"));
             }
             (Err(err), LegNeed::BestEffort) => {
-                let err = anyhow::anyhow!("{err}");
-                let warning = shutdown.record_best_effort_failure(addr, &err, &own_lane);
-                console.bind_degraded(&format!(
-                    "the Tailscale listener on {addr} stopped serving: {err}"
-                ));
-                // The console is `dux server`'s terminal and nothing else, so
-                // the surfaces get the fuller sentence that names the way back.
-                status.degraded(&warning);
+                report_best_effort_death(
+                    &shutdown,
+                    &console,
+                    &status,
+                    addr,
+                    &anyhow::anyhow!("{err}"),
+                    &own_lane,
+                );
             }
         }
     });
+}
+
+/// Tell the console and the surfaces that a best-effort leg stopped, unless its
+/// address already belonged to a listener that replaced it: that one is serving.
+fn report_best_effort_death(
+    shutdown: &ServeShutdown,
+    console: &Console,
+    status: &LegStatus,
+    addr: SocketAddr,
+    err: &anyhow::Error,
+    own: &tokio::sync::watch::Sender<bool>,
+) {
+    let Some(warning) = shutdown.record_best_effort_failure(addr, err, own) else {
+        return;
+    };
+    console.bind_degraded(&format!(
+        "the Tailscale listener on {addr} stopped serving: {err}"
+    ));
+    // The console is `dux server`'s terminal and nothing else, so the surfaces
+    // get the fuller sentence that names the way back.
+    status.degraded(&warning);
 }
 
 /// Everything one serve knows about its Tailscale leg: the mode, the live-mode
@@ -3182,6 +3205,67 @@ mod tests {
         assert!(shutdown.is_failed(), "a panic trips the lane");
     }
 
+    /// A best-effort leg ending with an error after its address was already
+    /// given to a listener that replaced it says nothing: the replacement is
+    /// the one serving, so "stopped serving" would be false. A leg nothing
+    /// replaced still warns.
+    #[test]
+    fn a_replaced_best_effort_leg_death_is_not_reported() {
+        let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
+        let shutdown =
+            crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
+        let (console, sink) = crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let status = crate::serve_legs::LegStatus::default();
+
+        // A listener replaced the leg on that address, and then the older leg
+        // ended with an error.
+        let (_first_lane, first_own) = shutdown.register_leg(ts);
+        let _replacement = shutdown.register_leg(ts);
+        super::report_best_effort_death(
+            &shutdown,
+            &console,
+            &status,
+            ts,
+            &anyhow::anyhow!("the interface went away mid-serve"),
+            &first_own,
+        );
+        assert!(
+            !sink.contents().contains("stopped serving"),
+            "the replaced leg's death must not print that it stopped serving: {}",
+            sink.contents()
+        );
+        assert!(
+            status.pending_deadline().is_none(),
+            "nor tell the surfaces the address went away"
+        );
+        assert!(
+            shutdown.has_leg(ts),
+            "the listener that replaced it is still serving"
+        );
+
+        // A leg nothing replaced still warns, and is forgotten.
+        let alone: std::net::SocketAddr = "100.64.0.6:8080".parse().unwrap();
+        let (_lane, own) = shutdown.register_leg(alone);
+        super::report_best_effort_death(
+            &shutdown,
+            &console,
+            &status,
+            alone,
+            &anyhow::anyhow!("the interface went away mid-serve"),
+            &own,
+        );
+        assert!(
+            sink.contents().contains("stopped serving"),
+            "a leg nothing replaced must warn: {}",
+            sink.contents()
+        );
+        assert!(
+            status.pending_deadline().is_some(),
+            "and tell the surfaces"
+        );
+        assert!(!shutdown.has_leg(alone), "and be forgotten");
+    }
+
     #[tokio::test]
     async fn a_leg_task_that_ends_clears_a_cell_the_registry_no_longer_backs() {
         let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
@@ -3535,7 +3619,7 @@ mod tests {
             let shutdown = shutdown.clone();
             let own_lane = own_lane.clone();
             legs.spawn(async move {
-                shutdown.record_best_effort_failure(
+                let _ = shutdown.record_best_effort_failure(
                     ts,
                     &anyhow::anyhow!("the interface went away mid-serve"),
                     &own_lane,

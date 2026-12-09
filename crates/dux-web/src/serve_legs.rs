@@ -104,12 +104,19 @@ impl ServeShutdown {
 
     /// Forget a leg whose task has already ended, and only while `own` is still the
     /// lane registered for `addr`: a replaced leg that ends must not remove the
-    /// listener that replaced it.
-    pub(crate) fn forget_leg(&self, addr: SocketAddr, own: &tokio::sync::watch::Sender<bool>) {
+    /// listener that replaced it. Answers whether that leg was the registered one.
+    pub(crate) fn forget_leg(
+        &self,
+        addr: SocketAddr,
+        own: &tokio::sync::watch::Sender<bool>,
+    ) -> bool {
         if let Ok(mut legs) = self.legs.lock()
             && legs.get(&addr).is_some_and(|lane| lane.same_channel(own))
         {
             legs.remove(&addr);
+            true
+        } else {
+            false
         }
     }
 
@@ -167,18 +174,21 @@ impl ServeShutdown {
     }
 
     /// Record a best-effort leg's death: log it, forget the leg, and let the server
-    /// carry on. Answers with the sentence it logged.
+    /// carry on. Answers with the sentence it logged, or `None` when the address
+    /// already belonged to a listener that replaced this leg.
     pub(crate) fn record_best_effort_failure(
         &self,
         addr: SocketAddr,
         err: &anyhow::Error,
         own: &tokio::sync::watch::Sender<bool>,
-    ) -> StatusText {
+    ) -> Option<StatusText> {
+        if !self.forget_leg(addr, own) {
+            return None;
+        }
         let warning =
             best_effort_death_warning(addr, err, LegWatch::of_cell(&self.tailscale_watched));
         dux_core::logger::warn(&format!("[server] {warning}"));
-        self.forget_leg(addr, own);
-        warning
+        Some(warning)
     }
 }
 
@@ -2957,7 +2967,11 @@ mod tests {
         let parent = shutdown.subscribe();
         assert!(shutdown.has_leg(ts), "a registered leg is live");
 
-        shutdown.record_best_effort_failure(ts, &anyhow::anyhow!("tailscale listener died"), &own);
+        let _ = shutdown.record_best_effort_failure(
+            ts,
+            &anyhow::anyhow!("tailscale listener died"),
+            &own,
+        );
         assert!(
             !shutdown.has_leg(ts),
             "the registry is what the serve loop reconciles against, so a leg that \
