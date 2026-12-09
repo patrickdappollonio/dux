@@ -4966,6 +4966,10 @@ impl RawConfigReads {
     /// Queue `reply` for the next read; when no thread is reading, start one,
     /// and answer every waiting reply with the reason when it cannot be started.
     fn read(&self, config: &dux_core::config::Config, reply: RawConfigReply) {
+        // A caller that is already gone is not worth a slot or a read.
+        if reply.is_closed() {
+            return;
+        }
         let plain = dux_core::config_write::render_config_plain(config);
         let mut queue = self
             .queue
@@ -4993,6 +4997,19 @@ impl RawConfigReads {
 /// Read the file for everything waiting, again for what came in meanwhile,
 /// until nothing waits.
 fn answer_raw_reads(queue: &std::sync::Mutex<RawReadQueue>, path: &std::path::Path) {
+    drain_raw_reads(queue, |plain| read_raw_config_file(path, plain));
+}
+
+/// Drain the queue for the reading thread; `read` is asked for each batch of
+/// replies and a panic in it must not leave the queue marked as reading.
+fn drain_raw_reads(
+    queue: &std::sync::Mutex<RawReadQueue>,
+    mut read: impl FnMut(String) -> Result<RawConfig, String>,
+) {
+    let mut reading = ReadingThread {
+        queue,
+        handed_over: false,
+    };
     loop {
         let (waiting, plain) = {
             let mut queue = queue
@@ -5000,6 +5017,7 @@ fn answer_raw_reads(queue: &std::sync::Mutex<RawReadQueue>, path: &std::path::Pa
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if queue.waiting.is_empty() {
                 queue.reading = false;
+                reading.handed_over = true;
                 return;
             }
             (
@@ -5007,10 +5025,34 @@ fn answer_raw_reads(queue: &std::sync::Mutex<RawReadQueue>, path: &std::path::Pa
                 std::mem::take(&mut queue.plain),
             )
         };
-        let read = read_raw_config_file(path, plain);
+        let read = read(plain);
         for reply in waiting {
             let _ = reply.send(read.clone());
         }
+    }
+}
+
+/// Takes `reading` down if the reading thread unwinds, so the next request
+/// starts a thread instead of queueing behind one that is gone.
+struct ReadingThread<'a> {
+    queue: &'a std::sync::Mutex<RawReadQueue>,
+    /// Set by the drain's own exit, which clears `reading` under the same lock.
+    handed_over: bool,
+}
+
+impl Drop for ReadingThread<'_> {
+    fn drop(&mut self) {
+        if self.handed_over {
+            return;
+        }
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.reading = false;
+        // Nobody is left to answer them: dropping the replies makes each
+        // caller's await fail rather than wait for a thread that is gone.
+        queue.waiting.clear();
     }
 }
 
@@ -11966,6 +12008,68 @@ mod tests {
             .await
             .expect("the second read task")
             .expect("the second read");
+    }
+
+    /// A raw config read whose caller went away while an earlier read was
+    /// stalled is dropped at once, not held in the queue until that read ends.
+    #[test]
+    fn a_raw_config_read_whose_caller_left_is_dropped_from_the_queue() {
+        let (_tmp, paths) = temp_paths();
+        let reads = RawConfigReads::new(paths.config_path.clone());
+        // A read is under way, so this request can only queue.
+        reads
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reading = true;
+
+        reads.read(&dux_core::config::Config::default(), dead_reply());
+
+        assert!(
+            reads
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .waiting
+                .is_empty(),
+            "a reply nobody is waiting on must not sit in the queue"
+        );
+    }
+
+    /// A read that panics must not leave the queue marked as reading, or every
+    /// later raw config read queues behind a thread that is gone.
+    #[test]
+    fn a_raw_config_read_that_panics_does_not_block_later_reads() {
+        let (_tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let reads = RawConfigReads::new(paths.config_path.clone());
+        {
+            let mut queue = reads
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue.reading = true;
+            queue.waiting.push(dead_reply());
+        }
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drain_raw_reads(&reads.queue, |_| panic!("the file read blew up"));
+        }));
+        assert!(panicked.is_err(), "the test's own panic must have happened");
+        assert!(
+            !reads
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reading,
+            "a panicked read must clear the reading flag"
+        );
+
+        // And a later read is answered rather than waiting for that thread.
+        let (reply, answer) = oneshot::channel();
+        reads.read(&dux_core::config::Config::default(), reply);
+        let read = answer.blocking_recv().expect("the later read is answered");
+        assert!(read.is_ok(), "{read:?}");
     }
 
     /// A raw config read whose thread the OS refuses is answered with the
