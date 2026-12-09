@@ -81,7 +81,8 @@ const HEAD_NAME_CLOCK_SLACK: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 /// What every pull-request node in a sync query asks for.
 const PR_NODE_FIELDS: &str = "number state isDraft title url createdAt updatedAt closedAt \
-mergedAt headRefName headRefOid repository { nameWithOwner } headRepository { nameWithOwner }";
+mergedAt headRefName headRefOid repository { nameWithOwner } headRepository { nameWithOwner } \
+isCrossRepository";
 
 /// Hard wall-clock cap on a single `gh` invocation, so a hung `gh` cannot park
 /// a worker thread; the next cycle retries.
@@ -1557,13 +1558,22 @@ fn describe_pr_badge(pr: Option<&PrInfo>) -> String {
 
 /// Whether a discovery node is a pull request whose branch lives in the
 /// repository the alias was asked under. The connection also carries a fork's
-/// pull request for the same ref, which names the fork in `headRepository`; a
-/// node that names no head repository is kept, because the query asks for the name.
+/// pull request for the same ref, which names the fork in `headRepository`, or
+/// names nothing there once the fork is deleted and says so with
+/// `isCrossRepository`; a node whose head repository the answer does not name
+/// belongs only when that head is not in another repository.
 fn node_belongs_to(node: &serde_json::Value, owner_repo: &str) -> bool {
-    node.get("headRepository")
+    match node
+        .get("headRepository")
         .and_then(|r| r.get("nameWithOwner"))
         .and_then(|v| v.as_str())
-        .is_none_or(|name| name.eq_ignore_ascii_case(owner_repo))
+    {
+        Some(name) => name.eq_ignore_ascii_case(owner_repo),
+        None => !node
+            .get("isCrossRepository")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
 }
 
 /// Pick the one pull request a branch's discovery window is about: an open one
@@ -4409,12 +4419,12 @@ mod tests {
         assert!(q.contains(
             "q1_ref: ref(qualifiedName: \"refs/heads/feat/old\") { associatedPullRequests(last: 20) \
 { nodes { number state isDraft title url createdAt updatedAt closedAt mergedAt headRefName \
-headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } } }"
+headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCrossRepository } } }"
         ));
         assert!(q.contains(
             "q1_head: pullRequests(headRefName: \"feat/old\", states: [OPEN, MERGED, CLOSED], last: 5) \
 { nodes { number state isDraft title url createdAt updatedAt closedAt mergedAt headRefName \
-headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
+headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCrossRepository } }"
         ));
         assert!(q.contains("q2_ref: ref(qualifiedName: \"refs/heads/spike-b\")"));
         assert!(
@@ -4889,6 +4899,52 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
         assert_eq!(found[0].head_branch.as_deref(), Some("feat/x"));
         assert_eq!(found[0].gh_created_at, Some(at("2026-11-01T10:00:00Z")));
         assert_eq!(found[0].gh_merged_at, None);
+    }
+
+    /// A pull request opened from a fork whose repository was deleted answers
+    /// with no head repository at all and says its head lives in another
+    /// repository, so it is not the agent's pull request: only the one on the
+    /// repository asked about is kept.
+    #[test]
+    fn a_pull_request_from_a_deleted_fork_is_dropped_like_any_other_repositorys() {
+        let mut deleted_fork = pr_node(4, "OPEN");
+        deleted_fork["headRepository"] = serde_json::Value::Null;
+        deleted_fork["isCrossRepository"] = serde_json::json!(true);
+        let mut own = pr_node(5, "OPEN");
+        own["headRepository"] = serde_json::json!({ "nameWithOwner": "octocat/Hello-World" });
+        own["isCrossRepository"] = serde_json::json!(false);
+        let entry = sync_entry();
+        let questions = plan_entries(
+            std::slice::from_ref(&entry),
+            &ours,
+            &legacy_policy(),
+            SyncTrigger::OneShot,
+            at(NOON),
+        );
+        let data = serde_json::json!({
+            "r0": { "q0_ref": { "associatedPullRequests": { "nodes": [deleted_fork, own] } } },
+        });
+        let (answers, _) = parse_chunk_response(
+            &questions,
+            &[0],
+            &[0],
+            Some(&data),
+            std::slice::from_ref(&entry),
+            &|_, _| false,
+        );
+        let QuestionAnswer::Discovery { found, returned, .. } = &answers[0].1 else {
+            panic!("a discovery answer");
+        };
+        assert_eq!(
+            returned,
+            &vec![crate::model::PrKey::new(
+                "github.com",
+                "octocat/Hello-World",
+                5
+            )]
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].number, 5);
     }
 
     #[test]
