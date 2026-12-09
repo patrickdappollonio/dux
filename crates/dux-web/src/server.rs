@@ -3472,18 +3472,25 @@ async fn subscribe_event_topic(
     }
 
     let session_id = event_bus::session_id_from_changes_topic(topic);
-    if let Some(session_id) = session_id
-        && engine
-            .session_worktree(session_id.to_string())
-            .await
-            .ok()
-            .flatten()
-            .is_none()
-    {
-        dux_core::logger::debug(&format!(
-            "/ws/events ignoring subscription to unknown session {session_id:?}"
-        ));
-        return None;
+    if let Some(session_id) = session_id {
+        match engine.session_worktree(session_id.to_string()).await {
+            // The engine answered: only a session it does not have is refused.
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                dux_core::logger::debug(&format!(
+                    "/ws/events ignoring subscription to unknown session {session_id:?}"
+                ));
+                return None;
+            }
+            // The engine did not answer, which says nothing about the session:
+            // the topic stays subscribed, so the interest is already held when
+            // the engine answers again and its changed-files poller pushes the
+            // first `session.changes`.
+            Err(unanswered) => dux_core::logger::warn(&format!(
+                "/ws/events kept the subscription to session {session_id:?}: the question of \
+                 its working copy was not answered ({unanswered})"
+            )),
+        }
     }
 
     subscribed.insert(topic.to_owned());
@@ -9266,6 +9273,52 @@ mod tests {
         assert!(
             !bus.has_interest(&valid),
             "one unsubscribe balances the hold"
+        );
+    }
+
+    /// An engine that does not answer says nothing about whether a session
+    /// exists, so the subscription is kept: the browser is subscribed once the
+    /// engine answers again, and `dux.log` names the failed question instead of
+    /// a session that was not there.
+    #[test]
+    fn a_subscription_the_engine_did_not_confirm_is_kept_and_logged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let bus = Arc::new(EventBus::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(handle.shutdown());
+        let topic = event_bus::changes_topic("s1");
+        let mut subscribed = std::collections::HashSet::new();
+        let frame = EventsClientFrame {
+            subscribe: vec![topic.clone()],
+            unsubscribe: vec![],
+        };
+
+        let (new, lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                apply_events_frame(&frame, &mut subscribed, &handle, &bus).await
+            })
+        });
+
+        assert_eq!(
+            new.fine,
+            vec![topic.clone()],
+            "a subscription the engine did not confirm is kept"
+        );
+        assert!(subscribed.contains(&topic), "the topic stays subscribed");
+        assert!(bus.has_interest(&topic), "and the poller keeps its interest");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("WARN ") && line.contains("was not answered")),
+            "dux.log names why the question went unanswered: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("unknown session")),
+            "an unanswered question is not a missing session: {lines:?}"
         );
     }
 
