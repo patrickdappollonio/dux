@@ -31737,7 +31737,10 @@ cyan = "#00ffff"
 
         static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         fn record(text: &str) -> anyhow::Result<()> {
-            *COPIED.lock().expect("the test's clipboard lock") = text.to_string();
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
             Ok(())
         }
 

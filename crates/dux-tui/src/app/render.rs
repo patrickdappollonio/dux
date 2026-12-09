@@ -16298,11 +16298,10 @@ mod tests {
         fn top_log_row(screen: &[String]) -> usize {
             screen
                 .iter()
-                .filter_map(|row| {
+                .find_map(|row| {
                     let at = row.find("row ")?;
                     row[at + 4..at + 7].parse().ok()
                 })
-                .next()
                 .unwrap_or_else(|| panic!("the log drew a row: {screen:#?}"))
         }
 
