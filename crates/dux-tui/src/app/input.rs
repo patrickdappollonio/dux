@@ -33080,15 +33080,26 @@ cyan = "#00ffff"
             .status
             .most_recent_tui_status()
             .expect("the refusal is on the status line");
+        let prose = status_text
+            .prose()
+            .expect("the refusal keeps its prose segments");
         assert!(
-            status_text
-                .segments()
-                .is_some_and(|segments| segments.contains(&ProseSegment::Name {
-                    name: "fix-docs".into(),
-                    quoted: true,
-                })),
+            prose.segments().contains(&ProseSegment::Name {
+                name: "fix-docs".into(),
+                quoted: true,
+            }),
             "the name is a chip, not a quoted word: {:?}",
-            status_text.segments()
+            prose.segments()
+        );
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "the status line draws the name in the chip, not in straight quotes: {rendered}"
         );
     }
 
