@@ -1519,7 +1519,7 @@ mod tests {
     /// has enough) and the depth it can then build, from the `limit` the process
     /// inherited: one descriptor per level, and `margin` for the harness's own.
     /// The ask never goes above what the tree needs, since macOS refuses a soft
-    /// limit above OPEN_MAX (10,240) however high its hard limit is.
+    /// limit above `OPEN_MAX` (10,240) however high its hard limit is.
     fn deep_tree_plan(
         limit: rustix::process::Rlimit,
         depth: u64,
@@ -1562,13 +1562,13 @@ mod tests {
     /// keeping the depth on the stack.
     #[test]
     fn deleting_a_folder_nested_thousands_of_levels_deep_finishes() {
-        let tmp = crate::test_scratch::ScratchDir::new();
-        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
         // The walk holds one descriptor per level, so the tree goes as deep as
         // the open-file limit the process can have, asking only for the count
         // it needs.
         const DEPTH: u64 = 10_000;
         const MARGIN: u64 = 64;
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let (ask, depth) = deep_tree_plan(limit, DEPTH, MARGIN);
         if let Some(ask) = ask {

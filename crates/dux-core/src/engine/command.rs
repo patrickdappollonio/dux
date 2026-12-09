@@ -586,9 +586,9 @@ impl Engine {
         // launch refused before anything ran never reports, so its reservation
         // must end with this call rather than wait out the spinner's ceiling.
         let launch_key = match &applied {
-            Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched => Some(
-                crate::operations::launch_binding_key(view.tab_id.as_str()),
-            ),
+            Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched => {
+                Some(crate::operations::launch_binding_key(view.tab_id.as_str()))
+            }
             _ => None,
         };
         if let Some(reservation) = reservation {
@@ -3556,7 +3556,10 @@ mod tests {
                 .as_managed_mut()
                 .expect("managed test session")
                 .worktree_path = shared.to_string_lossy().to_string();
-            engine.session_store.upsert_session(&session).expect("store");
+            engine
+                .session_store
+                .upsert_session(&session)
+                .expect("store");
             engine.sessions.push(session);
         }
         let args = vec!["-c".to_string(), "sleep 30".to_string()];

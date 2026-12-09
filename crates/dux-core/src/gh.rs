@@ -4932,7 +4932,10 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCross
             std::slice::from_ref(&entry),
             &|_, _| false,
         );
-        let QuestionAnswer::Discovery { found, returned, .. } = &answers[0].1 else {
+        let QuestionAnswer::Discovery {
+            found, returned, ..
+        } = &answers[0].1
+        else {
             panic!("a discovery answer");
         };
         assert_eq!(

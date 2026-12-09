@@ -4600,9 +4600,11 @@ impl Engine {
             // save still being written has added the project, while a reload
             // that put the command off has not run it at all.
             let resolved = match &added.added {
-                Some((_, success_message)) => op.resolve(&crate::engine::WebAddProjectOutcome::Added {
-                    status_message: success_message.clone(),
-                }),
+                Some((_, success_message)) => {
+                    op.resolve(&crate::engine::WebAddProjectOutcome::Added {
+                        status_message: success_message.clone(),
+                    })
+                }
                 None if added.statuses.is_empty() => crate::engine::ResolvedFinal::new(
                     op.id(),
                     crate::engine::Final::warning(crate::status_text![

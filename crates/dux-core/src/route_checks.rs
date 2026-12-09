@@ -332,10 +332,7 @@ mod tests {
             "p1",
             repository.to_str().expect("a utf-8 path"),
         );
-        let worktree = root
-            .join("worktrees")
-            .join(&project.name)
-            .join("agent-one");
+        let worktree = root.join("worktrees").join(&project.name).join("agent-one");
         std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("worktrees folder");
         git(
             &repository,
