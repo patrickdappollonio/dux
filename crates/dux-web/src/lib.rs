@@ -3335,6 +3335,54 @@ mod tests {
         );
     }
 
+    /// Once the lane is tripped, the serve loop's wait for its listener tasks
+    /// is bounded: a leg still holding a request that never returns must not
+    /// keep the loop, and so `dux server`, alive.
+    #[tokio::test(start_paused = true)]
+    async fn the_serve_loop_ends_though_a_leg_holds_a_request_that_never_returns() {
+        let shutdown =
+            crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
+        // A watch sender with no receiver drops what it sends, so the trip is
+        // held for the loop, which subscribes only once it runs.
+        let _lane = shutdown.subscribe();
+        let mut legs = tokio::task::JoinSet::new();
+        legs.spawn(std::future::pending::<()>());
+        let (control, mode_rx) = crate::serve_legs::TailscaleModeControl::new(
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let mut tailscale_loop = super::TailscaleLoop::new(
+            TailscaleMode::No,
+            crate::serve_legs::NoTailscaleFlag::Absent,
+            Some("127.0.0.1:8080".parse().unwrap()),
+            None,
+            &control,
+            std::sync::Arc::new(|| Err(dux_core::tailscale::TailscaleUnavailable::NoAddress)),
+        );
+        let commands_rx = tailscale_loop.take_leg_receiver();
+        let loop_task = tokio::spawn(super::run_serve_loop(
+            legs,
+            crate::LegShared {
+                app: axum::Router::new(),
+                shutdown: shutdown.clone(),
+                console: crate::console::Console::capture(
+                    dux_core::activity::ActivityRing::default(),
+                ),
+                status: crate::serve_legs::LegStatus::default(),
+            },
+            commands_rx,
+            mode_rx,
+            tailscale_loop,
+        ));
+        shutdown.trigger();
+        let ended = tokio::time::timeout(super::SERVER_JOIN_TIMEOUT * 2, loop_task).await;
+        assert!(
+            ended.is_ok(),
+            "the serve loop must not wait for a leg whose request never returns"
+        );
+    }
+
     /// The Tailscale leg leaving is news for whoever is looking at dux, not just
     /// for `dux server`'s own terminal: a browser on the tailnet is exactly the
     /// client that loses the address, and a terminal UI serving in the background
