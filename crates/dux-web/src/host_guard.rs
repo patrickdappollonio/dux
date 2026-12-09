@@ -340,10 +340,14 @@ impl HostAllowlist {
             }
             // Rule 5: a literal in Tailscale's own ranges while the server is willing
             // to serve the tailnet; independent of whether the leg is bound.
-            return self.tailscale_literals.allowed() && is_tailscale_range(ip);
+            if self.tailscale_literals.allowed() && is_tailscale_range(ip) {
+                return true;
+            }
+            // Anything else falls through to rule 4, which an IP literal in
+            // `[server] allowed_hosts` needs.
         }
 
-        // Rule 4: operator-configured hostname (case-insensitive, port-stripped).
+        // Rule 4: operator-configured entry (case-insensitive, port-stripped).
         if self.configured.contains(&host) {
             return true;
         }
@@ -488,6 +492,21 @@ mod tests {
         );
         // A different hostname is rejected.
         assert!(!al.allows_host("evil.tailnet.ts.net"), "different hostname");
+    }
+
+    /// Rule 4 also covers an IP literal an operator wrote into
+    /// `[server] allowed_hosts`, which is what the 403 tells them to do.
+    #[test]
+    fn a_configured_ip_literal_is_allowed_like_a_configured_hostname() {
+        let al = HostAllowlist::new(
+            &ips(&["127.0.0.1"]),
+            &["192.168.1.5".to_string()],
+            TailscaleLiteralRule::Refuse,
+        );
+        assert!(al.allows_host("192.168.1.5"), "exact match");
+        assert!(al.allows_host("192.168.1.5:8080"), "with port");
+        // A neighbouring address is still rejected.
+        assert!(!al.allows_host("192.168.1.6"), "different ip");
     }
 
     /// Rule 2: when ANY bound IP is unspecified (0.0.0.0 or ::), accept any
