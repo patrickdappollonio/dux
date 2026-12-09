@@ -1311,6 +1311,21 @@ impl WireStatus {
         self
     }
 
+    /// The engine status this carries, for a deferred command whose own
+    /// reaction says nothing and whose keyed final is what the surfaces show.
+    pub(crate) fn into_update(self) -> StatusUpdate {
+        StatusUpdate {
+            tone: crate::statusline::StatusTone::from_wire(&self.tone),
+            message: self.message,
+            segments: self.segments,
+            ask: self.ask,
+            key: self.key,
+            scope: self.scope,
+            sticky: self.sticky,
+            quiet_on: self.quiet_on,
+        }
+    }
+
     /// Carry an engine status onto the wire unchanged, key, scope and all, for a web-side
     /// producer whose sentence is authored in `dux-core` so both surfaces read the same words.
     pub fn from_update(update: &StatusUpdate) -> Self {
@@ -12094,11 +12109,26 @@ mod tests {
         );
         let drained = wire_statuses_from_reaction(&engine.process_worker_event(event));
 
-        assert_eq!(engine.projects.len(), 1, "the drain ran the add: {drained:?}");
+        assert_eq!(
+            engine.projects.len(),
+            1,
+            "the drain ran the add: {drained:?}"
+        );
         assert!(
             engine.deferred_commands.is_empty() && engine.deferred_operations.is_empty(),
             "the drain ran everything it put off"
         );
+        let finals: Vec<&WireStatus> = drained
+            .iter()
+            .filter(|status| status.key.as_deref() == Some(op_id.as_str()))
+            .collect();
+        assert_eq!(
+            finals.len(),
+            1,
+            "the op ends once, under its own key: {drained:?}"
+        );
+        assert_eq!(finals[0].tone, "info", "{drained:?}");
+        assert!(finals[0].message.contains("added project"), "{drained:?}");
         let record = engine
             .operations
             .view(&op_id, std::time::Instant::now())

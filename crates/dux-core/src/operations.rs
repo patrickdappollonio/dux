@@ -1527,9 +1527,13 @@ impl crate::engine::Engine {
         }
         match &result {
             Ok(reaction) => {
+                // A project add answers with its outcome alone, which says
+                // nothing on a surface; the keyed final it ends on is what the
+                // client that asked shows.
+                let keyed_add = crate::wire::added_status_message(reaction).is_some();
                 self.operations
                     .note(&id, &before.changes_to(&IdSnapshot::of(self)));
-                let mut status = if crate::wire::added_status_message(reaction).is_some() {
+                let mut status = if keyed_add {
                     crate::wire::added_project_status(reaction)
                 } else {
                     crate::wire::wire_status_from_reaction(reaction)
@@ -1554,6 +1558,9 @@ impl crate::engine::Engine {
                     },
                     now,
                 );
+                if keyed_add && let Some(status) = status {
+                    return Ok(crate::engine::EventReaction::Status(status.into_update()));
+                }
             }
             Err(error) => {
                 self.operations
