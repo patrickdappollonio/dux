@@ -1577,13 +1577,28 @@ impl crate::engine::Engine {
                     },
                     now,
                 );
-                if keyed_add && let Some(status) = status {
+                // A failure said as a bare status ends the client's operation,
+                // so it goes out under the operation's key, replacing its busy.
+                let failed = status.as_ref().is_some_and(|s| {
+                    StatusTone::from_wire(&s.tone) == StatusTone::Error
+                        && s.key.as_deref() == Some(id.as_str())
+                        && matches!(reaction, crate::engine::EventReaction::Status(_))
+                });
+                if (keyed_add || failed)
+                    && let Some(status) = status
+                {
                     return Ok(crate::engine::EventReaction::Status(status.into_update()));
                 }
             }
             Err(error) => {
                 self.operations
                     .finish(&id, StatusTone::Error, &format!("{error:#}"), None, now);
+                return Ok(crate::engine::EventReaction::Status(
+                    crate::engine::StatusUpdate::error(format!(
+                        "A deferred config change failed after reload: {error:#}"
+                    ))
+                    .with_key(id),
+                ));
             }
         }
         result

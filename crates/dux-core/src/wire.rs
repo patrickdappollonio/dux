@@ -12160,6 +12160,119 @@ mod tests {
         }
     }
 
+    /// A plain add a client asked for under an operation, put off by a reload
+    /// and failing when the drain runs it, ends once as that failure under the
+    /// operation's own key, so the client's busy is replaced, with no unkeyed
+    /// copy of the error beside it.
+    #[test]
+    fn a_followed_project_add_deferred_by_a_reload_that_fails_on_the_drain_ends_under_its_key() {
+        for (why, needle) in [
+            ("rolled back", "was rolled back"),
+            ("removed", "add a project there"),
+        ] {
+            let repo = init_unborn_repo_dir();
+            run_in_repo(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "init"],
+            );
+            let path = std::fs::canonicalize(repo.path()).unwrap();
+            let (mut engine, _tmp) = test_engine();
+            engine
+                .apply(crate::engine::Command::ReloadConfig)
+                .expect("a reload");
+            assert!(engine.reloading, "the reload barrier is open");
+            let op_id = engine
+                .apply_wire_operation(
+                    WireCommand::AddProject {
+                        path: path.to_string_lossy().into_owned(),
+                        name: "Demo".to_string(),
+                        checked: None,
+                    },
+                    crate::operations::OperationKind::ProjectAdd,
+                )
+                .expect("the add is accepted and deferred")
+                .operation_id
+                .expect("an operation id");
+            let _removal =
+                (why == "removed").then(|| engine.worktree_ops().announce_removal(&path));
+            if why == "rolled back" {
+                engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+            }
+
+            let drained = drain_the_reload(&mut engine);
+
+            assert!(engine.projects.is_empty(), "{why}: {drained:?}");
+            let ending = the_final_under(&drained, &op_id);
+            assert_eq!(ending.tone, "error", "{why}: {drained:?}");
+            assert!(ending.message.contains(needle), "{why}: {drained:?}");
+            assert!(
+                !drained
+                    .iter()
+                    .any(|status| status.key.is_none() && status.tone == "error"),
+                "{why}: the failure is said once, under the op's key: {drained:?}"
+            );
+            let record = engine
+                .operations
+                .view(&op_id, std::time::Instant::now())
+                .expect("the op's record");
+            assert_eq!(
+                record.state,
+                crate::operations::OperationState::Failed,
+                "{why}: {record:?}"
+            );
+        }
+    }
+
+    /// A project change a client asked for under an operation, put off by a
+    /// reload and refused with an error when the drain runs it, ends once as
+    /// that error under the operation's own key, with no unkeyed copy.
+    #[test]
+    fn a_followed_project_change_deferred_by_a_reload_that_errs_on_the_drain_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::ReorderProjects {
+                    project_ids: vec!["p1".to_string(), "ghost".to_string()],
+                    expected_project_ids: None,
+                },
+                crate::operations::OperationKind::ProjectMove,
+            )
+            .expect("the change is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "error", "{drained:?}");
+        assert!(
+            ending
+                .message
+                .starts_with("A deferred config change failed after reload: "),
+            "{drained:?}"
+        );
+        assert!(
+            !drained
+                .iter()
+                .any(|status| status.key.is_none() && status.tone == "error"),
+            "the error is said once, under the op's key: {drained:?}"
+        );
+    }
+
     /// A deferred web add whose config save is still being written when the
     /// drain runs it has added the project: it ends once as that success under
     /// the op's key, its record lists the project, and the save's busy is kept.
