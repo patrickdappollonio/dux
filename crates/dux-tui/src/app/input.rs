@@ -9398,12 +9398,9 @@ impl App {
             // branch. Refuse with the engine's sentence, which its own create
             // step would otherwise only say after the name is typed.
             if entry.branch.is_none() {
-                self.set_error(
-                    dux_core::route_checks::no_branch_checked_out_prose(
-                        &entry.path.to_string_lossy(),
-                    )
-                    .plain(),
-                );
+                self.set_error(dux_core::route_checks::no_branch_checked_out_prose(
+                    &entry.path.to_string_lossy(),
+                ));
                 return;
             }
             let managed_root = self.engine.paths.worktrees_root.join(&project.name);
@@ -19480,6 +19477,20 @@ not_a_real_action = ["x"]
             app.status.text(),
             dux_core::route_checks::no_branch_checked_out_prose(&worktree_path.to_string_lossy())
                 .plain()
+        );
+        let (_, _, refusal) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal status");
+        let segments = refusal
+            .segments()
+            .expect("the refusal must keep the engine's prose");
+        assert!(
+            segments.contains(&dux_core::prose::ProseSegment::Name {
+                name: worktree_path.to_string_lossy().into_owned(),
+                quoted: false,
+            }),
+            "the worktree must be drawn as a name chip: {segments:?}"
         );
         assert!(
             matches!(app.prompt, PromptState::PickProjectWorktree(_)),
