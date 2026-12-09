@@ -747,8 +747,8 @@ fn commit_tree_command(path: &Path, tree: &str, overrides: &[String]) -> Command
         command.arg("-c").arg(override_pair);
     }
     command.args(["commit-tree", tree, "-m", "Initial commit"]);
-    // git's refusal is matched by [`is_identity_failure`], so it must not be
-    // translated.
+    // git's identity refusal is matched by `is_identity_failure`, so it must
+    // not be translated.
     command.env("LC_ALL", "C");
     command
 }
@@ -1661,7 +1661,7 @@ fn fetch_origin_command(repo_path: &Path, started_by: StartedBy) -> Command {
         "--quiet",
         "origin",
     ]);
-    // A sign-in refusal is matched by [`clone::SignInRefusal::read`] in git's and
+    // A sign-in refusal is matched by `clone::SignInRefusal::read` in git's and
     // ssh's words, so they must not be translated.
     command.env("LC_ALL", "C");
     command
@@ -2837,8 +2837,8 @@ fn worktree_add_command(repo_path: &Path, worktree_path: &Path, branch: &str) ->
     // `--` so the commit-ish is a REF and never an option: without it
     // `git worktree add <path> --force` obeys the flag (measured on git 2.55).
     command.arg(worktree_path).args(["--", branch]);
-    // A prune-race refusal is matched by [`lost_the_prune_race`] in git's
-    // words, so they must not be translated.
+    // A prune-race refusal is matched by `lost_the_prune_race` in git's words,
+    // so they must not be translated.
     command.env("LC_ALL", "C");
     command
 }
