@@ -1684,11 +1684,14 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
         }
     };
     if observed != known {
-        let applied = state
+        let applied = match state
             .engine
             .record_managed_worktree_status(id.clone(), observed)
             .await
-            == Ok(true);
+        {
+            Ok(applied) => applied,
+            Err(unanswered) => return unanswered.into_response(),
+        };
         if applied && !observed.changes_panel_works() {
             state.changes.empty_for_missing_folder(&id).await;
         }
@@ -2449,6 +2452,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// The engine answers the look but cannot record what it found: the answer is
+    /// the engine's refusal, not a 200 that reads as a poll which changed nothing.
+    #[tokio::test]
+    async fn the_look_answers_the_refusal_when_the_engine_cannot_record_it() {
+        use dux_core::storage::SessionStore;
+
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("worktrees")).unwrap();
+        {
+            let store = SessionStore::open(&root.join("sessions.sqlite3")).unwrap();
+            let mut agent = crate::test_support::sample_agent("s1");
+            if let dux_core::model::AgentWorkspace::Managed(managed) = &mut agent.workspace {
+                managed.worktree_path = root.join("s1-worktree").to_string_lossy().into_owned();
+            }
+            store.create_session(&agent).unwrap();
+        }
+        let engine = crate::test_support::unstarted_test_engine(&root);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        // The engine looked at a missing folder at boot, so a folder it now finds
+        // is a verdict it has not recorded yet.
+        std::fs::create_dir_all(root.join("s1-worktree")).unwrap();
+        let handle = crate::engine_actor::passing_through(handle, |request| match request {
+            crate::engine_actor::EngineRequest::RecordManagedWorktreeStatus(..) => {
+                crate::engine_actor::Pass::Drop
+            }
+            _ => crate::engine_actor::Pass::Forward,
+        });
+        let router = crate::server::router(handle);
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/s1/working-copy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            header_str(resp.headers(), dux_core::answer::REASON_HEADER),
+            Some("no-answer")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["message"],
+            crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE
+        );
     }
 
     #[tokio::test]
