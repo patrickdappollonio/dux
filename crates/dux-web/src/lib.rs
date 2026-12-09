@@ -512,8 +512,16 @@ fn run_plain_http(
             .run(),
         );
         join_engine_thread(&engine_thread, &quit, &exit_console);
-        result
+        finish_plain_serve(runtime, result)
     })
+}
+
+/// Tear the plain serve's runtime down, bounded, and report the serve's result.
+/// `Runtime::drop` blocks on parked `spawn_blocking` tasks, so a request in
+/// flight that never returns must not hold the process after the first stop signal.
+fn finish_plain_serve(runtime: tokio::runtime::Runtime, result: Result<()>) -> Result<()> {
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    result
 }
 
 /// Everything the `dux server` run's serving future takes over from the setup
@@ -3206,19 +3214,37 @@ mod tests {
         assert_eq!(streak, Some(ts), "and its failure streak is untouched");
     }
 
-    /// The first stop signal must end the serve in bounded time even when a leg
-    /// still holds a request that never returns: the reap gives up on it, so the
-    /// process stops listening and exits instead of staying up with nothing printed.
-    #[tokio::test(start_paused = true)]
-    async fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(std::future::pending::<()>());
-        let reaped =
-            tokio::time::timeout(super::SERVER_JOIN_TIMEOUT * 2, super::reap_legs(&mut tasks))
-                .await;
+    /// The first stop signal must end the serve in bounded time even when a
+    /// request in flight is parked in blocking work that never returns: the
+    /// runtime teardown at the end of `dux server`'s stop path gives up on it,
+    /// so the process exits instead of staying up with nothing printed.
+    #[test]
+    fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        // `hold` is held until the stop came back, so the blocking task parks
+        // for as long as the teardown would wait for it.
+        let (hold, parked) = std::sync::mpsc::channel::<()>();
+        runtime.block_on(async {
+            let (is_parked, parked_now) = tokio::sync::oneshot::channel();
+            tokio::task::spawn_blocking(move || {
+                let _ = is_parked.send(());
+                let _ = parked.recv();
+            });
+            parked_now.await.expect("the blocking work parks");
+        });
+        let (came_back, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = super::finish_plain_serve(runtime, Ok(()));
+            let _ = came_back.send(());
+        });
+        let reaped = wait.recv_timeout(super::SERVER_JOIN_TIMEOUT * 3);
+        drop(hold);
         assert!(
             reaped.is_ok(),
-            "the stop must not wait for a leg whose request never returns"
+            "the stop must not wait for a request whose blocking work never returns"
         );
     }
 
