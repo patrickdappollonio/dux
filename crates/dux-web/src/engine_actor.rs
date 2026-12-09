@@ -5588,9 +5588,11 @@ fn session_with_terminals(
     Vec<dux_core::viewmodel::TerminalView>,
 )> {
     engine.session_view(id).map(|mut session| {
-        overlay_session_input_owners(&mut session, &input_owners.input_owner_records_snapshot().0);
-        let terminals =
+        let (owners, _) = input_owners.input_owner_records_snapshot();
+        overlay_session_input_owners(&mut session, &owners);
+        let mut terminals =
             engine.terminal_views_for_owner(dux_core::model::TerminalOwnerRef::Session(id));
+        overlay_terminal_input_owners(&mut terminals, &owners);
         (session, terminals)
     })
 }
@@ -9504,6 +9506,39 @@ mod tests {
         assert!(
             saw_sessions,
             "the backstop must emit the change that bypassed the version"
+        );
+    }
+
+    /// One session's read carries the driver of each of its terminals, the same
+    /// stamp the workspace document puts on the same terminal.
+    #[test]
+    fn one_sessions_read_carries_the_driver_of_its_terminals() {
+        let (_tmp, paths) = temp_paths();
+        seed_session(&paths, "s1");
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        let client = dux_core::pty::PtyClient::spawn("cat", &[], &paths.root, 24, 80, 1000)
+            .expect("a terminal");
+        engine.companion_terminals.insert(
+            "term-1".to_string(),
+            dux_core::model::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
+                label: "dev server".to_string(),
+                foreground_cmd: None,
+                client,
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        let owners = crate::pty_owners::PtySizeOwners::default();
+        owners.claim("term-1", 42).expect("an unowned pty is claimed");
+
+        let (_session, terminals) =
+            session_with_terminals(&engine, &owners, "s1").expect("the session");
+        assert_eq!(terminals.len(), 1, "the session's terminal: {terminals:?}");
+        assert_eq!(
+            terminals[0].input_owner.as_deref(),
+            Some("42"),
+            "one session's read must name the driver, as the spine does"
         );
     }
 
