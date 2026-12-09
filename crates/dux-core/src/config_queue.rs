@@ -23,6 +23,12 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// write ahead of it and then for itself, with room for the disk.
 const LATE_SAVE_LIMIT: Duration = Duration::from_secs(30);
 
+/// A write queued for the writer thread, and the lane its result goes back on.
+type QueuedWrite = (
+    Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
+    SyncSender<anyhow::Result<()>>,
+);
+
 enum WriteMsg {
     /// A lazy save is waiting in the [`LazySlot`].
     Lazy,
@@ -45,12 +51,9 @@ enum WriteMsg {
     /// The config a reload adopted, with the text it was read from: the base
     /// every later save is a three-way patch against.
     SetBase(Box<Config>),
-    /// Run `write` once every save queued before it is written, so a writer of
+    /// Run a write once every save queued before it is written, so a writer of
     /// the file need not wait on the disk itself, and answer with its result.
-    Run {
-        write: Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
-        reply: SyncSender<anyhow::Result<()>>,
-    },
+    Run(QueuedWrite),
     /// Stop the writer even while paused: a `QuiesceGuard` holds a sender clone,
     /// so the channel can stay connected.
     Shutdown,
@@ -458,12 +461,7 @@ impl ConfigWriteQueue {
         write: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) -> Option<Receiver<anyhow::Result<()>>> {
         let (reply, rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(WriteMsg::Run {
-                write: Box::new(write),
-                reply,
-            })
-            .ok()?;
+        self.tx.send(WriteMsg::Run((Box::new(write), reply))).ok()?;
         Some(rx)
     }
 
@@ -946,18 +944,18 @@ fn handle_writer_input(
             state.take_lazy(lazy);
             // A write queued during the reload runs after it, behind every save
             // made meanwhile, as it would have without the barrier.
-            let _ = flush_pending(path, state, status_lane);
+            flush_pending(path, state, status_lane);
             for (write, reply) in during_pause {
                 let _ = reply.send(write());
             }
         }
         Ok(Some(WriteMsg::Resume { .. })) => {}
         Ok(Some(WriteMsg::SetBase(config))) => adopt_base(path, &mut state.base, *config),
-        Ok(Some(WriteMsg::Run { write, reply })) => {
+        Ok(Some(WriteMsg::Run((write, reply)))) => {
             // Every save made before this one lands first, exactly as a flush
             // before the caller's own write would put it.
             state.take_lazy(lazy);
-            let _ = flush_pending(path, state, status_lane);
+            flush_pending(path, state, status_lane);
             let _ = reply.send(write());
         }
         Ok(Some(WriteMsg::Shutdown)) => {
@@ -998,10 +996,7 @@ fn run_paused_writer(
     rx: &Receiver<WriteMsg>,
     path: &std::path::Path,
     base: &mut Option<Base>,
-    during_pause: &mut Vec<(
-        Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
-        SyncSender<anyhow::Result<()>>,
-    )>,
+    during_pause: &mut Vec<QueuedWrite>,
 ) -> Option<u64> {
     let mut depth = 1usize;
     let mut discard = 0;
@@ -1034,7 +1029,7 @@ fn run_paused_writer(
             }
             Ok(WriteMsg::SetBase(config)) => adopt_base(path, base, *config),
             // The reload holds the file; the write runs once it lets go.
-            Ok(WriteMsg::Run { write, reply }) => during_pause.push((write, reply)),
+            Ok(WriteMsg::Run(queued)) => during_pause.push(queued),
         }
     }
 }

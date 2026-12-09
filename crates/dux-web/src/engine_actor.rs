@@ -3653,24 +3653,10 @@ impl EngineService {
                 }
                 // A config-changing command over a file a raw save left ahead of memory
                 // takes the file on first, as a reload does, or is refused saying why.
-                EngineRequest::ApplyWire(cmd, reply, origin, operation, asker)
+                EngineRequest::ApplyWire(cmd, reply, origin, followed, asker)
                     if cmd.mutates_config_static() && self.config_disk_ahead =>
                 {
-                    match self.adopt_disk_config(engine) {
-                        Ok(()) => handle_request(
-                            engine,
-                            EngineRequest::ApplyWire(cmd, reply, origin, operation, asker),
-                            &mut self.status,
-                            &self.config_reload_tx,
-                            &mut self.config_disk_ahead,
-                            &mut self.pending_raw_saves,
-                            &self.pty_input_owners,
-                        ),
-                        Err(message) => {
-                            dux_core::logger::warn(&format!("[server] {message}"));
-                            let _ = reply.send(Err(message.into()));
-                        }
-                    }
+                    self.apply_over_a_file_ahead(engine, cmd, reply, origin, followed, asker);
                 }
                 other => {
                     handle_request(
@@ -3690,6 +3676,34 @@ impl EngineService {
             }
         }
         DrainOutcome { mutated, stopped }
+    }
+
+    /// A config-changing command over a file a raw save left ahead of memory
+    /// takes the file on first, as a reload does, or is refused saying why.
+    fn apply_over_a_file_ahead(
+        &mut self,
+        engine: &mut Engine,
+        cmd: WireCommand,
+        reply: oneshot::Sender<Result<WireCommandOutcome, WireError>>,
+        origin: StatusScope,
+        operation: Option<Followed>,
+        asker: RowAsker,
+    ) {
+        match self.adopt_disk_config(engine) {
+            Ok(()) => handle_request(
+                engine,
+                EngineRequest::ApplyWire(cmd, reply, origin, operation, asker),
+                &mut self.status,
+                &self.config_reload_tx,
+                &mut self.config_disk_ahead,
+                &mut self.pending_raw_saves,
+                &self.pty_input_owners,
+            ),
+            Err(message) => {
+                dux_core::logger::warn(&format!("[server] {message}"));
+                let _ = reply.send(Err(message.into()));
+            }
+        }
     }
 
     /// Answer the raw saves the config writer thread has finished. A save that
@@ -3714,7 +3728,7 @@ impl EngineService {
                     self.config_disk_ahead = true;
                     Ok(())
                 }
-                Err(failure) => Err(raw_write_error(failure)),
+                Err(failure) => Err(raw_write_error(&failure)),
             };
             let _ = pending.reply.send(answered);
         }
@@ -5631,7 +5645,7 @@ fn write_raw_config_checked(
 /// What the browser is told about a raw save the config writer thread finished.
 /// The absolute config-dir path never reaches it: only the underlying error is
 /// returned.
-fn raw_write_error(failure: anyhow::Error) -> RawWriteError {
+fn raw_write_error(failure: &anyhow::Error) -> RawWriteError {
     match failure
         .chain()
         .find_map(|cause| cause.downcast_ref::<RawEditStop>())

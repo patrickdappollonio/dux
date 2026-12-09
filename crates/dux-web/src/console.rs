@@ -1572,7 +1572,7 @@ mod tests {
         let mut handles = Vec::new();
         for n in 0..SENDERS {
             let c = console.clone();
-            let start = start.clone();
+            let start = std::sync::Arc::clone(&start);
             handles.push(std::thread::spawn(move || {
                 start.wait();
                 c.access("GET", &format!("/race-{n}"), 200, 1);
