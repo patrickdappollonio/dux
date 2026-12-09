@@ -192,15 +192,22 @@ pub fn check_adopt_worktree(
             &error,
         )
     })?;
-    crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
-        .into_iter()
-        .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
-        .find(|entry| entry.path == requested)
-        .map(|entry| AdoptChecked {
-            path: entry.path,
-            branch_name: entry.branch_name,
-        })
-        .ok_or_else(|| not_adoptable(worktree_path, &project.name))
+    let entry =
+        crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
+            .into_iter()
+            .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
+            .find(|entry| entry.path == requested)
+            .ok_or_else(|| not_adoptable(worktree_path, &project.name))?;
+    // `branch_name` is the row label, `detached <sha>` for a detached HEAD;
+    // the agent's branch is the real branch, so a worktree with none has
+    // nothing to adopt.
+    let Some(branch_name) = entry.branch else {
+        return Err(no_branch_checked_out(worktree_path));
+    };
+    Ok(AdoptChecked {
+        path: entry.path,
+        branch_name,
+    })
 }
 
 /// The repository root at `path`, validated against `registered` for an add.
@@ -291,4 +298,104 @@ pub(crate) fn not_adoptable(worktree_path: &str, project_name: &str) -> anyhow::
         "Worktree \"{worktree_path}\" is not an adoptable managed worktree for \
          project \"{project_name}\". Refresh the list and pick a worktree that has no agent yet."
     )
+}
+
+/// The refusal for a worktree whose HEAD is detached, so it has no branch to
+/// name the agent after.
+fn no_branch_checked_out(worktree_path: &str) -> anyhow::Error {
+    crate::answer::Refused::prose(
+        crate::prose::Prose::new()
+            .text("Worktree ")
+            .name(worktree_path)
+            .text(
+                " has no branch checked out, so dux did not start an agent in it. Check out a \
+                 branch in it, then try again.",
+            ),
+    )
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_support::{git, repo};
+    use crate::test_scratch::ScratchDir;
+
+    /// A project `p1` over a real repository in `root`, and the paths of a dux
+    /// whose managed worktrees live under `root`.
+    fn a_project_with_managed_worktree(
+        scratch: &ScratchDir,
+    ) -> (Project, crate::config::DuxPaths, PathBuf) {
+        let root = scratch.path();
+        let repository = repo(root);
+        let project = crate::engine::test_support::sample_project(
+            "p1",
+            repository.to_str().expect("a utf-8 path"),
+        );
+        let worktree = root
+            .join("worktrees")
+            .join(&project.name)
+            .join("agent-one");
+        std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("worktrees folder");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "agent-one",
+                worktree.to_str().expect("a utf-8 path"),
+            ],
+        );
+        let paths = crate::config::DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        (project, paths, worktree)
+    }
+
+    /// A managed worktree on a branch is adopted under that branch's name.
+    #[test]
+    fn a_worktree_on_a_branch_is_adopted_under_its_branch() {
+        let scratch = ScratchDir::new();
+        let (project, paths, worktree) = a_project_with_managed_worktree(&scratch);
+        let checked = check_adopt_worktree(
+            &project,
+            &paths,
+            &[],
+            worktree.to_str().expect("a utf-8 path"),
+        )
+        .expect("a worktree on a branch is adoptable");
+        assert_eq!(checked.branch_name, "agent-one");
+    }
+
+    /// A worktree whose HEAD is detached has no branch to adopt: the listing's
+    /// `detached <sha>` row label is not a branch, so the check refuses it and
+    /// says to check a branch out in it.
+    #[test]
+    fn a_detached_worktree_is_refused_rather_than_given_its_row_label_as_a_branch() {
+        let scratch = ScratchDir::new();
+        let (project, paths, worktree) = a_project_with_managed_worktree(&scratch);
+        let spelled = worktree.to_str().expect("a utf-8 path");
+        git(&worktree, &["checkout", "-q", "--detach"]);
+
+        let refusal = check_adopt_worktree(&project, &paths, &[], spelled)
+            .expect_err("a detached worktree has no branch to adopt");
+        let message = refusal.to_string();
+        assert!(message.contains(spelled), "{message}");
+        assert!(message.contains("no branch checked out"), "{message}");
+        assert!(
+            message.contains("Check out a branch in it, then try again"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("detached "),
+            "the row label is not a branch: {message}"
+        );
+    }
 }
