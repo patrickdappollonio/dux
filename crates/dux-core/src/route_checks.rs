@@ -303,16 +303,19 @@ pub(crate) fn not_adoptable(worktree_path: &str, project_name: &str) -> anyhow::
 /// The refusal for a worktree whose HEAD is detached, so it has no branch to
 /// name the agent after.
 fn no_branch_checked_out(worktree_path: &str) -> anyhow::Error {
-    crate::answer::Refused::prose(
-        crate::prose::Prose::new()
-            .text("Worktree ")
-            .name(worktree_path)
-            .text(
-                " has no branch checked out, so dux did not start an agent in it. Check out a \
-                 branch in it, then try again.",
-            ),
-    )
-    .into()
+    crate::answer::Refused::prose(no_branch_checked_out_prose(worktree_path)).into()
+}
+
+/// The sentence [`no_branch_checked_out`] builds, for a create that meets the
+/// same detached worktree in its own step.
+pub(crate) fn no_branch_checked_out_prose(worktree_path: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Worktree ")
+        .name(worktree_path)
+        .text(
+            " has no branch checked out, so dux did not start an agent in it. Check out a \
+             branch in it, then try again.",
+        )
 }
 
 #[cfg(test)]
