@@ -1929,7 +1929,7 @@ pub(crate) struct StartupLogViewer {
 
 /// The rows `content` wraps to at `width`: the ones kept for that text and
 /// width when there are any, so a frame or a scroll key never wraps a log that
-/// can be megabytes long, else a fresh wrap the frame's end keeps.
+/// can be megabytes long, else a fresh wrap the reconciling frame keeps.
 pub(crate) fn startup_log_rows<'a>(
     content: &str,
     kept: &'a [String],
