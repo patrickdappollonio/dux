@@ -5015,6 +5015,8 @@ fn drain_raw_reads(
             let mut queue = queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Callers that went away while they waited are not worth a read.
+            queue.waiting.retain(|reply| !reply.is_closed());
             if queue.waiting.is_empty() {
                 queue.reading = false;
                 reading.handed_over = true;
@@ -12041,6 +12043,47 @@ mod tests {
         );
     }
 
+    /// A caller that goes away while it waits behind a stalled read is dropped
+    /// from the wait, so the read that follows serves nobody and the file is
+    /// not read again for it.
+    #[test]
+    fn a_raw_config_read_whose_caller_left_while_it_waited_is_dropped_from_the_wait() {
+        let (_tmp, paths) = temp_paths();
+        let reads = RawConfigReads::new(paths.config_path.clone());
+        // A read is under way, so this request can only queue.
+        reads
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reading = true;
+        let (reply, answer) = oneshot::channel();
+        reads.read(&dux_core::config::Config::default(), reply);
+        // The caller goes away before the stalled read ends.
+        drop(answer);
+
+        let mut disk_reads = 0;
+        drain_raw_reads(&reads.queue, |_| {
+            disk_reads += 1;
+            Ok(RawConfig {
+                token: dux_core::config_write::read_token(None),
+                content: String::new(),
+            })
+        });
+
+        assert_eq!(
+            disk_reads, 0,
+            "nobody is left waiting, so the file must not be read again"
+        );
+        assert!(
+            !reads
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reading,
+            "the reading thread must stop rather than read for nobody"
+        );
+    }
+
     /// A read that panics must not leave the queue marked as reading, or every
     /// later raw config read queues behind a thread that is gone.
     #[test]
@@ -12048,13 +12091,15 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let reads = RawConfigReads::new(paths.config_path.clone());
+        // A caller that is still there, so the drain has a batch to read for.
+        let (reply, _answer) = oneshot::channel();
         {
             let mut queue = reads
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             queue.reading = true;
-            queue.waiting.push(dead_reply());
+            queue.waiting.push(reply);
         }
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
