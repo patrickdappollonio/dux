@@ -584,6 +584,15 @@ impl Engine {
                 .resolve(&CloneOutcome::Kept(kept))
                 .into_reaction();
         };
+        // A config save still being written reports under a key of its own.
+        let still_saving = added
+            .statuses
+            .into_iter()
+            .filter(|status| {
+                crate::statusline::StatusTone::from_wire(&status.tone)
+                    == crate::statusline::StatusTone::Busy
+            })
+            .map(|status| EventReaction::Status(status.into_update()));
         let agent = &done.agent_name;
         let cloned = crate::clone_project::ClonedFor {
             address: address.clone(),
@@ -606,10 +615,10 @@ impl Engine {
                  use New agent, which offers to attach to that branch."
                     .into(),
             );
-            return EventReaction::Multi(vec![
-                EventReaction::RebuildLeftItems,
-                pending.op.resolve(&kept).into_reaction(),
-            ]);
+            let mut reactions = vec![EventReaction::RebuildLeftItems];
+            reactions.extend(still_saving);
+            reactions.push(pending.op.resolve(&kept).into_reaction());
+            return EventReaction::Multi(reactions);
         }
         let (request, busy_message) =
             clone_agent_request(done, &project, pending.review_copy.clone(), &cloned);
@@ -627,7 +636,9 @@ impl Engine {
         let created = self.last_created_op_id.take();
         let ending =
             self.end_clone_with_create(&op_id, pending, &project.id, created, dispatched, &cloned);
-        let mut reactions = vec![EventReaction::RebuildLeftItems, ending];
+        let mut reactions = vec![EventReaction::RebuildLeftItems];
+        reactions.extend(still_saving);
+        reactions.push(ending);
         // Only after the project exists: a guess about a project that was not
         // added is no use to anyone.
         if let Some(warning) = leading_branch_guess_warning(done, &project) {

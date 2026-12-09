@@ -13003,10 +13003,17 @@ mod tests {
     }
 
     /// A clone whose project add is still writing its config save has added
-    /// the project: the clone hands its agent to a create and keeps the
-    /// project, instead of ending as a failure saying the add did not say why.
+    /// the project: the clone keeps the project, instead of ending as a failure
+    /// saying the add did not say why, and the save's busy reaches the surfaces,
+    /// whether the clone hands its agent to a create or finds the name taken.
     #[test]
     fn a_clone_added_while_its_config_save_is_still_writing_keeps_the_project() {
+        for agent in ["agent", "main"] {
+            a_clone_added_while_its_config_save_is_still_writing(agent);
+        }
+    }
+
+    fn a_clone_added_while_its_config_save_is_still_writing(agent: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let remote = crate::git::test_support::bare_remote_with_commit(&root);
@@ -13016,7 +13023,7 @@ mod tests {
             .set_eager_wait(std::time::Duration::from_millis(50));
         let dest = root.join("dest-still-writing");
         let busy = engine
-            .apply_wire(clone_command(&remote, &dest, "agent"))
+            .apply_wire(clone_command(&remote, &dest, agent))
             .expect("dispatch the clone")
             .status
             .and_then(|status| status.key)
@@ -13051,13 +13058,29 @@ mod tests {
             !statuses
                 .iter()
                 .any(|s| s.message.contains("the add did not say why")),
-            "the clone must not report a failure while its project is registered: {statuses:?}"
+            "{agent}: the clone must not report a failure while its project is registered: {statuses:?}"
         );
         assert!(
-            followup.clear_keys.iter().any(|key| key == &busy),
-            "the clone hands its agent to a create instead of ending it: {:?}",
-            followup.clear_keys
+            statuses
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "{agent}: the save's own progress status reaches the surfaces: {statuses:?}"
         );
+        if agent == "main" {
+            assert!(
+                statuses
+                    .iter()
+                    .any(|s| s.key.as_deref() == Some(busy.as_str())
+                        && s.message.contains("already exists")),
+                "the clone ends as kept, the name being taken: {statuses:?}"
+            );
+        } else {
+            assert!(
+                followup.clear_keys.iter().any(|key| key == &busy),
+                "the clone hands its agent to a create instead of ending it: {:?}",
+                followup.clear_keys
+            );
+        }
     }
 
     #[test]
