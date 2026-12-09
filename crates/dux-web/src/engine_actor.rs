@@ -4105,6 +4105,13 @@ impl StatusEmitter {
         for key in changes.cleared_keys {
             let _ = self.clear_tx.send(key);
         }
+        // An upgraded busy was re-stamped with a new generation, so the guard's
+        // copy is stale: drop it before it can refuse the operation's own clear.
+        for up in &changes.upgraded {
+            if let Some(key) = &up.key {
+                self.generations.remove(key);
+            }
+        }
         for up in changes.upgraded.into_iter().chain(changes.refreshed) {
             let _ = self.tx.send(WireStatus {
                 key: up.key,
@@ -8653,6 +8660,30 @@ mod tests {
         );
         assert_eq!(snap[0].key.as_deref(), Some(key));
         assert_eq!(snap[0].tone, "busy");
+    }
+
+    /// A busy upgraded to the "left busy" warning was re-stamped with a new
+    /// generation, so the operation's own clear must still take it down.
+    #[test]
+    fn emitter_clear_dismisses_a_busy_upgraded_past_its_timeout() {
+        let (mut e, snap_rx) = make_emitter();
+        let key = "push";
+        let _ = e.send(WireStatus::keyed(key, "busy", "Pushing\u{2026}"));
+        assert_eq!(snap_rx.borrow()[0].tone, "busy");
+
+        // The busy outlives LAUNCH_TIMEOUT and becomes the "left busy" warning.
+        e.tick(Instant::now() + LAUNCH_TIMEOUT + Duration::from_secs(1));
+        let snap = snap_rx.borrow().clone();
+        assert_eq!(snap.len(), 1, "{snap:?}");
+        assert_eq!(snap[0].tone, "warning", "the busy is upgraded: {snap:?}");
+
+        // The operation now ends with nothing to say, so the warning goes.
+        assert!(e.clear(key.to_string()), "the operation's clear must take it down");
+        assert!(
+            snap_rx.borrow().is_empty(),
+            "the upgraded warning must not outlive the operation: {:?}",
+            snap_rx.borrow()
+        );
     }
 
     #[test]
