@@ -943,18 +943,17 @@ impl App {
             ask,
             ..
         } = update;
+        // A final ends whatever a change still holds under its key, shown or not.
+        if tone != StatusTone::Busy
+            && let Some(key) = &key
+        {
+            self.engine.attachments.finish_key(key);
+        }
         // A status minted for one web connection is that browser's news, not
         // this surface's: the terminal's line never shows what only a browser
         // asked to be told.
         if matches!(scope, dux_core::statusline::StatusScope::Connection(_)) {
             return;
-        }
-        // A final ends whatever a change of this surface's still holds
-        // under its key, shown or not.
-        if tone != StatusTone::Busy
-            && let Some(key) = &key
-        {
-            self.engine.attachments.finish_key(key);
         }
         // A clone or add this surface started that stopped short of the agent for
         // want of the review-copy agreement leaves its project behind.
@@ -3301,6 +3300,65 @@ mod tests {
             "news for everyone",
         )));
         assert_eq!(app.status.text(), "news for everyone");
+    }
+
+    /// A final meant for one web connection still ends the reservation held
+    /// under its key, while staying off the terminal's status line.
+    #[test]
+    fn a_connection_scoped_final_ends_the_reservation_under_its_key() {
+        use dux_core::attachments::{Life, Policy, Scope, Target, TargetKind};
+        use dux_core::statusline::StatusScope;
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let target = Target {
+            kind: TargetKind::Terminal,
+            id: "term-reserved".to_string(),
+            agent: None,
+        };
+        let mut scope = Scope::default();
+        scope.ptys.insert(target.id.clone());
+        app.engine
+            .attachments
+            .reserve(
+                scope,
+                &Policy::default(),
+                Life::Key {
+                    key: "web:delete-terminal".to_string(),
+                    until: Instant::now() + std::time::Duration::from_secs(600),
+                },
+                Instant::now(),
+            )
+            .expect("nobody is in the way");
+        assert!(
+            app.engine
+                .attachments
+                .attach("web-7", target.clone(), None, None)
+                .is_err(),
+            "test premise: the reservation refuses an attach"
+        );
+
+        app.apply_reaction(EventReaction::Status(
+            StatusUpdate::keyed(
+                "web:delete-terminal",
+                StatusTone::Info,
+                "the browser's terminal is closed",
+            )
+            .with_scope(StatusScope::Connection("web-7".to_string())),
+        ));
+
+        assert!(
+            app.status.is_empty(),
+            "the browser's own final stays off this line, got {:?}",
+            app.status.most_recent_tui()
+        );
+        assert!(
+            app.engine
+                .attachments
+                .attach("web-7", target, None, None)
+                .is_ok(),
+            "the final under the key ends the reservation"
+        );
     }
 
     /// A folder that could not be listed is said, not shown as an empty folder.
