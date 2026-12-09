@@ -2887,6 +2887,9 @@ pub(crate) struct EngineService {
     /// True between a raw `config.toml` save and the next reconcile, which a
     /// config-static mutation performs before its own write.
     config_disk_ahead: bool,
+    /// Raw `config.toml` saves the config writer thread is still writing, with the
+    /// route's reply, answered once it is done.
+    pending_raw_saves: Vec<PendingRawSave>,
     shutdown_echo: ShutdownEcho,
     /// Which way of serving this loop runs for, for the reload's restart warning.
     surface: ServeSurface,
@@ -2952,6 +2955,7 @@ impl EngineService {
             prev_attention: std::collections::HashSet::new(),
             tick_count: 0,
             config_disk_ahead: false,
+            pending_raw_saves: Vec::new(),
             shutdown_echo,
             surface: ServeSurface::DuxServer,
         };
@@ -3575,6 +3579,7 @@ impl EngineService {
 
     /// Drain every queued engine request.
     pub(crate) fn drain_requests(&mut self, engine: &mut Engine) -> DrainOutcome {
+        self.finish_raw_saves();
         let mut mutated = false;
         let mut stopped = false;
         loop {
@@ -3658,6 +3663,7 @@ impl EngineService {
                             &mut self.status,
                             &self.config_reload_tx,
                             &mut self.config_disk_ahead,
+                            &mut self.pending_raw_saves,
                             &self.pty_input_owners,
                         ),
                         Err(message) => {
@@ -3673,6 +3679,7 @@ impl EngineService {
                         &mut self.status,
                         &self.config_reload_tx,
                         &mut self.config_disk_ahead,
+                        &mut self.pending_raw_saves,
                         &self.pty_input_owners,
                     );
                 }
@@ -3683,6 +3690,35 @@ impl EngineService {
             }
         }
         DrainOutcome { mutated, stopped }
+    }
+
+    /// Answer the raw saves the config writer thread has finished. A save that
+    /// wrote leaves the file ahead of memory, which a later config-static
+    /// mutation reconciles before its own write.
+    fn finish_raw_saves(&mut self) {
+        let mut still_writing = Vec::new();
+        for pending in self.pending_raw_saves.drain(..) {
+            let result = match pending.done.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    still_writing.push(pending);
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(
+                    "The config writer thread ended before it wrote this save, so \
+                     config.toml is unchanged."
+                )),
+            };
+            let answered = match result {
+                Ok(()) => {
+                    self.config_disk_ahead = true;
+                    Ok(())
+                }
+                Err(failure) => Err(raw_write_error(failure)),
+            };
+            let _ = pending.reply.send(answered);
+        }
+        self.pending_raw_saves = still_writing;
     }
 
     /// Expire a timed-out transient status and broadcast the cleared state to
@@ -4854,6 +4890,9 @@ fn handle_request(
     // `true` when a raw `config.toml` save has landed on disk but has not been adopted
     // into `engine.config`; loop-local because only the web surface writes raw config.
     config_disk_ahead: &mut bool,
+    // The raw `config.toml` saves the config writer thread is still writing, with
+    // the route's reply, answered by the loop once the writer is done.
+    raw_saves: &mut Vec<PendingRawSave>,
     // The shared input-ownership registry, so the `Spine` and `Session` reads carry
     // the same `input_owner` overlay the cached document does.
     input_owners: &PtySizeOwners,
@@ -5134,9 +5173,10 @@ fn handle_request(
         }
         EngineRequest::ReadRawConfig(reply) => answer(reply, read_raw_config(engine)),
         EngineRequest::WriteRawConfig(content, token, reply) => {
-            let written =
-                write_raw_config_on_engine(engine, &content, token.as_deref(), config_disk_ahead);
-            answer(reply, written);
+            match write_raw_config_on_engine(engine, &content, token.as_deref()) {
+                Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
+                Err(error) => answer(reply, Err(error)),
+            }
         }
         EngineRequest::FirstLoadInputs(reply) => answer(reply, first_load_inputs(engine)),
         EngineRequest::MarkVersionSeen(version, reply) => {
@@ -5497,14 +5537,24 @@ const PASSWORD_EDIT_REFUSAL: &str = "The web password cannot be set, changed or 
      for the current password, or with `dux config set server.auth.password` on the machine \
      dux runs on, and keep password_hash as it is in this edit.";
 
-/// Validate and persist a raw `config.toml` edit. Save persists but does not apply:
-/// `engine.config` is left alone until a reload, and `*config_disk_ahead` is set.
+/// A raw `config.toml` save the config writer thread is writing, with the route's
+/// reply: the engine loop answers it once the writer is done.
+struct PendingRawSave {
+    done: std::sync::mpsc::Receiver<anyhow::Result<()>>,
+    reply: oneshot::Sender<Result<(), RawWriteError>>,
+}
+
+/// Validate a raw `config.toml` edit and queue its write on the config writer
+/// thread; the file's own lock is waited for there, never on the engine's loop,
+/// which keeps answering terminals meanwhile. Save persists but does not apply:
+/// `engine.config` is left alone until a reload.
+///
+/// Answers the lane the queued write's result comes back on.
 fn write_raw_config_on_engine(
-    engine: &mut Engine,
+    engine: &Engine,
     content: &str,
     token: Option<&str>,
-    config_disk_ahead: &mut bool,
-) -> Result<(), RawWriteError> {
+) -> Result<std::sync::mpsc::Receiver<anyhow::Result<()>>, RawWriteError> {
     let Some(token) = token else {
         return Err(RawWriteError::NoToken(
             "This save carries no proof of what it read, so it could undo a change made since. \
@@ -5512,16 +5562,16 @@ fn write_raw_config_on_engine(
                 .to_string(),
         ));
     };
-    write_raw_config_checked(engine, content, token, config_disk_ahead)
+    write_raw_config_checked(engine, content, token)
 }
+
 
 /// [`write_raw_config_on_engine`] once the save's token is in hand.
 fn write_raw_config_checked(
-    engine: &mut Engine,
+    engine: &Engine,
     content: &str,
     token: &str,
-    config_disk_ahead: &mut bool,
-) -> Result<(), RawWriteError> {
+) -> Result<std::sync::mpsc::Receiver<anyhow::Result<()>>, RawWriteError> {
     let refused = RawWriteError::Refused;
     dux_core::config::validate_config_str(content)
         .map_err(|e| refused(format!("config.toml is not valid: {e}")))?;
@@ -5545,47 +5595,61 @@ fn write_raw_config_checked(
                 .to_string(),
         ));
     }
-    // Flush pending managed writes so a coalesced save cannot clobber the raw write,
-    // then persist the text verbatim if it leaves the web password as the file has it.
-    engine.config_writer.flush();
+    // The write is queued behind every managed save already asked for, so a
+    // coalesced one cannot clobber it, and it persists the text verbatim if it
+    // leaves the web password as the file has it.
+    let path = engine.paths.config_path.clone();
+    let text = content.to_string();
+    let save_token = token.to_string();
     let running_hash = engine.config.server.auth.password_hash.clone();
     let new_hash = parsed.server.auth.password_hash.clone();
-    dux_core::config_write::replace_config_file(&engine.paths.config_path, |current| {
-        // The save carries proof of what it read; a file that moved since
-        // (a `dux config set`, a ban, another editor) is not overwritten.
-        if dux_core::config_write::read_token(current) != token {
-            return Err(RawEditStop::Changed.into());
-        }
-        let current_hash = current
-            .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
-            .map_or(running_hash, |auth| auth.password_hash);
-        if new_hash != current_hash {
-            return Err(RawEditStop::PasswordEdit.into());
-        }
-        Ok((content.to_string(), ()))
-    })
-    // The absolute config-dir path never reaches the client: only the underlying error is
-    // returned.
-    .map_err(|e| {
-        match e
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<RawEditStop>())
+    let Some(done) = engine
+        .config_writer
+        .run_after_pending_saves(move || {
+            dux_core::config_write::replace_config_file(&path, |current| {
+                // The save carries proof of what it read; a file that moved since
+                // (a `dux config set`, a ban, another editor) is not overwritten.
+                if dux_core::config_write::read_token(current) != save_token {
+                    return Err(RawEditStop::Changed.into());
+                }
+                let current_hash = current
+                    .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
+                    .map_or(running_hash, |auth| auth.password_hash);
+                if new_hash != current_hash {
+                    return Err(RawEditStop::PasswordEdit.into());
+                }
+                Ok((text, ()))
+            })?;
+            Ok(())
+        })
+    else {
+        return Err(RawWriteError::NotWritten(
+            "The config writer thread ended before it wrote this save, so config.toml is \
+             unchanged. Restart dux and save again."
+                .to_string(),
+        ));
+    };
+    Ok(done)
+}
+
+/// What the browser is told about a raw save the config writer thread finished.
+/// The absolute config-dir path never reaches it: only the underlying error is
+/// returned.
+fn raw_write_error(failure: anyhow::Error) -> RawWriteError {
+    match failure
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RawEditStop>())
+    {
+        Some(stop @ RawEditStop::Changed) => RawWriteError::Changed(stop.to_string()),
+        Some(stop @ RawEditStop::PasswordEdit) => RawWriteError::Refused(stop.to_string()),
+        None if failure
+            .downcast_ref::<dux_core::config_write::ConfigLockHeld>()
+            .is_some() =>
         {
-            Some(stop @ RawEditStop::Changed) => RawWriteError::Changed(stop.to_string()),
-            Some(stop @ RawEditStop::PasswordEdit) => refused(stop.to_string()),
-            None if e
-                .downcast_ref::<dux_core::config_write::ConfigLockHeld>()
-                .is_some() =>
-            {
-                RawWriteError::InTheWay
-            }
-            None => RawWriteError::NotWritten(e.root_cause().to_string()),
+            RawWriteError::InTheWay
         }
-    })?;
-    // Persist-only: the file is on disk but nothing applies until an explicit reload.
-    // Mark disk ahead of memory so a later config-static mutation reconciles first.
-    *config_disk_ahead = true;
-    Ok(())
+        None => RawWriteError::NotWritten(failure.root_cause().to_string()),
+    }
 }
 
 /// Why a PTY subscribe onto a tab whose last run failed is refused. The socket's close
@@ -10212,6 +10276,7 @@ mod tests {
         );
         let (config_reload_tx, _config_rx) = broadcast::channel(8);
         let mut disk_ahead = false;
+        let mut raw_saves = Vec::new();
         let owners = crate::pty_owners::PtySizeOwners::default();
         handle_request(
             engine,
@@ -10219,6 +10284,7 @@ mod tests {
             &mut status,
             &config_reload_tx,
             &mut disk_ahead,
+            &mut raw_saves,
             &owners,
         );
     }
@@ -11083,6 +11149,41 @@ mod tests {
             .expect("a save over what it read");
         let after = std::fs::read_to_string(&paths.config_path).unwrap();
         assert!(after.contains("left_width_pct = 25") && after.contains("203.0.113.9"));
+    }
+
+    /// While another writer holds the config file's lock, a raw save from the
+    /// browser must not keep the engine loop from answering: typing into a
+    /// terminal goes through that loop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_raw_save_waiting_for_the_lock_does_not_stop_the_engine_loop() {
+        let (_tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let opened = handle.read_raw_config().await.expect("read");
+
+        // Another writer holds the lock the save then waits for.
+        let held = dux_core::config_write::ConfigFileLock::acquire(&paths.config_path)
+            .expect("hold the config lock");
+        let saving = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .write_raw_config(opened.content, Some(opened.token))
+                    .await
+            })
+        };
+        // Let the save reach the engine and start waiting on the lock.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let answered =
+            tokio::time::timeout(std::time::Duration::from_millis(500), handle.spine_json()).await;
+        assert!(
+            answered.is_ok(),
+            "the engine loop must answer while the save waits for the lock"
+        );
+        drop(held);
+        let saved = saving.await.expect("the save task");
+        assert!(saved.is_ok(), "{saved:?}");
     }
 
     /// The raw editor's guards judge the file as a start would load it, after
