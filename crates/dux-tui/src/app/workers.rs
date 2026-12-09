@@ -938,10 +938,17 @@ impl App {
             message,
             segments,
             key,
+            scope,
             quiet_on,
             ask,
             ..
         } = update;
+        // A status minted for one web connection is that browser's news, not
+        // this surface's: the terminal's line never shows what only a browser
+        // asked to be told.
+        if matches!(scope, dux_core::statusline::StatusScope::Connection(_)) {
+            return;
+        }
         // A final ends whatever a change of this surface's still holds
         // under its key, shown or not.
         if tone != StatusTone::Busy
@@ -3261,6 +3268,39 @@ mod tests {
             .most_recent_tui()
             .expect("the final must be shown rather than strand the spinner");
         assert_eq!(message, "launched");
+    }
+
+    /// A status the engine minted for one web connection is not this surface's
+    /// to show: the terminal's line stays empty, while a status for everyone
+    /// still takes it.
+    #[test]
+    fn a_status_scoped_to_one_web_connection_stays_off_the_terminal_status_line() {
+        use dux_core::statusline::StatusScope;
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let (companion, _recorded) = crate::app::background_server::tests::FakeCompanion::serving();
+        app.companion = Some(companion);
+
+        app.apply_reaction(EventReaction::Status(
+            StatusUpdate::keyed(
+                "web:add-project",
+                StatusTone::Warning,
+                "a browser's own news",
+            )
+            .with_scope(StatusScope::Connection("web-7".to_string())),
+        ));
+
+        assert!(
+            app.status.is_empty(),
+            "a browser's own status must not reach this line, got {:?}",
+            app.status.most_recent_tui()
+        );
+
+        app.apply_reaction(EventReaction::Status(StatusUpdate::info(
+            "news for everyone",
+        )));
+        assert_eq!(app.status.text(), "news for everyone");
     }
 
     /// A folder that could not be listed is said, not shown as an empty folder.

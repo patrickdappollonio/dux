@@ -10831,9 +10831,9 @@ impl App {
                 // At the bottom the offset names the pinned sentinel, so the
                 // notch starts from the log's top row rather than one past it.
                 let bottom = match self.overlay_layout.active {
-                    OverlayMouseLayout::DebugInput { log } => usize_to_u16_wrapping(
-                        lines.len().saturating_sub(usize::from(log.height)),
-                    ),
+                    OverlayMouseLayout::DebugInput { log } => {
+                        usize_to_u16_wrapping(lines.len().saturating_sub(usize::from(log.height)))
+                    }
                     _ => usize_to_u16_wrapping(lines.len()),
                 };
                 *scroll_offset = (*scroll_offset).min(bottom).saturating_sub(wheel_lines());
@@ -19448,7 +19448,12 @@ not_a_real_action = ["x"]
     fn selecting_a_detached_worktree_is_refused_with_the_engines_sentence() {
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
-        let worktree_path = app.engine.paths.worktrees_root.join("demo").join("detached");
+        let worktree_path = app
+            .engine
+            .paths
+            .worktrees_root
+            .join("demo")
+            .join("detached");
         app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
             project,
             entries: vec![ProjectWorktreeEntry {
@@ -19469,10 +19474,8 @@ not_a_real_action = ["x"]
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert_eq!(
             app.status.text(),
-            dux_core::route_checks::no_branch_checked_out_prose(
-                &worktree_path.to_string_lossy()
-            )
-            .plain()
+            dux_core::route_checks::no_branch_checked_out_prose(&worktree_path.to_string_lossy())
+                .plain()
         );
         assert!(
             matches!(app.prompt, PromptState::PickProjectWorktree(_)),
@@ -23863,7 +23866,11 @@ not_a_real_action = ["x"]
         let column = pills.x + pills.width / 2;
         app.focus = FocusPane::Left;
 
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, pills.y));
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            column,
+            pills.y,
+        ));
 
         assert_eq!(
             app.focus,
