@@ -13313,34 +13313,48 @@ impl App {
     }
 
     fn copy_startup_log_selection(&mut self) {
-        let (sel, content, width) = match (
+        let Some(sel) = self.startup_log_selection.clone() else {
+            return;
+        };
+        let Some(text) = self.startup_log_selection_text(&sel) else {
+            return;
+        };
+        if !text.is_empty() {
+            self.copy_to_clipboard(&text, "Startup command log text copied to clipboard.");
+        }
+    }
+
+    /// The text `sel` covers, read from the rows the log's surface kept when
+    /// they are at the width the selection was stamped at.
+    fn startup_log_selection_text(&self, sel: &TerminalSelection) -> Option<String> {
+        let (content, kept, wrap_width, width) = match (
             self.fullscreen_overlay,
             &self.startup_log_viewer,
             self.mouse_layout.focused_term,
             &self.prompt,
             self.overlay_layout.active,
         ) {
-            (FullscreenOverlay::StartupLog, Some(viewer), Some(body), _, _) => {
-                let Some(sel) = self.startup_log_selection.clone() else {
-                    return;
-                };
-                (sel, viewer.content.clone(), body.width)
-            }
+            (FullscreenOverlay::StartupLog, Some(viewer), Some(body), _, _) => (
+                viewer.content.as_str(),
+                viewer.wrapped.as_slice(),
+                viewer.wrap_width,
+                body.width,
+            ),
             (
                 _,
                 _,
                 _,
                 PromptState::StartupCommandLogs(prompt),
                 OverlayMouseLayout::StartupCommandLogs { body, .. },
-            ) => {
-                let Some(sel) = self.startup_log_selection.clone() else {
-                    return;
-                };
-                (sel, prompt.content.clone(), body.width)
-            }
-            _ => return,
+            ) => (
+                prompt.content.as_str(),
+                prompt.wrapped.as_slice(),
+                prompt.wrap_width,
+                body.width,
+            ),
+            _ => return None,
         };
-        let lines = startup_command_log_visual_lines(&content, width);
+        let lines = crate::app::startup_log_rows(content, kept, wrap_width, width);
         let (start, end) = sel.ordered();
         let mut selected = Vec::new();
         for row in start.row..=end.row {
@@ -13364,10 +13378,7 @@ impl App {
                 .collect::<String>();
             selected.push(text.trim_end().to_string());
         }
-        let text = selected.join("\n");
-        if !text.is_empty() {
-            self.copy_to_clipboard(&text, "Startup command log text copied to clipboard.");
-        }
+        Some(selected.join("\n"))
     }
 
     /// Reset all state associated with interactive mode and show a status message.
@@ -32336,6 +32347,117 @@ cyan = "#00ffff"
             COPIED.lock().expect("the test's clipboard lock").as_str(),
             "line 10\nline 11\nline 12",
             "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Copying a selection copies the rows the frame kept for the log when they
+    /// are at the selection's width, and that is the text a fresh wrap gives.
+    #[test]
+    fn copying_a_startup_log_selection_uses_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: "first line\nsecond line".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.wrapped,
+            vec!["first line".to_string(), "second line".to_string()],
+            "test premise: the frame kept the log's own rows"
+        );
+
+        // A selection over the first row, so the copied text is that row.
+        let selection = TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        };
+        app.startup_log_selection = Some(selection.clone());
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "first line",
+            "the kept rows say the same text a fresh wrap would"
+        );
+
+        // Rows kept at the same width are the ones the copy reads: a fresh wrap
+        // of the log would name the first line instead.
+        app.startup_log_viewer.as_mut().expect("viewer").wrapped =
+            vec!["kept first".to_string(), "kept second".to_string()];
+        app.startup_log_selection = Some(selection);
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "kept first",
+            "the copy read the rows kept at the selection's width"
+        );
+
+        // With no rows kept, the copy wraps the log as it always has.
+        app.startup_log_viewer.as_mut().expect("viewer").wrapped = Vec::new();
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "first line",
+            "a copy with nothing kept still wraps the log itself"
         );
     }
 
