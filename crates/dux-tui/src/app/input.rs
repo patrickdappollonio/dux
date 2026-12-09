@@ -32565,6 +32565,76 @@ cyan = "#00ffff"
         );
     }
 
+    /// Copying a selection in the picker's output copies the rows the frame
+    /// kept for it when they are at the body's width.
+    #[test]
+    fn copying_a_startup_log_picker_selection_uses_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: "first line\nsecond line".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let OverlayMouseLayout::StartupCommandLogs { body, .. } = app.overlay_layout.active else {
+            panic!("expected the startup command logs layout");
+        };
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.wrap_width, body.width,
+            "test premise: the frame kept rows at the body's width"
+        );
+        prompt.wrapped = vec!["kept first".to_string(), "kept second".to_string()];
+
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "kept first",
+            "the picker's copy read the rows kept at the body's width"
+        );
+    }
+
     /// Selecting another run drops the rows kept for the run before it, so the
     /// frame wraps the new run as itself instead of drawing those rows.
     #[test]
