@@ -9392,6 +9392,19 @@ impl App {
                 custom_name: Some(entry.display_name()),
             }
         } else {
+            // A detached managed worktree has no branch to name the agent
+            // after: the list's "detached <sha>" stand-in is a row label, not a
+            // branch. Refuse with the engine's sentence, which its own create
+            // step would otherwise only say after the name is typed.
+            if entry.branch.is_none() {
+                self.set_error(
+                    dux_core::route_checks::no_branch_checked_out_prose(
+                        &entry.path.to_string_lossy(),
+                    )
+                    .plain(),
+                );
+                return;
+            }
             let managed_root = self.engine.paths.worktrees_root.join(&project.name);
             let default_name = entry
                 .path
@@ -19427,6 +19440,44 @@ not_a_real_action = ["x"]
             },
             other => panic!("expected NameNewAgent prompt, got {other:?}"),
         }
+    }
+
+    /// A worktree with a detached HEAD is refused with the engine's own
+    /// sentence, so no agent is named after the list's "detached <sha>" label.
+    #[test]
+    fn selecting_a_detached_worktree_is_refused_with_the_engines_sentence() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree_path = app.engine.paths.worktrees_root.join("demo").join("detached");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path.clone(),
+                branch_name: "detached 1234abc".to_string(),
+                branch: None,
+                is_managed_by_dux: true,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_eq!(
+            app.status.text(),
+            dux_core::route_checks::no_branch_checked_out_prose(
+                &worktree_path.to_string_lossy()
+            )
+            .plain()
+        );
+        assert!(
+            matches!(app.prompt, PromptState::PickProjectWorktree(_)),
+            "the picker stays open, with no agent named after the stand-in"
+        );
     }
 
     #[test]

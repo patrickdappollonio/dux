@@ -308,7 +308,7 @@ fn no_branch_checked_out(worktree_path: &str) -> anyhow::Error {
 
 /// The sentence [`no_branch_checked_out`] builds, for a create that meets the
 /// same detached worktree in its own step.
-pub(crate) fn no_branch_checked_out_prose(worktree_path: &str) -> crate::prose::Prose {
+pub fn no_branch_checked_out_prose(worktree_path: &str) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("Worktree ")
         .name(worktree_path)
