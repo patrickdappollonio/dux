@@ -14431,7 +14431,7 @@ impl App {
             (&lines, viewer.scroll_offset),
             &query,
             &self.theme,
-            self.terminal_selection.as_ref(),
+            self.startup_log_selection.as_ref(),
         );
 
         // The marker sits in the right border column: the log paints cell by cell, so

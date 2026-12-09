@@ -12521,21 +12521,21 @@ impl App {
             | MouseEventKind::Up(MouseButton::Left)
                 if inside_log
                     || self
-                        .terminal_selection
+                        .startup_log_selection
                         .as_ref()
                         .is_some_and(|selection| selection.dragging) =>
             {
-                self.handle_terminal_selection_mouse(mouse);
+                self.handle_startup_log_selection_mouse(mouse);
             }
             MouseEventKind::Down(MouseButton::Left) if !inside_log => {
                 self.close_top_overlay();
             }
             MouseEventKind::ScrollDown if inside_log => {
-                self.terminal_selection = None;
+                self.startup_log_selection = None;
                 self.scroll_startup_log_viewer(wheel_lines::<i16>());
             }
             MouseEventKind::ScrollUp if inside_log => {
-                self.terminal_selection = None;
+                self.startup_log_selection = None;
                 self.scroll_startup_log_viewer(-wheel_lines::<i16>());
             }
             _ => {}
@@ -13170,15 +13170,27 @@ impl App {
         assemble_selection_text(&selected, start.row, start.col, end.row)
     }
 
-    fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
+    /// Where the startup log's body was drawn and how far it is scrolled: the
+    /// promoted picker's body, or the fullscreen viewer's while it is up.
+    fn startup_log_geometry(&self) -> Option<(Rect, u16)> {
+        if let (
+            PromptState::StartupCommandLogs(prompt),
+            OverlayMouseLayout::StartupCommandLogs { body, .. },
+        ) = (&self.prompt, self.overlay_layout.active)
+        {
+            return Some((body, prompt.scroll_offset));
+        }
+        if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return None;
-        };
+        }
+        let body = self.mouse_layout.focused_term?;
+        let viewer = self.startup_log_viewer.as_ref()?;
+        Some((body, viewer.scroll_offset))
+    }
+
+    fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
+        let (body, scroll_offset) = self.startup_log_geometry()?;
         let (col, row) = relative_point(body, screen_col, screen_row)?;
-        let scroll_offset = match &self.prompt {
-            PromptState::StartupCommandLogs(prompt) => prompt.scroll_offset,
-            _ => 0,
-        };
         Some(TermGridPos {
             row: scroll_offset.saturating_add(row),
             col,
@@ -13190,13 +13202,7 @@ impl App {
         screen_col: u16,
         screen_row: u16,
     ) -> Option<TermGridPos> {
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
-            return None;
-        };
-        let scroll_offset = match &self.prompt {
-            PromptState::StartupCommandLogs(prompt) => prompt.scroll_offset,
-            _ => 0,
-        };
+        let (body, scroll_offset) = self.startup_log_geometry()?;
         let (col, row) = relative_point_clamped(body, screen_col, screen_row);
         Some(TermGridPos {
             row: scroll_offset.saturating_add(row),
@@ -13257,7 +13263,7 @@ impl App {
             self.overlay_layout.active,
         ) {
             (FullscreenOverlay::StartupLog, Some(viewer), Some(body), _, _) => {
-                let Some(sel) = self.terminal_selection.clone() else {
+                let Some(sel) = self.startup_log_selection.clone() else {
                     return;
                 };
                 (sel, viewer.content.clone(), body.width)
@@ -31661,6 +31667,72 @@ cyan = "#00ffff"
         assert_eq!(
             app.status.text(),
             "Startup command log text copied to clipboard."
+        );
+    }
+
+    /// A drag in the fullscreen startup log that is scrolled down highlights
+    /// and copies the lines under the pointer, not the log's first lines.
+    #[test]
+    fn startup_log_fullscreen_drag_while_scrolled_copies_the_drawn_lines() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            *COPIED.lock().expect("the test's clipboard lock") = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 10,
+            wrap_width: 0,
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "line 10\nline 11\nline 12",
+            "the copy is the lines drawn under the drag"
         );
     }
 
