@@ -2890,6 +2890,10 @@ pub(crate) struct EngineService {
     /// Raw `config.toml` saves the config writer thread is still writing, with the
     /// route's reply, answered once it is done.
     pending_raw_saves: Vec<PendingRawSave>,
+    /// Config-static changes that came in while a raw save was still being
+    /// written: they wait for it, then take the written file on as changes
+    /// that arrived after the save do.
+    raw_save_waiters: Vec<EngineRequest>,
     shutdown_echo: ShutdownEcho,
     /// Which way of serving this loop runs for, for the reload's restart warning.
     surface: ServeSurface,
@@ -2956,6 +2960,7 @@ impl EngineService {
             tick_count: 0,
             config_disk_ahead: false,
             pending_raw_saves: Vec::new(),
+            raw_save_waiters: Vec::new(),
             shutdown_echo,
             surface: ServeSurface::DuxServer,
         };
@@ -3583,7 +3588,15 @@ impl EngineService {
         let mut mutated = false;
         let mut stopped = false;
         loop {
-            let admitted = self.req_rx.try_recv().map(|req| admit_request(engine, req));
+            // A change that waited for a raw save is handled once the save has
+            // landed, ahead of what arrived after it; a new save puts it back
+            // in the wait.
+            let admitted =
+                if self.pending_raw_saves.is_empty() && !self.raw_save_waiters.is_empty() {
+                    Ok(Some(self.raw_save_waiters.remove(0)))
+                } else {
+                    self.req_rx.try_recv().map(|req| admit_request(engine, req))
+                };
             let req = match admitted {
                 Ok(Some(req)) => req,
                 Ok(None) => continue,
@@ -3593,6 +3606,17 @@ impl EngineService {
                     break;
                 }
             };
+            // A config-static change waits for a raw save the writer is still
+            // writing, then takes the written file on as one that arrived
+            // after the save; applying it from the older memory would leave
+            // the running settings behind the file.
+            if let EngineRequest::ApplyWire(cmd, ..) = &req
+                && cmd.mutates_config_static()
+                && !self.pending_raw_saves.is_empty()
+            {
+                self.raw_save_waiters.push(req);
+                continue;
+            }
             // Decide once for the whole drain by the exhaustive `request_mutates_spine`,
             // which covers the inline arms too; the fingerprint compare stays the emit gate.
             let moves_spine = request_mutates_spine(&req);
@@ -10261,6 +10285,92 @@ mod tests {
         assert!(
             await_start_dir(&handle, dir_b.path().to_string_lossy().as_ref()).await,
             "reconcile must adopt the saved config"
+        );
+    }
+
+    /// A config-static change that comes in while a raw save still waits for
+    /// the file's lock arrives after that save, not before: it takes the saved
+    /// file on once the save lands, instead of writing the older memory back
+    /// over it, and neither wait keeps the engine loop from answering.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_static_mutation_behind_an_unanswered_raw_save_waits_for_it() {
+        let (_tmp, paths) = temp_paths();
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        write_start_dir_config(&paths, dir_a.path());
+
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let opened = handle.read_raw_config().await.expect("read");
+
+        // Another writer holds the lock, so the save cannot be answered until
+        // it is let go.
+        let held = dux_core::config_write::ConfigFileLock::acquire(&paths.config_path)
+            .expect("hold the config lock");
+        let new_body = format!(
+            "[defaults]\nstart_directory = \"{}\"\n",
+            dir_b.path().to_string_lossy()
+        );
+        let saving = {
+            let handle = handle.clone();
+            let token = opened.token.clone();
+            tokio::spawn(async move { handle.write_raw_config(new_body, Some(token)).await })
+        };
+        // Let the save reach the engine and start waiting on the lock.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let toggling = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .apply_wire(WireCommand::SetChangesPaneVisible { visible: false })
+                    .await
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let answered =
+            tokio::time::timeout(std::time::Duration::from_millis(500), handle.spine_json()).await;
+        assert!(
+            answered.is_ok(),
+            "the engine loop must answer while the save waits for the lock"
+        );
+
+        drop(held);
+        saving.await.expect("the save task").expect("the save");
+        toggling
+            .await
+            .expect("the change task")
+            .expect("the change that arrived behind the save");
+
+        // The toggle's own write is lazy, so wait for it to land before
+        // judging what the file holds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut on_disk = handle.read_raw_config().await.expect("read");
+        while !on_disk.content.contains("show_changes_pane = false") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the toggle never reached the file: {}",
+                on_disk.content
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            on_disk = handle.read_raw_config().await.expect("read");
+        }
+        assert!(
+            on_disk
+                .content
+                .contains(dir_b.path().to_string_lossy().as_ref()),
+            "the config-static change must not write the older start_directory back \
+             over the raw save: {}",
+            on_disk.content
+        );
+        assert!(
+            !on_disk
+                .content
+                .contains(dir_a.path().to_string_lossy().as_ref()),
+            "the stale dir A must not have been written back"
+        );
+        assert!(
+            await_start_dir(&handle, dir_b.path().to_string_lossy().as_ref()).await,
+            "the change must take the saved file on"
         );
     }
 
