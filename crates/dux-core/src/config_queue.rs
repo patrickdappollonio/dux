@@ -1668,7 +1668,8 @@ mod tests {
     }
 
     /// A write queued while a reload holds the writer runs once the barrier
-    /// lets go, rather than failing as a save made during the barrier does.
+    /// lets go, rather than failing as a save made during the barrier does: it
+    /// never runs while the barrier is still held.
     #[test]
     fn a_queued_write_waits_out_a_barrier() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1687,6 +1688,13 @@ mod tests {
                 Ok(())
             })
             .expect("the writer thread is running");
+        // The barrier is still held, so the write must still be waiting: it
+        // answers only once the barrier lets go.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the queued write ran while the barrier was still held"
+        );
         drop(guard);
         done.recv().unwrap().unwrap();
         assert!(
