@@ -12094,16 +12094,25 @@ mod tests {
     }
 
     /// Let the reload end and drain what it put off; answers what the drain said.
+    /// Other workers' events that arrive first are queued again, unprocessed,
+    /// after the drain.
     fn drain_the_reload(engine: &mut Engine) -> Vec<WireStatus> {
-        let event = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the reload's event");
-        assert!(
-            matches!(event, crate::worker::WorkerEvent::ConfigReloadReady(_)),
-            "the reload finishes: {event:?}"
-        );
-        wire_statuses_from_reaction(&engine.process_worker_event(event))
+        let mut set_aside = Vec::new();
+        let reload = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("the reload's event; set aside: {set_aside:?}"));
+            if matches!(event, crate::worker::WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+            set_aside.push(event);
+        };
+        let drained = wire_statuses_from_reaction(&engine.process_worker_event(reload));
+        for event in set_aside {
+            engine.worker_tx.send(event).unwrap();
+        }
+        drained
     }
 
     /// The one status `drained` says under `op_id`.
@@ -12369,6 +12378,20 @@ mod tests {
             engine.project_is_being_deleted("p1"),
             "test premise: the project deletion is still running"
         );
+        // The removal's worker may finish before the reload's: wait for it and
+        // queue its event ahead of the reload, the order the drain must survive.
+        let removal = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the worktree removal's event");
+        assert!(
+            matches!(
+                removal,
+                crate::worker::WorkerEvent::WorktreeRemoveCompleted { .. }
+            ),
+            "test premise: the cascade removes the worktree first: {removal:?}"
+        );
+        engine.worker_tx.send(removal).unwrap();
         engine
             .apply(crate::engine::Command::ReloadConfig)
             .expect("a reload");
