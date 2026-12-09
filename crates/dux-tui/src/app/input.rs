@@ -32461,6 +32461,110 @@ cyan = "#00ffff"
         );
     }
 
+    /// Rows kept at another width name other text, so a scroll key, the search
+    /// and a copy wrap the log at the body's width instead of reading them.
+    #[test]
+    fn rows_kept_for_another_width_are_not_read_by_a_scroll_key_the_search_or_a_copy() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        // The log fits the body and its match sits at row 5; the rows kept at
+        // the other width overflow it and put a match at row 0.
+        let content = (0..10)
+            .map(|n| {
+                if n == 5 {
+                    "needle line".to_string()
+                } else {
+                    format!("line {n}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content,
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(body.height > 10, "test premise: the log fits the body");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        viewer.wrap_width = body.width + 1;
+        viewer.wrapped = std::iter::once("kept needle row".to_string())
+            .chain((1..40).map(|n| format!("kept row {n}")))
+            .collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            0,
+            "the scroll key measured the log at the body's width, which fits"
+        );
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            5,
+            "the search found the match in the log at the body's width"
+        );
+
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "line 0",
+            "the copy read the log at the body's width"
+        );
+    }
+
     /// Selecting another run drops the rows kept for the run before it, so the
     /// frame wraps the new run as itself instead of drawing those rows.
     #[test]
