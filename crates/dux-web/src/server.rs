@@ -8844,6 +8844,46 @@ mod tests {
         headers
     }
 
+    /// The per-agent tab sub-quota counts each open socket, frees its slot when
+    /// one closes, and leaves the count unchanged when one is refused.
+    #[test]
+    fn the_per_agent_tab_quota_counts_releases_and_leaves_the_count_on_a_refusal() {
+        let counts = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let count = || counts.lock().expect("not poisoned").get("s1").copied();
+        let first = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("one socket under the cap");
+        let second = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("two sockets under the cap");
+        assert_eq!(count(), Some(2), "each open socket is counted");
+        assert!(
+            TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2).is_none(),
+            "a third socket over the cap is refused"
+        );
+        assert_eq!(count(), Some(2), "a refused socket leaves the count alone");
+
+        drop(first);
+        assert_eq!(count(), Some(1), "closing one socket frees its slot");
+        let third = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("the freed slot is taken");
+        assert_eq!(count(), Some(2));
+
+        drop(second);
+        drop(third);
+        assert!(
+            counts.lock().expect("not poisoned").is_empty(),
+            "a released slot leaves no zero entry behind"
+        );
+
+        assert!(
+            TabWsGuard::acquire(Arc::clone(&counts), "s2".to_string(), 0).is_none(),
+            "a quota of zero refuses every socket"
+        );
+        assert!(
+            !counts.lock().expect("not poisoned").contains_key("s2"),
+            "a refused first socket leaves no zero entry behind"
+        );
+    }
+
     #[tokio::test]
     async fn ws_upgrade_refusals_carry_their_reason_subject_and_retry_after() {
         use crate::engine_actor::{Pass, passing_through};
