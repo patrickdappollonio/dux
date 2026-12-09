@@ -27666,6 +27666,56 @@ mod tests {
         );
     }
 
+    /// The picker, drawn after a width change, wraps its output at the new
+    /// width and keeps those rows rather than drawing the old width's rows.
+    #[test]
+    fn a_startup_log_picker_width_change_draws_the_rows_for_the_new_width() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let content = "x".repeat(300);
+        let mut app = startup_log_picker_app(&content);
+        let mut narrow = Terminal::new(TestBackend::new(60, 30)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let (narrow_body, _) = startup_command_logs_rects(&app);
+
+        let mut wide = Terminal::new(TestBackend::new(160, 40)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let (wide_body, _) = startup_command_logs_rects(&app);
+        let narrow_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width);
+        let wide_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        assert_ne!(
+            narrow_rows.len(),
+            wide_rows.len(),
+            "test premise: the two widths wrap the output into different row counts"
+        );
+
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.wrapped, wide_rows,
+            "the frame keeps the rows the new width wraps the output into"
+        );
+        assert_eq!(prompt.wrap_width, wide_body.width);
+        let buf = wide.backend().buffer();
+        let drawn_rows = (wide_body.y..wide_body.y + wide_body.height)
+            .filter(|&y| {
+                (wide_body.x..wide_body.x + wide_body.width).any(|x| buf[(x, y)].symbol() == "x")
+            })
+            .count();
+        assert_eq!(
+            drawn_rows,
+            wide_rows.len(),
+            "the frame draws one row per wrapped row, not the old width's rows"
+        );
+    }
+
     /// Open the Startup Command Logs overlay with `rows` lines of output and
     /// `scroll` applied to the Output body.
     fn startup_command_logs_frame(
