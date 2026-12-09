@@ -492,10 +492,7 @@ fn run_plain_http(
     // its queued config writes land) before the process ends.
     let engine_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
     flushing(&exit_console, || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?;
-        let result = runtime.block_on(
+        serve_on_own_runtime(
             PlainServe {
                 plan,
                 version,
@@ -510,16 +507,24 @@ fn run_plain_http(
                 quit: Arc::clone(&quit),
             }
             .run(),
-        );
-        join_engine_thread(&engine_thread, &quit, &exit_console);
-        finish_plain_serve(runtime, result)
+            || join_engine_thread(&engine_thread, &quit, &exit_console),
+        )
     })
 }
 
-/// Tear the plain serve's runtime down, bounded, and report the serve's result.
+/// Run the plain serve on a runtime of its own, run `after_serve` once the serve
+/// ended, then tear the runtime down, bounded, and report the serve's result.
 /// `Runtime::drop` blocks on parked `spawn_blocking` tasks, so a request in
 /// flight that never returns must not hold the process after the first stop signal.
-fn finish_plain_serve(runtime: tokio::runtime::Runtime, result: Result<()>) -> Result<()> {
+fn serve_on_own_runtime(
+    serve: impl std::future::Future<Output = Result<()>>,
+    after_serve: impl FnOnce(),
+) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(serve);
+    after_serve();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     result
 }
@@ -3302,30 +3307,30 @@ mod tests {
     /// so the process exits instead of staying up with nothing printed.
     #[test]
     fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
         // `hold` is held until the stop came back, so the blocking task parks
         // for as long as the teardown would wait for it.
         let (hold, parked) = std::sync::mpsc::channel::<()>();
-        runtime.block_on(async {
-            let (is_parked, parked_now) = tokio::sync::oneshot::channel();
-            tokio::task::spawn_blocking(move || {
-                let _ = is_parked.send(());
-                let _ = parked.recv();
-            });
-            parked_now.await.expect("the blocking work parks");
-        });
         let (came_back, wait) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = super::finish_plain_serve(runtime, Ok(()));
-            let _ = came_back.send(());
+            let served = super::serve_on_own_runtime(
+                async {
+                    let (is_parked, parked_now) = tokio::sync::oneshot::channel();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = is_parked.send(());
+                        let _ = parked.recv();
+                    });
+                    parked_now.await.expect("the blocking work parks");
+                    Ok(())
+                },
+                || {},
+            );
+            let _ = came_back.send(served.is_ok());
         });
         let reaped = wait.recv_timeout(super::SERVER_JOIN_TIMEOUT * 3);
         drop(hold);
-        assert!(
-            reaped.is_ok(),
+        assert_eq!(
+            reaped,
+            Ok(true),
             "the stop must not wait for a request whose blocking work never returns"
         );
     }
