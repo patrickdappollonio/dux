@@ -23662,6 +23662,66 @@ not_a_real_action = ["x"]
     // all and hand-picks divider columns, so it cannot reproduce the bug:
     // the stale rects only exist because a real frame recorded them.
 
+    /// A tab strip an agent row drew leaves no clickable rects once a project
+    /// terminal row is selected: a click where the pills used to be reaches the
+    /// terminal's pane instead of being swallowed.
+    #[test]
+    fn a_terminal_row_takes_the_clicks_an_agent_s_tab_strip_left_behind() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        seed_input_tab(&mut app, &session_id, "tab-2", "claude", 1);
+        app.center_mode = CenterMode::Agent;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        let (_, pills) = app
+            .agent_tab_regions
+            .first()
+            .cloned()
+            .expect("the agent's strip is drawn");
+        assert!(
+            !pills.is_empty() && pills.width > 0,
+            "test premise: the agent's strip published a pill"
+        );
+
+        app.engine
+            .create_standalone_terminal(24, 80)
+            .expect("a standalone terminal");
+        app.rebuild_left_items();
+        let row = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Terminal(_)))
+            .expect("the terminal's row");
+        app.select_left_agent_item(row);
+        draw_frame(&mut app, &mut terminal);
+        assert!(
+            app.agent_tab_regions.is_empty(),
+            "a terminal row draws no agent tabs, so no pill stays clickable"
+        );
+
+        let term = app
+            .mouse_layout
+            .focused_term
+            .expect("the terminal row draws its grid");
+        assert_eq!(
+            pills.y + 1,
+            term.y,
+            "test premise: the stale pill row is the terminal's top border, \
+             {pills:?} {term:?}"
+        );
+        let column = pills.x + pills.width / 2;
+        app.focus = FocusPane::Left;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, pills.y));
+
+        assert_eq!(
+            app.focus,
+            FocusPane::Center,
+            "the click reaches the terminal's pane rather than a pill that is no longer drawn"
+        );
+        assert!(app.tab_drag.is_none(), "no pill drag starts under it");
+    }
+
     /// Draw the whole widget tree so every mouse-geometry registry
     /// (`mouse_layout`, `agent_tab_regions`) holds the rects a real frame
     /// recorded.

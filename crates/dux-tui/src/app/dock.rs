@@ -595,6 +595,9 @@ impl App {
     ) {
         let tabs = self.selected_terminal_row_tabs();
         self.last_dock_strip = Some(tabs.clone());
+        // A terminal row draws no agent tabs, and a strip an agent row drew is
+        // not on screen here, so no pill stays clickable.
+        self.agent_tab_regions.clear();
         let shown = dux_core::agent_tabs::strips_shown(
             1,
             tabs.len(),
