@@ -24013,6 +24013,53 @@ not_a_real_action = ["x"]
         assert!(app.tab_drag.is_none(), "no pill drag starts under it");
     }
 
+    /// A tab strip an agent row drew leaves no clickable rects once the centre
+    /// pane shows a diff: a click where the pills used to be neither switches
+    /// the hidden agent's tab nor starts a tab drag.
+    #[test]
+    fn a_diff_in_the_centre_pane_takes_the_clicks_an_agent_s_tab_strip_left_behind() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        seed_input_tab(&mut app, &session_id, "tab-2", "claude", 1);
+        app.center_mode = CenterMode::Agent;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        let focused = app.focused_tab_id(&session_id);
+        let (other_tab, pills) = app
+            .agent_tab_regions
+            .iter()
+            .find(|(tab_id, _)| *tab_id != focused)
+            .cloned()
+            .expect("the agent's strip draws the other tab's pill");
+        assert!(pills.width > 0, "test premise: the pill has cells");
+
+        app.center_mode = CenterMode::Diff {
+            lines: std::sync::Arc::new(Vec::new()),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: "/tmp/worktree".to_string(),
+            rel_path: "notes.md".to_string(),
+        };
+        draw_frame(&mut app, &mut terminal);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            pills.x + 1,
+            pills.y,
+        ));
+
+        assert_eq!(
+            app.focused_tab_id(&session_id),
+            focused,
+            "a click where {other_tab}'s pill was must not switch the hidden agent's tab"
+        );
+        assert!(app.tab_drag.is_none(), "no pill drag starts under it");
+        assert!(
+            app.agent_tab_regions.is_empty(),
+            "a diff draws no tab strip, so no pill stays clickable"
+        );
+    }
+
     /// Draw the whole widget tree so every mouse-geometry registry
     /// (`mouse_layout`, `agent_tab_regions`) holds the rects a real frame
     /// recorded.

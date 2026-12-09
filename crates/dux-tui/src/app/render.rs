@@ -3448,6 +3448,9 @@ impl App {
     }
 
     fn render_diff(&mut self, frame: &mut Frame<'_>, area: Rect, focused: FocusState) {
+        // A visible diff means no agent's tab strip is drawn, so the pills a
+        // previous frame recorded are not on screen and must not take a click.
+        self.agent_tab_regions.clear();
         let (lines, scroll, gutter_width) = match &self.center_mode {
             CenterMode::Diff {
                 lines,
