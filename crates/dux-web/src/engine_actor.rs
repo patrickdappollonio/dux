@@ -3586,7 +3586,7 @@ impl EngineService {
 
     /// Drain every queued engine request.
     pub(crate) fn drain_requests(&mut self, engine: &mut Engine) -> DrainOutcome {
-        self.finish_raw_saves();
+        self.finish_raw_saves(engine);
         let mut mutated = false;
         let mut stopped = false;
         loop {
@@ -3739,9 +3739,9 @@ impl EngineService {
     }
 
     /// Answer the raw saves the config writer thread has finished. A save that
-    /// wrote leaves the file ahead of memory, which a later config-static
-    /// mutation reconciles before its own write.
-    fn finish_raw_saves(&mut self) {
+    /// wrote leaves the file ahead of memory, unless a reload already took it
+    /// on, which a later config-static mutation reconciles before its own write.
+    fn finish_raw_saves(&mut self, engine: &Engine) {
         let mut still_writing = Vec::new();
         for pending in self.pending_raw_saves.drain(..) {
             let result = match pending.done.try_recv() {
@@ -3757,7 +3757,13 @@ impl EngineService {
             };
             let answered = match result {
                 Ok(()) => {
-                    self.config_disk_ahead = true;
+                    // A reload that ran after the write may already have taken
+                    // the saved text on.
+                    let in_force =
+                        dux_core::config_write::read_token(engine.config.source_text.as_str());
+                    if in_force != pending.saved_token {
+                        self.config_disk_ahead = true;
+                    }
                     Ok(())
                 }
                 Err(failure) => Err(raw_write_error(&failure)),
@@ -5302,7 +5308,11 @@ fn handle_request(
         EngineRequest::ReadRawConfig(_) => unreachable!("ReadRawConfig handled in the loop"),
         EngineRequest::WriteRawConfig(content, token, reply) => {
             match write_raw_config_on_engine(engine, &content, token.as_deref()) {
-                Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
+                Ok(done) => raw_saves.push(PendingRawSave {
+                    done,
+                    reply,
+                    saved_token: dux_core::config_write::read_token(Some(&content)),
+                }),
                 Err(error) => answer(reply, Err(error)),
             }
         }
@@ -5670,6 +5680,8 @@ const PASSWORD_EDIT_REFUSAL: &str = "The web password cannot be set, changed or 
 struct PendingRawSave {
     done: std::sync::mpsc::Receiver<anyhow::Result<()>>,
     reply: oneshot::Sender<Result<(), RawWriteError>>,
+    /// [`dux_core::config_write::read_token`] of the text the save writes.
+    saved_token: String,
 }
 
 /// Validate a raw `config.toml` edit and queue its write on the config writer
@@ -10461,6 +10473,65 @@ mod tests {
         assert!(
             await_start_dir(&handle, dir_b.path().to_string_lossy().as_ref()).await,
             "the change must take the saved file on"
+        );
+    }
+
+    /// A reload that took a raw save's file on before the loop answered the
+    /// save leaves memory matching the file, so the save's answer must not
+    /// mark the file ahead of memory again: the next settings change is
+    /// applied without re-reading the file.
+    #[test]
+    fn a_raw_save_a_reload_already_took_on_does_not_leave_the_file_ahead() {
+        let (_tmp, paths) = temp_paths();
+        let before = "[ui]\nleft_width_pct = 20\n";
+        std::fs::write(&paths.config_path, before).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let (_handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+
+        let saved = "[ui]\nleft_width_pct = 30\n";
+        let (reply, mut answer) = oneshot::channel();
+        handle_request(
+            &mut engine,
+            EngineRequest::WriteRawConfig(
+                saved.to_string(),
+                Some(dux_core::config_write::read_token(Some(before))),
+                reply,
+            ),
+            &mut svc.status,
+            &svc.config_reload_tx,
+            &mut svc.config_disk_ahead,
+            &mut svc.pending_raw_saves,
+            &svc.pty_input_owners,
+        );
+        assert_eq!(svc.pending_raw_saves.len(), 1, "the save is queued");
+
+        // A reload waits for the queued save, so it reads the saved file; its
+        // event is handled before the loop next looks at the save.
+        engine
+            .apply(dux_core::engine::Command::ReloadConfig)
+            .expect("the reload starts");
+        let read = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the reload ends");
+            if matches!(event, dux_core::worker::WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+        };
+        let reaction = engine.process_worker_event(read);
+        svc.apply_reload_followup(&mut engine, reaction);
+        assert_eq!(engine.config.ui.left_width_pct, 30, "the reload took the save on");
+
+        svc.drain_requests(&mut engine);
+        assert!(
+            matches!(answer.try_recv(), Ok(Ok(()))),
+            "the save is answered"
+        );
+        assert!(
+            !svc.config_disk_ahead,
+            "memory already holds the saved file, so it is not ahead of memory"
         );
     }
 
