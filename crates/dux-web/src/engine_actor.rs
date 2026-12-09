@@ -10748,6 +10748,106 @@ mod tests {
         );
     }
 
+    /// A reload that took a raw save on and then re-applied a settings change
+    /// it had deferred leaves memory matching the file it wrote, so the next
+    /// settings change is applied without re-reading the file.
+    #[test]
+    fn a_raw_save_a_reload_took_on_with_a_deferred_change_does_not_leave_the_file_ahead() {
+        let before = "[ui]\nleft_width_pct = 20\n";
+        let (_tmp, paths, mut engine, handle, mut svc) = raw_save_loop(before);
+        let mut answer =
+            queue_raw_save(&mut engine, &mut svc, before, "[ui]\nleft_width_pct = 30\n");
+        engine
+            .apply(dux_core::engine::Command::ReloadConfig)
+            .expect("the reload starts");
+        let env = std::collections::BTreeMap::from([("API".to_string(), "k".to_string())]);
+        engine
+            .apply(dux_core::engine::Command::PersistGlobalEnv { env: env.clone() })
+            .expect("the change is deferred");
+        land_the_reload(&mut engine, &mut svc);
+        assert_eq!(
+            engine.config.ui.left_width_pct, 30,
+            "the reload took the save on"
+        );
+        assert_eq!(
+            engine.config.env, env,
+            "the reload re-applied the deferred change"
+        );
+        drain_until_answered(&mut engine, &mut svc, &mut answer);
+
+        hand_edit_then_change(
+            &paths,
+            &mut engine,
+            &handle,
+            &mut svc,
+            "[ui]\nleft_width_pct = 40\n",
+        );
+        assert_eq!(
+            engine.config.ui.left_width_pct, 30,
+            "the change did not re-read the file"
+        );
+    }
+
+    /// A reload that read the file after two raw saves took the later one on,
+    /// so answering both leaves the file not ahead of memory.
+    #[test]
+    fn two_raw_saves_a_reload_took_on_do_not_leave_the_file_ahead() {
+        let before = "[ui]\nleft_width_pct = 20\n";
+        let (_tmp, paths, mut engine, handle, mut svc) = raw_save_loop(before);
+        let first = "[ui]\nleft_width_pct = 30\n";
+        let mut first_answer = queue_raw_save(&mut engine, &mut svc, before, first);
+        let mut second_answer =
+            queue_raw_save(&mut engine, &mut svc, first, "[ui]\nleft_width_pct = 35\n");
+        engine
+            .apply(dux_core::engine::Command::ReloadConfig)
+            .expect("the reload starts");
+        land_the_reload(&mut engine, &mut svc);
+        assert_eq!(
+            engine.config.ui.left_width_pct, 35,
+            "the reload took the later save on"
+        );
+        drain_until_answered(&mut engine, &mut svc, &mut first_answer);
+        drain_until_answered(&mut engine, &mut svc, &mut second_answer);
+
+        hand_edit_then_change(
+            &paths,
+            &mut engine,
+            &handle,
+            &mut svc,
+            "[ui]\nleft_width_pct = 40\n",
+        );
+        assert_eq!(
+            engine.config.ui.left_width_pct, 35,
+            "the change did not re-read the file"
+        );
+    }
+
+    /// A raw save queued while a reload runs is written after that reload
+    /// read the file, so that reload does not take it on: the next settings
+    /// change takes the saved file on first.
+    #[test]
+    fn a_raw_save_queued_during_a_reload_is_taken_on_by_the_next_change() {
+        let before = "[ui]\nleft_width_pct = 20\n";
+        let (_tmp, paths, mut engine, handle, mut svc) = raw_save_loop(before);
+        engine
+            .apply(dux_core::engine::Command::ReloadConfig)
+            .expect("the reload starts");
+        let saved = "[ui]\nleft_width_pct = 30\n";
+        let mut answer = queue_raw_save(&mut engine, &mut svc, before, saved);
+        land_the_reload(&mut engine, &mut svc);
+        assert_eq!(
+            engine.config.ui.left_width_pct, 20,
+            "the reload read the file before the save"
+        );
+        drain_until_answered(&mut engine, &mut svc, &mut answer);
+
+        hand_edit_then_change(&paths, &mut engine, &handle, &mut svc, saved);
+        assert_eq!(
+            engine.config.ui.left_width_pct, 30,
+            "the change took the saved file on"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // WritePty input classification
     // -----------------------------------------------------------------------
