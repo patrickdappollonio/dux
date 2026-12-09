@@ -153,7 +153,9 @@ impl LineWriter {
     /// Queue `line` without blocking. After a drop streak, a note naming the
     /// count goes first, once.
     fn send(&self, line: &LogLine, clock: Clock) {
-        let drop_streak = self.dropped.load(Ordering::Relaxed);
+        // Taken, not read: two senders that both read the same streak would
+        // both subtract it, and the counter would wrap.
+        let drop_streak = self.dropped.swap(0, Ordering::Relaxed);
         if drop_streak > 0 {
             let note = LogLine::event(
                 &clock(),
@@ -172,9 +174,9 @@ impl LineWriter {
             if self
                 .tx
                 .try_send(WriterMsg::Line(self.render(&note)))
-                .is_ok()
+                .is_err()
             {
-                self.dropped.fetch_sub(drop_streak, Ordering::Relaxed);
+                self.dropped.fetch_add(drop_streak, Ordering::Relaxed);
             }
         }
         match self.tx.try_send(WriterMsg::Line(self.render(line))) {
@@ -1528,5 +1530,69 @@ mod tests {
         assert_eq!(out.matches("console output fell behind").count(), 1);
         assert_eq!(console.dropped_count(), 0);
         assert!(out.contains("/after"));
+    }
+
+    /// Two senders that reach the note together have one streak between them:
+    /// one note names the run, and the counter cannot wrap to a huge number.
+    #[test]
+    fn two_senders_cannot_claim_one_drop_streak_between_them() {
+        const SENDERS: usize = 8;
+        const BOUND: usize = 32;
+        let buf = SharedBuffer::new();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let writer = GatedWriter {
+            buf: buf.clone(),
+            gate: release_rx,
+            entered: entered_tx,
+        };
+        let console = Console::test_capture_bounded(Coloring::Plain, BOUND, Box::new(writer));
+
+        // The writer wedges in its first write and the next lines fill the queue,
+        // so the three after them are dropped as one streak of three.
+        console.access("GET", "/wedged", 200, 1);
+        entered_rx
+            .recv()
+            .expect("the writer thread must enter write(/wedged)");
+        for n in 0..BOUND {
+            console.access("GET", &format!("/queued-{n}"), 200, 1);
+        }
+        for n in 0..3 {
+            console.access("GET", &format!("/dropped-{n}"), 200, 1);
+        }
+        assert_eq!(console.dropped_count(), 3);
+
+        // Drain what was queued, so the queue is empty and every note below fits.
+        for _ in 0..256 {
+            let _ = release_tx.send(());
+        }
+        console.flush();
+
+        let start = std::sync::Arc::new(std::sync::Barrier::new(SENDERS));
+        let mut handles = Vec::new();
+        for n in 0..SENDERS {
+            let c = console.clone();
+            let start = start.clone();
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                c.access("GET", &format!("/race-{n}"), 200, 1);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        for _ in 0..256 {
+            let _ = release_tx.send(());
+        }
+        console.flush();
+
+        let out = buf.contents();
+        assert_eq!(
+            out.matches("console output fell behind").count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("3 lines dropped"), "{out}");
+        assert_eq!(console.dropped_count(), 0);
     }
 }
