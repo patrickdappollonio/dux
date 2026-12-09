@@ -2833,6 +2833,15 @@ impl App {
         ));
     }
 
+    /// Say a macro was not sent because nobody drives this terminal yet, with
+    /// the key that takes the row.
+    fn warn_macro_not_sent_free(&mut self, name: &str) {
+        self.set_warning(format!(
+            "Did not send macro \"{name}\": nothing is driving this terminal yet, so keystrokes \
+             from here are not reaching it. Press Take over on the card covering it first."
+        ));
+    }
+
     fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
@@ -2863,11 +2872,7 @@ impl App {
                         // Nobody is driving it, so nothing was taken away, but the
                         // macro still went nowhere; claiming it was sent would be a lie.
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Free) => {
-                            self.set_warning(format!(
-                                "Did not send macro \"{name}\": nothing is driving this terminal \
-                                 yet, so keystrokes from here are not reaching it. Press Take \
-                                 over on the card covering it first."
-                            ));
+                            self.warn_macro_not_sent_free(&name);
                         }
                         None => match self.write_into_focused_pty_as(&payload) {
                             PtyWrite::Queued => {
@@ -2885,14 +2890,18 @@ impl App {
                                 // A take-over can land between the card read
                                 // above and this write, and the card's pass-long
                                 // answer still says this surface drives the row;
-                                // the registry is the live answer.
+                                // the registry is the live answer. With nothing
+                                // serving there is no registry, and `pty_driver`
+                                // answers `Free` for every row.
                                 let driver = self
                                     .selected_terminal_surface_id()
+                                    .filter(|_| self.pty_ownership().is_some())
                                     .map(|pty_id| self.pty_driver(&pty_id));
                                 match driver {
                                     Some(PtyDriver::Elsewhere { device }) => {
                                         self.warn_macro_not_sent_elsewhere(&name, device);
                                     }
+                                    Some(PtyDriver::Free) => self.warn_macro_not_sent_free(&name),
                                     _ => self.set_warning(format!(
                                         "Did not send macro \"{name}\": nothing is running in \
                                          this terminal to receive it. Start it, then send the \
