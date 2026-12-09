@@ -32461,6 +32461,73 @@ cyan = "#00ffff"
         );
     }
 
+    /// Selecting another run drops the rows kept for the run before it, so the
+    /// frame wraps the new run as itself instead of drawing those rows.
+    #[test]
+    fn selecting_another_startup_log_run_drops_the_rows_kept_for_the_old_one() {
+        let mut app = test_app(default_bindings());
+        let log_dir = crate::startup::agent_log_dir(&app.engine.paths, "project-1", "session-1");
+        std::fs::create_dir_all(&log_dir).expect("log dir");
+        let newest = log_dir.join("20260515T020000Z-new.log");
+        let older = log_dir.join("20260515T010000Z-old.log");
+        std::fs::write(&newest, "one\ntwo\nthree").expect("newer log");
+        std::fs::write(&older, "older output").expect("older log");
+        let entry = |path: &std::path::Path| dux_core::startup::StartupCommandLogEntry {
+            path: path.to_path_buf(),
+            display_name: path
+                .file_name()
+                .expect("the log's file name")
+                .to_string_lossy()
+                .into_owned(),
+            modified_at: None,
+        };
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: vec![entry(&newest), entry(&older)],
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+
+        let first = screen(&render_at(&mut app, 120, 24));
+        assert!(first.contains("two"), "the output is drawn: {first}");
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        prompt.wrapped = vec!["the kept row of the first run".to_string()];
+
+        app.select_startup_command_log(1);
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            prompt.wrapped.is_empty(),
+            "selecting another run drops the rows kept for the run before it"
+        );
+
+        drain_until(&mut app, "the older run's output to load", |app| {
+            matches!(
+                &app.prompt,
+                PromptState::StartupCommandLogs(prompt) if prompt.content == "older output"
+            )
+        });
+        let second = screen(&render_at(&mut app, 120, 24));
+        assert!(
+            second.contains("older output"),
+            "the new run is wrapped and drawn: {second}"
+        );
+        assert!(
+            !second.contains("the kept row of the first run"),
+            "the rows kept for the run before it are gone: {second}"
+        );
+    }
+
     #[test]
     fn mouse_click_name_prompt_checkbox_toggles_randomized_name() {
         let mut app = test_app(default_bindings());

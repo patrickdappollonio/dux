@@ -16080,7 +16080,8 @@ mod tests {
 
     use crate::app::test_support::{
         agent_provider_prompt, default_bindings, default_provider_prompt, enter_scroll_mode,
-        project_default_provider_prompt, test_app, wait_for_agent_cursor, wait_for_parsed_output,
+        project_default_provider_prompt, screen, test_app, wait_for_agent_cursor,
+        wait_for_parsed_output,
     };
     use crate::model::{CompanionTerminal, SessionSurface};
     use crate::pty::PtyClient;
@@ -27352,79 +27353,6 @@ mod tests {
         );
     }
 
-    /// Selecting another run drops the rows kept for the run before it, so the
-    /// frame wraps the new run as itself instead of drawing those rows.
-    #[test]
-    fn selecting_another_startup_log_run_drops_the_rows_kept_for_the_old_one() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
-            return_to: None,
-            scope_label: "my-proj".to_string(),
-            entries: vec![
-                dux_core::startup::StartupCommandLogEntry {
-                    path: std::path::PathBuf::from("/tmp/newest.log"),
-                    display_name: "newest.log".to_string(),
-                    modified_at: None,
-                },
-                dux_core::startup::StartupCommandLogEntry {
-                    path: std::path::PathBuf::from("/tmp/older.log"),
-                    display_name: "older.log".to_string(),
-                    modified_at: None,
-                },
-            ],
-            selected: 0,
-            filter: crate::app::text_input::TextInput::new(),
-            searching: false,
-            content: "one\ntwo\nthree".to_string(),
-            scroll_offset: 0,
-            wrap_width: 0,
-            wrapped: Vec::new(),
-            focus: StartupCommandLogFocus::List,
-        });
-
-        let first = rendered_screen(&mut app);
-        assert!(first.contains("two"), "the output is drawn: {first}");
-        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
-            panic!("expected the startup-log picker");
-        };
-        prompt.wrapped = vec!["the kept row of the first run".to_string()];
-
-        app.select_startup_command_log(1);
-        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
-            panic!("expected the startup-log picker");
-        };
-        assert!(
-            prompt.wrapped.is_empty(),
-            "selecting another run drops the rows kept for the run before it"
-        );
-
-        app.apply_startup_command_log_content(
-            std::path::Path::new("/tmp/older.log"),
-            Ok("older output".to_string()),
-        );
-        let second = rendered_screen(&mut app);
-        assert!(
-            second.contains("older output"),
-            "the new run is wrapped and drawn: {second}"
-        );
-        assert!(
-            !second.contains("the kept row of the first run"),
-            "the rows kept for the run before it are gone: {second}"
-        );
-    }
-
-    /// Everything a buffer paints, row by row.
-    fn drawn_text(buf: &ratatui::buffer::Buffer) -> String {
-        (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     /// A resize seen through a drawn frame still moves the view to the search
     /// match, as applying the width change without a frame does: the frame must
     /// rebase the match before it clamps the offset for the new width.
@@ -27505,10 +27433,10 @@ mod tests {
             viewer.scroll_offset, wide_match,
             "the view must still name the match once the width changed"
         );
-        let screen = drawn_text(wide.backend().buffer());
+        let shown = screen(wide.backend().buffer());
         assert!(
-            screen.contains("needle line"),
-            "the frame draws the match: {screen}"
+            shown.contains("needle line"),
+            "the frame draws the match: {shown}"
         );
     }
 
@@ -27557,7 +27485,7 @@ mod tests {
         terminal
             .draw(|frame| app.render(frame))
             .expect("render the scrolled frame");
-        let screen = drawn_text(terminal.backend().buffer());
+        let shown = screen(terminal.backend().buffer());
         assert_eq!(
             app.startup_log_viewer
                 .as_ref()
@@ -27567,12 +27495,12 @@ mod tests {
             "the scroll key moved one kept row"
         );
         assert!(
-            screen.contains("the kept row 1") && !screen.contains("the kept row 0"),
-            "the scrolled frame draws the rows it kept: {screen}"
+            shown.contains("the kept row 1") && !shown.contains("the kept row 0"),
+            "the scrolled frame draws the rows it kept: {shown}"
         );
         assert!(
-            !screen.contains("two"),
-            "and wraps nothing of the log again: {screen}"
+            !shown.contains("two"),
+            "and wraps nothing of the log again: {shown}"
         );
     }
 
