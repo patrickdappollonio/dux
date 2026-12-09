@@ -602,7 +602,7 @@ impl App {
                 true
             }
             PrReviewQuestion::NoFreeName(message) => {
-                self.set_error(Prose::from_segments(message).plain());
+                self.set_error(Prose::from_segments(message));
                 true
             }
             PrReviewQuestion::Needed(_) | PrReviewQuestion::None => false,

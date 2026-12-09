@@ -33005,6 +33005,44 @@ cyan = "#00ffff"
         assert!(app.pr_clone_check_rx.is_some(), "another name goes ahead");
     }
 
+    #[test]
+    fn the_no_free_review_copy_name_refusal_draws_its_names_as_chips() {
+        use dux_core::prose::ProseSegment;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-docs".to_string(),
+                    message: dux_core::prose::Prose::new()
+                        .text("Every review name for ")
+                        .quoted("fix-docs")
+                        .text(" is taken.")
+                        .into_segments(),
+                },
+            ),
+        );
+        tap(&mut app, KeyCode::Enter);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal is on the status line");
+        assert!(
+            status_text
+                .segments()
+                .is_some_and(|segments| segments.contains(&ProseSegment::Name {
+                    name: "fix-docs".into(),
+                    quoted: true,
+                })),
+            "the name is a chip, not a quoted word: {:?}",
+            status_text.segments()
+        );
+    }
+
     /// A review-copy ask for the pull request of `pr_offer`, as the server
     /// puts it on a final: with a project when a clone or add left one behind
     /// without an agent, and without one when it refused before making any.
