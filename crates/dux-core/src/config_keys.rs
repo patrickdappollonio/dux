@@ -1317,10 +1317,12 @@ fn entry_span(entry: &str) -> Option<(std::net::IpAddr, std::net::IpAddr)> {
         IpAddr::V6(_) => 128,
     };
     let prefix = prefix.unwrap_or(bits).min(bits);
-    let host = if prefix == bits {
-        0
-    } else {
-        (1u128 << (bits - prefix)) - 1
+    // Every bit but the prefix is a host bit; a /0 keeps them all, which no
+    // shift produces on its own.
+    let host = match bits - prefix {
+        0 => 0,
+        128 => u128::MAX,
+        shift => (1u128 << shift) - 1,
     };
     Some(match ip {
         IpAddr::V4(v4) => {
@@ -4106,6 +4108,28 @@ port = 3890
             )
             .unwrap(),
             BanWrite::Written
+        );
+    }
+
+    /// A `/0` entry covers the whole of its family: appending `::/0` takes the
+    /// single IPv6 addresses inside it, keeps the ranges and the IPv4 entries,
+    /// and is appended after them.
+    #[test]
+    fn the_whole_ipv6_range_covers_every_address_in_it() {
+        let (_dir, path) = temp_config(
+            "[server.auth]\nblocked_addresses = [\"2001:db8::5\", \"203.0.113.7\", \"::/64\"]\n",
+        );
+        assert_eq!(
+            append_blocked_entry(&path, "2001:db8::6".parse().unwrap(), "::/0", 10).unwrap(),
+            BanWrite::Written
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            crate::config::auth_section_of(&raw)
+                .unwrap()
+                .blocked_addresses,
+            ["203.0.113.7", "::/64", "::/0"],
+            "{raw}"
         );
     }
 
