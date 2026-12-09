@@ -865,7 +865,8 @@ pub(crate) enum OwnerExit {
 }
 
 /// Wait up to `bound` for the engine thread to finish, so queued config writes
-/// land, flush the log, then report how the run ends.
+/// land, flush the log, then report how the run ends. A panic or a miss of the
+/// bound is written to `dux.log` rather than dropped.
 pub(crate) fn finish_engine_thread(
     join: std::thread::JoinHandle<()>,
     quit: &QuitForce,
@@ -877,7 +878,19 @@ pub(crate) fn finish_engine_thread(
         std::thread::sleep(Duration::from_millis(10));
     }
     if join.is_finished() {
-        let _ = join.join();
+        if let Err(payload) = join.join() {
+            let why = payload
+                .downcast_ref::<&str>()
+                .map(|why| (*why).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic with no message".to_string());
+            dux_core::logger::error(&format!("[server] the engine thread panicked: {why}"));
+        }
+    } else {
+        dux_core::logger::warn(&format!(
+            "[server] the engine thread did not finish within {bound:?}; a queued config.toml \
+             write may not have landed."
+        ));
     }
     console.flush();
     if !quit.is_requested() {
@@ -4381,6 +4394,53 @@ mod tests {
         assert_eq!(outcome, super::OwnerExit::Forced);
         let saved = std::fs::read_to_string(&paths.config_path).expect("config written");
         assert!(saved.contains("port = 4568"), "{saved}");
+    }
+
+    /// An engine thread that panicked is named in `dux.log` instead of being
+    /// dropped with its handle and its cause.
+    #[test]
+    fn a_panicking_engine_thread_is_logged() {
+        let (console, _sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let join = std::thread::spawn(|| panic!("the engine blew up"));
+        let (outcome, lines) = dux_core::logger::capture_for_test(|| {
+            super::finish_engine_thread(join, &quit, &console, std::time::Duration::from_secs(5))
+        });
+        assert_eq!(outcome, super::OwnerExit::Normal);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("engine thread panicked") && line.contains("the engine blew up")),
+            "{lines:?}"
+        );
+    }
+
+    /// An engine thread that outlives its bound is named in `dux.log`, with
+    /// what may not have landed because of it.
+    #[test]
+    fn an_engine_thread_that_misses_its_bound_is_logged() {
+        let (console, _sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let join = std::thread::spawn(move || {
+            let _ = held.recv();
+        });
+        let (outcome, lines) = dux_core::logger::capture_for_test(|| {
+            super::finish_engine_thread(
+                join,
+                &quit,
+                &console,
+                std::time::Duration::from_millis(50),
+            )
+        });
+        drop(release);
+        assert_eq!(outcome, super::OwnerExit::Normal);
+        assert!(
+            lines.iter().any(|line| line.contains("did not finish")),
+            "{lines:?}"
+        );
     }
 
     /// Lines logged before an early failure (the runtime refusing to build)
