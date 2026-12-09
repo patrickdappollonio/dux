@@ -406,7 +406,7 @@ impl AuthState {
         let state = Arc::new(Self {
             live: setup.live,
             exposure: setup.exposure,
-            interfaces: std::sync::RwLock::new(Arc::new(own_interfaces())),
+            interfaces: std::sync::RwLock::new(Arc::new(Vec::new())),
             reach: Reach {
                 bound_ips: setup.bound_ips,
                 tailscale_leg: setup.tailscale_leg,
@@ -426,6 +426,7 @@ impl AuthState {
             speaker: warnings::Speaker::new(setup.console, setup.engine),
             opening_hook: setup.opening_hook,
         });
+        state.adopt_interfaces(own_interfaces());
         if let Some(db) = setup.sessions_db {
             let snapshot = state.snapshot();
             let sessions = state.sessions.clone();
@@ -464,8 +465,11 @@ impl AuthState {
 
     /// Read the interface addresses again; a change re-judges open sockets.
     async fn refresh_interfaces(&self) {
-        let fresh = tokio::task::spawn_blocking(own_interfaces).await;
-        self.adopt_interfaces(fresh.map_err(|error| error.to_string()));
+        let fresh = match tokio::task::spawn_blocking(own_interfaces).await {
+            Ok(read) => read,
+            Err(error) => Err(error.to_string()),
+        };
+        self.adopt_interfaces(fresh);
     }
 
     /// Take the addresses just read; a read that failed leaves the old list in
@@ -1016,15 +1020,17 @@ fn own_addresses(
 }
 
 /// This machine's own interface addresses, canonical and sorted so two reads
-/// compare equal when nothing changed.
-fn own_interfaces() -> Vec<IpAddr> {
+/// compare equal when nothing changed, or the reason the system call could not
+/// read them.
+fn own_interfaces() -> Result<Vec<IpAddr>, String> {
     let mut addrs: Vec<IpAddr> = dux_core::tailscale::interfaces()
+        .map_err(|error| error.to_string())?
         .into_iter()
         .map(|(_, ip)| dux_core::config_auth::canonical(ip))
         .collect();
     addrs.sort();
     addrs.dedup();
-    addrs
+    Ok(addrs)
 }
 
 /// How often the reach behind the no-password alarm is looked at.
@@ -1120,9 +1126,9 @@ async fn maintain(state: Arc<AuthState>) {
 mod tests {
     use super::*;
 
-    /// A failed re-read of this machine's addresses is named once in `dux.log`,
-    /// and the old list stays in use rather than the auth layer losing every
-    /// own address.
+    /// A read of this machine's addresses whose system call fails is named once
+    /// in `dux.log`, and the old list stays in use rather than the auth layer
+    /// losing every own address.
     #[tokio::test]
     async fn a_failed_interface_read_is_logged_once_and_keeps_the_old_list() {
         let state = AuthState::start(AuthSetup {
@@ -1138,9 +1144,14 @@ mod tests {
             opening_hook: None,
         });
         let before = state.interfaces();
+        // The read that fails is the real one, so a failed `getifaddrs` must
+        // reach the auth layer as a failure rather than as a machine with no
+        // addresses.
+        dux_core::tailscale::fail_next_interface_read();
+        let read = own_interfaces();
         // The read runs every `REACH_LOOK`, so two failures must not say it twice.
         let ((), lines) = dux_core::logger::capture_for_test(|| {
-            state.adopt_interfaces(Err("the interface read panicked".to_string()));
+            state.adopt_interfaces(read);
             state.adopt_interfaces(Err("the interface read panicked".to_string()));
         });
         assert_eq!(
