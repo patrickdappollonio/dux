@@ -4695,8 +4695,8 @@ mod tests {
                 custom_name: None,
             },
         );
-        assert_eq!(session.branch_name().as_deref(), Some("agent-one"));
-        assert_eq!(session.initial_branch().as_deref(), Some("agent-one"));
+        assert_eq!(session.branch_name(), Some("agent-one"));
+        assert_eq!(session.initial_branch(), Some("agent-one"));
     }
 
     #[test]

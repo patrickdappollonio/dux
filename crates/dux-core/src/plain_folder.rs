@@ -1527,10 +1527,6 @@ mod tests {
         const MARGIN: u64 = 256;
         // Far less than one frame per level of a recursive walk needs.
         const STACK_BYTES: usize = 64 * 1024;
-        assert!(
-            DEPTH + MARGIN < 1_000,
-            "the tree and the harness must stay below a thousand open files"
-        );
         let allowed = rustix::process::getrlimit(rustix::process::Resource::Nofile)
             .current
             .unwrap_or(u64::MAX);
