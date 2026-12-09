@@ -4907,10 +4907,10 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCross
     /// repository asked about is kept.
     #[test]
     fn a_pull_request_from_a_deleted_fork_is_dropped_like_any_other_repositorys() {
-        let mut deleted_fork = pr_node(4, "OPEN");
+        let mut deleted_fork = pr_node(5, "OPEN");
         deleted_fork["headRepository"] = serde_json::Value::Null;
         deleted_fork["isCrossRepository"] = serde_json::json!(true);
-        let mut own = pr_node(5, "OPEN");
+        let mut own = pr_node(4, "OPEN");
         own["headRepository"] = serde_json::json!({ "nameWithOwner": "octocat/Hello-World" });
         own["isCrossRepository"] = serde_json::json!(false);
         let entry = sync_entry();
@@ -4943,11 +4943,11 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCross
             &vec![crate::model::PrKey::new(
                 "github.com",
                 "octocat/Hello-World",
-                5
+                4
             )]
         );
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].number, 5);
+        assert_eq!(found[0].number, 4);
     }
 
     #[test]
