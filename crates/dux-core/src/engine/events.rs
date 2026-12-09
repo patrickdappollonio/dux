@@ -3876,6 +3876,7 @@ impl Engine {
         // the drain, so re-applied commands take the normal, non-deferred path.
         self.reload_guard = None;
         self.reloading = false;
+        self.resume_clones_after_reload();
 
         if !must_preswap {
             // No deferral: the bare reloaded config is surfaced for the surface to

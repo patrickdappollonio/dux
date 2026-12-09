@@ -156,6 +156,9 @@ pub struct Clones {
     pub processes: CloneProcesses,
     /// Extra variables for every clone's git, empty outside tests.
     pub(crate) git_env: Vec<(String, String)>,
+    /// Clones ready to become projects while a config reload runs, handed
+    /// back to the surfaces as cloned once the reload ends.
+    pub(crate) after_reload: Vec<ClonedProject>,
 }
 
 /// A request that passed the checks the engine thread runs.

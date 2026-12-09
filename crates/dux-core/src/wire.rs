@@ -13083,6 +13083,83 @@ mod tests {
         }
     }
 
+    /// A clone that reaches its project add while a config reload is running
+    /// waits for the reload: nothing ends it meanwhile, and once the reload is
+    /// over the project is added once and the clone hands its agent to a
+    /// create, as it does with no reload in the way.
+    #[test]
+    fn a_clone_finished_during_a_config_reload_adds_the_project_and_its_agent_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let remote = crate::git::test_support::bare_remote_with_commit(&root);
+        let (mut engine, _engine_dir) = test_engine();
+        let dest = root.join("dest-during-reload");
+        let busy = engine
+            .apply_wire(clone_command(&remote, &dest, "agent"))
+            .expect("dispatch the clone")
+            .status
+            .and_then(|status| status.key)
+            .expect("a keyed busy");
+        let event = next_cloned_event(&mut engine);
+        let reaction = engine.process_worker_event(event);
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+
+        let mut chain = engine.drive_clone_followup(&reaction);
+        assert!(
+            !chain
+                .statuses
+                .iter()
+                .any(|s| s.key.as_deref() == Some(busy.as_str()) && s.tone != "busy"),
+            "the clone does not end while the reload runs: {:?}",
+            chain.statuses
+        );
+        assert!(engine.projects.is_empty(), "the add waits for the reload");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while engine.sessions.is_empty() || !engine.pending_create_ops.is_empty() {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the clone and its create settle in time");
+            let reaction = engine.process_worker_event(event);
+            let followup = engine.drive_clone_followup(&reaction);
+            chain.statuses.extend(followup.statuses);
+            chain.clear_keys.extend(followup.clear_keys);
+            chain
+                .statuses
+                .extend(wire_statuses_from_reaction(&reaction));
+        }
+
+        assert_eq!(
+            engine
+                .projects
+                .iter()
+                .filter(|p| p.path == dest.to_string_lossy())
+                .count(),
+            1,
+            "the project is added once: {:?}",
+            chain.statuses
+        );
+        assert!(
+            !chain
+                .statuses
+                .iter()
+                .any(|s| s.message.contains("the add did not say why")),
+            "{:?}",
+            chain.statuses
+        );
+        assert!(
+            chain.clear_keys.iter().any(|key| key == &busy),
+            "the clone hands its agent to a create: {:?} {:?}",
+            chain.clear_keys,
+            chain.statuses
+        );
+        assert_eq!(engine.sessions.len(), 1, "{:?}", chain.statuses);
+    }
+
     #[test]
     fn an_agent_name_taken_in_the_clone_adds_the_project_and_no_agent() {
         let tmp = tempfile::tempdir().unwrap();

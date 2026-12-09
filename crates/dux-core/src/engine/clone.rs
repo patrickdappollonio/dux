@@ -538,6 +538,18 @@ impl Engine {
     /// clone's operation: handed off to the create, whose final the user sees, or
     /// kept, saying what is done and what is missing.
     pub fn finish_clone(&mut self, done: &ClonedProject) -> EventReaction {
+        // The add would be put off behind the reload with nothing to say how it
+        // ends, so the whole follow-up waits for the reload, the folder held.
+        if self.reloading
+            && done
+                .status_op_id
+                .as_ref()
+                .is_some_and(|id| self.clones.pending.contains_key(id))
+        {
+            self.mark_in_flight(InFlightKey::Clone(done.path.clone()));
+            self.clones.after_reload.push(done.clone());
+            return EventReaction::Nothing;
+        }
         let Some((op_id, pending)) = done
             .status_op_id
             .as_ref()
@@ -645,6 +657,23 @@ impl Engine {
             reactions.push(EventReaction::Status(warning.with_scope(scope)));
         }
         EventReaction::Multi(reactions)
+    }
+
+    /// Hand the clones a config reload held back to the surfaces again, as
+    /// their workers did, so each follows on as a clone with no reload would.
+    pub(crate) fn resume_clones_after_reload(&mut self) {
+        for done in std::mem::take(&mut self.clones.after_reload) {
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::RepositoryCloned {
+                    status_op_id: done.status_op_id,
+                    path: done.path,
+                    agent_name: done.agent_name,
+                    repository_key: done.repository_key,
+                    mode: done.mode,
+                    result: Ok(done.cloned),
+                });
+        }
     }
 
     /// End a clone's operation once its agent create was dispatched: handed
