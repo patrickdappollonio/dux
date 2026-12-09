@@ -789,7 +789,7 @@ fn check_mark(dir: &OwnedFd, mark: Option<FolderMark>) -> Result<(), String> {
 
 enum MarkerFile {
     Missing,
-    Unreadable(rustix::io::Errno),
+    Unreadable(std::io::Error),
     Holds(Option<FolderMark>),
 }
 
@@ -802,20 +802,19 @@ fn read_marker(dir: &OwnedFd) -> MarkerFile {
     ) {
         Ok(file) => file,
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return MarkerFile::Missing,
-        Err(err) => return MarkerFile::Unreadable(err),
+        Err(err) => return MarkerFile::Unreadable(err.into()),
     };
     match rustix::fs::fstat(&file) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
         Ok(_) => return MarkerFile::Missing,
-        Err(err) => return MarkerFile::Unreadable(err),
+        Err(err) => return MarkerFile::Unreadable(err.into()),
     }
     let mut text = String::new();
-    if std::fs::File::from(file)
+    if let Err(err) = std::fs::File::from(file)
         .take(MARKER_READ_LIMIT)
         .read_to_string(&mut text)
-        .is_err()
     {
-        return MarkerFile::Holds(None);
+        return MarkerFile::Unreadable(err);
     }
     MarkerFile::Holds(
         text.lines()
@@ -1514,6 +1513,21 @@ mod tests {
         let refused = refusal(&created.path, created.identity);
         assert!(refused.contains(MARKER_FILE_NAME), "{refused}");
         assert!(created.path.join("work.txt").exists());
+    }
+
+    #[test]
+    fn a_marker_file_that_cannot_be_read_says_so_with_the_cause() {
+        let tmp = root();
+        let created = create_agent_folder(tmp.path(), "otter").unwrap();
+        std::fs::write(created.path.join(MARKER_FILE_NAME), b"\xff\n").unwrap();
+        let refused = refusal(&created.path, created.identity);
+        assert!(refused.contains("could not read"), "{refused}");
+        assert!(refused.contains("valid UTF-8"), "{refused}");
+        assert!(
+            !refused.contains("no longer the one dux created"),
+            "{refused}"
+        );
+        assert!(created.path.is_dir());
     }
 
     #[test]
