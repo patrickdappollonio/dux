@@ -26275,14 +26275,14 @@ mod tests {
         // A terminal roomy enough that the whole help page fits unwrapped: with
         // nothing off-screen there is nothing to point at, and a marker would be
         // a lie.
-        let (app, buf) = help_frame((200, 200), 0);
+        let (app, buf) = help_frame((200, 220), 0);
         assert!(
             app.last_help_lines <= app.last_help_height,
             "fixture must actually fit: {} lines in {} rows",
             app.last_help_lines,
             app.last_help_height
         );
-        let (_, _, border_column) = help_rects(Rect::new(0, 0, 200, 200));
+        let (_, _, border_column) = help_rects(Rect::new(0, 0, 200, 220));
         assert_eq!(marker_in(&buf, border_column), None);
     }
 

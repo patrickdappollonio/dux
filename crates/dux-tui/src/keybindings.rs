@@ -1640,6 +1640,7 @@ const HELP_SECTION_ORDER: &[&str] = &[
     "Global",
     "Projects pane",
     "Agent pane",
+    "Scrolling",
     "Files pane",
     "Commit input",
     "Resize mode",
@@ -3487,6 +3488,43 @@ mod tests {
                     "help section {section:?} rendered an empty key label for {desc:?}"
                 );
             }
+        }
+    }
+
+    /// Every help entry names a section the overlay can show, and the four
+    /// scrolling bindings are one of those sections.
+    #[test]
+    fn every_help_entry_names_a_section_the_overlay_shows() {
+        for def in BINDING_DEFS {
+            let Some(help) = &def.help else {
+                continue;
+            };
+            assert!(
+                HELP_SECTION_ORDER.contains(&help.section)
+                    || help.section == SERVER_SCREEN_HELP_SECTION,
+                "{:?} names a section the help overlay cannot show: {:?}",
+                def.action,
+                help.section
+            );
+        }
+        let bindings = default_bindings();
+        let scrolling: Vec<String> = bindings
+            .help_sections()
+            .into_iter()
+            .find(|(section, _)| *section == "Scrolling")
+            .map(|(_, entries)| entries.into_iter().map(|(label, _)| label).collect())
+            .expect("the help overlay shows a Scrolling section");
+        for action in [
+            Action::ScrollLineUp,
+            Action::ScrollLineDown,
+            Action::ScrollToTop,
+            Action::ScrollToBottom,
+        ] {
+            let label = bindings.labels_for(action);
+            assert!(
+                scrolling.contains(&label),
+                "{action:?}'s {label:?} is listed under Scrolling: {scrolling:?}"
+            );
         }
     }
 
