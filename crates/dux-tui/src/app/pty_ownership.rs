@@ -4186,6 +4186,56 @@ pub(super) mod tests {
         );
     }
 
+    /// A take-over that lands between the card check and the write is reported
+    /// as one: the row is another device's now, so the sentence names it
+    /// instead of claiming nothing is running in the terminal.
+    #[test]
+    fn a_macro_a_take_over_before_the_write_names_the_new_driver() {
+        let (mut app, _recorded, seat) = app_with_a_live_pty_running("sleep 5");
+        app.focus = FocusPane::Center;
+        seat.owners
+            .claim("session-1-slot", seat.conn_id)
+            .expect("this surface drives the row");
+        open_the_macro_bar(&mut app);
+        let browser = seat.owners.next_conn_id();
+
+        // One input pass, so the card answer is read once: this surface still
+        // drives the row, and the browser takes it over before the write.
+        app.in_row_pass(|app| {
+            assert_eq!(
+                app.focused_pty_takeover_card(),
+                None,
+                "the row is this surface's when the card is read"
+            );
+            seat.owners
+                .claim_for_resize(
+                    "session-1-slot",
+                    browser,
+                    dux_core::pty_owners::ResizeIntent::TakeOver {
+                        expected_owner: None,
+                    },
+                    Some(REAL_CHROME_UA),
+                    |_| {},
+                )
+                .epoch
+                .expect("the browser claimed the pty");
+            press_enter(app);
+        });
+
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.contains("Did not send macro") && message.contains("Chrome on macOS"),
+            "the refusal names who drives the row now: {message}"
+        );
+        assert!(
+            !message.contains("nothing is running in this terminal"),
+            "a take-over is not a missing program: {message}"
+        );
+        assert!(!app.engine.pty_run_was_used("session-1-slot"));
+        assert!(seat.owners.is_owner("session-1-slot", browser));
+    }
+
     /// The driver's own macro reaches its child and says it was sent.
     #[test]
     fn a_macro_from_the_driving_surface_is_sent() {

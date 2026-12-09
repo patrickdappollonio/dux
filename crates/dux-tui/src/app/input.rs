@@ -4,7 +4,7 @@ use super::components::{ButtonPressedTarget, FocusStep, PressedButton, next_focu
 use super::modal::{
     ModalKeyStep, binding_lookup_is_suppressed, click_target, focus_move_step, modal_key_step,
 };
-use super::pty_ownership::PtyWrite;
+use super::pty_ownership::{PtyDriver, PtyWrite};
 use super::row_card::changes_agent_row;
 use super::*;
 use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
@@ -2822,6 +2822,17 @@ impl App {
         }
     }
 
+    /// Say a macro was not sent because another device drives this terminal,
+    /// naming it when it gave dux a name, with the key that takes the row back.
+    fn warn_macro_not_sent_elsewhere(&mut self, name: &str, device: Option<String>) {
+        let device =
+            device.unwrap_or_else(|| crate::app::pty_ownership::UNNAMED_DEVICE.to_string());
+        self.set_warning(format!(
+            "Did not send macro \"{name}\": {device} is driving this terminal, so keystrokes \
+             from here are not reaching it. Press Take over on the card covering it first."
+        ));
+    }
+
     fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
@@ -2847,14 +2858,7 @@ impl App {
                     // ownership gate; a refusal must say what happened, not claim it sent.
                     match self.focused_pty_takeover_card() {
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Elsewhere { device }) => {
-                            let device = device.unwrap_or_else(|| {
-                                crate::app::pty_ownership::UNNAMED_DEVICE.to_string()
-                            });
-                            self.set_warning(format!(
-                                "Did not send macro \"{name}\": {device} is driving this \
-                                 terminal, so keystrokes from here are not reaching it. Press \
-                                 Take over on the card covering it first."
-                            ));
+                            self.warn_macro_not_sent_elsewhere(&name, device);
                         }
                         // Nobody is driving it, so nothing was taken away, but the
                         // macro still went nowhere; claiming it was sent would be a lie.
@@ -2877,10 +2881,25 @@ impl App {
                                  full, so dux dropped it. Wait for the program to read what is \
                                  queued, then send the macro again."
                             )),
-                            PtyWrite::Refused => self.set_warning(format!(
-                                "Did not send macro \"{name}\": nothing is running in this \
-                                 terminal to receive it. Start it, then send the macro again."
-                            )),
+                            PtyWrite::Refused => {
+                                // A take-over can land between the card read
+                                // above and this write, and the card's pass-long
+                                // answer still says this surface drives the row;
+                                // the registry is the live answer.
+                                let driver = self
+                                    .selected_terminal_surface_id()
+                                    .map(|pty_id| self.pty_driver(&pty_id));
+                                match driver {
+                                    Some(PtyDriver::Elsewhere { device }) => {
+                                        self.warn_macro_not_sent_elsewhere(&name, device);
+                                    }
+                                    _ => self.set_warning(format!(
+                                        "Did not send macro \"{name}\": nothing is running in \
+                                         this terminal to receive it. Start it, then send the \
+                                         macro again."
+                                    )),
+                                }
+                            }
                         },
                     }
                 }
