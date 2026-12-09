@@ -724,6 +724,17 @@ fn commit_tree(
     tree: &str,
     overrides: &[String],
 ) -> std::result::Result<String, String> {
+    let out = commit_tree_command(path, tree, overrides)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn commit_tree_command(path: &Path, tree: &str, overrides: &[String]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(path);
     command.args([
@@ -736,14 +747,10 @@ fn commit_tree(
         command.arg("-c").arg(override_pair);
     }
     command.args(["commit-tree", tree, "-m", "Initial commit"]);
-    let out = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    // git's refusal is matched by [`is_identity_failure`], so it must not be
+    // translated.
+    command.env("LC_ALL", "C");
+    command
 }
 
 /// Creates an empty initial commit so an otherwise-unborn repo gains a root
@@ -1641,6 +1648,25 @@ impl std::fmt::Display for FetchTimedOut {
 
 impl std::error::Error for FetchTimedOut {}
 
+/// `git fetch origin` in `repo_path`, quiet, with maintenance off so a fetch
+/// never starts a background run of its own.
+fn fetch_origin_command(repo_path: &Path, started_by: StartedBy) -> Command {
+    let mut command = clone::network_git_command(started_by, &[]);
+    command.args([
+        "-c",
+        "maintenance.auto=false",
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "fetch",
+        "--quiet",
+        "origin",
+    ]);
+    // A sign-in refusal is matched by [`clone::SignInRefusal::read`] in git's and
+    // ssh's words, so they must not be translated.
+    command.env("LC_ALL", "C");
+    command
+}
+
 /// Run one `git fetch origin` in `repo_path`, stopped at `timeout`: the fetch
 /// runs in a process group of its own and the whole group is killed at the
 /// bound, so a transport helper cannot outlive it, and it never prompts on dux's
@@ -1652,16 +1678,7 @@ pub(crate) fn fetch_origin_bounded(
 ) -> Result<()> {
     use std::io::Read as _;
 
-    let mut child = clone::network_git_command(started_by, &[])
-        .args([
-            "-c",
-            "maintenance.auto=false",
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "fetch",
-            "--quiet",
-            "origin",
-        ])
+    let mut child = fetch_origin_command(repo_path, started_by)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -2820,6 +2837,9 @@ fn worktree_add_command(repo_path: &Path, worktree_path: &Path, branch: &str) ->
     // `--` so the commit-ish is a REF and never an option: without it
     // `git worktree add <path> --force` obeys the flag (measured on git 2.55).
     command.arg(worktree_path).args(["--", branch]);
+    // A prune-race refusal is matched by [`lost_the_prune_race`] in git's
+    // words, so they must not be translated.
+    command.env("LC_ALL", "C");
     command
 }
 
@@ -10949,6 +10969,41 @@ mod tests {
             current_branch_opt(&sibling).unwrap().as_deref(),
             Some("sibling"),
             "the sibling worktree must still work"
+        );
+    }
+
+    /// The `LC_ALL` a built git command carries, when it sets one.
+    fn lc_all(command: &Command) -> Option<String> {
+        command
+            .get_envs()
+            .filter(|(key, _)| *key == "LC_ALL")
+            .last()
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    /// The three commands whose output dux decides on by its English words run
+    /// with git's messages untranslated: a translated git's `fatal:` and `error:`
+    /// lines would stop the identity retry, the sign-in refusal and the
+    /// prune-race retry from ever firing.
+    #[test]
+    fn the_git_commands_whose_words_dux_reads_ask_for_no_translation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            lc_all(&commit_tree_command(root, "tree", &[])).as_deref(),
+            Some("C"),
+            "git commit-tree's identity refusal is matched"
+        );
+        assert_eq!(
+            lc_all(&fetch_origin_command(root, StartedBy::Background)).as_deref(),
+            Some("C"),
+            "git fetch's sign-in refusal is matched"
+        );
+        assert_eq!(
+            lc_all(&worktree_add_command(root, &root.join("agent"), "agent")).as_deref(),
+            Some("C"),
+            "git worktree add's prune-race refusal is matched"
         );
     }
 
