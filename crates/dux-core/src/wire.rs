@@ -12271,6 +12271,133 @@ mod tests {
                 .any(|status| status.key.is_none() && status.tone == "error"),
             "the error is said once, under the op's key: {drained:?}"
         );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{record:?}"
+        );
+    }
+
+    /// A project removal a client asked for under an operation, put off by a
+    /// reload, ends once as its success under the operation's own key, so the
+    /// client's busy is replaced rather than left beside a second toast.
+    #[test]
+    fn a_followed_project_removal_deferred_by_a_reload_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::RemoveProject {
+                    project_id: "p1".to_string(),
+                },
+                crate::operations::OperationKind::ProjectRemove,
+            )
+            .expect("the removal is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        assert!(engine.projects.is_empty(), "{drained:?}");
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("Removed project"), "{drained:?}");
+        assert!(
+            !drained.iter().any(|status| status.key.is_none()
+                && status.tone == "info"
+                && status.message.contains("Removed project")),
+            "the success is said once, under the op's key: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Succeeded,
+            "{record:?}"
+        );
+    }
+
+    /// A project delete a client asked for under an operation, put off by a
+    /// reload and refused on the drain because the project is already being
+    /// deleted, ends once as that warning under the operation's own key.
+    #[test]
+    fn a_followed_project_delete_deferred_by_a_reload_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_session(
+                "s1", "p1", "feat",
+            ));
+        // The first delete starts a cascade whose worktree removal is still
+        // running, so the project is being deleted from here on.
+        engine
+            .apply(crate::engine::Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1".to_string(),
+            })
+            .expect("the first delete starts");
+        assert!(
+            engine.project_is_being_deleted("p1"),
+            "test premise: the project deletion is still running"
+        );
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::DeleteProject {
+                    project_id: "p1".to_string(),
+                },
+                crate::operations::OperationKind::ProjectRemove,
+            )
+            .expect("the second delete is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "warning", "{drained:?}");
+        assert!(
+            ending.message.contains("is already being deleted"),
+            "{drained:?}"
+        );
+        assert!(
+            !drained.iter().any(|status| status.key.is_none()
+                && status.tone == "warning"
+                && status.message.contains("is already being deleted")),
+            "the warning is said once, under the op's key: {drained:?}"
+        );
     }
 
     /// A deferred web add whose config save is still being written when the

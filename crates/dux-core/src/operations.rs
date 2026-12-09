@@ -1519,7 +1519,7 @@ impl crate::engine::Engine {
             .map(|scope| std::mem::replace(&mut self.current_origin, scope));
         self.operation_in_dispatch = Some(id.clone());
         self.late_config_saves.begin_command();
-        let result = self.apply(command);
+        let mut result = self.apply(command);
         let still_writing = self.late_config_saves.command_left_writing();
         self.operation_in_dispatch = None;
         if let Some(origin) = caller_origin {
@@ -1544,7 +1544,7 @@ impl crate::engine::Engine {
                 now,
             ));
         }
-        match &result {
+        match &mut result {
             Ok(reaction) => {
                 // A project add answers with its outcome alone, which says
                 // nothing on a surface; the keyed final it ends on is what the
@@ -1577,17 +1577,18 @@ impl crate::engine::Engine {
                     },
                     now,
                 );
-                // A failure said as a bare status ends the client's operation,
-                // so it goes out under the operation's key, replacing its busy.
-                let failed = status.as_ref().is_some_and(|s| {
-                    StatusTone::from_wire(&s.tone) == StatusTone::Error
+                // A final said as a bare status ends the client's operation, so
+                // it goes out under the operation's key, whatever its tone,
+                // replacing the client's busy rather than arriving beside it.
+                let ended = status.as_ref().is_some_and(|s| {
+                    StatusTone::from_wire(&s.tone) != StatusTone::Busy
                         && s.key.as_deref() == Some(id.as_str())
-                        && matches!(reaction, crate::engine::EventReaction::Status(_))
                 });
-                if (keyed_add || failed)
-                    && let Some(status) = status
-                {
+                if keyed_add && let Some(status) = status {
                     return Ok(crate::engine::EventReaction::Status(status.into_update()));
+                }
+                if ended {
+                    stamp_status_key(reaction, &id);
                 }
             }
             Err(error) => {
@@ -1784,6 +1785,26 @@ impl crate::engine::Engine {
     /// reads still lets go of them.
     pub(crate) fn prune_operations(&self) {
         self.operations.prune(Instant::now());
+    }
+}
+
+/// Write `key` onto every status `reaction` carries with no key of its own, so a
+/// client that asked under that operation id replaces its busy rather than
+/// getting a second, unkeyed status beside it. A status that already names a key
+/// keeps it, and a reaction with no status is left as it is.
+fn stamp_status_key(reaction: &mut crate::engine::EventReaction, key: &str) {
+    match reaction {
+        crate::engine::EventReaction::Status(update) => {
+            if update.key.is_none() {
+                update.key = Some(key.to_string());
+            }
+        }
+        crate::engine::EventReaction::Multi(items) => {
+            for item in items {
+                stamp_status_key(item, key);
+            }
+        }
+        _ => {}
     }
 }
 
