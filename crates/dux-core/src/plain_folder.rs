@@ -767,8 +767,7 @@ impl PreparedDelete {
                     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
             }
             DeleteKind::Directory(dir_fd) => {
-                remove_dir_contents(&dir_fd).map_err(PlainFolderDeleteError::Io)?;
-                drop(dir_fd);
+                remove_dir_contents(dir_fd).map_err(PlainFolderDeleteError::Io)?;
                 verify_unchanged()?;
                 unlinkat(&self.parent_fd, &self.leaf, AtFlags::REMOVEDIR)
                     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
@@ -1171,44 +1170,73 @@ fn classify_ancestor_error(
 
 /// Remove every entry inside `dir_fd` using only descriptor-relative calls and
 /// `O_NOFOLLOW`, so symlinks at any depth are unlinked rather than followed.
-fn remove_dir_contents(dir_fd: &OwnedFd) -> std::io::Result<()> {
-    for _ in 0..16 {
-        let names = dir_entry_names(dir_fd)?;
-        if names.is_empty() {
-            return Ok(());
+fn remove_dir_contents(dir_fd: OwnedFd) -> std::io::Result<()> {
+    /// One directory still being emptied; a directory nested thousands of
+    /// levels deep costs one of these on the heap, never the caller's stack.
+    struct Level {
+        dir: OwnedFd,
+        /// The name this directory has in its parent, which the parent unlinks
+        /// once this directory is empty; `None` for `dir_fd` itself.
+        name: Option<CString>,
+        /// Entries of the current pass not handled yet.
+        remaining: std::collections::VecDeque<CString>,
+        /// How many passes have listed this directory's entries, out of the 16
+        /// that entries arriving during the deletion allow.
+        passes: u8,
+    }
+    let mut levels = vec![Level {
+        dir: dir_fd,
+        name: None,
+        remaining: std::collections::VecDeque::new(),
+        passes: 0,
+    }];
+    loop {
+        let top = levels.len() - 1;
+        if levels[top].remaining.is_empty() && levels[top].passes < 16 {
+            levels[top].remaining = dir_entry_names(&levels[top].dir)?.into();
+            levels[top].passes += 1;
         }
-        for name in names {
-            let st = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => st,
+        let Some(name) = levels[top].remaining.pop_front() else {
+            let finished = levels.pop().expect("the level being emptied");
+            let Some(name) = finished.name else {
+                return Ok(());
+            };
+            let parent = levels.last().expect("the parent of a nested level");
+            match unlinkat(&parent.dir, &name, AtFlags::REMOVEDIR) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(err) => return Err(err.into()),
+            }
+            continue;
+        };
+        let st = match statat(&levels[top].dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(Errno::NOENT) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+            let child_fd = match openat(
+                &levels[top].dir,
+                &name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => fd,
                 Err(Errno::NOENT) => continue,
                 Err(err) => return Err(err.into()),
             };
-            if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-                let child_fd = match openat(
-                    dir_fd,
-                    &name,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                ) {
-                    Ok(fd) => fd,
-                    Err(Errno::NOENT) => continue,
-                    Err(err) => return Err(err.into()),
-                };
-                remove_dir_contents(&child_fd)?;
-                drop(child_fd);
-                match unlinkat(dir_fd, &name, AtFlags::REMOVEDIR) {
-                    Ok(()) | Err(Errno::NOENT) => {}
-                    Err(err) => return Err(err.into()),
-                }
-            } else {
-                match unlinkat(dir_fd, &name, AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => {}
-                    Err(err) => return Err(err.into()),
-                }
+            levels.push(Level {
+                dir: child_fd,
+                name: Some(name),
+                remaining: std::collections::VecDeque::new(),
+                passes: 0,
+            });
+        } else {
+            match unlinkat(&levels[top].dir, &name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(err) => return Err(err.into()),
             }
         }
     }
-    Ok(())
 }
 
 /// Permanently delete a file, symlink, or directory inside a plain folder,
@@ -1485,6 +1513,53 @@ mod tests {
         assert!(fs::symlink_metadata(root.join("self")).is_err());
         assert!(root.join(MARKER_FILE_NAME).exists());
         assert!(root.join("notes.md").exists());
+    }
+
+    /// A folder nested far deeper than a thread's stack can be walked without
+    /// keeping the depth on the stack.
+    #[test]
+    fn deleting_a_folder_nested_thousands_of_levels_deep_finishes() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        // The walk holds one descriptor per level, so the tree needs an
+        // open-file limit that covers it; a test process inherits the shell's.
+        let depth = 10_000;
+        let needed = depth + 64;
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+        if limit.current.is_none_or(|current| current < needed) {
+            rustix::process::setrlimit(
+                rustix::process::Resource::Nofile,
+                rustix::process::Rlimit {
+                    current: limit.maximum,
+                    maximum: limit.maximum,
+                },
+            )
+            .expect("raise the open-file limit for the deep tree");
+        }
+        let mut level = open(
+            &created.path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("open the created folder");
+        for _ in 0..depth {
+            rustix::fs::mkdirat(&level, "deep", Mode::from_bits_truncate(0o755))
+                .expect("make a level");
+            let next = openat(
+                &level,
+                "deep",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .expect("open the level below");
+            level = next;
+        }
+        drop(level);
+
+        delete_entry(&created.path, "deep", || Ok(Cleared::any_for_tests()))
+            .expect("delete the deep folder");
+        assert!(!created.path.join("deep").exists());
+        assert!(created.path.join(MARKER_FILE_NAME).exists());
     }
 
     #[test]
