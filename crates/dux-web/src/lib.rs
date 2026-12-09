@@ -3214,7 +3214,8 @@ mod tests {
         let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
         let shutdown =
             crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
-        let (console, sink) = crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let (console, sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
         let status = crate::serve_legs::LegStatus::default();
 
         // A listener replaced the leg on that address, and then the older leg
@@ -3259,10 +3260,7 @@ mod tests {
             "a leg nothing replaced must warn: {}",
             sink.contents()
         );
-        assert!(
-            status.pending_deadline().is_some(),
-            "and tell the surfaces"
-        );
+        assert!(status.pending_deadline().is_some(), "and tell the surfaces");
         assert!(!shutdown.has_leg(alone), "and be forgotten");
     }
 

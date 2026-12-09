@@ -3591,12 +3591,12 @@ impl EngineService {
             // A change that waited for a raw save is handled once the save has
             // landed, ahead of what arrived after it; a new save puts it back
             // in the wait.
-            let admitted =
-                if self.pending_raw_saves.is_empty() && !self.raw_save_waiters.is_empty() {
-                    Ok(Some(self.raw_save_waiters.remove(0)))
-                } else {
-                    self.req_rx.try_recv().map(|req| admit_request(engine, req))
-                };
+            let admitted = if self.pending_raw_saves.is_empty() && !self.raw_save_waiters.is_empty()
+            {
+                Ok(Some(self.raw_save_waiters.remove(0)))
+            } else {
+                self.req_rx.try_recv().map(|req| admit_request(engine, req))
+            };
             let req = match admitted {
                 Ok(Some(req)) => req,
                 Ok(None) => continue,
@@ -4902,10 +4902,7 @@ impl std::error::Error for RawEditStop {}
 
 /// Read the raw `config.toml` for the browser's editor off the engine's loop:
 /// a stalled disk read must not hold the loop, which every request goes through.
-fn read_raw_config_off_loop(
-    engine: &Engine,
-    reply: oneshot::Sender<Result<RawConfig, String>>,
-) {
+fn read_raw_config_off_loop(engine: &Engine, reply: oneshot::Sender<Result<RawConfig, String>>) {
     let path = engine.paths.config_path.clone();
     // The render a missing file answers with, built here since the thread
     // cannot borrow the engine's config.
