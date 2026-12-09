@@ -2353,10 +2353,7 @@ impl AttachedPtySocket<'_> {
     /// The peer has sent nothing past [`PONG_DEADLINE`]: close the half-open socket so its
     /// connection slot and the session's lease are freed.
     async fn close_quiet_peer(&self) -> PtyLoopAction {
-        dux_core::logger::info(&crate::pty_log::describe_connection_reaped(
-            self.conn_id,
-            crate::pty_log::FailedSend::LivenessPing,
-        ));
+        dux_core::logger::info(&crate::pty_log::describe_quiet_peer(self.conn_id));
         send_close(self.sink, Message::Close(None)).await;
         PtyLoopAction::Break
     }
