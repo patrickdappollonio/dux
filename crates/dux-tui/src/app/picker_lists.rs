@@ -711,6 +711,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                     content: String::new(),
                     scroll_offset: 0,
                     wrap_width: 0,
+                    wrapped: Vec::new(),
                     focus: StartupCommandLogFocus::List,
                 })
             };

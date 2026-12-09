@@ -584,6 +584,7 @@ pub(super) mod tests {
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         assert_eq!(
@@ -936,6 +937,7 @@ pub(super) mod tests {
                     content: String::new(),
                     scroll_offset: 0,
                     wrap_width: 0,
+                    wrapped: Vec::new(),
                     focus: StartupCommandLogFocus::List,
                 }),
             ),

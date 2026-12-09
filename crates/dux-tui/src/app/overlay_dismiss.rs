@@ -1308,6 +1308,7 @@ mod tests {
             content: "line one\nline two".to_string(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         app.startup_log_selection = None;

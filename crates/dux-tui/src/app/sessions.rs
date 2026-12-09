@@ -4154,6 +4154,7 @@ impl App {
         if let PromptState::StartupCommandLogs(prompt) = &mut self.prompt {
             prompt.selected = selected.min(count.saturating_sub(1));
             prompt.content = format!("Reading {display_name}...");
+            prompt.wrapped.clear();
             prompt.scroll_offset = 0;
         }
         self.startup_log_selection = None;
@@ -4182,6 +4183,7 @@ impl App {
             Ok(content) => content,
             Err(err) => format!("Could not read {}: {err}", path.display()),
         };
+        prompt.wrapped.clear();
         prompt.scroll_offset = 0;
     }
 
@@ -4204,6 +4206,7 @@ impl App {
             // Inherit the width the promoting picker was measured at, so a
             // promotion that keeps the same body width keeps its scroll.
             wrap_width: prompt.wrap_width,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: Some(Box::new(prompt.clone())),

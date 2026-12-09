@@ -12441,8 +12441,12 @@ impl App {
             .style(Style::default().bg(self.theme.overlay_bg));
         let body_inner = body_block.inner(body_area);
         body_block.render(body_area, frame.buffer_mut());
-        let content_lines =
-            crate::app::input::startup_command_log_visual_lines(&prompt.content, body_inner.width);
+        let content_lines = crate::app::startup_log_rows(
+            &prompt.content,
+            &prompt.wrapped,
+            prompt.wrap_width,
+            body_inner.width,
+        );
         let max_scroll = u16::try_from(content_lines.len())
             .unwrap_or(u16::MAX)
             .saturating_sub(body_inner.height);
@@ -14464,11 +14468,17 @@ impl App {
         let Some(viewer) = &mut self.startup_log_viewer else {
             return;
         };
-        let lines =
-            crate::app::input::startup_command_log_visual_lines(&viewer.content, term_area.width);
-        let max_scroll = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(term_area.height);
+        let max_scroll = {
+            let lines = crate::app::startup_log_rows(
+                &viewer.content,
+                &viewer.wrapped,
+                viewer.wrap_width,
+                term_area.width,
+            );
+            u16::try_from(lines.len())
+                .unwrap_or(u16::MAX)
+                .saturating_sub(term_area.height)
+        };
         viewer.scroll_offset = viewer.scroll_offset.min(max_scroll);
         let query = viewer.search.text.trim().to_lowercase();
         // A selection indexes text wrapped at `wrap_width`; at another width it
@@ -14478,11 +14488,17 @@ impl App {
             .startup_log_selection
             .as_ref()
             .filter(|_| viewer.wrap_width == 0 || viewer.wrap_width == term_area.width);
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            term_area.width,
+        );
 
         paint_startup_log_rows(
             frame,
             term_area,
-            (&lines, viewer.scroll_offset),
+            (lines.as_ref(), viewer.scroll_offset),
             &query,
             &self.theme,
             selection,
@@ -27134,6 +27150,7 @@ mod tests {
             content,
             scroll_offset: scroll,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: crate::app::text_input::TextInput::new(),
             searching: false,
             return_to: None,
@@ -27243,6 +27260,106 @@ mod tests {
         );
     }
 
+    /// A startup-log frame draws the rows kept for the log instead of wrapping
+    /// the whole log again: a log can be megabytes long, so its rows are worked
+    /// out again only when the text or the width changes.
+    #[test]
+    fn the_fullscreen_startup_log_frame_draws_the_rows_kept_for_it() {
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+
+        let first = rendered_screen(&mut app);
+        assert!(first.contains("two"), "the log is drawn: {first}");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        assert!(
+            !viewer.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        viewer.wrapped = vec!["a kept row".to_string()];
+
+        let second = rendered_screen(&mut app);
+        assert!(
+            second.contains("a kept row"),
+            "the next frame draws the kept rows: {second}"
+        );
+        assert!(
+            !second.contains("two"),
+            "and works nothing out again: {second}"
+        );
+    }
+
+    /// The picker's frame draws the rows kept for its output, and a replaced
+    /// run is wrapped as itself rather than drawn as the rows kept for the run
+    /// before it.
+    #[test]
+    fn the_startup_log_picker_frame_draws_the_rows_kept_for_its_output() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "my-proj".to_string(),
+            entries: vec![dux_core::startup::StartupCommandLogEntry {
+                path: std::path::PathBuf::from("/tmp/startup.log"),
+                display_name: "startup.log".to_string(),
+                modified_at: None,
+            }],
+            selected: 0,
+            filter: crate::app::text_input::TextInput::new(),
+            searching: false,
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+
+        let first = rendered_screen(&mut app);
+        assert!(first.contains("two"), "the output is drawn: {first}");
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            !prompt.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        prompt.wrapped = vec!["a kept row".to_string()];
+
+        let second = rendered_screen(&mut app);
+        assert!(
+            second.contains("a kept row"),
+            "the next frame draws the kept rows: {second}"
+        );
+        assert!(
+            !second.contains("two"),
+            "and works nothing out again: {second}"
+        );
+
+        app.apply_startup_command_log_content(
+            std::path::Path::new("/tmp/startup.log"),
+            Ok("fresh output".to_string()),
+        );
+        let third = rendered_screen(&mut app);
+        assert!(
+            third.contains("fresh output"),
+            "the new output is wrapped and drawn: {third}"
+        );
+        assert!(
+            !third.contains("a kept row"),
+            "the rows kept for the old text are gone: {third}"
+        );
+    }
+
     /// Open the Startup Command Logs overlay with `rows` lines of output and
     /// `scroll` applied to the Output body.
     fn startup_command_logs_frame(
@@ -27272,6 +27389,7 @@ mod tests {
             content,
             scroll_offset: scroll,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).expect("terminal");
@@ -27987,6 +28105,7 @@ mod tests {
                 content: String::new(),
                 scroll_offset: 0,
                 wrap_width: 0,
+                wrapped: Vec::new(),
                 focus: StartupCommandLogFocus::List,
             })
         };

@@ -378,6 +378,7 @@ fn every_surface(bindings: fn() -> RuntimeBindings, width: u16, height: u16) -> 
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching,
             return_to: None,

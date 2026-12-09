@@ -1896,6 +1896,10 @@ pub(crate) struct StartupCommandLogPrompt {
     /// The body width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once; every index is into text wrapped at that width.
     pub(crate) wrap_width: u16,
+    /// The output's rows wrapped at `wrap_width`, empty until a frame wraps
+    /// them and cleared wherever `content` is replaced: a log can be megabytes
+    /// long, so a frame or a scroll key must not wrap all of it again.
+    pub(crate) wrapped: Vec<String>,
     pub(crate) focus: StartupCommandLogFocus,
     /// The project action list this was opened from, which closing it steps back
     /// to; `None` when nothing is behind it.
@@ -1912,11 +1916,33 @@ pub(crate) struct StartupLogViewer {
     /// The pane width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once.
     pub(crate) wrap_width: u16,
+    /// The content's rows wrapped at `wrap_width`, empty until a frame wraps
+    /// them: a log can be megabytes long, so a frame or a scroll key must not
+    /// wrap all of it again.
+    pub(crate) wrapped: Vec<String>,
     pub(crate) search: TextInput,
     pub(crate) searching: bool,
     /// The picker this viewer was promoted from, restored when it closes;
     /// `None` means closing it closes outright.
     pub(crate) return_to: Option<Box<StartupCommandLogPrompt>>,
+}
+
+/// The rows `content` wraps to at `width`: the ones kept for that text and
+/// width when there are any, so a frame or a scroll key never wraps a log that
+/// can be megabytes long, else a fresh wrap the frame's end keeps.
+pub(crate) fn startup_log_rows<'a>(
+    content: &str,
+    kept: &'a [String],
+    wrap_width: u16,
+    width: u16,
+) -> std::borrow::Cow<'a, [String]> {
+    if wrap_width == width && !kept.is_empty() {
+        std::borrow::Cow::Borrowed(kept)
+    } else {
+        std::borrow::Cow::Owned(crate::app::input::startup_command_log_visual_lines(
+            content, width,
+        ))
+    }
 }
 
 /// One rendered row of the worktree manager's list, deliberately separate from

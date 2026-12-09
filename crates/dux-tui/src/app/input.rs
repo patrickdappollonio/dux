@@ -1020,11 +1020,17 @@ pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
         .collect()
 }
 
-fn startup_command_log_max_scroll(content: &str, body: Option<Rect>) -> u16 {
+fn startup_command_log_max_scroll(prompt: &StartupCommandLogPrompt, body: Option<Rect>) -> u16 {
     let Some(body) = body else {
         return u16::MAX;
     };
-    u16::try_from(startup_command_log_visual_lines(content, body.width).len())
+    let lines = crate::app::startup_log_rows(
+        &prompt.content,
+        &prompt.wrapped,
+        prompt.wrap_width,
+        body.width,
+    );
+    u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .saturating_sub(body.height)
 }
@@ -1038,7 +1044,7 @@ fn scroll_startup_command_log(
         prompt.scroll_offset = prompt
             .scroll_offset
             .saturating_add(delta.cast_unsigned())
-            .min(startup_command_log_max_scroll(&prompt.content, body));
+            .min(startup_command_log_max_scroll(prompt, body));
     } else {
         prompt.scroll_offset = prompt.scroll_offset.saturating_sub(delta.unsigned_abs());
     }
@@ -2468,7 +2474,13 @@ impl App {
         let Some(area) = self.mouse_layout.focused_term else {
             return 0;
         };
-        u16::try_from(startup_command_log_visual_lines(&viewer.content, area.width).len())
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            area.width,
+        );
+        u16::try_from(lines.len())
             .unwrap_or(u16::MAX)
             .saturating_sub(area.height)
     }
@@ -2497,25 +2509,26 @@ impl App {
             && let Some(viewer) = self.startup_log_viewer.as_ref()
         {
             let width = area.width;
-            if viewer.wrap_width == width {
+            if viewer.wrap_width == width && !viewer.wrapped.is_empty() {
                 return;
             }
             let known = viewer.wrap_width != 0;
-            let old_width = viewer.wrap_width;
             let query = viewer.search.text.trim().to_lowercase();
+            // The rows kept from the old width still name the search's old offset.
+            let offset_is_the_searchs = known
+                && !query.is_empty()
+                && viewer
+                    .wrapped
+                    .iter()
+                    .position(|line| line.to_lowercase().contains(&query))
+                    .and_then(|index| u16::try_from(index).ok())
+                    .is_some_and(|old_index| old_index == viewer.scroll_offset);
             let lines = startup_command_log_visual_lines(&viewer.content, width);
             let max_scroll = u16::try_from(lines.len())
                 .unwrap_or(u16::MAX)
                 .saturating_sub(area.height);
             // Rebase only while the offset is still the search's: anywhere else
             // the user scrolled away, and a resize clamps rather than snapping back.
-            let offset_is_the_searchs = known
-                && !query.is_empty()
-                && startup_command_log_visual_lines(&viewer.content, old_width)
-                    .iter()
-                    .position(|line| line.to_lowercase().contains(&query))
-                    .and_then(|index| u16::try_from(index).ok())
-                    .is_some_and(|old_index| old_index == viewer.scroll_offset);
             let rebased = if offset_is_the_searchs {
                 lines
                     .iter()
@@ -2525,6 +2538,7 @@ impl App {
                 None
             };
             if let Some(viewer) = self.startup_log_viewer.as_mut() {
+                viewer.wrapped = lines;
                 viewer.wrap_width = width;
                 if !known {
                     return;
@@ -2541,20 +2555,20 @@ impl App {
         let PromptState::StartupCommandLogs(prompt) = &mut self.prompt else {
             return;
         };
-        if prompt.wrap_width == body.width {
+        if prompt.wrap_width == body.width && !prompt.wrapped.is_empty() {
             return;
         }
         let known = prompt.wrap_width != 0;
+        prompt.wrapped = startup_command_log_visual_lines(&prompt.content, body.width);
         prompt.wrap_width = body.width;
         if !known {
             return;
         }
         // The picker's filter searches RUNS, not the body text, so there is no
         // logical match to rebase onto here; clamping is all this half can do.
-        let max_scroll =
-            u16::try_from(startup_command_log_visual_lines(&prompt.content, body.width).len())
-                .unwrap_or(u16::MAX)
-                .saturating_sub(body.height);
+        let max_scroll = u16::try_from(prompt.wrapped.len())
+            .unwrap_or(u16::MAX)
+            .saturating_sub(body.height);
         prompt.scroll_offset = prompt.scroll_offset.min(max_scroll);
         self.startup_log_selection = None;
     }
@@ -2571,7 +2585,13 @@ impl App {
         let Some(width) = self.mouse_layout.focused_term.map(|area| area.width) else {
             return;
         };
-        if let Some(index) = startup_command_log_visual_lines(&viewer.content, width)
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            width,
+        );
+        if let Some(index) = lines
             .iter()
             .position(|line| line.to_lowercase().contains(&query))
         {
@@ -15498,6 +15518,7 @@ not_a_real_action = ["x"]
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         }
     }
@@ -31556,6 +31577,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31597,6 +31619,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31685,6 +31708,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31727,6 +31751,7 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31817,6 +31842,7 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31898,6 +31924,7 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         let layout = |body: Rect| OverlayMouseLayout::StartupCommandLogs {
@@ -31964,6 +31991,7 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -32029,6 +32057,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -32068,6 +32097,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         let body = |app: &App| match app.overlay_layout.active {
@@ -32105,6 +32135,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -32160,6 +32191,7 @@ cyan = "#00ffff"
             content: "first line\nsecond line".to_string(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -32232,6 +32264,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 10,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -41968,6 +42001,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -42112,6 +42146,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
 
@@ -43101,6 +43136,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         render_once(&mut app);

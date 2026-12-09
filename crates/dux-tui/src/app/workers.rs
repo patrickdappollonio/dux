@@ -1534,6 +1534,7 @@ impl App {
             content: listing.content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
     }
