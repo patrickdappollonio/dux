@@ -2500,9 +2500,10 @@ impl App {
         }
     }
 
-    /// Retire startup-log state that only made sense at its computed width, once
-    /// per frame after layout: a width change makes every wrapped index name
-    /// different text, so the selection is dropped and the search's offset is rebased.
+    /// Keep the startup-log surfaces' wrapped rows at this frame's width, once
+    /// per frame after layout, and retire index state that only made sense at
+    /// the old width: a width change makes every wrapped index name different
+    /// text, so the selection is dropped and the search's offset is rebased.
     pub(crate) fn reconcile_startup_log_wrap_width(&mut self) {
         if matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog)
             && let Some(area) = self.mouse_layout.focused_term
