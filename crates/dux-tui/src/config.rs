@@ -161,7 +161,7 @@ const RETIRED_KEY_ACTIONS: &[&str] = &[
 /// Removes `[keys]` entries for retired actions so an old config that still binds
 /// them does not fail `validate_keys`. Returns whether the document changed.
 fn prune_retired_key_actions(doc: &mut DocumentMut) -> bool {
-    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
+    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_like_mut) else {
         return false;
     };
     let mut changed = false;
@@ -229,7 +229,7 @@ fn key_string_list(item: &Item) -> Option<Vec<String>> {
 /// Moves `[keys]` entries for folded actions onto the action that absorbed them,
 /// unioning with any bindings already there. Returns whether the document changed.
 fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
-    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
+    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_like_mut) else {
         return false;
     };
     let mut changed = false;
@@ -273,7 +273,7 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
                 for key in &merged {
                     array.push(key.as_str());
                 }
-                keys[current] = toml_edit::value(array);
+                keys.insert(current, toml_edit::value(array));
                 dux_core::logger::info(&format!(
                     "[keys] \"{legacy}\" {relation} \"{current}\"; merged its keys in, \
                      leaving {current} = {merged:?}"
@@ -4357,6 +4357,37 @@ oneshot_output = "stdout"
         assert!(
             providers.iter().all(|(name, _)| *name != "gemini"),
             "gemini was retired and must not ship as a default provider"
+        );
+    }
+
+    #[test]
+    fn the_key_migrations_reach_an_inline_keys_table() {
+        // The inline table and the dotted spelling carry the same rows as
+        // `[keys]`, so a retired or renamed action must be migrated there too.
+        let mut doc: DocumentMut =
+            "keys = { generate_commit_message = [\"ctrl-g\"], exit_interactive = [\"ctrl-x\"] }\n"
+                .parse()
+                .expect("parse doc");
+
+        assert!(
+            prune_retired_key_actions(&mut doc),
+            "the retired action should be pruned"
+        );
+        assert!(
+            fold_legacy_key_actions(&mut doc),
+            "the folded action should be moved"
+        );
+        assert!(
+            doc["keys"].get("generate_commit_message").is_none(),
+            "the retired action must be removed from the inline table"
+        );
+        assert!(
+            doc["keys"].get("exit_interactive").is_none(),
+            "the legacy action must be moved out of the inline table"
+        );
+        assert!(
+            doc["keys"].get("toggle_fullscreen").is_some(),
+            "the binding must survive under the action that absorbed it"
         );
     }
 
