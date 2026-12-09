@@ -1511,11 +1511,20 @@ impl crate::engine::Engine {
         };
         let now = Instant::now();
         let before = IdSnapshot::of(self);
+        // A web project add's statuses go to the connection that asked for it.
+        let caller_origin = self
+            .pending_web_add_project_ops
+            .get(&id)
+            .map(|op| op.scope().clone())
+            .map(|scope| std::mem::replace(&mut self.current_origin, scope));
         self.operation_in_dispatch = Some(id.clone());
         self.late_config_saves.begin_command();
         let result = self.apply(command);
         let still_writing = self.late_config_saves.command_left_writing();
         self.operation_in_dispatch = None;
+        if let Some(origin) = caller_origin {
+            self.current_origin = origin;
+        }
         // Held back again behind a reload this drain started: nothing has
         // happened yet, so the record waits for the drain that runs it.
         if self
@@ -1524,6 +1533,16 @@ impl crate::engine::Engine {
             .any(|op| op.as_deref() == Some(id.as_str()))
         {
             return result;
+        }
+        if let Some(op) = self.pending_web_add_project_ops.remove(&id) {
+            return Ok(self.end_deferred_web_project_add(
+                &id,
+                op,
+                &result,
+                still_writing,
+                &before,
+                now,
+            ));
         }
         match &result {
             Ok(reaction) => {
@@ -1568,6 +1587,67 @@ impl crate::engine::Engine {
             }
         }
         result
+    }
+
+    /// End a web project add a config reload put off, now that the drain ran
+    /// it: its op resolves to what the add did, under its own key, and a save
+    /// still being written keeps its own busy beside that final.
+    fn end_deferred_web_project_add(
+        &self,
+        id: &str,
+        op: crate::engine::HandlerStatusOp<crate::engine::WebAddProjectOutcome>,
+        result: &anyhow::Result<crate::engine::EventReaction>,
+        still_writing: Option<String>,
+        before: &IdSnapshot,
+        now: Instant,
+    ) -> crate::engine::EventReaction {
+        use crate::engine::{EventReaction, WebAddProjectOutcome};
+        self.operations
+            .note(id, &before.changes_to(&IdSnapshot::of(self)));
+        let said = result
+            .as_ref()
+            .map(crate::wire::wire_statuses_from_reaction)
+            .unwrap_or_default();
+        let added = result.as_ref().ok().and_then(crate::wire::added_project);
+        let outcome = match (&added, result) {
+            (Some((_, status_message)), _) => WebAddProjectOutcome::Added {
+                status_message: status_message.clone(),
+            },
+            (None, Ok(_)) => WebAddProjectOutcome::AddFailed {
+                message: crate::wire::ProjectAddResult {
+                    statuses: said.clone(),
+                    added: None,
+                }
+                .failure(
+                    &"A deferred config change failed after reload: the add did not say why."
+                        .into(),
+                ),
+            },
+            (None, Err(error)) => WebAddProjectOutcome::AddFailed {
+                message: format!("A deferred config change failed after reload: {error:#}").into(),
+            },
+        };
+        let mut ending =
+            crate::wire::wire_statuses_from_reaction(&op.resolve(&outcome).into_reaction());
+        let running = still_writing.filter(|_| added.is_some());
+        self.settle_operation(
+            id,
+            running,
+            ending.first_mut(),
+            None,
+            Settle {
+                may_rekey: false,
+                stamp_key: true,
+            },
+            now,
+        );
+        EventReaction::Multi(
+            said.into_iter()
+                .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
+                .chain(ending)
+                .map(|status| EventReaction::Status(status.into_update()))
+                .collect(),
+        )
     }
 
     /// Leave the record waiting on the key its change still runs under, or end it

@@ -1629,7 +1629,7 @@ pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusTex
 
 /// The project a project add created and the engine's sentence about it, in a
 /// bare outcome or beside the busy of a `config.toml` write still running.
-fn added_project(reaction: &EventReaction) -> Option<(String, StatusText)> {
+pub(crate) fn added_project(reaction: &EventReaction) -> Option<(String, StatusText)> {
     match reaction {
         EventReaction::ProjectPersistenceOutcome(outcome) => match &outcome.view {
             ProjectPersistenceView::Added {
@@ -4635,17 +4635,17 @@ impl Engine {
                 .any(|deferred| deferred.as_deref() == Some(id.as_str()))
         });
 
+        // The engine put the command off behind a config reload: the add has not
+        // run, and the reload's drain runs it and resolves the op, which stays
+        // pending meanwhile, so nothing is settled while it waits.
+        if deferred {
+            return Vec::new();
+        }
         // Resolve the add-project op against the same outcome the statuses carry, so the final
         // replaces the busy; with no op registered, fall back to the statuses.
         if let Some(id) = status_op_id
             && let Some(op) = self.pending_web_add_project_ops.remove(id)
         {
-            // The engine put the command off behind a config reload: the add has
-            // not run, and the reload's drain runs it under the op's key and
-            // ends the record there, so nothing is settled while it waits.
-            if deferred {
-                return Vec::new();
-            }
             // No project says the add did not run: a save still being written
             // answers the added view beside its busy, so the only way here is a
             // reaction that registered nothing.
@@ -12052,18 +12052,20 @@ mod tests {
         );
     }
 
-    /// A reload barrier puts the add off: nothing is settled while it waits,
-    /// and the drain that runs the add then ends the op once, under its own
-    /// key, as the success it turned out to be, with the project in its record.
-    #[test]
-    fn a_web_project_add_deferred_by_a_reload_ends_once_after_the_drain() {
-        let (mut engine, _tmp) = test_engine();
+    /// Open a reload barrier and put off behind it a web project add of `/p`
+    /// that the connection `scope` asked for; answers the add's op id once
+    /// nothing has been settled or registered.
+    fn defer_a_web_project_add(
+        engine: &mut Engine,
+        scope: crate::statusline::StatusScope,
+    ) -> String {
         engine
             .apply(crate::engine::Command::ReloadConfig)
             .expect("a reload");
         assert!(engine.reloading, "the reload barrier is open");
         let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
-            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o));
+            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o))
+            .with_scope(scope);
         let op_id = op.id().to_string();
         engine.open_operation(&op_id, crate::operations::OperationKind::ProjectAdd);
         engine.pending_web_add_project_ops.insert(op_id.clone(), op);
@@ -12088,6 +12090,138 @@ mod tests {
             engine.projects.is_empty(),
             "a deferred add registers nothing yet"
         );
+        op_id
+    }
+
+    /// Let the reload end and drain what it put off; answers what the drain said.
+    fn drain_the_reload(engine: &mut Engine) -> Vec<WireStatus> {
+        let event = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the reload's event");
+        assert!(
+            matches!(event, crate::worker::WorkerEvent::ConfigReloadReady(_)),
+            "the reload finishes: {event:?}"
+        );
+        wire_statuses_from_reaction(&engine.process_worker_event(event))
+    }
+
+    /// The one status `drained` says under `op_id`.
+    fn the_final_under<'a>(drained: &'a [WireStatus], op_id: &str) -> &'a WireStatus {
+        let finals: Vec<&WireStatus> = drained
+            .iter()
+            .filter(|status| status.key.as_deref() == Some(op_id))
+            .collect();
+        assert_eq!(
+            finals.len(),
+            1,
+            "the op ends once, under its own key: {drained:?}"
+        );
+        finals[0]
+    }
+
+    /// A deferred web add that fails when the drain runs it, because its config
+    /// write is rolled back or its folder is being removed, ends once as that
+    /// failure under the op's own key, so the browser's busy is replaced.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_that_fails_on_the_drain_ends_as_that_failure() {
+        for (why, needle) in [
+            ("rolled back", "was rolled back"),
+            ("removed", "add a project there"),
+        ] {
+            let (mut engine, _tmp) = test_engine();
+            let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
+            let _removal = (why == "removed").then(|| engine.worktree_ops().announce_removal("/p"));
+            if why == "rolled back" {
+                engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+            }
+
+            let drained = drain_the_reload(&mut engine);
+
+            assert!(engine.projects.is_empty(), "{why}: {drained:?}");
+            let ending = the_final_under(&drained, &op_id);
+            assert_eq!(ending.tone, "error", "{why}: {drained:?}");
+            assert!(ending.message.contains(needle), "{why}: {drained:?}");
+            assert!(
+                !drained
+                    .iter()
+                    .any(|status| status.key.is_none() && status.tone == "error"),
+                "{why}: the failure is said once, under the op's key: {drained:?}"
+            );
+            let record = engine
+                .operations
+                .view(&op_id, std::time::Instant::now())
+                .expect("the op's record");
+            assert_eq!(
+                record.state,
+                crate::operations::OperationState::Failed,
+                "{why}: {record:?}"
+            );
+        }
+    }
+
+    /// A deferred web add whose config save is still being written when the
+    /// drain runs it has added the project: it ends once as that success under
+    /// the op's key, its record lists the project, and the save's busy is kept.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_and_still_saving_on_the_drain_ends_as_a_success() {
+        let (mut engine, _tmp) = test_engine();
+        let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+
+        let drained = drain_the_reload(&mut engine);
+        drop(held);
+
+        assert_eq!(engine.projects.len(), 1, "{drained:?}");
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("added project"), "{drained:?}");
+        assert!(
+            drained
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "the save's own progress status is kept: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.created,
+            vec![engine.projects[0].id.clone()],
+            "the record lists the project the add created"
+        );
+    }
+
+    /// The ending of a deferred web add goes only to the connection that asked
+    /// for it, as an add that was not put off does.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_ends_on_the_connection_that_asked() {
+        let (mut engine, _tmp) = test_engine();
+        let asker = crate::statusline::StatusScope::Connection("conn-7".to_string());
+        let op_id = defer_a_web_project_add(&mut engine, asker.clone());
+
+        let drained = drain_the_reload(&mut engine);
+
+        assert_eq!(engine.projects.len(), 1, "{drained:?}");
+        assert_eq!(
+            the_final_under(&drained, &op_id).scope,
+            asker,
+            "{drained:?}"
+        );
+    }
+
+    /// A reload barrier puts the add off: nothing is settled while it waits,
+    /// and the drain that runs the add then ends the op once, under its own
+    /// key, as the success it turned out to be, with the project in its record.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_ends_once_after_the_drain() {
+        let (mut engine, _tmp) = test_engine();
+        let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
         let record = engine
             .operations
             .view(&op_id, std::time::Instant::now())
@@ -12098,16 +12232,7 @@ mod tests {
             "the op stays unfinished while it waits"
         );
 
-        // The reload ends and drains the add it put off.
-        let event = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the reload's event");
-        assert!(
-            matches!(event, crate::worker::WorkerEvent::ConfigReloadReady(_)),
-            "the reload finishes: {event:?}"
-        );
-        let drained = wire_statuses_from_reaction(&engine.process_worker_event(event));
+        let drained = drain_the_reload(&mut engine);
 
         assert_eq!(
             engine.projects.len(),
@@ -12118,17 +12243,9 @@ mod tests {
             engine.deferred_commands.is_empty() && engine.deferred_operations.is_empty(),
             "the drain ran everything it put off"
         );
-        let finals: Vec<&WireStatus> = drained
-            .iter()
-            .filter(|status| status.key.as_deref() == Some(op_id.as_str()))
-            .collect();
-        assert_eq!(
-            finals.len(),
-            1,
-            "the op ends once, under its own key: {drained:?}"
-        );
-        assert_eq!(finals[0].tone, "info", "{drained:?}");
-        assert!(finals[0].message.contains("added project"), "{drained:?}");
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("added project"), "{drained:?}");
         let record = engine
             .operations
             .view(&op_id, std::time::Instant::now())
