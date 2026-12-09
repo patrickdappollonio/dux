@@ -20555,6 +20555,72 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// After another agent is selected, both of its changes lists draw from
+    /// their first file, whether the pane was shown or hidden during the switch.
+    #[test]
+    fn another_agents_changes_lists_start_at_their_top() {
+        let files = |prefix: &str| {
+            (0..60)
+                .map(|index| changed_file(&format!("{prefix}{index}.txt"), "M", 1, 0))
+                .collect::<Vec<_>>()
+        };
+        let first_drawn = |app: &App, rows: &str, section: RightSection| {
+            let list = match section {
+                RightSection::Staged => app.mouse_layout.staged_list,
+                _ => app.mouse_layout.unstaged_list,
+            }
+            .expect("the list is drawn");
+            let row = rows.lines().nth(usize::from(list.y)).unwrap_or_default();
+            drawn_changes_file(row)
+                .unwrap_or_else(|| panic!("{section:?}'s first row draws a file; got: {row}"))
+        };
+        for hidden in [false, true] {
+            let mut app = test_app(default_bindings());
+            let mut second = app.engine.sessions[0].clone();
+            second.id = "session-2".to_string();
+            app.engine.sessions.push(second);
+            app.rebuild_left_items();
+            app.selected_left = 1;
+            app.engine.unstaged_files = files("f");
+            app.engine.staged_files = files("f");
+            app.focus = FocusPane::Files;
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                app.right_section = section;
+                app.files_index = 59;
+                let rows = screen(&render_at(&mut app, 120, 40));
+                assert!(
+                    first_drawn(&app, &rows, section) > 0,
+                    "test premise: {section:?} is scrolled down"
+                );
+            }
+
+            app.focus = FocusPane::Left;
+            app.panes.right_hidden = hidden;
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+            assert_eq!(
+                app.selected_session().map(|session| session.id.as_str()),
+                Some("session-2"),
+                "test premise: the other agent is selected"
+            );
+            app.engine.unstaged_files = files("g");
+            app.engine.staged_files = files("g");
+            if hidden {
+                render_at(&mut app, 120, 40);
+                app.panes.right_hidden = false;
+            }
+
+            let rows = screen(&render_at(&mut app, 120, 40));
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                assert_eq!(
+                    first_drawn(&app, &rows, section),
+                    0,
+                    "hidden during the switch: {hidden}; {section:?} starts at its top"
+                );
+            }
+        }
+    }
+
     /// Double-clicking a row of a scrolled changes list opens the diff of the
     /// file drawn there, even when the row is above the selected one.
     #[test]

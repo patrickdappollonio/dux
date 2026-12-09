@@ -7883,6 +7883,8 @@ impl App {
         if focus_change {
             // The lists are empty until the new agent's read lands.
             self.changes_tree.lists_for = None;
+            self.unstaged_window_start = 0;
+            self.staged_window_start = 0;
         }
         if let Some(path) = worktree {
             if focus_change {
