@@ -81,7 +81,7 @@ const HEAD_NAME_CLOCK_SLACK: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 /// What every pull-request node in a sync query asks for.
 const PR_NODE_FIELDS: &str = "number state isDraft title url createdAt updatedAt closedAt \
-mergedAt headRefName headRefOid repository { nameWithOwner }";
+mergedAt headRefName headRefOid repository { nameWithOwner } headRepository { nameWithOwner }";
 
 /// Hard wall-clock cap on a single `gh` invocation, so a hung `gh` cannot park
 /// a worker thread; the next cycle retries.
@@ -1345,7 +1345,7 @@ fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<us
                 Ask::Discovery { name, head, .. } => {
                     // Discovery reads a window and picks in Rust: GitHub ignores
                     // `orderBy` and answers oldest-first, so `last` is the newest end.
-                    // Fork pull requests appear too, so nodes name their repository.
+                    // Fork pull requests appear too, so nodes name their head repository.
                     let qname = graphql_string(&format!("refs/heads/{name}"));
                     let _ = writeln!(
                         q,
@@ -1358,7 +1358,7 @@ fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<us
                         // `select_head_name_matches` needs to refuse a reused name.
                         let _ = writeln!(
                             q,
-                            "    {}: pullRequests(headRefName: {}, states: [OPEN, MERGED, CLOSED], last: {HEAD_NAME_WINDOW}) {{ nodes {{ {PR_NODE_FIELDS} headRepository {{ nameWithOwner }} }} }}",
+                            "    {}: pullRequests(headRefName: {}, states: [OPEN, MERGED, CLOSED], last: {HEAD_NAME_WINDOW}) {{ nodes {{ {PR_NODE_FIELDS} }} }}",
                             head_alias(pos),
                             graphql_string(name),
                         );
@@ -1555,11 +1555,12 @@ fn describe_pr_badge(pr: Option<&PrInfo>) -> String {
     )
 }
 
-/// Whether a discovery node is a pull request of the repository the alias was
-/// asked under. The connection also carries a fork's pull request for the same
-/// ref; a node that names no repository is kept, because the query asks for the name.
+/// Whether a discovery node is a pull request whose branch lives in the
+/// repository the alias was asked under. The connection also carries a fork's
+/// pull request for the same ref, which names the fork in `headRepository`; a
+/// node that names no head repository is kept, because the query asks for the name.
 fn node_belongs_to(node: &serde_json::Value, owner_repo: &str) -> bool {
-    node.get("repository")
+    node.get("headRepository")
         .and_then(|r| r.get("nameWithOwner"))
         .and_then(|v| v.as_str())
         .is_none_or(|name| name.eq_ignore_ascii_case(owner_repo))
@@ -3270,9 +3271,7 @@ mod tests {
         pr_node_from(number, state, "octocat/Hello-World")
     }
 
-    /// A discovery node naming the repository it belongs to, which is not
-    /// necessarily the repository the alias was asked under (a fork's pull
-    /// request whose head is this ref shows up in the same connection).
+    /// A pull request node naming the repository it was opened against.
     fn pr_node_from(number: u64, state: &str, name_with_owner: &str) -> serde_json::Value {
         serde_json::json!({
             "number": number,
@@ -4410,7 +4409,7 @@ mod tests {
         assert!(q.contains(
             "q1_ref: ref(qualifiedName: \"refs/heads/feat/old\") { associatedPullRequests(last: 20) \
 { nodes { number state isDraft title url createdAt updatedAt closedAt mergedAt headRefName \
-headRefOid repository { nameWithOwner } } } }"
+headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } } }"
         ));
         assert!(q.contains(
             "q1_head: pullRequests(headRefName: \"feat/old\", states: [OPEN, MERGED, CLOSED], last: 5) \
@@ -4836,7 +4835,10 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
 
     #[test]
     fn a_discovery_window_drops_other_repositories_and_nodes_it_cannot_read() {
-        let mut fork = pr_node_from(4, "OPEN", "contributor/Hello-World");
+        // A fork's pull request names the repository it was opened against in
+        // `repository`, and the fork its branch lives in, in `headRepository`.
+        let mut fork = pr_node(4, "OPEN");
+        fork["headRepository"] = serde_json::json!({ "nameWithOwner": "contributor/Hello-World" });
         fork["createdAt"] = serde_json::json!("2026-11-02T00:00:00Z");
         let mut unreadable = pr_node(5, "OPEN");
         unreadable["state"] = serde_json::json!("QUEUED");
