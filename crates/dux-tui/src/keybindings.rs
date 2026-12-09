@@ -3491,8 +3491,10 @@ mod tests {
         }
     }
 
-    /// Every help entry names a section the overlay can show, and the four
-    /// scrolling bindings are one of those sections.
+    /// Every help entry names a section the overlay places binding help in, and
+    /// the four scrolling bindings are one of those sections. The "Web server
+    /// screen" section is filled from the server screen's own rows, never from
+    /// a binding's help, so a help entry naming it would vanish from the overlay.
     #[test]
     fn every_help_entry_names_a_section_the_overlay_shows() {
         for def in BINDING_DEFS {
@@ -3500,16 +3502,21 @@ mod tests {
                 continue;
             };
             assert!(
-                HELP_SECTION_ORDER.contains(&help.section)
-                    || help.section == SERVER_SCREEN_HELP_SECTION,
-                "{:?} names a section the help overlay cannot show: {:?}",
+                HELP_SECTION_ORDER.contains(&help.section),
+                "{:?} names a section the help overlay cannot show it under: {:?}",
                 def.action,
                 help.section
             );
         }
         let bindings = default_bindings();
-        let scrolling: Vec<String> = bindings
-            .help_sections()
+        let sections = bindings.help_sections();
+        assert!(
+            sections
+                .iter()
+                .any(|(section, _)| *section == SERVER_SCREEN_HELP_SECTION),
+            "the help overlay shows the server screen's own rows"
+        );
+        let scrolling: Vec<String> = sections
             .into_iter()
             .find(|(section, _)| *section == "Scrolling")
             .map(|(_, entries)| entries.into_iter().map(|(label, _)| label).collect())
