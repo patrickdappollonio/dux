@@ -3586,7 +3586,7 @@ impl EngineService {
 
     /// Drain every queued engine request.
     pub(crate) fn drain_requests(&mut self, engine: &mut Engine) -> DrainOutcome {
-        self.finish_raw_saves(engine);
+        self.finish_raw_saves();
         let mut mutated = false;
         let mut stopped = false;
         loop {
@@ -3736,9 +3736,9 @@ impl EngineService {
     }
 
     /// Answer the raw saves the config writer thread has finished. A save that
-    /// wrote leaves the file ahead of memory, unless a reload already took it
-    /// on, which a later config-static mutation reconciles before its own write.
-    fn finish_raw_saves(&mut self, engine: &Engine) {
+    /// wrote leaves the file ahead of memory, which a later config-static
+    /// mutation reconciles before its own write.
+    fn finish_raw_saves(&mut self) {
         let mut still_writing = Vec::new();
         for pending in self.pending_raw_saves.drain(..) {
             let result = match pending.done.try_recv() {
@@ -3749,12 +3749,7 @@ impl EngineService {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(RawWriteError::WriterEnded),
             };
-            // A reload that ran after the write may already have taken the
-            // saved text on.
-            if result.is_ok()
-                && dux_core::config_write::read_token(engine.config.source_text.as_str())
-                    != pending.saved_token
-            {
+            if result.is_ok() {
                 self.config_disk_ahead = true;
             }
             let _ = pending.reply.send(result);
@@ -5311,11 +5306,7 @@ fn handle_request(
         EngineRequest::ReadRawConfig(_) => unreachable!("ReadRawConfig handled in the loop"),
         EngineRequest::WriteRawConfig(content, token, reply) => {
             match write_raw_config_on_engine(engine, &content, token.as_deref()) {
-                Ok(done) => raw_saves.push(PendingRawSave {
-                    done,
-                    reply,
-                    saved_token: dux_core::config_write::read_token(Some(&content)),
-                }),
+                Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
                 Err(error) => answer(reply, Err(error)),
             }
         }
@@ -5683,8 +5674,6 @@ const PASSWORD_EDIT_REFUSAL: &str = "The web password cannot be set, changed or 
 struct PendingRawSave {
     done: std::sync::mpsc::Receiver<anyhow::Result<()>>,
     reply: oneshot::Sender<Result<(), RawWriteError>>,
-    /// [`dux_core::config_write::read_token`] of the text the save writes.
-    saved_token: String,
 }
 
 /// Validate a raw `config.toml` edit and queue its write on the config writer
@@ -10540,6 +10529,57 @@ mod tests {
             new_body,
             "the refused change wrote nothing over the save"
         );
+    }
+
+    /// Wait until `config.toml` holds `want`, since a settings change may
+    /// write it lazily.
+    async fn await_file_holding(paths: &DuxPaths, want: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let on_disk = std::fs::read_to_string(&paths.config_path).unwrap_or_default();
+            if on_disk.contains(want) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "config.toml never held {want:?}: {on_disk}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// A raw save that puts the file back to the text dux last loaded, after
+    /// a settings change moved it on, still leaves the file ahead of memory:
+    /// the next settings change takes the saved file on first.
+    #[tokio::test]
+    async fn a_raw_save_back_to_the_loaded_text_is_taken_on_by_the_next_change() {
+        let (_tmp, paths) = temp_paths();
+        let loaded = "[ui]\ncopy_on_select = true\n";
+        std::fs::write(&paths.config_path, loaded).unwrap();
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+
+        handle
+            .apply_wire(WireCommand::SetSettings(dux_core::wire::SettingsPatch {
+                copy_on_select: Some(false),
+                ..Default::default()
+            }))
+            .await
+            .expect("the first change");
+        await_file_holding(&paths, "copy_on_select = false").await;
+
+        save_raw(&handle, loaded).await.expect("the raw save");
+
+        handle
+            .apply_wire(WireCommand::SetChangesPaneVisible { visible: false })
+            .await
+            .expect("the next change");
+        let running = handle.bootstrap().await.expect("bootstrap");
+        assert!(
+            running.copy_on_select,
+            "the next change took the saved file on, so the first change is undone"
+        );
+        assert!(!running.show_changes_pane, "the next change was made");
     }
 
     /// A reload that took a raw save's file on before the loop answered the
