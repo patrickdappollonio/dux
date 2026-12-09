@@ -1689,9 +1689,17 @@ async fn run_serve_loop(
         let _ = pending.reply.send(TailscaleModeOutcome::NotServing);
     }
     ts.shutdown();
-    // The lane is tripped and `trigger` has fanned out to every leg, so each task
-    // is winding down. Reap them; the CALLER bounds how long it waits for this.
-    while tasks.join_next().await.is_some() {}
+    reap_legs(&mut tasks).await;
+}
+
+/// Reap every leg task, bounded: the lane is tripped and `trigger` has fanned out
+/// to each of them, but a request in flight that never returns must not keep the
+/// serve alive after it stopped listening.
+async fn reap_legs(tasks: &mut tokio::task::JoinSet<()>) {
+    let _ = tokio::time::timeout(SERVER_JOIN_TIMEOUT, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
 }
 
 /// Act on a watcher's leg command unless its generation is stale, which would
@@ -3196,6 +3204,24 @@ mod tests {
         super::reconcile_bound_tailscale(&shutdown, &cell, &mut streak);
         assert_eq!(*cell.lock().unwrap(), Some(ts), "the leg is still serving");
         assert_eq!(streak, Some(ts), "and its failure streak is untouched");
+    }
+
+    /// The first stop signal must end the serve in bounded time even when a leg
+    /// still holds a request that never returns: the reap gives up on it, so the
+    /// process stops listening and exits instead of staying up with nothing printed.
+    #[tokio::test(start_paused = true)]
+    async fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(std::future::pending::<()>());
+        let reaped = tokio::time::timeout(
+            super::SERVER_JOIN_TIMEOUT * 2,
+            super::reap_legs(&mut tasks),
+        )
+        .await;
+        assert!(
+            reaped.is_ok(),
+            "the stop must not wait for a leg whose request never returns"
+        );
     }
 
     /// The Tailscale leg leaving is news for whoever is looking at dux, not just
