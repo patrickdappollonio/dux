@@ -539,11 +539,7 @@ mod tests {
     /// the same address.
     #[test]
     fn a_configured_ipv6_literal_is_allowed_in_any_spelling() {
-        for configured in [
-            "2001:db8::1",
-            "[2001:db8::1]",
-            "[2001:0db8:0:0:0:0:0:1]",
-        ] {
+        for configured in ["2001:db8::1", "[2001:db8::1]", "[2001:0db8:0:0:0:0:0:1]"] {
             let al = HostAllowlist::new(
                 &ips(&["127.0.0.1"]),
                 &[configured.to_string()],
@@ -555,10 +551,7 @@ mod tests {
                 "[2001:0DB8:0000:0000:0000:0000:0000:0001]",
                 "[2001:db8:0:0::1]:443",
             ] {
-                assert!(
-                    al.allows_host(host),
-                    "configured {configured}, host {host}"
-                );
+                assert!(al.allows_host(host), "configured {configured}, host {host}");
             }
             // A neighbouring address is still rejected.
             assert!(

@@ -365,9 +365,7 @@ pub(crate) fn local_evidence() -> LocalEvidence {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let address = if interfaces()
-        .is_ok_and(|ifaces| owned_tailscale_address(&ifaces, &known))
-    {
+    let address = if interfaces().is_ok_and(|ifaces| owned_tailscale_address(&ifaces, &known)) {
         TailscaleAddress::Owned
     } else {
         TailscaleAddress::NotOwned
