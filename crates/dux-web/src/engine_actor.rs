@@ -2974,6 +2974,14 @@ impl EngineService {
         service
     }
 
+    /// Serve as `surface`, for a serve whose way of announcing a config change
+    /// differs from `new`'s default.
+    #[must_use]
+    pub(crate) fn serving_as(mut self, surface: ServeSurface) -> Self {
+        self.surface = surface;
+        self
+    }
+
     /// Open the spine-change gate for this iteration; the fingerprint compare stays
     /// the precise emit gate, so a broad bump only costs a serialize.
     pub(crate) fn note_mutation(&mut self) {
@@ -6428,6 +6436,42 @@ mod tests {
 
         assert_eq!(limits.search_index_max_files(), 9);
         assert!(!limits.access_log());
+    }
+
+    /// A config change the terminal UI's background server picks up is announced
+    /// in the background server's words, not in `dux server`'s.
+    #[test]
+    fn a_change_picked_up_by_the_background_server_is_announced_its_way() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        // A bind-time setting, the one whose restart sentence names the surface.
+        let port = engine.config.server.port.wrapping_add(1);
+        std::fs::write(&paths.config_path, format!("[server]\nport = {port}\n"))
+            .expect("write the changed file");
+
+        let (_handle, ends) = build_actor_channels(&engine);
+        let mut svc = crate::background::background_service(&engine, ends);
+        let snapshot = svc.status.snapshot_tx.subscribe();
+        svc.adopt_disk_config(&mut engine)
+            .expect("the changed file is taken on");
+
+        let snap = snapshot.borrow().clone();
+        let warning = snap
+            .iter()
+            .find(|status| status.tone == "warning")
+            .unwrap_or_else(|| panic!("a restart warning: {snap:?}"));
+        assert!(
+            warning.message.contains(
+                "With the background server, stopping and starting it again is the restart."
+            ),
+            "the background server must announce it in its own words: {}",
+            warning.message
+        );
+        assert!(
+            !warning.message.contains("qr_codes"),
+            "a background serve draws no QR codes: {}",
+            warning.message
+        );
     }
 
     /// A config the engine adopted after its own apply failed is in force, so

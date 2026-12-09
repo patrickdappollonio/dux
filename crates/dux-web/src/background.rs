@@ -52,6 +52,16 @@ pub struct BackgroundServer {
     log_path: Option<std::path::PathBuf>,
 }
 
+/// The service this serve runs: a background serve announces a config change in
+/// the background server's words, and never in `dux server`'s.
+pub(crate) fn background_service(
+    engine: &Engine,
+    ends: crate::engine_actor::ActorLoopEnds,
+) -> EngineService {
+    EngineService::new(engine, ends, ShutdownEcho::Silent)
+        .serving_as(crate::engine_actor::ServeSurface::Background)
+}
+
 impl std::fmt::Debug for BackgroundServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackgroundServer")
@@ -156,7 +166,7 @@ impl BackgroundServer {
         };
         let publisher = Arc::new(std::sync::OnceLock::new());
         let browsers = Arc::new(AtomicUsize::new(0));
-        let service = EngineService::new(engine, ends, ShutdownEcho::Silent);
+        let service = background_service(engine, ends);
         let core = ServeCore::start(
             handle,
             crate::ServeListeners {
@@ -201,7 +211,7 @@ impl BackgroundServer {
         };
         let (handle, ends) = build_actor_channels(engine);
         let shutdown_flag = handle.shutdown_flag();
-        let service = EngineService::new(engine, ends, ShutdownEcho::Silent);
+        let service = background_service(engine, ends);
         let core = ServeCore::start_control_only(handle, control, &engine.config)?;
         Ok(Some(Self {
             core,
