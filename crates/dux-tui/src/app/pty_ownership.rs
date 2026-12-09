@@ -4101,6 +4101,57 @@ pub(super) mod tests {
         );
     }
 
+    /// A macro whose write the program's full queue dropped was not sent, and
+    /// the status line says so rather than claiming it was.
+    #[test]
+    fn a_macro_a_full_write_queue_dropped_says_it_was_not_sent() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let go = dir.path().join("go");
+        let script = format!(
+            "stty raw -echo; while [ ! -e '{}' ]; do sleep 0.01; done; exec cat > /dev/null",
+            go.display()
+        );
+        let client = crate::pty::PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), script],
+            std::path::Path::new("."),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn a program that does not read yet");
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // The program reads nothing until `go` exists, so its queue fills and
+        // stays full.
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program's write queue never stayed full"
+            );
+            while client.enqueue_bytes(b"q") {}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !client.enqueue_bytes(b"q") {
+                break;
+            }
+        }
+        app.engine.providers.insert(TabId::new(slot), client);
+
+        open_the_macro_bar(&mut app);
+        press_enter(&mut app);
+
+        assert!(app.macro_bar.is_none(), "the bar closes either way");
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.starts_with("Did not send macro \"Greet\":")
+                && message.contains("write queue is full"),
+            "a macro a full queue dropped must say it was not sent: {message}"
+        );
+    }
+
     /// The driver's own macro reaches its child and says it was sent.
     #[test]
     fn a_macro_from_the_driving_surface_is_sent() {

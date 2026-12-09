@@ -2865,10 +2865,23 @@ impl App {
                                  over on the card covering it first."
                             ));
                         }
-                        None => {
-                            let _ = self.write_into_focused_pty(&payload);
-                            self.set_info(format!("Sent macro \"{name}\"."));
-                        }
+                        None => match self.write_into_focused_pty_as(&payload) {
+                            PtyWrite::Queued => {
+                                self.set_info(format!("Sent macro \"{name}\"."));
+                            }
+                            // The write went nowhere, so claiming it was sent
+                            // would be a lie; say which way it failed and what
+                            // to do next.
+                            PtyWrite::Dropped => self.set_warning(format!(
+                                "Did not send macro \"{name}\": the terminal's write queue is \
+                                 full, so dux dropped it. Wait for the program to read what is \
+                                 queued, then send the macro again."
+                            )),
+                            PtyWrite::Refused => self.set_warning(format!(
+                                "Did not send macro \"{name}\": nothing is running in this \
+                                 terminal to receive it. Start it, then send the macro again."
+                            )),
+                        },
                     }
                 }
                 self.close_macro_bar();
