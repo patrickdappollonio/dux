@@ -708,9 +708,7 @@ mod tests {
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         let mut standalone = crate::test_support::sample_agent("standalone");
         standalone.workspace = dux_core::model::AgentWorkspace::Folder(
-            dux_core::model::FolderWorkspace::chosen(
-                tmp.path().to_string_lossy().into_owned(),
-            ),
+            dux_core::model::FolderWorkspace::chosen(tmp.path().to_string_lossy().into_owned()),
         );
         engine.sessions.push(standalone);
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);

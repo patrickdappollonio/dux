@@ -3213,11 +3213,9 @@ mod tests {
     async fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(std::future::pending::<()>());
-        let reaped = tokio::time::timeout(
-            super::SERVER_JOIN_TIMEOUT * 2,
-            super::reap_legs(&mut tasks),
-        )
-        .await;
+        let reaped =
+            tokio::time::timeout(super::SERVER_JOIN_TIMEOUT * 2, super::reap_legs(&mut tasks))
+                .await;
         assert!(
             reaped.is_ok(),
             "the stop must not wait for a leg whose request never returns"

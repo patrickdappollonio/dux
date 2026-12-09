@@ -5565,7 +5565,6 @@ fn write_raw_config_on_engine(
     write_raw_config_checked(engine, content, token)
 }
 
-
 /// [`write_raw_config_on_engine`] once the save's token is in hand.
 fn write_raw_config_checked(
     engine: &Engine,
@@ -5603,26 +5602,23 @@ fn write_raw_config_checked(
     let save_token = token.to_string();
     let running_hash = engine.config.server.auth.password_hash.clone();
     let new_hash = parsed.server.auth.password_hash.clone();
-    let Some(done) = engine
-        .config_writer
-        .run_after_pending_saves(move || {
-            dux_core::config_write::replace_config_file(&path, |current| {
-                // The save carries proof of what it read; a file that moved since
-                // (a `dux config set`, a ban, another editor) is not overwritten.
-                if dux_core::config_write::read_token(current) != save_token {
-                    return Err(RawEditStop::Changed.into());
-                }
-                let current_hash = current
-                    .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
-                    .map_or(running_hash, |auth| auth.password_hash);
-                if new_hash != current_hash {
-                    return Err(RawEditStop::PasswordEdit.into());
-                }
-                Ok((text, ()))
-            })?;
-            Ok(())
-        })
-    else {
+    let Some(done) = engine.config_writer.run_after_pending_saves(move || {
+        dux_core::config_write::replace_config_file(&path, |current| {
+            // The save carries proof of what it read; a file that moved since
+            // (a `dux config set`, a ban, another editor) is not overwritten.
+            if dux_core::config_write::read_token(current) != save_token {
+                return Err(RawEditStop::Changed.into());
+            }
+            let current_hash = current
+                .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
+                .map_or(running_hash, |auth| auth.password_hash);
+            if new_hash != current_hash {
+                return Err(RawEditStop::PasswordEdit.into());
+            }
+            Ok((text, ()))
+        })?;
+        Ok(())
+    }) else {
         return Err(RawWriteError::NotWritten(
             "The config writer thread ended before it wrote this save, so config.toml is \
              unchanged. Restart dux and save again."
