@@ -27504,6 +27504,78 @@ mod tests {
         );
     }
 
+    /// A startup-log picker opened on one run with `content` as its output.
+    fn startup_log_picker_app(content: &str) -> App {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "my-proj".to_string(),
+            entries: vec![dux_core::startup::StartupCommandLogEntry {
+                path: std::path::PathBuf::from("/tmp/startup.log"),
+                display_name: "startup.log".to_string(),
+                modified_at: None,
+            }],
+            selected: 0,
+            filter: crate::app::text_input::TextInput::new(),
+            searching: false,
+            content: content.to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        app
+    }
+
+    /// The picker's scroll key scrolls the rows the frame kept for its output
+    /// instead of wrapping the output again.
+    #[test]
+    fn a_startup_log_picker_scroll_key_draws_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = startup_log_picker_app("one\ntwo\nthree");
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let (body, _) = startup_command_logs_rects(&app);
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            !prompt.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        // Twice the rows the body shows, so a page down has a page to go and
+        // the drawn rows name which rows were read; the log itself fits.
+        let kept = usize::from(body.height) * 2;
+        prompt.wrapped = (0..kept).map(|n| format!("kept row {n:03}")).collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+            .unwrap();
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.scroll_offset, body.height,
+            "the scroll key moved a page of kept rows"
+        );
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the scrolled frame");
+        let shown = screen(terminal.backend().buffer());
+        assert!(
+            shown.contains(&format!("kept row {:03}", body.height))
+                && !shown.contains("kept row 000"),
+            "the scrolled frame draws the rows it kept: {shown}"
+        );
+        assert!(
+            !shown.contains("two"),
+            "and wraps nothing of the output again: {shown}"
+        );
+    }
+
     /// The search scrolls through the rows the frame kept for the log, not
     /// through a fresh wrap of it.
     #[test]
