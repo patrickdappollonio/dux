@@ -27583,8 +27583,9 @@ mod tests {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        // The log's match sits at row 5; the kept rows put it at row 0, so the
-        // offset says which rows the search read.
+        // The log's match sits at row 5; the kept rows put it at row 7 and the
+        // view starts at row 3, so the offset says which rows the search read
+        // and that it moved the view at all.
         let content = (0..10)
             .map(|n| {
                 if n == 5 {
@@ -27601,7 +27602,16 @@ mod tests {
             .draw(|frame| app.render(frame))
             .expect("render the frame");
         let viewer = app.startup_log_viewer.as_mut().expect("viewer");
-        viewer.wrapped = vec!["needle here".to_string(), "other row".to_string()];
+        viewer.wrapped = (0..12)
+            .map(|n| {
+                if n == 7 {
+                    "needle here".to_string()
+                } else {
+                    format!("other row {n}")
+                }
+            })
+            .collect();
+        viewer.scroll_offset = 3;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .unwrap();
@@ -27615,8 +27625,8 @@ mod tests {
                 .as_ref()
                 .expect("viewer")
                 .scroll_offset,
-            0,
-            "the search found the match in the kept rows, not in a fresh wrap"
+            7,
+            "the search moved the view to the match in the kept rows, not in a fresh wrap"
         );
     }
 
