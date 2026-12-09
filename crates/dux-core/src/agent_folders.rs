@@ -98,7 +98,8 @@ pub fn create_agent_folder(
 }
 
 /// Atomically creates `agent_name`'s folder inside `root` (creating `root` if
-/// missing), or reuses an unused leftover folder holding only a valid marker.
+/// missing), or reuses an unused leftover folder left holding its marker file
+/// and at most a half-written replacement mark beside it.
 ///
 /// # Errors
 ///
@@ -242,7 +243,12 @@ fn left_by_a_create(
         return None;
     }
     let names = entry_names(&dir).ok()?;
-    if names.len() != 1 || names[0].to_bytes() != MARKER_FILE_NAME.as_bytes() {
+    // A create that stopped between writing the replacement mark and renaming it
+    // over the mark leaves both files behind.
+    if names.iter().any(|name| {
+        name.to_bytes() != MARKER_FILE_NAME.as_bytes()
+            && name.to_bytes() != MARKER_SWAP_NAME.as_bytes()
+    }) {
         return None;
     }
     let MarkerFile::Holds(Some(_)) = read_marker(&dir) else {
@@ -262,6 +268,7 @@ fn take_over_left_folder(
     unused: &dyn Fn(&Path) -> bool,
 ) -> Option<DirectoryIdentity> {
     let (dir, stat) = left_by_a_create(root_fd, name, path, unused)?;
+    let _ = rustix::fs::unlinkat(&dir, MARKER_SWAP_NAME, AtFlags::empty());
     let mark = write_marker(&dir, MARKER_SWAP_NAME).ok()?;
     if rustix::fs::renameat(&dir, MARKER_SWAP_NAME, &dir, MARKER_FILE_NAME).is_err() {
         let _ = rustix::fs::unlinkat(&dir, MARKER_SWAP_NAME, AtFlags::empty());
@@ -1394,6 +1401,27 @@ mod tests {
         }
         assert_eq!(marker_mark(&in_use.path), in_use.identity.mark);
         assert_eq!(marker_mark(&written.path), written.identity.mark);
+    }
+
+    /// A create that stopped while it was replacing the mark leaves the mark and
+    /// the half-written replacement beside it.
+    #[test]
+    fn a_left_folder_holding_its_mark_and_a_replacement_is_taken_over() {
+        let tmp = root();
+        let left = create_agent_folder(tmp.path(), "otter").unwrap();
+        let replacement = left.path.join(MARKER_SWAP_NAME);
+        std::fs::write(&replacement, "half a mark\n").unwrap();
+        let taken = create_agent_folder_with(tmp.path(), "otter", &checks(&|_| Ok(()), &|_| true))
+            .expect("taken over");
+        assert_eq!(taken.path, left.path);
+        assert_ne!(taken.identity.mark, left.identity.mark);
+        assert_eq!(marker_mark(&taken.path), taken.identity.mark);
+        assert!(!replacement.exists(), "the half-written replacement is gone");
+        assert_eq!(
+            std::fs::read_dir(&taken.path).unwrap().count(),
+            1,
+            "nothing but the marker file"
+        );
     }
 
     #[test]
