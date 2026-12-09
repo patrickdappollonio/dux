@@ -132,7 +132,7 @@ impl LineWriter {
         let (tx, rx) = std::sync::mpsc::sync_channel::<WriterMsg>(bound);
         std::thread::Builder::new()
             .name(format!("dux-console-{name}"))
-            .spawn(move || writer_loop(writer, &rx))
+            .spawn(move || writer_loop(writer, &rx, name))
             .expect("spawn console writer thread");
         Self {
             tx,
@@ -741,12 +741,27 @@ impl Console {
 
 /// The dedicated writer thread body: own the writer, drain the channel, write and
 /// flush each line, acknowledge each barrier; the thread exits when the channel closes.
-fn writer_loop(mut writer: Box<dyn Write + Send>, rx: &std::sync::mpsc::Receiver<WriterMsg>) {
+/// The first write or flush that fails is named in `dux.log`, once.
+fn writer_loop(
+    mut writer: Box<dyn Write + Send>,
+    rx: &std::sync::mpsc::Receiver<WriterMsg>,
+    name: &'static str,
+) {
+    let mut reported = false;
     while let Ok(msg) = rx.recv() {
         match msg {
             WriterMsg::Line(line) => {
-                let _ = writeln!(writer, "{line}");
-                let _ = writer.flush();
+                if let Err(error) = writeln!(writer, "{line}").and_then(|()| writer.flush())
+                    && !reported
+                {
+                    // A stream that failed once keeps failing, so every line
+                    // after this is lost and one note is what the operator needs.
+                    reported = true;
+                    dux_core::logger::warn(&format!(
+                        "[server] console output on {name} stopped: {error}. Everything after \
+                         this is lost."
+                    ));
+                }
             }
             WriterMsg::Sync(ack) => {
                 let _ = ack.send(());
@@ -1481,6 +1496,48 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A writer whose every `write` and `flush` fails, as a closed pipe or a
+    /// full disk does.
+    struct BrokenWriter;
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    /// A stream that stops taking lines is named once in `dux.log`, with the
+    /// reason: a note per line would bury it, and silence would leave the
+    /// operator watching a server that prints nothing.
+    #[test]
+    fn a_broken_output_stream_is_reported_once_in_the_log() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = crate::test_support::test_paths(tmp.path());
+        let logging = dux_core::config::LoggingConfig::default();
+        dux_core::logger::init(&logging, &paths);
+        let log_path = dux_core::logger::resolve_log_path(&logging, &paths);
+
+        let console = Console::test_capture_bounded(Coloring::Plain, 4, Box::new(BrokenWriter));
+        for n in 0..3 {
+            console.access("GET", &format!("/{n}"), 200, 1);
+        }
+        console.flush();
+
+        let written = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let notes: Vec<&str> = written
+            .lines()
+            .filter(|line| line.contains("console output on stdout stopped"))
+            .collect();
+        assert_eq!(notes.len(), 1, "one note, not one per line: {written}");
+        assert!(
+            notes[0].contains("broken pipe"),
+            "the note names the reason: {written}"
+        );
     }
 
     #[test]
