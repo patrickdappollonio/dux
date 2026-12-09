@@ -2894,6 +2894,7 @@ pub(crate) struct EngineService {
     /// written: they wait for it, then take the written file on as changes
     /// that arrived after the save do.
     raw_save_waiters: Vec<EngineRequest>,
+    raw_reads: RawConfigReads,
     shutdown_echo: ShutdownEcho,
     /// Which way of serving this loop runs for, for the reload's restart warning.
     surface: ServeSurface,
@@ -2961,6 +2962,7 @@ impl EngineService {
             config_disk_ahead: false,
             pending_raw_saves: Vec::new(),
             raw_save_waiters: Vec::new(),
+            raw_reads: RawConfigReads::new(engine.paths.config_path.clone()),
             shutdown_echo,
             surface: ServeSurface::DuxServer,
         };
@@ -3652,6 +3654,12 @@ impl EngineService {
                     // Serve the loop-local cache (handled here, not in
                     // `handle_request`, which has no access to it).
                     let _ = reply.send(self.spine_check.doc.json.to_string());
+                }
+                EngineRequest::ReadRawConfig(reply) => {
+                    self.raw_reads.read(
+                        dux_core::config_write::render_config_plain(&engine.config),
+                        reply,
+                    );
                 }
                 EngineRequest::Shutdown(reply) => {
                     // Trip the teardown flag first so any PTY forwarders exit promptly.
@@ -4900,16 +4908,86 @@ impl std::fmt::Display for RawEditStop {
 
 impl std::error::Error for RawEditStop {}
 
-/// Read the raw `config.toml` for the browser's editor off the engine's loop:
-/// a stalled disk read must not hold the loop, which every request goes through.
-fn read_raw_config_off_loop(engine: &Engine, reply: oneshot::Sender<Result<RawConfig, String>>) {
-    let path = engine.paths.config_path.clone();
-    // The render a missing file answers with, built here since the thread
-    // cannot borrow the engine's config.
-    let plain = dux_core::config_write::render_config_plain(&engine.config);
-    std::thread::spawn(move || {
-        let _ = reply.send(read_raw_config_file(&path, plain));
-    });
+/// Reads of the raw `config.toml` for the browser's editor, made off the
+/// engine's loop, which every request goes through, on at most one thread at a
+/// time: a read asked for while one is under way waits for it and is then read
+/// afresh, so reads against a disk that never answers do not pile up threads.
+struct RawConfigReads {
+    path: std::path::PathBuf,
+    queue: Arc<std::sync::Mutex<RawReadQueue>>,
+    /// The builder of the reading thread.
+    thread: fn() -> thread::Builder,
+}
+
+type RawConfigReply = oneshot::Sender<Result<RawConfig, String>>;
+
+#[derive(Default)]
+struct RawReadQueue {
+    waiting: Vec<RawConfigReply>,
+    /// The newest request's render of the engine's config, which a missing
+    /// file answers with.
+    plain: String,
+    /// Whether a thread is reading, and so answers what is waiting.
+    reading: bool,
+}
+
+impl RawConfigReads {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            queue: Arc::default(),
+            thread: || thread::Builder::new().name("dux-raw-config-read".to_owned()),
+        }
+    }
+
+    /// Queue `reply` for the next read; when no thread is reading, start one,
+    /// and answer every waiting reply with the reason when it cannot be started.
+    fn read(&self, plain: String, reply: RawConfigReply) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.waiting.push(reply);
+        queue.plain = plain;
+        if queue.reading {
+            return;
+        }
+        let shared = Arc::clone(&self.queue);
+        let path = self.path.clone();
+        match (self.thread)().spawn(move || answer_raw_reads(&shared, &path)) {
+            Ok(_) => queue.reading = true,
+            Err(error) => {
+                let why = error.to_string();
+                for reply in queue.waiting.drain(..) {
+                    let _ = reply.send(Err(why.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// Read the file for everything waiting, again for what came in meanwhile,
+/// until nothing waits.
+fn answer_raw_reads(queue: &std::sync::Mutex<RawReadQueue>, path: &std::path::Path) {
+    loop {
+        let (waiting, plain) = {
+            let mut queue = queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if queue.waiting.is_empty() {
+                queue.reading = false;
+                return;
+            }
+            (
+                std::mem::take(&mut queue.waiting),
+                std::mem::take(&mut queue.plain),
+            )
+        };
+        let read = read_raw_config_file(path, plain);
+        for reply in waiting {
+            let _ = reply.send(read.clone());
+        }
+    }
 }
 
 fn read_raw_config_file(path: &std::path::Path, plain: String) -> Result<RawConfig, String> {
@@ -5221,7 +5299,7 @@ fn handle_request(
         EngineRequest::ProjectStartupLogContext(project_id, reply) => {
             answer(reply, project_startup_log_context(engine, &project_id));
         }
-        EngineRequest::ReadRawConfig(reply) => read_raw_config_off_loop(engine, reply),
+        EngineRequest::ReadRawConfig(_) => unreachable!("ReadRawConfig handled in the loop"),
         EngineRequest::WriteRawConfig(content, token, reply) => {
             match write_raw_config_on_engine(engine, &content, token.as_deref()) {
                 Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
@@ -11321,6 +11399,100 @@ mod tests {
             "the engine loop must answer while the raw config read waits"
         );
         opened.expect("the read of the file the pipe stands in for");
+    }
+
+    /// Reads of the raw `config.toml` against a disk that does not answer are
+    /// made one at a time, so each new one does not start another thread that
+    /// would hang beside the first: a read asked for while one is under way
+    /// waits for it, then is read afresh.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn raw_config_reads_against_a_disk_that_does_not_answer_wait_on_one_read() {
+        let (_tmp, paths) = temp_paths();
+        let dir = tempfile::tempdir().unwrap();
+        write_start_dir_config(&paths, dir.path());
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+
+        // A pipe in the config file's place: each open for reading waits for
+        // a writer's open.
+        std::fs::remove_file(&paths.config_path).unwrap();
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &paths.config_path,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .expect("a pipe in the config file's place");
+
+        let first = {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.read_raw_config().await })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut second = {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.read_raw_config().await })
+        };
+        // Let both reads reach the engine and whatever opens them park on the pipe.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // A writer's open lets every open parked on the pipe return. It does
+        // not wait for a reader, so the test cannot hang on a pipe nobody reads.
+        let release = |path: &std::path::Path| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                match rustix::fs::open(
+                    path,
+                    rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
+                    rustix::fs::Mode::empty(),
+                ) {
+                    Ok(_writer) => return,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("nothing reads the pipe: {error}"),
+                }
+            }
+        };
+        release(&paths.config_path);
+        first
+            .await
+            .expect("the first read task")
+            .expect("the first read");
+        let second_early =
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut second).await;
+        // The second read opens the pipe again only now, so another writer's
+        // open lets it return.
+        if second_early.is_err() {
+            release(&paths.config_path);
+        }
+        assert!(
+            second_early.is_err(),
+            "a read asked for while one was under way must wait for it, not open the file beside it"
+        );
+        second
+            .await
+            .expect("the second read task")
+            .expect("the second read");
+    }
+
+    /// A raw config read whose thread the OS refuses is answered with the
+    /// reason, rather than taking the engine down or leaving the editor waiting.
+    #[test]
+    fn a_raw_config_read_whose_thread_cannot_start_is_answered_with_an_error() {
+        let (_tmp, paths) = temp_paths();
+        let reads = RawConfigReads {
+            // More stack than the address space holds, so the OS refuses the thread.
+            thread: || thread::Builder::new().stack_size(1 << 50),
+            ..RawConfigReads::new(paths.config_path.clone())
+        };
+        let (reply, answer) = oneshot::channel();
+        reads.read(String::new(), reply);
+        let answered = answer
+            .blocking_recv()
+            .expect("the read must be answered");
+        assert!(
+            answered.is_err(),
+            "a read that could not start must answer an error, got {answered:?}"
+        );
     }
 
     /// While another writer holds the config file's lock, a raw save from the
