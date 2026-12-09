@@ -12398,6 +12398,15 @@ mod tests {
                 && status.message.contains("is already being deleted")),
             "the warning is said once, under the op's key: {drained:?}"
         );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{record:?}"
+        );
     }
 
     /// A deferred web add whose config save is still being written when the

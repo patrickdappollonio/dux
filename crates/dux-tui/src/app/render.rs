@@ -16368,8 +16368,8 @@ mod tests {
         app.record_debug_paste(1);
         let newest = debugger_screen(&mut app);
         assert!(
-            newest.iter().any(|row| row.contains("row 199")),
-            "a new row brings the newest row back on screen: {newest:#?}"
+            newest.iter().any(|row| row.contains("Paste")),
+            "a new row brings the row just logged back on screen: {newest:#?}"
         );
     }
 
