@@ -10479,6 +10479,73 @@ mod tests {
         );
     }
 
+    /// A config-static change that comes in while a raw save still waits for
+    /// the file's lock, and whose saved file dux will not take on, is refused
+    /// once the save lands, as a change arriving after that save is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_static_mutation_behind_an_unanswered_raw_save_dux_refuses_is_refused() {
+        let (_tmp, paths) = temp_paths();
+        let dir_a = tempfile::tempdir().unwrap();
+        write_start_dir_config(&paths, dir_a.path());
+
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let opened = handle.read_raw_config().await.expect("read");
+
+        let held = dux_core::config_write::ConfigFileLock::acquire(&paths.config_path)
+            .expect("hold the config lock");
+        // A log written into dux's own database: the save writes it, and the
+        // running settings cannot take it on.
+        let new_body = format!(
+            "[logging]\npath = \"{}\"\n",
+            paths.sessions_db_path.to_string_lossy()
+        );
+        let saving = {
+            let handle = handle.clone();
+            let token = opened.token.clone();
+            let new_body = new_body.clone();
+            tokio::spawn(async move { handle.write_raw_config(new_body, Some(token)).await })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let toggling = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .apply_wire(WireCommand::SetChangesPaneVisible { visible: false })
+                    .await
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        drop(held);
+        saving.await.expect("the save task").expect("the save");
+        let refused = toggling
+            .await
+            .expect("the change task")
+            .expect_err("a change over a file dux cannot take on is refused")
+            .to_string();
+        assert!(
+            refused.starts_with(
+                "config.toml was changed outside dux, and this change was not made because \
+                 the running settings cannot take that file on: "
+            ),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("[logging] path points at sessions.sqlite3"),
+            "{refused}"
+        );
+        assert!(
+            refused.ends_with("The running settings are unchanged. Fix the file, then try again."),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&paths.config_path).unwrap(),
+            new_body,
+            "the refused change wrote nothing over the save"
+        );
+    }
+
     /// A reload that took a raw save's file on before the loop answered the
     /// save leaves memory matching the file, so the save's answer must not
     /// mark the file ahead of memory again: the next settings change is
