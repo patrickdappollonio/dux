@@ -2728,9 +2728,8 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let token = raw_token_from(&app, None).await;
-        let body =
-            serde_json::json!({ "content": "[ui]\nleft_width_pct = 25\n", "token": token })
-                .to_string();
+        let body = serde_json::json!({ "content": "[ui]\nleft_width_pct = 25\n", "token": token })
+            .to_string();
         let resp = app
             .oneshot(json_req("PUT", "/api/v1/config/raw", &body))
             .await

@@ -3608,14 +3608,7 @@ impl EngineService {
                     break;
                 }
             };
-            // A config-static change waits for a raw save the writer is still
-            // writing, then takes the written file on as one that arrived
-            // after the save; applying it from the older memory would leave
-            // the running settings behind the file.
-            if let EngineRequest::ApplyWire(cmd, ..) = &req
-                && cmd.mutates_config_static()
-                && !self.pending_raw_saves.is_empty()
-            {
+            if self.waits_for_a_raw_save(&req) {
                 self.raw_save_waiters.push(req);
                 continue;
             }
@@ -3655,12 +3648,7 @@ impl EngineService {
                     // `handle_request`, which has no access to it).
                     let _ = reply.send(self.spine_check.doc.json.to_string());
                 }
-                EngineRequest::ReadRawConfig(reply) => {
-                    self.raw_reads.read(
-                        dux_core::config_write::render_config_plain(&engine.config),
-                        reply,
-                    );
-                }
+                EngineRequest::ReadRawConfig(reply) => self.raw_reads.read(&engine.config, reply),
                 EngineRequest::Shutdown(reply) => {
                     // Trip the teardown flag first so any PTY forwarders exit promptly.
                     self.shutdown_flag
@@ -3710,6 +3698,15 @@ impl EngineService {
         DrainOutcome { mutated, stopped }
     }
 
+    /// Whether `req` is a config-static change that waits for a raw save the
+    /// writer is still writing, then takes the written file on as one that
+    /// arrived after the save; applying it from the older memory would leave
+    /// the running settings behind the file.
+    fn waits_for_a_raw_save(&self, req: &EngineRequest) -> bool {
+        matches!(req, EngineRequest::ApplyWire(cmd, ..) if cmd.mutates_config_static())
+            && !self.pending_raw_saves.is_empty()
+    }
+
     /// A config-changing command over a file a raw save left ahead of memory
     /// takes the file on first, as a reload does, or is refused saying why.
     fn apply_over_a_file_ahead(
@@ -3750,9 +3747,7 @@ impl EngineService {
                     still_writing.push(pending);
                     continue;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Err(RawWriteError::WriterEnded)
-                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(RawWriteError::WriterEnded),
             };
             // A reload that ran after the write may already have taken the
             // saved text on.
@@ -4955,7 +4950,8 @@ impl RawConfigReads {
 
     /// Queue `reply` for the next read; when no thread is reading, start one,
     /// and answer every waiting reply with the reason when it cannot be started.
-    fn read(&self, plain: String, reply: RawConfigReply) {
+    fn read(&self, config: &dux_core::config::Config, reply: RawConfigReply) {
+        let plain = dux_core::config_write::render_config_plain(config);
         let mut queue = self
             .queue
             .lock()
@@ -10592,7 +10588,10 @@ mod tests {
         };
         let reaction = engine.process_worker_event(read);
         svc.apply_reload_followup(&mut engine, reaction);
-        assert_eq!(engine.config.ui.left_width_pct, 30, "the reload took the save on");
+        assert_eq!(
+            engine.config.ui.left_width_pct, 30,
+            "the reload took the save on"
+        );
 
         svc.drain_requests(&mut engine);
         assert!(
@@ -11626,10 +11625,8 @@ mod tests {
             ..RawConfigReads::new(paths.config_path.clone())
         };
         let (reply, answer) = oneshot::channel();
-        reads.read(String::new(), reply);
-        let answered = answer
-            .blocking_recv()
-            .expect("the read must be answered");
+        reads.read(&dux_core::config::Config::default(), reply);
+        let answered = answer.blocking_recv().expect("the read must be answered");
         assert!(
             answered.is_err(),
             "a read that could not start must answer an error, got {answered:?}"
