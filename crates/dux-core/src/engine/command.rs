@@ -579,15 +579,20 @@ impl Engine {
                 status_op_id: Some(key),
                 ..
             } => Some(key.clone()),
-            // A launch reports back under its tab, whatever surface started it.
-            Command::DispatchAgentLaunch { request } => Some(
-                crate::operations::launch_binding_key(request.tab_id.as_str()),
-            ),
             _ => None,
         };
         let applied = self.apply_admitted(command);
+        // A launch reports back under its tab only once its worker started: a
+        // launch refused before anything ran never reports, so its reservation
+        // must end with this call rather than wait out the spinner's ceiling.
+        let launch_key = match &applied {
+            Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched => Some(
+                crate::operations::launch_binding_key(view.tab_id.as_str()),
+            ),
+            _ => None,
+        };
         if let Some(reservation) = reservation {
-            let key = status_key.or_else(|| {
+            let key = status_key.or(launch_key).or_else(|| {
                 applied
                     .as_ref()
                     .ok()
@@ -3532,6 +3537,70 @@ mod tests {
         }
         // No in-flight launch key was set (the guard returned before dispatch).
         assert!(!engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1"))));
+    }
+
+    /// A launch refused before anything started holds no reservation: the other
+    /// agents in the same folder, which the launch would have stopped, keep
+    /// taking new attaches instead of every other device being turned away
+    /// for the spinner's half hour.
+    #[test]
+    fn a_refused_launch_leaves_the_agents_in_its_folder_open_to_attach() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let shared = tmp.path().join("shared-folder");
+        std::fs::create_dir_all(&shared).expect("shared folder");
+        for id in ["s1", "s2"] {
+            let mut session = sample_session(id, "p1", id);
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = shared.to_string_lossy().to_string();
+            engine.session_store.upsert_session(&session).expect("store");
+            engine.sessions.push(session);
+        }
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let running = crate::pty::PtyClient::spawn("/bin/sh", &args, &shared, 24, 80, 100)
+            .expect("spawn the running agent");
+        engine.providers.insert(TabId::new("s2-slot"), running);
+        // s1 is being deleted, so its launch is refused before it starts.
+        engine.closing_sessions.insert("s1".to_string());
+
+        let session = engine
+            .sessions
+            .iter()
+            .find(|session| session.id == "s1")
+            .cloned()
+            .expect("s1");
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        let reaction = engine
+            .apply(Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::DispatchAgentLaunchView(view) if !view.launched),
+            "the launch must be refused for this test to say anything"
+        );
+        let other = crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s2-slot".to_string(),
+            agent: Some("s2".to_string()),
+        };
+        assert!(
+            engine
+                .attachments
+                .attach("another-device", other, None, None)
+                .is_ok(),
+            "a refused launch must not keep the other agents in its folder reserved"
+        );
     }
 
     /// A launch whose environment cannot be resolved fails the way a launch
