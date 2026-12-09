@@ -2500,59 +2500,54 @@ impl App {
         }
     }
 
-    /// Keep the startup-log surfaces' wrapped rows at this frame's width, once
-    /// per frame after layout, and retire index state that only made sense at
-    /// the old width: a width change makes every wrapped index name different
-    /// text, so the selection is dropped and the search's offset is rebased.
-    pub(crate) fn reconcile_startup_log_wrap_width(&mut self) {
-        if matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog)
-            && let Some(area) = self.mouse_layout.focused_term
-            && let Some(viewer) = self.startup_log_viewer.as_ref()
-        {
-            let width = area.width;
-            if viewer.wrap_width == width && !viewer.wrapped.is_empty() {
-                return;
-            }
-            let known = viewer.wrap_width != 0;
-            let query = viewer.search.text.trim().to_lowercase();
-            // The rows kept from the old width still name the search's old offset.
-            let offset_is_the_searchs = known
-                && !query.is_empty()
-                && viewer
-                    .wrapped
-                    .iter()
-                    .position(|line| line.to_lowercase().contains(&query))
-                    .and_then(|index| u16::try_from(index).ok())
-                    .is_some_and(|old_index| old_index == viewer.scroll_offset);
-            let lines = startup_command_log_visual_lines(&viewer.content, width);
-            let max_scroll = u16::try_from(lines.len())
-                .unwrap_or(u16::MAX)
-                .saturating_sub(area.height);
-            // Rebase only while the offset is still the search's: anywhere else
-            // the user scrolled away, and a resize clamps rather than snapping back.
-            let rebased = if offset_is_the_searchs {
-                lines
-                    .iter()
-                    .position(|line| line.to_lowercase().contains(&query))
-                    .and_then(|index| u16::try_from(index).ok())
-            } else {
-                None
-            };
-            if let Some(viewer) = self.startup_log_viewer.as_mut() {
-                viewer.wrapped = lines;
-                viewer.wrap_width = width;
-                if !known {
-                    return;
-                }
-                viewer.scroll_offset = rebased.unwrap_or(viewer.scroll_offset).min(max_scroll);
-            }
-            self.startup_log_selection = None;
-            return;
-        }
-
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
+    /// Keep the fullscreen startup log's wrapped rows at `area`'s width, and
+    /// retire index state that only made sense at the old width: a width change
+    /// makes every wrapped index name different text, so the selection is
+    /// dropped and the search's offset is rebased.
+    pub(crate) fn reconcile_startup_log_viewer_width(&mut self, area: Rect) {
+        let Some(viewer) = self.startup_log_viewer.as_mut() else {
             return;
         };
+        if viewer.wrap_width == area.width && !viewer.wrapped.is_empty() {
+            return;
+        }
+        let known = viewer.wrap_width != 0;
+        let query = viewer.search.text.trim().to_lowercase();
+        // The rows kept from the old width still name the search's old offset.
+        let offset_is_the_searchs = known
+            && !query.is_empty()
+            && viewer
+                .wrapped
+                .iter()
+                .position(|line| line.to_lowercase().contains(&query))
+                .and_then(|index| u16::try_from(index).ok())
+                .is_some_and(|old_index| old_index == viewer.scroll_offset);
+        let lines = startup_command_log_visual_lines(&viewer.content, area.width);
+        let max_scroll = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
+            .saturating_sub(area.height);
+        // Rebase only while the offset is still the search's: anywhere else
+        // the user scrolled away, and a resize clamps rather than snapping back.
+        let rebased = if offset_is_the_searchs {
+            lines
+                .iter()
+                .position(|line| line.to_lowercase().contains(&query))
+                .and_then(|index| u16::try_from(index).ok())
+        } else {
+            None
+        };
+        viewer.wrapped = lines;
+        viewer.wrap_width = area.width;
+        if !known {
+            return;
+        }
+        viewer.scroll_offset = rebased.unwrap_or(viewer.scroll_offset).min(max_scroll);
+        self.startup_log_selection = None;
+    }
+
+    /// Keep the picker's wrapped rows at `body`'s width, and clamp a scroll
+    /// offset that named rows at the old width.
+    pub(crate) fn reconcile_startup_command_log_width(&mut self, body: Rect) {
         let PromptState::StartupCommandLogs(prompt) = &mut self.prompt else {
             return;
         };
@@ -31774,10 +31769,11 @@ cyan = "#00ffff"
             return_to: None,
         });
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 4));
+        let area = Rect::new(0, 0, 20, 4);
+        app.mouse_layout.focused_term = Some(area);
 
         // First reconcile only records the width; nothing has been stamped yet.
-        app.reconcile_startup_log_wrap_width();
+        app.reconcile_startup_log_viewer_width(area);
         assert_eq!(
             app.startup_log_viewer.as_ref().expect("viewer").wrap_width,
             20
@@ -31817,8 +31813,9 @@ cyan = "#00ffff"
             part: crate::app::CenterPart::Main,
         });
 
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 80, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(viewer.wrap_width, 80);
@@ -31865,8 +31862,9 @@ cyan = "#00ffff"
             return_to: None,
         });
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 20, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .unwrap();
@@ -31895,8 +31893,9 @@ cyan = "#00ffff"
             .expect("viewer")
             .scroll_offset = 32;
 
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 80, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         let wide_lines = startup_command_log_visual_lines(&viewer.content, 80);
@@ -31952,10 +31951,11 @@ cyan = "#00ffff"
             offset: 0,
             close_button: Rect::new(0, 20, 10, 1),
         };
-        app.overlay_layout.active = layout(Rect::new(0, 4, 20, 10));
+        let body = Rect::new(0, 4, 20, 10);
+        app.overlay_layout.active = layout(body);
 
         // First reconcile only records the width; nothing has been stamped yet.
-        app.reconcile_startup_log_wrap_width();
+        app.reconcile_startup_command_log_width(body);
         let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
             panic!("prompt must survive the reconcile");
         };
@@ -31972,8 +31972,9 @@ cyan = "#00ffff"
             part: crate::app::CenterPart::Main,
         });
 
-        app.overlay_layout.active = layout(Rect::new(0, 4, 80, 10));
-        app.reconcile_startup_log_wrap_width();
+        let body = Rect::new(0, 4, 80, 10);
+        app.overlay_layout.active = layout(body);
+        app.reconcile_startup_command_log_width(body);
 
         let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
             panic!("prompt must survive the reconcile");
@@ -32014,10 +32015,11 @@ cyan = "#00ffff"
             return_to: None,
         });
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 6));
+        let area = Rect::new(0, 0, 20, 6);
+        app.mouse_layout.focused_term = Some(area);
 
         // First reconcile only records the width; nothing has been stamped yet.
-        app.reconcile_startup_log_wrap_width();
+        app.reconcile_startup_log_viewer_width(area);
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(viewer.wrap_width, 20);
 
@@ -32030,8 +32032,9 @@ cyan = "#00ffff"
             part: crate::app::CenterPart::Main,
         });
 
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 6));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 80, 6);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(viewer.wrap_width, 80);

@@ -2279,9 +2279,6 @@ impl App {
         self.render_files(frame, right);
         self.render_footer(frame, footer);
         self.render_overlay(frame);
-        // Last, with this frame's rects recorded: startup-log surfaces index text
-        // wrapped at one width, so a width change retires them before a key can act.
-        self.reconcile_startup_log_wrap_width();
     }
 
     fn render_header(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -12262,7 +12259,8 @@ impl App {
         let list = PickerList::new(items, selected_visual, empty)
             .block(list_block)
             .render(frame, list_area, &self.theme);
-        let body_inner = self.render_startup_log_output(frame, body_area, prompt);
+        let close_focused = prompt.focus == StartupCommandLogFocus::Close;
+        let body_inner = self.render_startup_log_output(frame, body_area);
 
         let close_width = 16;
         let close_area = Rect {
@@ -12276,7 +12274,7 @@ impl App {
             .state(button_state_for(
                 ButtonPressedTarget::StartupCommandLogsClose,
                 self.pressed_button,
-                if prompt.focus == StartupCommandLogFocus::Close {
+                if close_focused {
                     ButtonState::Focused
                 } else {
                     ButtonState::Normal
@@ -12427,12 +12425,7 @@ impl App {
 
     /// The selected run's output, scrolled to the prompt's offset, with the selection
     /// painted and the scroll indicator in its right border; returns its inner rect.
-    fn render_startup_log_output(
-        &self,
-        frame: &mut Frame<'_>,
-        body_area: Rect,
-        prompt: &crate::app::StartupCommandLogPrompt,
-    ) -> Rect {
+    fn render_startup_log_output(&mut self, frame: &mut Frame<'_>, body_area: Rect) -> Rect {
         let body_block = Block::default()
             .title(" Output ")
             .borders(Borders::ALL)
@@ -12441,6 +12434,12 @@ impl App {
             .style(Style::default().bg(self.theme.overlay_bg));
         let body_inner = body_block.inner(body_area);
         body_block.render(body_area, frame.buffer_mut());
+        // A selection and a scroll offset index rows at one width, and this
+        // frame paints the rows it keeps, so they are worked out before it.
+        self.reconcile_startup_command_log_width(body_inner);
+        let PromptState::StartupCommandLogs(prompt) = &self.prompt else {
+            return body_inner;
+        };
         let content_lines = crate::app::startup_log_rows(
             &prompt.content,
             &prompt.wrapped,
@@ -12451,13 +12450,8 @@ impl App {
             .unwrap_or(u16::MAX)
             .saturating_sub(body_inner.height);
         let scroll_offset = prompt.scroll_offset.min(max_scroll);
-        // A selection indexes text wrapped at `wrap_width`; at another width it
-        // names other cells, and `reconcile_startup_log_wrap_width` drops it after
-        // this frame.
-        let selection = self
-            .startup_log_selection
-            .as_ref()
-            .filter(|_| prompt.wrap_width == 0 || prompt.wrap_width == body_inner.width);
+        // The reconcile above dropped a selection stamped at another width.
+        let selection = self.startup_log_selection.as_ref();
         for (display_row, line) in content_lines
             .iter()
             .skip(usize::from(scroll_offset))
@@ -14464,6 +14458,9 @@ impl App {
             .constraints([Constraint::Min(1), Constraint::Length(2)])
             .areas(inner);
         self.mouse_layout.focused_term = Some(term_area);
+        // The view and the rows this frame paints are both indices into text
+        // wrapped at one width, so they are reconciled before the paint.
+        self.reconcile_startup_log_viewer_width(term_area);
 
         let Some(viewer) = &mut self.startup_log_viewer else {
             return;
@@ -14481,13 +14478,8 @@ impl App {
         };
         viewer.scroll_offset = viewer.scroll_offset.min(max_scroll);
         let query = viewer.search.text.trim().to_lowercase();
-        // A selection indexes text wrapped at `wrap_width`; at another width it
-        // names other cells, and `reconcile_startup_log_wrap_width` drops it after
-        // this frame.
-        let selection = self
-            .startup_log_selection
-            .as_ref()
-            .filter(|_| viewer.wrap_width == 0 || viewer.wrap_width == term_area.width);
+        // The reconcile above dropped a selection stamped at another width.
+        let selection = self.startup_log_selection.as_ref();
         let lines = crate::app::startup_log_rows(
             &viewer.content,
             &viewer.wrapped,
@@ -27357,6 +27349,320 @@ mod tests {
         assert!(
             !third.contains("a kept row"),
             "the rows kept for the old text are gone: {third}"
+        );
+    }
+
+    /// Selecting another run drops the rows kept for the run before it, so the
+    /// frame wraps the new run as itself instead of drawing those rows.
+    #[test]
+    fn selecting_another_startup_log_run_drops_the_rows_kept_for_the_old_one() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "my-proj".to_string(),
+            entries: vec![
+                dux_core::startup::StartupCommandLogEntry {
+                    path: std::path::PathBuf::from("/tmp/newest.log"),
+                    display_name: "newest.log".to_string(),
+                    modified_at: None,
+                },
+                dux_core::startup::StartupCommandLogEntry {
+                    path: std::path::PathBuf::from("/tmp/older.log"),
+                    display_name: "older.log".to_string(),
+                    modified_at: None,
+                },
+            ],
+            selected: 0,
+            filter: crate::app::text_input::TextInput::new(),
+            searching: false,
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+
+        let first = rendered_screen(&mut app);
+        assert!(first.contains("two"), "the output is drawn: {first}");
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        prompt.wrapped = vec!["the kept row of the first run".to_string()];
+
+        app.select_startup_command_log(1);
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            prompt.wrapped.is_empty(),
+            "selecting another run drops the rows kept for the run before it"
+        );
+
+        app.apply_startup_command_log_content(
+            std::path::Path::new("/tmp/older.log"),
+            Ok("older output".to_string()),
+        );
+        let second = rendered_screen(&mut app);
+        assert!(
+            second.contains("older output"),
+            "the new run is wrapped and drawn: {second}"
+        );
+        assert!(
+            !second.contains("the kept row of the first run"),
+            "the rows kept for the run before it are gone: {second}"
+        );
+    }
+
+    /// Everything a buffer paints, row by row.
+    fn drawn_text(buf: &ratatui::buffer::Buffer) -> String {
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A resize seen through a drawn frame still moves the view to the search
+    /// match, as applying the width change without a frame does: the frame must
+    /// rebase the match before it clamps the offset for the new width.
+    #[test]
+    fn a_startup_log_resize_seen_through_a_frame_moves_the_view_to_the_match() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // A long prefix before the needle: the needle's visual row moves from
+        // well down the log at the narrow width to near its top at the wide one.
+        let prefix = "x".repeat(400);
+        let tail = (0..20)
+            .map(|index| format!("tail {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let content = format!("{prefix}\nneedle line\n{tail}");
+
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: content.clone(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+
+        let mut narrow = Terminal::new(TestBackend::new(40, 12)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let narrow_body = app.mouse_layout.focused_term.expect("the log body");
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        let narrow_offset = app
+            .startup_log_viewer
+            .as_ref()
+            .expect("viewer")
+            .scroll_offset;
+        assert_eq!(
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width)
+                [usize::from(narrow_offset)],
+            "needle line",
+            "test premise: the search parked the view on the match at the narrow width"
+        );
+
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let wide_body = app.mouse_layout.focused_term.expect("the log body");
+        let wide_lines =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        let wide_match = wide_lines
+            .iter()
+            .position(|line| line == "needle line")
+            .and_then(|index| u16::try_from(index).ok())
+            .expect("the match at the wide width");
+        let wide_max_scroll = u16::try_from(wide_lines.len())
+            .unwrap_or(u16::MAX)
+            .saturating_sub(wide_body.height);
+        assert!(
+            narrow_offset > wide_max_scroll,
+            "test premise: the new width must leave less room to scroll ({narrow_offset} > \
+             {wide_max_scroll}) or nothing clamps the match's old row"
+        );
+
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.scroll_offset, wide_match,
+            "the view must still name the match once the width changed"
+        );
+        let screen = drawn_text(wide.backend().buffer());
+        assert!(
+            screen.contains("needle line"),
+            "the frame draws the match: {screen}"
+        );
+    }
+
+    /// A startup-log viewer opened with `content` in its own modal.
+    fn startup_log_viewer_app(content: &str) -> App {
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: content.to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app
+    }
+
+    /// A scroll key scrolls the rows the frame kept for the log instead of
+    /// wrapping the log again.
+    #[test]
+    fn a_startup_log_scroll_key_draws_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = startup_log_viewer_app("one\ntwo\nthree");
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        assert!(
+            !viewer.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        // More rows than the body shows, so a scroll has somewhere to go and
+        // the drawn rows name which rows were read.
+        viewer.wrapped = (0..40).map(|n| format!("the kept row {n}")).collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the scrolled frame");
+        let screen = drawn_text(terminal.backend().buffer());
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            1,
+            "the scroll key moved one kept row"
+        );
+        assert!(
+            screen.contains("the kept row 1") && !screen.contains("the kept row 0"),
+            "the scrolled frame draws the rows it kept: {screen}"
+        );
+        assert!(
+            !screen.contains("two"),
+            "and wraps nothing of the log again: {screen}"
+        );
+    }
+
+    /// The search scrolls through the rows the frame kept for the log, not
+    /// through a fresh wrap of it.
+    #[test]
+    fn a_startup_log_search_scrolls_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // The log's match sits at row 5; the kept rows put it at row 0, so the
+        // offset says which rows the search read.
+        let content = (0..10)
+            .map(|n| {
+                if n == 5 {
+                    "needle line".to_string()
+                } else {
+                    format!("line {n}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = startup_log_viewer_app(&content);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        viewer.wrapped = vec!["needle here".to_string(), "other row".to_string()];
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            0,
+            "the search found the match in the kept rows, not in a fresh wrap"
+        );
+    }
+
+    /// A width change wraps the log at the new width and keeps those rows
+    /// rather than drawing the rows kept for the old width.
+    #[test]
+    fn a_startup_log_width_change_draws_the_rows_for_the_new_width() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let content = "x".repeat(100);
+        let mut app = startup_log_viewer_app(&content);
+        let mut narrow = Terminal::new(TestBackend::new(40, 12)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let narrow_body = app.mouse_layout.focused_term.expect("the log body");
+        assert!(
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width).len()
+                > 1,
+            "test premise: the log wraps into more than one row at the narrow width"
+        );
+
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let wide_body = app.mouse_layout.focused_term.expect("the log body");
+        let wide_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.wrapped.len(),
+            wide_rows.len(),
+            "the frame keeps the rows the new width wraps the log into"
+        );
+        assert_eq!(viewer.wrap_width, wide_body.width);
+        let buf = wide.backend().buffer();
+        let drawn_rows = (wide_body.y..wide_body.y + wide_body.height)
+            .filter(|&y| {
+                (wide_body.x..wide_body.x + wide_body.width).any(|x| buf[(x, y)].symbol() == "x")
+            })
+            .count();
+        assert_eq!(
+            drawn_rows,
+            wide_rows.len(),
+            "the frame draws one row per wrapped row, not the old width's rows"
         );
     }
 
