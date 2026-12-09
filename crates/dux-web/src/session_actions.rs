@@ -975,10 +975,11 @@ async fn delete_session(
     } else {
         match serde_json::from_slice(&body) {
             Ok(body) => body,
-            Err(err) => {
+            Err(_) => {
                 return Answer::new(
                     Reason::Invalid,
-                    format!("The agent was not deleted: the request body is not valid: {err}."),
+                    "The agent was not deleted: the request body is not valid. Send the delete \
+                     dialog's branch answers as \"branches\", or omit the body.",
                 )
                 .into_response();
             }
@@ -2522,6 +2523,37 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// A delete body of the wrong shape says what to send, in dux's own words:
+    /// no Rust type name and no byte offset reach the person.
+    #[tokio::test]
+    async fn a_delete_body_of_the_wrong_shape_says_what_to_send() {
+        use axum::body::Body;
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/s1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"branches":5}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(resp.headers(), dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["message"],
+            "The agent was not deleted: the request body is not valid. Send the delete dialog's \
+             branch answers as \"branches\", or omit the body."
+        );
     }
 
     /// Send `request` and read its status, its `x-dux-operation` and its body
