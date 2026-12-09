@@ -4411,7 +4411,8 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("engine thread panicked") && line.contains("the engine blew up")),
+                .any(|line| line.contains("engine thread panicked")
+                    && line.contains("the engine blew up")),
             "{lines:?}"
         );
     }
@@ -4428,12 +4429,7 @@ mod tests {
             let _ = held.recv();
         });
         let (outcome, lines) = dux_core::logger::capture_for_test(|| {
-            super::finish_engine_thread(
-                join,
-                &quit,
-                &console,
-                std::time::Duration::from_millis(50),
-            )
+            super::finish_engine_thread(join, &quit, &console, std::time::Duration::from_millis(50))
         });
         drop(release);
         assert_eq!(outcome, super::OwnerExit::Normal);

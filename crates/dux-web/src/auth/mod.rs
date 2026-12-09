@@ -1143,7 +1143,11 @@ mod tests {
             state.adopt_interfaces(Err("the interface read panicked".to_string()));
             state.adopt_interfaces(Err("the interface read panicked".to_string()));
         });
-        assert_eq!(lines.len(), 1, "once per run, not every 2 seconds: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            1,
+            "once per run, not every 2 seconds: {lines:?}"
+        );
         assert!(
             lines[0].contains("old list"),
             "the note says the old list stays in use: {lines:?}"

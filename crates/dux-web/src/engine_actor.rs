@@ -8766,7 +8766,10 @@ mod tests {
         assert_eq!(snap[0].tone, "warning", "the busy is upgraded: {snap:?}");
 
         // The operation now ends with nothing to say, so the warning goes.
-        assert!(e.clear(key.to_string()), "the operation's clear must take it down");
+        assert!(
+            e.clear(key.to_string()),
+            "the operation's clear must take it down"
+        );
         assert!(
             snap_rx.borrow().is_empty(),
             "the upgraded warning must not outlive the operation: {:?}",
@@ -9572,7 +9575,9 @@ mod tests {
             },
         );
         let owners = crate::pty_owners::PtySizeOwners::default();
-        owners.claim("term-1", 42).expect("an unowned pty is claimed");
+        owners
+            .claim("term-1", 42)
+            .expect("an unowned pty is claimed");
 
         let (_session, terminals) =
             session_with_terminals(&engine, &owners, "s1").expect("the session");
