@@ -8172,21 +8172,29 @@ impl App {
         Some(MouseTarget::LeftRow(index))
     }
 
+    /// The changes row drawn at `row` inside `area`: a scrolled list draws only a
+    /// window of its rows, so the offset from the area's top is the window's, not
+    /// the list's first rows.
+    fn changes_row_at(&self, section: RightSection, area: Rect, row: u16) -> Option<usize> {
+        let rows = self.changes_row_count(section);
+        let selected = (self.focus == FocusPane::Files && self.right_section == section)
+            .then_some(self.files_index);
+        let start = super::render::list_window_start(rows, selected, usize::from(area.height));
+        let index = start.saturating_add(usize::from(row.saturating_sub(area.y)));
+        (index < rows).then_some(index)
+    }
+
     fn files_mouse_target(&self, column: u16, row: u16) -> Option<MouseTarget> {
         if let Some(area) = self.mouse_layout.unstaged_list
             && contains_point(area, column, row)
         {
-            let index = usize::from(row.saturating_sub(area.y));
-            let rows = self.changes_row_count(RightSection::Unstaged);
-            let file_index = (index < rows).then_some(index);
+            let file_index = self.changes_row_at(RightSection::Unstaged, area, row);
             return Some(MouseTarget::UnstagedFile(file_index));
         }
         if let Some(area) = self.mouse_layout.staged_list
             && contains_point(area, column, row)
         {
-            let index = usize::from(row.saturating_sub(area.y));
-            let rows = self.changes_row_count(RightSection::Staged);
-            let file_index = (index < rows).then_some(index);
+            let file_index = self.changes_row_at(RightSection::Staged, area, row);
             return Some(MouseTarget::StagedFile(file_index));
         }
         if let Some(area) = self.mouse_layout.commit_area
@@ -20329,6 +20337,79 @@ not_a_real_action = ["x"]
         assert_eq!(app.focus, FocusPane::Files);
         assert_eq!(app.right_section, RightSection::Staged);
         assert_eq!(app.files_index, 1);
+    }
+
+    /// A scrolled changes list draws a window of its rows, so a click selects
+    /// the file drawn under it rather than the one at the same offset from the
+    /// list's first row.
+    #[test]
+    fn a_scrolled_changes_list_selects_the_file_drawn_under_the_click() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        let files = || {
+            (0..20)
+                .map(|index| changed_file(&format!("{index}.txt"), "M", 1, 0))
+                .collect::<Vec<_>>()
+        };
+        app.engine.unstaged_files = files();
+        app.engine.staged_files = files();
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 10;
+        // Six rows, scrolled so the selected tenth file is the window's bottom row.
+        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
+        app.mouse_layout.staged_list = Some(Rect::new(78, 10, 21, 6));
+
+        assert_eq!(
+            app.mouse_target(79, 6),
+            Some(MouseTarget::UnstagedFile(Some(10)))
+        );
+        assert_eq!(
+            app.mouse_target(79, 1),
+            Some(MouseTarget::UnstagedFile(Some(5)))
+        );
+
+        app.right_section = RightSection::Staged;
+        assert_eq!(
+            app.mouse_target(79, 15),
+            Some(MouseTarget::StagedFile(Some(10)))
+        );
+    }
+
+    /// Double-clicking a row of a scrolled changes list opens the diff of the
+    /// file drawn there.
+    #[test]
+    fn mouse_double_click_on_a_scrolled_changes_row_opens_the_drawn_file() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        init_git_repo_with_modified_file(
+            &app,
+            "src/main.rs",
+            "fn main() {}\n",
+            "fn main() { println!(\"hi\"); }\n",
+        );
+        let mut files = (0..20)
+            .map(|index| changed_file(&format!("f{index}.txt"), "M", 1, 0))
+            .collect::<Vec<_>>();
+        files[10] = changed_file("src/main.rs", "M", 1, 1);
+        app.engine.unstaged_files = files;
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 10;
+        // Six rows, scrolled so the tenth file is the window's bottom row.
+        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 6));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 6));
+
+        let CenterMode::Diff { rel_path, .. } = &app.center_mode else {
+            panic!("a double click opens the diff, got {:?}", app.center_mode);
+        };
+        assert_eq!(
+            rel_path, "src/main.rs",
+            "the diff is for the file drawn under the click"
+        );
     }
 
     #[test]
