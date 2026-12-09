@@ -4152,6 +4152,40 @@ pub(super) mod tests {
         );
     }
 
+    /// A macro whose program went away after the bar opened was not sent, and
+    /// the status line says so rather than claiming it was.
+    #[test]
+    fn a_macro_whose_program_vanished_says_it_was_not_sent() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        let client = crate::pty::PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), "sleep 5".to_string()],
+            std::path::Path::new("."),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn a program");
+        app.engine
+            .providers
+            .insert(TabId::new(slot.clone()), client);
+
+        open_the_macro_bar(&mut app);
+        app.engine.providers.remove(TabIdRef::new(&slot));
+        press_enter(&mut app);
+
+        assert!(app.macro_bar.is_none(), "the bar closes either way");
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.starts_with("Did not send macro \"Greet\":")
+                && message.contains("nothing is running in this terminal to receive it"),
+            "a macro whose program is gone must say it was not sent: {message}"
+        );
+    }
+
     /// The driver's own macro reaches its child and says it was sent.
     #[test]
     fn a_macro_from_the_driving_surface_is_sent() {
