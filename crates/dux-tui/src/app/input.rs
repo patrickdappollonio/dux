@@ -2531,7 +2531,7 @@ impl App {
                 }
                 viewer.scroll_offset = rebased.unwrap_or(viewer.scroll_offset).min(max_scroll);
             }
-            self.terminal_selection = None;
+            self.startup_log_selection = None;
             return;
         }
 
@@ -12709,6 +12709,9 @@ impl App {
     /// and a lost focus retire it, since the release may never arrive.
     pub(crate) fn end_terminal_selection_drag(&mut self) {
         if let Some(selection) = self.terminal_selection.as_mut() {
+            selection.dragging = false;
+        }
+        if let Some(selection) = self.startup_log_selection.as_mut() {
             selection.dragging = false;
         }
     }
@@ -31586,7 +31589,7 @@ cyan = "#00ffff"
             "test premise: the recorded offset names the match at this width"
         );
 
-        app.terminal_selection = Some(TerminalSelection {
+        app.startup_log_selection = Some(TerminalSelection {
             anchor: TermGridPos {
                 row: narrow_offset,
                 col: 0,
@@ -31606,7 +31609,7 @@ cyan = "#00ffff"
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(viewer.wrap_width, 80);
         assert!(
-            app.terminal_selection.is_none(),
+            app.startup_log_selection.is_none(),
             "a stamped selection must be dropped when the wrap width moves"
         );
         assert_ne!(
@@ -31770,6 +31773,114 @@ cyan = "#00ffff"
         );
     }
 
+    /// The FULLSCREEN half of the same rule: the viewer's body selection is an
+    /// index into text wrapped at the body's width, so a width change drops it
+    /// just as the picker drops its own.
+    #[test]
+    fn a_startup_log_fullscreen_width_change_drops_the_body_selection() {
+        // Lines long enough that rewrapping genuinely changes the visual line
+        // count: 30 columns wrap into two rows at width 20 and one at width 80.
+        let content = (0..40)
+            .map(|_| "y".repeat(30))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content,
+            scroll_offset: 0,
+            wrap_width: 0,
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 6));
+
+        // First reconcile only records the width; nothing has been stamped yet.
+        app.reconcile_startup_log_wrap_width();
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(viewer.wrap_width, 20);
+
+        // A selection recorded against the narrow wrap.
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 35, col: 0 },
+            end: TermGridPos { row: 36, col: 5 },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+
+        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 6));
+        app.reconcile_startup_log_wrap_width();
+
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(viewer.wrap_width, 80);
+        assert!(
+            app.startup_log_selection.is_none(),
+            "a stamped body selection must be dropped when the wrap width moves"
+        );
+    }
+
+    /// Losing the host's focus mid-drag ends the fullscreen startup log's drag,
+    /// since the release lands on whatever window took the focus: the next click
+    /// is a fresh one, and outside the log it closes the overlay.
+    #[test]
+    fn a_host_focus_loss_ends_a_fullscreen_startup_log_drag() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..10)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + 3,
+            body.y + 1,
+        ));
+        assert!(
+            app.startup_log_selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging)
+        );
+
+        app.handle_terminal_event(ratatui::crossterm::event::Event::FocusLost);
+
+        assert!(
+            !app.startup_log_selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging),
+            "a lost focus ends the drag, since its release lands elsewhere"
+        );
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "a click outside the log closes it once the drag is over"
+        );
+        assert!(app.startup_log_viewer.is_none());
+    }
+
     #[test]
     fn startup_log_fullscreen_drag_selection_copies_text() {
         use ratatui::Terminal;
@@ -31879,6 +31990,19 @@ cyan = "#00ffff"
             body.x + body.width.saturating_sub(1),
             body.y + 2,
         ));
+        // Highlighted on screen, not only copied: the drag covers line 10 to
+        // line 12, so those drawn rows wear the selection background and the
+        // rows below them do not.
+        let highlighted = render_at(&mut app, 120, 24);
+        for row in 0..usize::from(body.height) {
+            let line = 10 + row;
+            let y = body.y + u16::try_from(row).expect("a drawn row fits");
+            assert_eq!(
+                highlighted[(body.x, y)].bg == app.theme.selection_bg,
+                (10..=12).contains(&line),
+                "row {y} draws line {line}, highlighted only inside the drag"
+            );
+        }
         app.handle_mouse(mouse(
             MouseEventKind::Up(MouseButton::Left),
             body.x + body.width.saturating_sub(1),
