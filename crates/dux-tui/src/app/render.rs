@@ -5229,10 +5229,21 @@ impl App {
             let block = self.themed_block("", focused);
             let unstaged_rows = self.changes_row_count(RightSection::Unstaged);
             let total = unstaged_rows + self.changes_row_count(RightSection::Staged);
+            // The rail is the two sections laid end to end, so the cursor's
+            // place in it is its own section's index shifted past the unstaged
+            // rows, as `selected_changes_row` reads that index.
+            let rail_index = match self.right_section {
+                RightSection::Staged => {
+                    (unstaged_rows + self.files_index).min(total.saturating_sub(1))
+                }
+                RightSection::Unstaged | RightSection::CommitInput => {
+                    self.files_index.min(total.saturating_sub(1))
+                }
+            };
             // The rail is one status glyph per row, but a row is still a row: slice to
             // the visible window exactly as the full pane does.
             let viewport = usize::from(block.inner(area).height);
-            let window_start = list_window_start(total, Some(self.files_index), viewport);
+            let window_start = list_window_start(total, Some(rail_index), viewport);
             let window_end = window_start.saturating_add(viewport).min(total);
             let rows: Vec<_> = self
                 .changes_rows_window(
@@ -5260,8 +5271,8 @@ impl App {
                     )))
                 })
                 .collect();
-            let mut state = ListState::default()
-                .with_selected(Some(self.files_index.saturating_sub(window_start)));
+            let mut state =
+                ListState::default().with_selected(Some(rail_index.saturating_sub(window_start)));
             StatefulWidget::render(
                 List::new(items)
                     .block(block)
@@ -30339,6 +30350,92 @@ mod tests {
             buffer[(stats_end, row)].bg,
             app.theme.selection_bg,
             "the stats cells carry the selection background"
+        );
+    }
+
+    /// A changed file for the collapsed rail: `status` is its glyph.
+    fn rail_file(path: &str, status: &str) -> dux_core::model::ChangedFile {
+        dux_core::model::ChangedFile {
+            path: path.to_string(),
+            status: status.to_string(),
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }
+    }
+
+    /// The collapsed rail's glyphs wearing the selection background, left to
+    /// right, as drawn in the right pane's three columns.
+    fn rail_selected(app: &App, buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        let width = usize::from(buffer.area.width);
+        buffer
+            .content()
+            .iter()
+            .enumerate()
+            .filter(|(index, cell)| {
+                cell.bg == app.theme.selection_bg && index % width >= width.saturating_sub(3)
+            })
+            .map(|(_, cell)| cell.symbol().to_string())
+            .collect()
+    }
+
+    /// The collapsed rail stacks the unstaged rows and the staged rows into one
+    /// list, so a cursor on a staged file highlights that staged row, not the
+    /// unstaged row with the same index.
+    #[test]
+    fn the_collapsed_rail_highlights_the_staged_row_under_the_cursor() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Staged;
+        app.panes.right_collapsed = true;
+        app.engine.unstaged_files = ["a.rs", "b.rs", "c.rs"]
+            .into_iter()
+            .map(|path| rail_file(path, "u"))
+            .collect();
+        app.engine.staged_files = vec![rail_file("staged.rs", "S")];
+        app.files_index = 0;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        assert_eq!(
+            rail_selected(&app, terminal.backend().buffer()),
+            vec!["S".to_string()],
+            "only the staged row the cursor is on is highlighted"
+        );
+    }
+
+    /// A staged row past the fold is scrolled into the rail, not left off screen
+    /// behind the unstaged rows that come before it in the one list.
+    #[test]
+    fn the_collapsed_rail_scrolls_to_a_staged_row_past_the_folded_rows() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Staged;
+        app.panes.right_collapsed = true;
+        app.engine.unstaged_files = (0..60)
+            .map(|index| rail_file(&format!("u{index}.rs"), "u"))
+            .collect();
+        app.engine.staged_files = vec![rail_file("staged.rs", "S")];
+        app.files_index = 0;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        assert_eq!(
+            rail_selected(&app, terminal.backend().buffer()),
+            vec!["S".to_string()],
+            "the rail scrolled to the staged row the cursor is on"
         );
     }
 
