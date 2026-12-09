@@ -304,6 +304,9 @@ pub struct AuthState {
     /// sign-in.
     weak: std::sync::Mutex<Option<String>>,
     proxy_warned: AtomicBool,
+    /// Whether a re-read of the interface addresses has failed already, so the
+    /// note in `dux.log` is written once per run.
+    interface_read_failed: AtomicBool,
     config_path: Option<PathBuf>,
     reload: Arc<dyn Fn() + Send + Sync>,
     pub(crate) speaker: warnings::Speaker,
@@ -417,6 +420,7 @@ impl AuthState {
             revision: tokio::sync::watch::Sender::new(0),
             weak: std::sync::Mutex::new(None),
             proxy_warned: AtomicBool::new(false),
+            interface_read_failed: AtomicBool::new(false),
             config_path: setup.config_path,
             reload: setup.reload,
             speaker: warnings::Speaker::new(setup.console, setup.engine),
@@ -460,8 +464,24 @@ impl AuthState {
 
     /// Read the interface addresses again; a change re-judges open sockets.
     async fn refresh_interfaces(&self) {
-        let Ok(fresh) = tokio::task::spawn_blocking(own_interfaces).await else {
-            return;
+        let fresh = tokio::task::spawn_blocking(own_interfaces).await;
+        self.adopt_interfaces(fresh.map_err(|error| error.to_string()));
+    }
+
+    /// Take the addresses just read; a read that failed leaves the old list in
+    /// use for the rest of the run and is named once in `dux.log`.
+    fn adopt_interfaces(&self, fresh: Result<Vec<IpAddr>, String>) {
+        let fresh = match fresh {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                if !self.interface_read_failed.swap(true, Ordering::SeqCst) {
+                    dux_core::logger::warn(&format!(
+                        "[server] could not re-read this machine's network addresses, so the auth \
+                         layer keeps judging requests against the old list: {error}"
+                    ));
+                }
+                return;
+            }
         };
         let changed = {
             let mut slot = self
@@ -1099,6 +1119,41 @@ async fn maintain(state: Arc<AuthState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed re-read of this machine's addresses is named once in `dux.log`,
+    /// and the old list stays in use rather than the auth layer losing every
+    /// own address.
+    #[tokio::test]
+    async fn a_failed_interface_read_is_logged_once_and_keeps_the_old_list() {
+        let state = AuthState::start(AuthSetup {
+            live: Arc::new(LiveAuth::default()),
+            exposure: None,
+            bound_ips: Vec::new(),
+            tailscale_leg: None,
+            config_path: None,
+            sessions_db: None,
+            console: crate::console::Console::noop(),
+            engine: None,
+            reload: Arc::new(|| {}),
+            opening_hook: None,
+        });
+        let before = state.interfaces();
+        // The read runs every `REACH_LOOK`, so two failures must not say it twice.
+        let ((), lines) = dux_core::logger::capture_for_test(|| {
+            state.adopt_interfaces(Err("the interface read panicked".to_string()));
+            state.adopt_interfaces(Err("the interface read panicked".to_string()));
+        });
+        assert_eq!(lines.len(), 1, "once per run, not every 2 seconds: {lines:?}");
+        assert!(
+            lines[0].contains("old list"),
+            "the note says the old list stays in use: {lines:?}"
+        );
+        assert_eq!(
+            *state.interfaces(),
+            *before,
+            "a failed read must not empty the list"
+        );
+    }
 
     #[test]
     fn require_means_exactly_what_its_comment_says() {
