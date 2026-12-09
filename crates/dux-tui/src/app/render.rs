@@ -11394,6 +11394,9 @@ impl App {
         // the dialog is cut with an ellipsis, not wrapped.
         let visible_h = usize::from(log_area.height);
         let total = lines.len();
+        // A wheel notch leaves the bottom from the log's top row, which is the
+        // row count less the height it shows.
+        self.overlay_layout.active = OverlayMouseLayout::DebugInput { log: log_area };
         let max_offset = total.saturating_sub(visible_h);
         let offset = usize::from(*scroll_offset).min(max_offset);
 
@@ -16283,6 +16286,59 @@ mod tests {
         assert!(
             cut.chars().all(|ch| ch != '\u{fffd}'),
             "no character was split: {cut:?}"
+        );
+    }
+
+    /// The first notch of the wheel above the log's bottom shows the rows just
+    /// above it, and the next entry brings the newest row back on screen.
+    #[test]
+    fn the_input_debugger_s_first_wheel_notch_up_scrolls_back_from_the_bottom() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        fn top_log_row(screen: &[String]) -> usize {
+            screen
+                .iter()
+                .filter_map(|row| {
+                    let at = row.find("row ")?;
+                    row[at + 4..at + 7].parse().ok()
+                })
+                .next()
+                .unwrap_or_else(|| panic!("the log drew a row: {screen:#?}"))
+        }
+
+        let total = 200;
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::DebugInput {
+            lines: (0..total)
+                .map(|index| Line::raw(format!("row {index:03}")))
+                .collect(),
+            scroll_offset: u16::try_from(total).expect("the log fits"),
+        };
+        let bottom = debugger_screen(&mut app);
+        assert!(
+            bottom.iter().any(|row| row.contains("row 199")),
+            "{bottom:#?}"
+        );
+        let before = top_log_row(&bottom);
+
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 40,
+            row: 15,
+            modifiers: KeyModifiers::NONE,
+        });
+        let scrolled = debugger_screen(&mut app);
+        assert_eq!(
+            top_log_row(&scrolled),
+            before - 3,
+            "the first notch leaves the bottom: {scrolled:#?}"
+        );
+
+        app.record_debug_paste(1);
+        let newest = debugger_screen(&mut app);
+        assert!(
+            newest.iter().any(|row| row.contains("row 199")),
+            "a new row brings the newest row back on screen: {newest:#?}"
         );
     }
 

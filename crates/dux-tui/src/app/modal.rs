@@ -346,6 +346,7 @@ pub(crate) fn layout_publishes_confirm_button(layout: &OverlayMouseLayout) -> bo
         | OverlayMouseLayout::EditMacroList { .. }
         | OverlayMouseLayout::PullRequests { .. }
         | OverlayMouseLayout::ResourceMonitor { .. }
+        | OverlayMouseLayout::DebugInput { .. }
         | OverlayMouseLayout::StartupCommandLogs { .. }
         | OverlayMouseLayout::RenameSession { .. }
         // The PR modal's one button hands over to the project picker, so it does

@@ -4192,6 +4192,10 @@ pub(crate) enum OverlayMouseLayout {
         items: usize,
         offset: usize,
     },
+    /// The input debugger's log, whose height is what a wheel notch moves within.
+    DebugInput {
+        log: Rect,
+    },
     StartupCommandLogs {
         // No outer `area`: it is recorded once in the state's `frame`.
         /// The filter field, published only while it is drawn.

@@ -7628,7 +7628,8 @@ impl App {
             ),
             OverlayMouseLayout::None
             | OverlayMouseLayout::Help
-            | OverlayMouseLayout::ResourceMonitor { .. } => None,
+            | OverlayMouseLayout::ResourceMonitor { .. }
+            | OverlayMouseLayout::DebugInput { .. } => None,
             OverlayMouseLayout::StartupCommandLogs {
                 input,
                 list,
@@ -10793,7 +10794,15 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                *scroll_offset = scroll_offset.saturating_sub(3);
+                // At the bottom the offset names the pinned sentinel, so the
+                // notch starts from the log's top row rather than one past it.
+                let bottom = match self.overlay_layout.active {
+                    OverlayMouseLayout::DebugInput { log } => usize_to_u16_wrapping(
+                        lines.len().saturating_sub(usize::from(log.height)),
+                    ),
+                    _ => usize_to_u16_wrapping(lines.len()),
+                };
+                *scroll_offset = (*scroll_offset).min(bottom).saturating_sub(wheel_lines());
                 return Some(false);
             }
             MouseEventKind::ScrollDown => {
