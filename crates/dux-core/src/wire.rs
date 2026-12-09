@@ -1571,7 +1571,7 @@ pub(crate) struct ProjectAddResult {
     /// The statuses the add said, as a caller with no op of its own shows them.
     pub statuses: Vec<WireStatus>,
     /// The project at the path and the engine's sentence about it, when the add
-    /// landed or found that project already registered.
+    /// was saved, is still being saved, or found that project already registered.
     pub added: Option<(String, StatusText)>,
 }
 
@@ -1609,6 +1609,22 @@ pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusTex
         Some(status_message.clone())
     } else {
         None
+    }
+}
+
+/// The project a project add created and the engine's sentence about it, in a
+/// bare outcome or beside the busy of a `config.toml` write still running.
+fn added_project(reaction: &EventReaction) -> Option<(String, StatusText)> {
+    match reaction {
+        EventReaction::ProjectPersistenceOutcome(outcome) => match &outcome.view {
+            ProjectPersistenceView::Added {
+                project_id,
+                status_message,
+            } => Some((project_id.clone(), status_message.clone())),
+            _ => None,
+        },
+        EventReaction::Multi(items) => items.iter().find_map(added_project),
+        _ => None,
     }
 }
 
@@ -4596,9 +4612,9 @@ impl Engine {
         if let Some(id) = status_op_id
             && let Some(op) = self.pending_web_add_project_ops.remove(id)
         {
-            // No project and no error status says nothing about a failed add: a
-            // save still being written has added the project, while a reload
-            // that put the command off has not run it at all.
+            // No project and no status says nothing about a failed add: a save
+            // still being written answers the added view beside its busy, so the
+            // only way here is a reaction that registered nothing.
             let resolved = match &added.added {
                 Some((_, success_message)) => {
                     op.resolve(&crate::engine::WebAddProjectOutcome::Added {
@@ -4616,11 +4632,6 @@ impl Engine {
                     ]),
                 )
                 .with_scope(op.scope().clone()),
-                None if !added.statuses.iter().any(|status| status.tone == "error") => {
-                    op.resolve(&crate::engine::WebAddProjectOutcome::Added {
-                        status_message: status_message.clone(),
-                    })
-                }
                 // Surface the same failure text the unkeyed statuses would have shown (the
                 // engine's rolled-back error or the apply error), now keyed to replace the busy.
                 None => op.resolve(&crate::engine::WebAddProjectOutcome::AddFailed {
@@ -4688,33 +4699,33 @@ impl Engine {
             }),
             status_op_id: None,
         }) {
-            Ok(EventReaction::ProjectPersistenceOutcome(outcome))
-                if matches!(outcome.view, ProjectPersistenceView::Added { .. }) =>
-            {
-                let ProjectPersistenceView::Added {
-                    status_message: engine_message,
-                    project_id,
-                } = &outcome.view
-                else {
-                    unreachable!("matched as Added above")
-                };
-                if let Some(key) = note_key
-                    && !existing.contains(project_id)
-                {
-                    self.operations.note(
-                        key,
-                        &crate::operations::OperationNotes {
-                            created: vec![project_id.clone()],
-                            ..Default::default()
-                        },
-                    );
+            Ok(reaction) => match added_project(&reaction) {
+                Some((project_id, engine_message)) => {
+                    if let Some(key) = note_key
+                        && !existing.contains(&project_id)
+                    {
+                        self.operations.note(
+                            key,
+                            &crate::operations::OperationNotes {
+                                created: vec![project_id.clone()],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    added = Some((project_id, engine_message.clone()));
+                    let mut statuses = wire_statuses_from_reaction(&reaction);
+                    // A bare added outcome says nothing on its own, so the add
+                    // reports the engine's sentence; one beside the busy of a
+                    // still-running save keeps only that busy.
+                    if statuses.is_empty() {
+                        statuses.push(WireStatus::new("info", engine_message));
+                    }
+                    statuses
                 }
-                added = Some((project_id.clone(), engine_message.clone()));
-                vec![WireStatus::new("info", engine_message.clone())]
-            }
+                None => wire_statuses_from_reaction(&reaction),
+            },
             // A rolled-back add surfaces as an error-toned Status; relay it
             // verbatim so the user learns the add failed and was undone.
-            Ok(reaction) => wire_statuses_from_reaction(&reaction),
             Err(e) => vec![WireStatus::new(
                 "error",
                 format!("{add_failed_prefix}: {e:#}"),
@@ -11958,8 +11969,9 @@ mod tests {
     }
 
     /// A project add whose config write is still running has added the project:
-    /// it ends as the success it is, and the write's own progress status is
-    /// kept beside it instead of being dropped.
+    /// it ends as the success it is under the op's key, the op's record lists
+    /// the project it created, and the write's own progress status is kept
+    /// beside it instead of being dropped.
     #[test]
     fn finish_web_project_add_keeps_the_success_and_the_still_writing_status() {
         let (mut engine, _tmp) = test_engine();
@@ -11971,7 +11983,9 @@ mod tests {
         let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
             .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o));
         let op_id = op.id().to_string();
+        engine.open_operation(&op_id, crate::operations::OperationKind::ProjectAdd);
         engine.pending_web_add_project_ops.insert(op_id.clone(), op);
+        let status_op_id = Some(op_id.clone());
 
         let statuses = engine.finish_web_project_add(WebProjectAdd {
             path: "/p",
@@ -11982,16 +11996,30 @@ mod tests {
                 .to_string()
                 .into(),
             add_failed_prefix: "Checked out \"main\" but couldn't add the project",
-            status_op_id: &Some(op_id),
+            status_op_id: &status_op_id,
         });
         drop(held);
 
         assert_eq!(engine.projects.len(), 1, "the project is added");
         let final_status = statuses.last().expect("a final status");
-        assert_ne!(final_status.tone, "error", "{statuses:?}");
+        assert_eq!(final_status.tone, "info", "{statuses:?}");
+        assert_eq!(
+            final_status.key.as_deref(),
+            Some(op_id.as_str()),
+            "the success must be the op's own final: {statuses:?}"
+        );
         assert!(
             final_status.message.contains("added project"),
             "{statuses:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.created,
+            vec![engine.projects[0].id.clone()],
+            "the record must list the project the add created"
         );
         assert!(
             statuses
