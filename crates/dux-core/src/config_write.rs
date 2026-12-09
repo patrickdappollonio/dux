@@ -3404,7 +3404,10 @@ surface = \"both\"
         patch_macros(&mut doc, &macros);
 
         let saved = doc.to_string();
-        assert!(!saved.contains("beta"), "stale key must be removed:\n{saved}");
+        assert!(
+            !saved.contains("beta"),
+            "stale key must be removed:\n{saved}"
+        );
         let reparsed: Config = toml::from_str(&saved).expect("reparse");
         assert_eq!(
             reparsed.macros.entries.keys().collect::<Vec<_>>(),
