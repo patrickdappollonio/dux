@@ -480,10 +480,11 @@ pub(crate) enum EngineRequest {
     /// and never cached because an address or a project path can change.
     PullRequestResolutionInputs(oneshot::Sender<PullRequestResolutionInputs>),
     /// A session's startup-command-log context, `(dux paths, project_id)`, for a GET
-    /// handler to read its logs off-thread. `None` when the session id is unknown.
+    /// handler to read its logs off-thread. `None` when the session id is unknown,
+    /// and the project id is `None` for a standalone agent.
     SessionStartupLogContext(
         String,
-        oneshot::Sender<Option<(dux_core::config::DuxPaths, String)>>,
+        oneshot::Sender<Option<(dux_core::config::DuxPaths, Option<String>)>>,
     ),
     /// A project's startup-command-log context: the dux paths, once the project id is
     /// confirmed to exist. `None` makes the GET 404 rather than list nothing.
@@ -2469,11 +2470,12 @@ impl EngineHandle {
     }
 
     /// A session's startup-command-log context: the dux paths and the session's
-    /// owning project id. `None` when the session id is unknown.
+    /// owning project id, which a standalone agent has none of. `None` when the
+    /// session id is unknown.
     pub(crate) async fn session_startup_log_context(
         &self,
         session_id: String,
-    ) -> Result<Option<(dux_core::config::DuxPaths, String)>, Unanswered> {
+    ) -> Result<Option<(dux_core::config::DuxPaths, Option<String>)>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::SessionStartupLogContext(session_id, tx), rx)
             .await
@@ -5448,20 +5450,22 @@ fn project_worktree_inputs(engine: &Engine, project_id: &str) -> Option<ProjectW
         })
 }
 
-/// Where an agent's startup-command logs live. A standalone agent has no project and
+/// Where an agent's startup-command logs live. `None` when the session id is
+/// unknown; `Some((paths, None))` for a standalone agent, which has no project and
 /// therefore no startup-command log directory.
 fn session_startup_log_context(
     engine: &Engine,
     session_id: &str,
-) -> Option<(dux_core::config::DuxPaths, String)> {
+) -> Option<(dux_core::config::DuxPaths, Option<String>)> {
     engine
         .sessions
         .iter()
         .find(|s| s.id == session_id)
-        .and_then(|session| {
-            session
-                .project_id()
-                .map(|project_id| (engine.paths.clone(), project_id.to_string()))
+        .map(|session| {
+            (
+                engine.paths.clone(),
+                session.project_id().map(str::to_string),
+            )
         })
 }
 
