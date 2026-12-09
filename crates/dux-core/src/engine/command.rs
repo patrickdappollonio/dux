@@ -581,7 +581,11 @@ impl Engine {
             } => Some(key.clone()),
             _ => None,
         };
+        // Whether the engine put the command off behind a reload: it has not
+        // run, and only the drain's own dispatch can answer under a key.
+        let deferred_before = self.deferred_commands.len();
         let applied = self.apply_admitted(command);
+        let deferred = self.deferred_commands.len() != deferred_before;
         // A launch reports back under its tab only once its worker started: a
         // launch refused before anything ran never reports, so its reservation
         // must end with this call rather than wait out the spinner's ceiling.
@@ -592,17 +596,24 @@ impl Engine {
             _ => None,
         };
         if let Some(reservation) = reservation {
-            let key = status_key.or(launch_key).or_else(|| {
-                applied
-                    .as_ref()
-                    .ok()
-                    .and_then(crate::wire::wire_status_from_reaction)
-                    .filter(|status| {
-                        crate::statusline::StatusTone::from_wire(&status.tone)
-                            == crate::statusline::StatusTone::Busy
-                    })
-                    .and_then(|status| status.key)
-            });
+            // A command that failed, or that the engine put off, never answers
+            // under its status key, so it must not hold the reservation until
+            // some final that is never coming.
+            let key = if applied.is_ok() && !deferred {
+                status_key.or(launch_key).or_else(|| {
+                    applied
+                        .as_ref()
+                        .ok()
+                        .and_then(crate::wire::wire_status_from_reaction)
+                        .filter(|status| {
+                            crate::statusline::StatusTone::from_wire(&status.tone)
+                                == crate::statusline::StatusTone::Busy
+                        })
+                        .and_then(|status| status.key)
+                })
+            } else {
+                None
+            };
             if let Some(key) = key {
                 reservation.until_final(&key);
             }
@@ -3603,6 +3614,65 @@ mod tests {
                 .attach("another-device", other, None, None)
                 .is_ok(),
             "a refused launch must not keep the other agents in its folder reserved"
+        );
+    }
+
+    /// A project change the engine refused, or put off behind a reload, ends
+    /// no keyed record, so it holds no reservation: the project's agents keep
+    /// taking new attaches instead of being marked as being changed for half
+    /// an hour.
+    #[test]
+    fn a_refused_or_deferred_project_change_leaves_the_projects_agents_open_to_attach() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let session = sample_session("s1", "p1", "s1");
+        engine
+            .session_store
+            .upsert_session(&session)
+            .expect("store");
+        engine.sessions.push(session);
+        let target = || crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s1-slot".to_string(),
+            agent: Some("s1".to_string()),
+        };
+        let change = |key: &str| Command::PersistProject {
+            action: Box::new(crate::worker::ProjectPersistenceAction::Remove {
+                project_id: "p1".to_string(),
+                project_name: "repo".to_string(),
+            }),
+            status_op_id: Some(key.to_string()),
+        };
+
+        // A reload puts the change off: nothing will answer under its key.
+        engine.reloading = true;
+        let deferred = engine.apply(change("op-deferred"));
+        assert!(
+            matches!(deferred, Ok(EventReaction::Nothing)),
+            "the reload must put the change off for this test to say anything"
+        );
+        assert!(
+            engine
+                .attachments
+                .attach("device-a", target(), None, None)
+                .is_ok(),
+            "a deferred change must not keep the project's agents reserved"
+        );
+
+        // The project's earlier save is still running, so the change is refused.
+        engine.reloading = false;
+        engine.late_config_saves.project_save_started("p1");
+        let refused = engine.apply(change("op-refused"));
+        assert!(
+            refused.is_err(),
+            "the earlier save must refuse the change for this test to say anything"
+        );
+        assert!(
+            engine
+                .attachments
+                .attach("device-b", target(), None, None)
+                .is_ok(),
+            "a refused change must not keep the project's agents reserved"
         );
     }
 
