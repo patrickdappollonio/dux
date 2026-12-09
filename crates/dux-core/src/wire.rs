@@ -12804,6 +12804,64 @@ mod tests {
         assert!(!dest.exists());
     }
 
+    /// A clone whose project add is still writing its config save has added
+    /// the project: the clone hands its agent to a create and keeps the
+    /// project, instead of ending as a failure saying the add did not say why.
+    #[test]
+    fn a_clone_added_while_its_config_save_is_still_writing_keeps_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let remote = crate::git::test_support::bare_remote_with_commit(&root);
+        let (mut engine, _engine_dir) = test_engine();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let dest = root.join("dest-still-writing");
+        let busy = engine
+            .apply_wire(clone_command(&remote, &dest, "agent"))
+            .expect("dispatch the clone")
+            .status
+            .and_then(|status| status.key)
+            .expect("a keyed busy");
+        let event = next_cloned_event(&mut engine);
+        let reaction = engine.process_worker_event(event);
+        // Held while the add runs, so its config save is still being written
+        // when the clone asks whether the project exists.
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+        let followup = engine.drive_clone_followup(&reaction);
+        drop(held);
+        let mut statuses = followup.statuses;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !engine.pending_create_ops.is_empty() {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the create settles in time");
+            statuses.extend(wire_statuses_from_reaction(
+                &engine.process_worker_event(event),
+            ));
+        }
+        assert!(
+            engine
+                .projects
+                .iter()
+                .any(|p| p.path == dest.to_string_lossy()),
+            "the clone registers the project"
+        );
+        assert!(
+            !statuses
+                .iter()
+                .any(|s| s.message.contains("the add did not say why")),
+            "the clone must not report a failure while its project is registered: {statuses:?}"
+        );
+        assert!(
+            followup.clear_keys.iter().any(|key| key == &busy),
+            "the clone hands its agent to a create instead of ending it: {:?}",
+            followup.clear_keys
+        );
+    }
+
     #[test]
     fn an_agent_name_taken_in_the_clone_adds_the_project_and_no_agent() {
         let tmp = tempfile::tempdir().unwrap();
