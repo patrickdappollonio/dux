@@ -4900,14 +4900,29 @@ impl std::fmt::Display for RawEditStop {
 
 impl std::error::Error for RawEditStop {}
 
-fn read_raw_config(engine: &Engine) -> Result<RawConfig, String> {
-    match std::fs::read_to_string(&engine.paths.config_path) {
+/// Read the raw `config.toml` for the browser's editor off the engine's loop:
+/// a stalled disk read must not hold the loop, which every request goes through.
+fn read_raw_config_off_loop(
+    engine: &Engine,
+    reply: oneshot::Sender<Result<RawConfig, String>>,
+) {
+    let path = engine.paths.config_path.clone();
+    // The render a missing file answers with, built here since the thread
+    // cannot borrow the engine's config.
+    let plain = dux_core::config_write::render_config_plain(&engine.config);
+    std::thread::spawn(move || {
+        let _ = reply.send(read_raw_config_file(&path, plain));
+    });
+}
+
+fn read_raw_config_file(path: &std::path::Path, plain: String) -> Result<RawConfig, String> {
+    match std::fs::read_to_string(path) {
         Ok(raw) => Ok(RawConfig {
             token: dux_core::config_write::read_token(Some(&raw)),
             content: raw,
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RawConfig {
-            content: dux_core::config_write::render_config_plain(&engine.config),
+            content: plain,
             token: dux_core::config_write::read_token(None),
         }),
         Err(error) => Err(error.to_string()),
@@ -5209,7 +5224,7 @@ fn handle_request(
         EngineRequest::ProjectStartupLogContext(project_id, reply) => {
             answer(reply, project_startup_log_context(engine, &project_id));
         }
-        EngineRequest::ReadRawConfig(reply) => answer(reply, read_raw_config(engine)),
+        EngineRequest::ReadRawConfig(reply) => read_raw_config_off_loop(engine, reply),
         EngineRequest::WriteRawConfig(content, token, reply) => {
             match write_raw_config_on_engine(engine, &content, token.as_deref()) {
                 Ok(done) => raw_saves.push(PendingRawSave { done, reply }),
@@ -11269,6 +11284,46 @@ mod tests {
             .expect("a save over what it read");
         let after = std::fs::read_to_string(&paths.config_path).unwrap();
         assert!(after.contains("left_width_pct = 25") && after.contains("203.0.113.9"));
+    }
+
+    /// The raw `config.toml` the browser's editor reads is read off the
+    /// engine's loop: a read that never returns (here a pipe nobody writes to)
+    /// must not keep the loop from answering, which every request goes through.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reading_the_raw_config_does_not_stop_the_engine_loop() {
+        let (_tmp, paths) = temp_paths();
+        let dir = tempfile::tempdir().unwrap();
+        write_start_dir_config(&paths, dir.path());
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+
+        // A pipe in the config file's place: opening it for reading waits for
+        // a writer that is not there yet.
+        std::fs::remove_file(&paths.config_path).unwrap();
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &paths.config_path,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .expect("a pipe in the config file's place");
+
+        let opening = {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.read_raw_config().await })
+        };
+        // Let the read reach the engine and park there.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let answered =
+            tokio::time::timeout(std::time::Duration::from_millis(500), handle.spine_json()).await;
+        // A writer's open and close let the read come back, whichever way the
+        // answer above went.
+        std::fs::write(&paths.config_path, "").unwrap();
+        let opened = opening.await.expect("the read task");
+        assert!(
+            answered.is_ok(),
+            "the engine loop must answer while the raw config read waits"
+        );
+        opened.expect("the read of the file the pipe stands in for");
     }
 
     /// While another writer holds the config file's lock, a raw save from the
