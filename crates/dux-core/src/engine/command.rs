@@ -3676,6 +3676,94 @@ mod tests {
         );
     }
 
+    /// An accepted launch keeps the other agents in its folder reserved until
+    /// it reports: nothing else attaches there while it starts, and the
+    /// reservation ends with the launch's own report.
+    #[test]
+    fn an_accepted_launch_keeps_the_agents_in_its_folder_reserved_until_it_reports() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let shared = tmp.path().join("shared-folder");
+        std::fs::create_dir_all(&shared).expect("shared folder");
+        for id in ["s1", "s2"] {
+            let mut session = sample_session(id, "p1", id);
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = shared.to_string_lossy().to_string();
+            engine
+                .session_store
+                .upsert_session(&session)
+                .expect("store");
+            engine.sessions.push(session);
+        }
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let running = crate::pty::PtyClient::spawn("/bin/sh", &args, &shared, 24, 80, 100)
+            .expect("spawn the other running agent");
+        engine.providers.insert(TabId::new("s2-slot"), running);
+
+        let session = engine
+            .sessions
+            .iter()
+            .find(|session| session.id == "s1")
+            .cloned()
+            .expect("s1");
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        let reaction = engine
+            .apply(Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::DispatchAgentLaunchView(view) if view.launched),
+            "the launch must be accepted for this test to say anything"
+        );
+        let target = || crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s2-slot".to_string(),
+            agent: Some("s2".to_string()),
+        };
+        assert!(
+            engine
+                .attachments
+                .attach("device-a", target(), None, None)
+                .is_err(),
+            "an accepted launch must keep the other agents in its folder reserved"
+        );
+
+        // The launch reports, ready or failed: either one is its report.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the launch reports");
+            let reported = matches!(
+                event,
+                WorkerEvent::AgentLaunchReady(_) | WorkerEvent::AgentLaunchFailed(_)
+            );
+            engine.process_worker_event(event);
+            if reported {
+                break;
+            }
+        }
+        assert!(
+            engine
+                .attachments
+                .attach("device-b", target(), None, None)
+                .is_ok(),
+            "the launch's report must end the reservation"
+        );
+    }
+
     /// A launch whose environment cannot be resolved fails the way a launch
     /// that cannot spawn does: nothing runs, and the tab keeps a recorded
     /// failure with the refusal as its reason.
