@@ -1515,16 +1515,17 @@ mod tests {
         assert!(root.join("notes.md").exists());
     }
 
-    /// A folder nested hundreds of levels deep is deleted on a thread whose
-    /// stack cannot hold one frame per level, so the walk keeps the depth on
-    /// the heap. The tree holds fewer than a thousand open files, so it runs
-    /// under the limit the machine already has, and the test never raises it.
+    /// A folder nested 192 levels deep is deleted on a thread whose stack
+    /// cannot hold one frame per level, so the walk keeps the depth on the
+    /// heap. The test fits the 256 open files macOS allows by default and
+    /// never raises the limit.
     #[test]
-    fn deleting_a_folder_hundreds_of_levels_deep_finishes_on_a_small_stack() {
-        // One descriptor per level while the tree is built and while it is
-        // emptied, plus `MARGIN` for the harness's own files.
-        const DEPTH: u64 = 500;
-        const MARGIN: u64 = 256;
+    fn a_folder_192_levels_deep_is_deleted_on_a_stack_too_small_for_a_frame_per_level() {
+        // The walk holds one open descriptor per level while it empties the
+        // tree (building it holds two at a time), plus `MARGIN` for the
+        // harness's own files.
+        const DEPTH: u64 = 192;
+        const MARGIN: u64 = 64;
         // Far less than one frame per level of a recursive walk needs.
         const STACK_BYTES: usize = 64 * 1024;
         let allowed = rustix::process::getrlimit(rustix::process::Resource::Nofile)
