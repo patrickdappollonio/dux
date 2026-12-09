@@ -1516,27 +1516,26 @@ mod tests {
     /// operator watching a server that prints nothing.
     #[test]
     fn a_broken_output_stream_is_reported_once_in_the_log() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = crate::test_support::test_paths(tmp.path());
-        let logging = dux_core::config::LoggingConfig::default();
-        dux_core::logger::init(&logging, &paths);
-        let log_path = dux_core::logger::resolve_log_path(&logging, &paths);
-
-        let console = Console::test_capture_bounded(Coloring::Plain, 4, Box::new(BrokenWriter));
+        // Driven on this thread, so the note lands in the log capture here
+        // rather than in process-wide state another test in this binary needs.
+        let (tx, rx) = std::sync::mpsc::channel();
         for n in 0..3 {
-            console.access("GET", &format!("/{n}"), 200, 1);
+            tx.send(WriterMsg::Line(format!("/{n} 200 1ms"))).unwrap();
         }
-        console.flush();
+        drop(tx);
 
-        let written = std::fs::read_to_string(&log_path).unwrap_or_default();
-        let notes: Vec<&str> = written
-            .lines()
+        let ((), logged) = dux_core::logger::capture_for_test(|| {
+            writer_loop(Box::new(BrokenWriter), &rx, "stdout");
+        });
+
+        let notes: Vec<&String> = logged
+            .iter()
             .filter(|line| line.contains("console output on stdout stopped"))
             .collect();
-        assert_eq!(notes.len(), 1, "one note, not one per line: {written}");
+        assert_eq!(notes.len(), 1, "one note, not one per line: {logged:?}");
         assert!(
             notes[0].contains("broken pipe"),
-            "the note names the reason: {written}"
+            "the note names the reason: {logged:?}"
         );
     }
 
