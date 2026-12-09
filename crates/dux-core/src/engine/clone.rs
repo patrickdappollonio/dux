@@ -536,20 +536,17 @@ impl Engine {
 
     /// Add a ready clone as a project and dispatch its agent create, ending the
     /// clone's operation: handed off to the create, whose final the user sees, or
-    /// kept, saying what is done and what is missing.
+    /// kept, saying what is done and what is missing. While a config reload
+    /// runs, the clone waits for it and nothing ends yet.
     pub fn finish_clone(&mut self, done: &ClonedProject) -> EventReaction {
-        // The add would be put off behind the reload with nothing to say how it
-        // ends, so the whole follow-up waits for the reload, the folder held.
-        if self.reloading
-            && done
-                .status_op_id
-                .as_ref()
-                .is_some_and(|id| self.clones.pending.contains_key(id))
-        {
-            self.mark_in_flight(InFlightKey::Clone(done.path.clone()));
-            self.clones.after_reload.push(done.clone());
+        if self.hold_clone_for_reload(done) {
             return EventReaction::Nothing;
         }
+        self.add_cloned_project(done)
+    }
+
+    /// [`Self::finish_clone`] with no config reload in the way.
+    fn add_cloned_project(&mut self, done: &ClonedProject) -> EventReaction {
         let Some((op_id, pending)) = done
             .status_op_id
             .as_ref()
@@ -657,6 +654,22 @@ impl Engine {
             reactions.push(EventReaction::Status(warning.with_scope(scope)));
         }
         EventReaction::Multi(reactions)
+    }
+
+    /// Hold a clone that would become a project while a config reload runs,
+    /// the folder still held, and answer whether it was held. Its add would be
+    /// put off behind the reload with nothing to say how it ends.
+    fn hold_clone_for_reload(&mut self, done: &ClonedProject) -> bool {
+        let held = self.reloading
+            && done
+                .status_op_id
+                .as_ref()
+                .is_some_and(|id| self.clones.pending.contains_key(id));
+        if held {
+            self.mark_in_flight(InFlightKey::Clone(done.path.clone()));
+            self.clones.after_reload.push(done.clone());
+        }
+        held
     }
 
     /// Hand the clones a config reload held back to the surfaces again, as
