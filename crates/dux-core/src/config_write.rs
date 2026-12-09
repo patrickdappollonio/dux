@@ -2689,12 +2689,9 @@ fn restore_unrepaired_default_provider(doc: &mut DocumentMut, config: &Config) {
 fn patch_macros(doc: &mut DocumentMut, macros: &MacrosConfig) {
     let table = ensure_table(doc, "macros");
 
-    // Remove entries that no longer exist in config.
-    let existing_keys: Vec<String> = table
-        .iter()
-        .filter(|(_, v)| v.is_inline_table())
-        .map(|(k, _)| k.to_string())
-        .collect();
+    // Remove entries that no longer exist in config: a macro written inline or
+    // as a `[macros.<name>]` section.
+    let existing_keys: Vec<String> = table.iter().map(|(k, _)| k.to_string()).collect();
     for key in &existing_keys {
         if !macros.entries.contains_key(key) {
             table.remove(key);
@@ -3378,6 +3375,42 @@ build = { text = \"cargo build\", surface = \"terminal\" }
             reparsed.macros.entries["build"].text,
             "cargo build --release"
         );
+    }
+
+    /// A macro written as its own `[macros.<name>]` section is a macro like one
+    /// written inline in `[macros]`, so removing it from memory removes it from
+    /// the file too, rather than the file reading it back on the next start.
+    #[test]
+    fn patch_macros_removes_a_macro_written_as_its_own_section() {
+        let raw = "\
+[macros.alpha]
+text = \"keep me\"
+surface = \"agent\"
+
+[macros.beta]
+text = \"bye\"
+surface = \"both\"
+";
+        let mut doc: DocumentMut = raw.parse().expect("parse");
+
+        let mut macros = MacrosConfig::default();
+        macros.entries.insert(
+            "alpha".to_string(),
+            crate::config::MacroEntry {
+                text: "keep me".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+            },
+        );
+        patch_macros(&mut doc, &macros);
+
+        let saved = doc.to_string();
+        assert!(!saved.contains("beta"), "stale key must be removed:\n{saved}");
+        let reparsed: Config = toml::from_str(&saved).expect("reparse");
+        assert_eq!(
+            reparsed.macros.entries.keys().collect::<Vec<_>>(),
+            vec!["alpha"]
+        );
+        assert_eq!(reparsed.macros.entries["alpha"].text, "keep me");
     }
 
     #[test]
