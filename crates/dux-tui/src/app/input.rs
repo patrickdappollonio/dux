@@ -31901,6 +31901,99 @@ cyan = "#00ffff"
         );
     }
 
+    /// Whether any cell of `area` in `buffer` wears the selection background.
+    fn startup_log_highlighted(app: &App, buffer: &ratatui::buffer::Buffer, area: Rect) -> bool {
+        (area.y..area.y + area.height).any(|y| {
+            (area.x..area.x + area.width).any(|x| buffer[(x, y)].bg == app.theme.selection_bg)
+        })
+    }
+
+    /// The selection a startup-log test stamps over the body's first three rows.
+    fn startup_log_test_selection() -> TerminalSelection {
+        TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos { row: 2, col: 5 },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        }
+    }
+
+    /// The first frame drawn after a resize of the fullscreen startup log shows
+    /// no highlight from a selection made at the old width.
+    #[test]
+    fn a_resized_fullscreen_startup_log_draws_no_highlight_from_the_old_width() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 24);
+        app.startup_log_selection = Some(startup_log_test_selection());
+        let before = render_at(&mut app, 120, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(
+            startup_log_highlighted(&app, &before, body),
+            "test premise: the selection is drawn before the resize"
+        );
+
+        let after = render_at(&mut app, 100, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(
+            !startup_log_highlighted(&app, &after, body),
+            "the first frame at the new width draws no old highlight"
+        );
+    }
+
+    /// The picker's output body follows the same rule as the fullscreen log.
+    #[test]
+    fn a_resized_startup_log_picker_draws_no_highlight_from_the_old_width() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            focus: StartupCommandLogFocus::List,
+        });
+        let body = |app: &App| match app.overlay_layout.active {
+            OverlayMouseLayout::StartupCommandLogs { body, .. } => body,
+            ref other => panic!("the picker's layout, got {other:?}"),
+        };
+        render_at(&mut app, 120, 30);
+        app.startup_log_selection = Some(startup_log_test_selection());
+        let before = render_at(&mut app, 120, 30);
+        assert!(
+            startup_log_highlighted(&app, &before, body(&app)),
+            "test premise: the selection is drawn before the resize"
+        );
+
+        let after = render_at(&mut app, 100, 30);
+        assert!(
+            !startup_log_highlighted(&app, &after, body(&app)),
+            "the first frame at the new width draws no old highlight"
+        );
+    }
+
     /// Losing the host's focus mid-drag ends the fullscreen startup log's drag,
     /// since the release lands on whatever window took the focus: the next click
     /// is a fresh one, and outside the log it closes the overlay.

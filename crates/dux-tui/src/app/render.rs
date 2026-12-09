@@ -12436,6 +12436,13 @@ impl App {
             .unwrap_or(u16::MAX)
             .saturating_sub(body_inner.height);
         let scroll_offset = prompt.scroll_offset.min(max_scroll);
+        // A selection indexes text wrapped at `wrap_width`; at another width it
+        // names other cells, and `reconcile_startup_log_wrap_width` drops it after
+        // this frame.
+        let selection = self
+            .startup_log_selection
+            .as_ref()
+            .filter(|_| prompt.wrap_width == 0 || prompt.wrap_width == body_inner.width);
         for (display_row, line) in content_lines
             .iter()
             .skip(usize::from(scroll_offset))
@@ -12448,16 +12455,13 @@ impl App {
                     break;
                 }
                 let x = body_inner.x + display_col;
-                let selected = self
-                    .startup_log_selection
-                    .as_ref()
-                    .is_some_and(|selection| {
-                        selection.anchor != selection.end
-                            && selection.contains(
-                                scroll_offset + usize_to_u16_wrapping(display_row),
-                                display_col,
-                            )
-                    });
+                let selected = selection.is_some_and(|selection| {
+                    selection.anchor != selection.end
+                        && selection.contains(
+                            scroll_offset + usize_to_u16_wrapping(display_row),
+                            display_col,
+                        )
+                });
                 let style = if selected {
                     self.theme.selection_style()
                 } else {
@@ -14456,6 +14460,13 @@ impl App {
             .saturating_sub(term_area.height);
         viewer.scroll_offset = viewer.scroll_offset.min(max_scroll);
         let query = viewer.search.text.trim().to_lowercase();
+        // A selection indexes text wrapped at `wrap_width`; at another width it
+        // names other cells, and `reconcile_startup_log_wrap_width` drops it after
+        // this frame.
+        let selection = self
+            .startup_log_selection
+            .as_ref()
+            .filter(|_| viewer.wrap_width == 0 || viewer.wrap_width == term_area.width);
 
         paint_startup_log_rows(
             frame,
@@ -14463,7 +14474,7 @@ impl App {
             (&lines, viewer.scroll_offset),
             &query,
             &self.theme,
-            self.startup_log_selection.as_ref(),
+            selection,
         );
 
         // The marker sits in the right border column: the log paints cell by cell, so
