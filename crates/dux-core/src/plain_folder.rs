@@ -1515,27 +1515,80 @@ mod tests {
         assert!(root.join("notes.md").exists());
     }
 
+    /// The open-file limit the deep-tree test asks for (`None` when it already
+    /// has enough) and the depth it can then build, from the `limit` the process
+    /// inherited: one descriptor per level, and `margin` for the harness's own.
+    /// The ask never goes above what the tree needs, since macOS refuses a soft
+    /// limit above OPEN_MAX (10,240) however high its hard limit is.
+    fn deep_tree_plan(
+        limit: rustix::process::Rlimit,
+        depth: u64,
+        margin: u64,
+    ) -> (Option<u64>, u64) {
+        let needed = depth + margin;
+        let asked = limit.maximum.map_or(needed, |maximum| maximum.min(needed));
+        let current = limit.current.unwrap_or(u64::MAX);
+        let ask = (current < asked).then_some(asked);
+        let depth = current.max(asked).saturating_sub(margin).min(depth);
+        (ask, depth)
+    }
+
+    #[test]
+    fn the_deep_tree_plan_asks_only_for_the_open_files_it_needs() {
+        let at_most = |current: Option<u64>, maximum: Option<u64>| rustix::process::Rlimit {
+            current,
+            maximum,
+        };
+        // macOS: an unlimited hard limit under a small soft one, where a soft
+        // limit above OPEN_MAX is refused, so the ask is the tree's own count.
+        assert_eq!(
+            deep_tree_plan(at_most(Some(256), None), 10_000, 64),
+            (Some(10_064), 10_000)
+        );
+        // A hard limit below what the tree needs: the ask is all the machine
+        // has, and the tree is built to what that covers.
+        assert_eq!(
+            deep_tree_plan(at_most(Some(256), Some(4_096)), 10_000, 64),
+            (Some(4_096), 4_032)
+        );
+        // A limit already big enough is left alone.
+        assert_eq!(
+            deep_tree_plan(at_most(Some(20_000), Some(1_048_576)), 10_000, 64),
+            (None, 10_000)
+        );
+    }
+
     /// A folder nested far deeper than a thread's stack can be walked without
     /// keeping the depth on the stack.
     #[test]
     fn deleting_a_folder_nested_thousands_of_levels_deep_finishes() {
         let tmp = crate::test_scratch::ScratchDir::new();
         let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
-        // The walk holds one descriptor per level, so the tree needs an
-        // open-file limit that covers it; a test process inherits the shell's.
-        let depth = 10_000;
-        let needed = depth + 64;
+        // The walk holds one descriptor per level, so the tree goes as deep as
+        // the open-file limit the process can have, asking only for the count
+        // it needs.
+        const DEPTH: u64 = 10_000;
+        const MARGIN: u64 = 64;
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
-        if limit.current.is_none_or(|current| current < needed) {
+        let (ask, depth) = deep_tree_plan(limit, DEPTH, MARGIN);
+        if let Some(ask) = ask {
             rustix::process::setrlimit(
                 rustix::process::Resource::Nofile,
                 rustix::process::Rlimit {
-                    current: limit.maximum,
+                    current: Some(ask),
                     maximum: limit.maximum,
                 },
             )
             .expect("raise the open-file limit for the deep tree");
         }
+        // A machine that cannot cover a thousand levels cannot stand for the
+        // deep tree this test is about, so it says what stopped it instead of
+        // passing on a shallow one.
+        assert!(
+            depth >= 1_000,
+            "this machine allows {depth} levels of open folders, too few for the deep tree this \
+             test is about; raise the open-file limit and run it again"
+        );
         let mut level = open(
             &created.path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
