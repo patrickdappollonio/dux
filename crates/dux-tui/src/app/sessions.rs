@@ -700,7 +700,7 @@ impl App {
         name: &str,
         branch: String,
         leading_branch: String,
-        status_message: String,
+        status_message: impl Into<dux_core::status_text::StatusText>,
     ) -> Result<()> {
         let path_buf = PathBuf::from(&path);
         let display_name = project_display_name(name, path);

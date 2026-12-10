@@ -339,7 +339,7 @@ impl App {
 
     fn apply_exited_agent_tab(&mut self, support_provider: Option<String>, tab_focus: FocusState) {
         if let Some(provider) = support_provider {
-            self.set_info(format!("Tab ({provider}) exited."));
+            self.set_info(dux_core::status_text!["Tab (", n(provider), ") exited."]);
         }
         if self.input_target == InputTarget::Agent
             && self.focused_surface() == SessionSurface::Agent
@@ -1021,9 +1021,13 @@ impl App {
         leading_branch: String,
     ) {
         let display_name = project_display_name(name, path);
-        let status_message = format!(
-            "Checked out \"{target_branch}\" and added project \"{display_name}\" to workspace."
-        );
+        let status_message = dux_core::status_text![
+            "Checked out ",
+            q(target_branch),
+            " and added project ",
+            q(&display_name),
+            " to workspace."
+        ];
         if let Err(error) = self.finish_add_project_with_status(
             path,
             name,
@@ -1101,10 +1105,11 @@ impl App {
         // The project as the workspace has it now decides whether the create
         // goes on; a row the database no longer holds was only not written.
         if !self.engine.projects.iter().any(|p| p.id == project.id) {
-            self.set_info(format!(
-                "No agent was started: project \"{project_name}\" was removed while dux was \
-                 saving the branch it found."
-            ));
+            self.set_info(dux_core::status_text![
+                "No agent was started: project ",
+                q(&project_name),
+                " was removed while dux was saving the branch it found."
+            ]);
             return;
         }
         match saved {
@@ -1137,17 +1142,21 @@ impl App {
             Some(Ok(BaseSaved::ProjectGone)) | None => {}
         }
         if let Some(blocker) = self.job_dialog_blocker() {
-            self.set_info(format!(
-                "The new agent's name prompt for project \"{project_name}\" was not opened \
-                 because {blocker}. Start the agent again when you are ready."
-            ));
+            self.set_info(dux_core::status_text![
+                "The new agent's name prompt for project ",
+                q(&project_name),
+                format!(
+                    " was not opened because {blocker}. Start the agent again when you are ready."
+                )
+            ]);
             return;
         }
         self.continue_create_agent_after_branch_inspection(project, inspection);
-        self.set_info(format!(
-            "Branch check complete for \"{project_name}\". Confirm or edit the agent name to \
-             continue."
-        ));
+        self.set_info(dux_core::status_text![
+            "Branch check complete for ",
+            q(&project_name),
+            ". Confirm or edit the agent name to continue."
+        ]);
     }
 
     fn apply_dispatch_project_default_branch_checkout(
@@ -1728,7 +1737,10 @@ impl App {
         self.set_error(project_persistence_failure_message(action, error));
     }
 
-    fn apply_added_project(&mut self, status_message: String) {
+    fn apply_added_project(
+        &mut self,
+        status_message: impl Into<dux_core::status_text::StatusText>,
+    ) {
         self.rebuild_left_items();
         self.reload_changed_files();
         // Add already saves config inline with database rollback; saving here would write twice.
@@ -1896,7 +1908,7 @@ impl App {
                 project_id: _,
                 status_message,
             } => {
-                self.apply_added_project(status_message.to_string());
+                self.apply_added_project(status_message);
             }
             ProjectPersistenceView::Removed { project_name } => {
                 self.apply_project_removal(
@@ -2174,9 +2186,14 @@ impl App {
                 message,
                 ..
             } => {
-                self.set_warning(format!(
-                    "Couldn't auto-reopen agent \"{agent_label}\": {message}"
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Couldn't auto-reopen agent ",
+                        q(&agent_label),
+                        format!(": {message}")
+                    ],
+                );
             }
             AgentLaunchFailedOutcome::Tab {
                 agent_label,
@@ -2185,9 +2202,14 @@ impl App {
             } => {
                 // A tab launch failed (fresh create or dormant relaunch): surface
                 // the real error. The engine already removed a failed create's row.
-                self.set_warning(format!(
-                    "Tab launch failed for \"{agent_label}\": {message}"
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Tab launch failed for ",
+                        q(&agent_label),
+                        format!(": {message}")
+                    ],
+                );
             }
             // The create op's keyed error final is resolved ENGINE-SIDE and
             // arrives as a sibling `Status` in the same `Multi`.
@@ -4874,5 +4896,132 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The names the status on the line carries as chips.
+    fn status_chip_names(app: &App) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("a status on the line");
+        let prose = status_text
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status_text.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The worker statuses that name a provider, a branch, a project or an
+    /// agent draw each as a chip.
+    #[test]
+    fn worker_statuses_draw_the_names_they_carry_as_chips() {
+        let inspection = || dux_core::worker::CreateAgentBranchInspection {
+            current_branch: "main".to_string(),
+            leading_branch: "main".to_string(),
+        };
+
+        // 1. A support tab exited: the provider is a chip.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_exited_agent_tab(Some("claude".to_string()), crate::theme::FocusState::Focused);
+        assert!(
+            status_chip_names(&app).contains(&"claude".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. A project added after its branch was checked out names both.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let folder = tempdir().expect("project folder");
+        app.apply_add_project_after_branch_checkout(
+            &folder.path().to_string_lossy(),
+            "added-demo",
+            "main",
+            "main".to_string(),
+        );
+        let names = status_chip_names(&app);
+        assert!(
+            names.contains(&"added-demo".to_string()) && names.contains(&"main".to_string()),
+            "{names:?}"
+        );
+
+        // 3. A create whose project was removed while the branch was saved.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let mut gone = app.engine.projects[0].clone();
+        gone.id = "project-gone".to_string();
+        app.continue_after_base_saved(gone, inspection(), None);
+        assert!(
+            status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. The name prompt a blocker kept from opening.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project_name = app.engine.projects[0].name.clone();
+        app.input_target = crate::app::InputTarget::MacroText;
+        app.continue_after_base_saved(
+            app.engine.projects[0].clone(),
+            inspection(),
+            Some(Ok(BaseSaved::Saved)),
+        );
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "{}",
+            app.status.text()
+        );
+
+        // 5. The branch check that lets the name prompt open.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project_name = app.engine.projects[0].name.clone();
+        app.continue_after_base_saved(
+            app.engine.projects[0].clone(),
+            inspection(),
+            Some(Ok(BaseSaved::Saved)),
+        );
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "{}",
+            app.status.text()
+        );
+
+        // 6. An agent dux could not reopen at startup.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::StartupAutoReopen {
+            session_id: "session-1".to_string(),
+            agent_label: "feat-login".to_string(),
+            message: "nope".to_string(),
+        });
+        assert!(
+            status_chip_names(&app).contains(&"feat-login".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 7. A tab whose launch failed.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::Tab {
+            session_id: "session-1".to_string(),
+            tab_id: "session-1-slot".to_string(),
+            agent_label: "feat-login".to_string(),
+            message: "nope".to_string(),
+        });
+        assert!(
+            status_chip_names(&app).contains(&"feat-login".to_string()),
+            "{}",
+            app.status.text()
+        );
     }
 }

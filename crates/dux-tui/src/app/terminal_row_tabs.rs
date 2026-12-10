@@ -132,7 +132,7 @@ impl App {
             return;
         };
         if let Some(full) = self.engine.terminal_row_full_refusal(&row_id) {
-            self.set_error(full.to_string());
+            self.set_error(full);
             return;
         }
         let owner = self
@@ -546,6 +546,7 @@ mod tests {
     fn a_full_row_refuses_another_tab_with_what_to_do() {
         let (mut app, row) = app_with_a_terminal_row(2);
         app.engine.config.ui.agent_tabs_max = 2;
+        let name = app.engine.terminal_row_name(&row);
         app.execute_command("add-terminal-tab").unwrap();
         assert_eq!(tabs(&app, &row).len(), 2);
         let message = status(&app);
@@ -554,6 +555,27 @@ mod tests {
                 && message.contains("Close one of its tabs first"),
             "{message}"
         );
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal status");
+        let prose = status_text
+            .prose()
+            .expect("the refusal must keep the engine's prose");
+        let names: Vec<&str> = prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        for expected in [name.as_str(), "agent_tabs_max", "[ui]", "config.toml"] {
+            assert!(
+                names.contains(&expected),
+                "expected {expected:?} as a chip, got {names:?}"
+            );
+        }
     }
 
     #[test]
