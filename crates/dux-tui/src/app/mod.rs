@@ -7262,7 +7262,7 @@ impl App {
         theme_warning
     }
 
-    fn apply_reloaded_config(&mut self, mut config: Config) -> Result<()> {
+    fn apply_reloaded_config(&mut self, config: Config) -> Result<()> {
         let theme_warning = self.take_reload_view_state(&config);
         let github_was_enabled = if self.engine.github_integration_enabled {
             dux_core::engine::GithubIntegration::Enabled
@@ -7275,17 +7275,11 @@ impl App {
             // here touches SQLite, git or the config file again.
             self.engine.projects = projects;
         } else {
-            self.engine.projects = load_projects(
-                &self.engine.session_store.load_projects()?,
-                &self.engine.session_store.load_project_created_ats()?,
-                &config,
-            );
-            persist_runtime_projects_to_config_and_store(
-                &self.engine.projects,
-                &mut config,
-                &self.engine.paths,
-                &self.engine.session_store,
-            )?;
+            // The worker could not save the list, or the workspace changed it while
+            // the reload ran: built from the reloaded config alone, so this thread
+            // reads no SQLite and writes no file; the next save brings the store in
+            // line, as it does on the engine's own path that cannot read it.
+            self.engine.projects = load_projects(&config.projects, &HashMap::new(), &config);
         }
         let before = std::mem::replace(&mut self.engine.config, config);
         self.engine.pin_removed_provider_configs(&before, None);
@@ -12251,6 +12245,61 @@ leading_branch = "main"
                 .branch_sync_interval_secs
                 .load(std::sync::atomic::Ordering::Relaxed),
             45,
+        );
+    }
+
+    /// The project list a reloaded config carries, so a test can tell it from the
+    /// store's own list.
+    fn config_project_for_a_reload(app: &App, id: &str) -> crate::config::ProjectConfig {
+        crate::config::ProjectConfig {
+            id: id.to_string(),
+            path: app.engine.paths.root.display().to_string(),
+            name: Some("reloaded".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::default(),
+        }
+    }
+
+    /// A reload whose worker handed back no project list (it could not save one, or
+    /// a project changed while it ran) lands the config's own list, and asking the
+    /// store is not part of landing it: a database that cannot answer even one read
+    /// leaves the reload standing.
+    #[test]
+    fn a_reload_without_a_worker_project_list_never_reads_the_store() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.engine
+            .session_store
+            .run_sql_for_tests("drop table projects");
+
+        let mut config = app.engine.config.clone();
+        config.projects = vec![config_project_for_a_reload(&app, "from-config")];
+        app.apply_reloaded_config(config)
+            .expect("the reload lands without the store");
+
+        let ids: Vec<&str> = app.engine.projects.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["from-config"], "the list is the reloaded config's own");
+    }
+
+    /// The same fallback writes no file either: the store is brought in line by the
+    /// next save, never by the thread that draws the screen.
+    #[test]
+    fn a_reload_without_a_worker_project_list_writes_no_config_file() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        assert!(
+            !app.engine.paths.config_path.exists(),
+            "the test starts with no config file"
+        );
+
+        let mut config = app.engine.config.clone();
+        config.projects = vec![config_project_for_a_reload(&app, "from-config")];
+        app.apply_reloaded_config(config).expect("the reload lands");
+
+        assert!(
+            !app.engine.paths.config_path.exists(),
+            "the apply wrote config.toml"
         );
     }
 
