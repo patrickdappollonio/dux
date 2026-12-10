@@ -870,6 +870,34 @@
       ]
     },
     {
+      "what": "the left-over folder delete dialog's branch box over three branches",
+      "sentence": "leftover_branch_checkbox_label",
+      "args": {
+        "branches": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "segments": [
+        "Also delete the branches ",
+        {
+          "name": "a",
+          "quoted": false
+        },
+        ", ",
+        {
+          "name": "b",
+          "quoted": false
+        },
+        " and ",
+        {
+          "name": "c",
+          "quoted": false
+        }
+      ]
+    },
+    {
       "what": "the left-over folder delete dialog's branch sentence with its box ticked",
       "sentence": "leftover_branch_fate",
       "args": {

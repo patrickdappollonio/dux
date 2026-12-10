@@ -1388,21 +1388,7 @@ fn checkout_default_label(default_branch: &str) -> Prose {
 /// The delete-agent branch checkbox label, naming every branch it would delete; a
 /// drifted agent gives up two branches, so the label names two.
 pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
-    let mut label = Prose::new();
-    match branches {
-        [] => {}
-        [branch] => label = dux_core::delete_agent_prose::current_branch_label_prose(branch),
-        _ => {
-            label.push_text("Also delete the branches ");
-            for (index, branch) in branches.iter().enumerate() {
-                if index > 0 {
-                    label.push_text(" and ");
-                }
-                label.push_name(*branch);
-            }
-        }
-    }
-    label
+    dux_core::leftover_folders::branch_checkbox_label_prose(branches)
 }
 
 /// The sentence saying the branch was never dux's to delete, `None` for one dux
@@ -30223,6 +30209,41 @@ mod tests {
         assert!(
             screen.contains(other.trim_end_matches(" spike ").trim_end()),
             "the rendered other-branches label must be the helper's:\n{screen}"
+        );
+    }
+
+    /// A left-over folder that kept three branches labels its box with commas
+    /// and one "and", each branch a chip.
+    #[test]
+    fn the_left_over_folder_branch_box_lists_three_branches_with_commas() {
+        use dux_core::prose::ProseSegment;
+
+        let prose = super::delete_agent_branch_checkbox_prose(&["a", "b", "c"]);
+        assert_eq!(
+            prose.plain(),
+            "Also delete the branches a, b and c",
+            "{prose:?}"
+        );
+        assert_eq!(
+            prose.segments(),
+            &[
+                ProseSegment::Text("Also delete the branches ".to_string()),
+                ProseSegment::Name {
+                    name: "a".to_string(),
+                    quoted: false,
+                },
+                ProseSegment::Text(", ".to_string()),
+                ProseSegment::Name {
+                    name: "b".to_string(),
+                    quoted: false,
+                },
+                ProseSegment::Text(" and ".to_string()),
+                ProseSegment::Name {
+                    name: "c".to_string(),
+                    quoted: false,
+                },
+            ],
+            "{prose:?}"
         );
     }
 

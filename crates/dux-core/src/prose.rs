@@ -309,6 +309,11 @@ mod tests {
                     crate::leftover_folders::LeftBy::Manager
                 },
             ),
+            "leftover_branch_checkbox_label" => {
+                let branches = strings(&args["branches"]);
+                let branches: Vec<&str> = branches.iter().map(String::as_str).collect();
+                crate::leftover_folders::branch_checkbox_label_prose(&branches)
+            }
             "leftover_branch_fate" => {
                 let branches = strings(&args["branches"]);
                 let branches: Vec<&str> = branches.iter().map(String::as_str).collect();

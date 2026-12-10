@@ -900,6 +900,21 @@ pub fn delete_dialog_branch_fate(
     })
 }
 
+/// The left-over folder dialog's branch box: every branch a tick deletes, the
+/// last joined by "and" and the ones before it by commas.
+pub fn branch_checkbox_label_prose(branches: &[&str]) -> Prose {
+    let mut prose = Prose::new();
+    match branches {
+        [] => {}
+        [branch] => prose = prose.text("Also delete the branch ").name(*branch),
+        _ => {
+            prose = prose.text("Also delete the branches ");
+            prose.push_names(branches);
+        }
+    }
+    prose
+}
+
 /// What a dialog or row says about a kept branch dux will not delete: why,
 /// and how to delete it yourself. On both surfaces.
 pub fn kept_branch_sentence(name: &str, why: &BranchBlock) -> Prose {

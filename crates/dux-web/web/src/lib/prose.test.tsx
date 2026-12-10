@@ -12,6 +12,7 @@ import {
   worktreeBaseNoteProse,
 } from "./addProjectWarning"
 import { attachedEntryProse, attachedLeadProse } from "./attached"
+import { branchCheckboxLabel } from "./branchWarning"
 import { changeBaseBranchProse } from "./changeBaseBranch"
 import { checkoutDefaultBranchProse } from "./checkoutDefaultBranch"
 import {
@@ -329,6 +330,8 @@ describe("the sentences both surfaces print", () => {
           args.folder_present as boolean,
           args.left_by_agent as boolean,
         )
+      case "leftover_branch_checkbox_label":
+        return branchCheckboxLabel(args.branches as string[])
       case "leftover_branch_fate":
         return leftoverBranchFateProse(
           args.branches as string[],

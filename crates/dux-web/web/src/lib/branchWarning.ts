@@ -27,7 +27,9 @@ export function branchCheckboxLabel(branches: string[]): Prose {
   return [
     "Also delete the branches ",
     ...branches.flatMap((branch, index): Prose =>
-      index === 0 ? [chip(branch)] : [" and ", chip(branch)],
+      index === 0
+        ? [chip(branch)]
+        : [index === branches.length - 1 ? " and " : ", ", chip(branch)],
     ),
   ]
 }
