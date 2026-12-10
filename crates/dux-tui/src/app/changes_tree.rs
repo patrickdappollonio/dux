@@ -592,9 +592,9 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            set_chip_status(
-                &mut self.status,
-                key.clone(),
+            self.status.set(
+                Instant::now(),
+                Some(key.clone()),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
             );
@@ -645,9 +645,9 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            set_chip_status(
-                &mut self.status,
-                key.clone(),
+            self.status.set(
+                Instant::now(),
+                Some(key.clone()),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
             );
@@ -817,7 +817,8 @@ impl App {
         // The folder's rows changed (its contents, or why they failed).
         self.bump_changes_tree();
         if let Some(key) = status_key {
-            set_chip_status(&mut self.status, key, message.0, message.1);
+            self.status
+                .set(Instant::now(), Some(key), message.0, message.1);
         }
     }
 
@@ -975,7 +976,12 @@ impl App {
         };
         let busy = folder_op_busy(op, &label, &count_words);
         self.engine.register_status_key(&status_key);
-        set_chip_status(&mut self.status, status_key.clone(), StatusTone::Busy, busy);
+        self.status.set(
+            Instant::now(),
+            Some(status_key.clone()),
+            StatusTone::Busy,
+            busy,
+        );
 
         let (tx, rx) = mpsc::channel();
         let path = folder.path.clone();
@@ -1184,7 +1190,8 @@ impl App {
                 }
                 Err(message) => (StatusTone::Error, message),
             };
-            set_chip_status(&mut self.status, pending.status_key, tone, message);
+            self.status
+                .set(Instant::now(), Some(pending.status_key), tone, message);
         }
         if reload {
             self.reload_changed_files();
@@ -1254,24 +1261,6 @@ fn find_folder_row<'a>(
         },
         None => RowLookup::Gone,
     }
-}
-
-/// Put `message` on the status line in `tone` under `key`, keeping the names it
-/// carries as chips.
-fn set_chip_status(
-    status: &mut crate::statusline::KeyedStatusController,
-    key: String,
-    tone: StatusTone,
-    message: dux_core::status_text::StatusText,
-) {
-    status.set_scoped(
-        Instant::now(),
-        Some(key),
-        tone,
-        message,
-        dux_core::statusline::StatusScope::All,
-        dux_core::statusline::Stickiness::Dismisses,
-    );
 }
 
 /// The spinner's sentence while `op` runs on the folder `label`.

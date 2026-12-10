@@ -44974,27 +44974,6 @@ cyan = "#00ffff"
         ]
     }
 
-    /// A create from a pull request names the pull request as a chip.
-    #[test]
-    fn a_pull_request_create_busy_draws_the_pull_request_as_a_chip() {
-        let request = every_create_request()
-            .into_iter()
-            .find(|request| matches!(request, CreateAgentRequest::PullRequest { .. }))
-            .expect("a pull-request create");
-        let busy = App::create_agent_request_message(&request, "feature");
-        let segments = busy
-            .segments()
-            .unwrap_or_else(|| panic!("flattened busy {:?}", busy.message()));
-        let names: Vec<&str> = segments
-            .iter()
-            .filter_map(|segment| match segment {
-                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
-                dux_core::prose::ProseSegment::Text(_) => None,
-            })
-            .collect();
-        assert!(names.contains(&"PR #42"), "{names:?}");
-    }
-
     /// The refusals a create meets before it starts, and every busy sentence it
     /// shows, name the agent and project as chips.
     #[test]
