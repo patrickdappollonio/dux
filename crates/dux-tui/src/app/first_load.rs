@@ -2269,6 +2269,16 @@ mod tests {
         );
         let (x, y) = marks[0];
 
+        // The modal's right border column is the one at the modal's own right
+        // edge: the left border and the rule between the duck and the prose are
+        // both drawn as `│` on this row, so only the edge tells them apart.
+        let modal = modal_area(buf.area);
+        assert_eq!(
+            x,
+            modal.x + modal.width - 1,
+            "the marker at ({x},{y}) is not in the modal's right border column"
+        );
+
         // The modal's right border column runs through the marker's own row: the
         // border cell above and below it is where the marker must sit.
         assert!(
