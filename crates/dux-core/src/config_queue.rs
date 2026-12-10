@@ -972,27 +972,7 @@ fn handle_writer_input(
             flush_pending(path, state, status_lane);
             let _ = ack.send(());
             debug_assert!(state.pending.is_none());
-            let mut during_pause = Vec::new();
-            let Some(discard_through) =
-                run_paused_writer(rx, path, &mut state.base, &mut during_pause)
-            else {
-                return WriterControl::Stop;
-            };
-            if during_pause.is_empty() {
-                // A save made during the barrier is a stale snapshot of the
-                // config the reload replaced, so it is dropped here.
-                lazy.discard_through(discard_through);
-                state.take_lazy(lazy);
-                flush_pending(path, state, status_lane);
-            }
-            // A write queued during the reload was asked for after the reload's
-            // own write, so a save made during the reload keeps its place
-            // around that write rather than being dropped as stale.
-            for (write, reply, through) in during_pause {
-                state.take_lazy_through(lazy, through);
-                flush_pending_through(path, state, status_lane, through);
-                let _ = reply.send(write());
-            }
+            return resume_after_barrier(rx, path, lazy, state, status_lane);
         }
         Ok(Some(WriteMsg::Resume { .. })) => {}
         Ok(Some(WriteMsg::SetBase(config))) => adopt_base(path, &mut state.base, *config),
@@ -1034,6 +1014,38 @@ fn adopt_base(path: &std::path::Path, base: &mut Option<Base>, config: Config) {
         );
     }
     *base = Some(adopted);
+}
+
+/// End a barrier: run each write queued during it where its caller asked, with
+/// every save made before it written first and a newer one left for after it.
+fn resume_after_barrier(
+    rx: &Receiver<WriteMsg>,
+    path: &std::path::Path,
+    lazy: &LazySlot,
+    state: &mut WriterState,
+    status_lane: Option<&Sender<WorkerEvent>>,
+) -> WriterControl {
+    let mut during_pause = Vec::new();
+    let Some(discard_through) = run_paused_writer(rx, path, &mut state.base, &mut during_pause)
+    else {
+        return WriterControl::Stop;
+    };
+    if during_pause.is_empty() {
+        // A save made during the barrier is a stale snapshot of the config the
+        // reload replaced, so it is dropped here.
+        lazy.discard_through(discard_through);
+        state.take_lazy(lazy);
+        flush_pending(path, state, status_lane);
+    }
+    // A write queued during the reload was asked for after the reload's own
+    // write, so a save made during the reload keeps its place around that
+    // write rather than being dropped as stale.
+    for (write, reply, through) in during_pause {
+        state.take_lazy_through(lazy, through);
+        flush_pending_through(path, state, status_lane, through);
+        let _ = reply.send(write());
+    }
+    WriterControl::Continue
 }
 
 /// Wait out a barrier, nested ones included. Returns the newest place any `Resume`

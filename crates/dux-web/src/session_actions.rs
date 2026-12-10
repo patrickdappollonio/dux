@@ -1063,7 +1063,10 @@ fn partly_applied_prose(
     why: dux_core::prose::Prose,
 ) -> dux_core::prose::Prose {
     let (prefix, suffix) = partly_applied_frame(changed, unchanged, &why.plain());
-    dux_core::prose::Prose::new().text(prefix).then(why).text(suffix)
+    dux_core::prose::Prose::new()
+        .text(prefix)
+        .then(why)
+        .text(suffix)
 }
 
 /// The text placed before and after `why` for [`partly_applied`].

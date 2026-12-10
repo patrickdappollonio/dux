@@ -205,7 +205,7 @@ fn lowercase_lead(text: &str) -> String {
 }
 
 /// [`lowercase_lead`] for a sentence with names, which stay chips.
-fn lowercase_lead_prose(prose: dux_core::prose::Prose) -> dux_core::prose::Prose {
+fn lowercase_lead_prose(prose: &dux_core::prose::Prose) -> dux_core::prose::Prose {
     let mut segments = prose.segments().to_vec();
     if let Some(dux_core::prose::ProseSegment::Text(first)) = segments.first_mut() {
         *first = lowercase_lead(first);
@@ -244,7 +244,8 @@ async fn admit_drop(
     {
         Ok(folders) => Ok(folders),
         Err(refusal) => {
-            crate::row_asker::RowAsker::current().amend_refusal(lowercase_lead_prose);
+            crate::row_asker::RowAsker::current()
+                .amend_refusal(|prose| lowercase_lead_prose(&prose));
             Err(refusal)
         }
     }
@@ -516,10 +517,10 @@ fn unsaved_drop_response(
 ) -> Response {
     match err {
         DropBlockingError::Dir(err) => drop_dir_error_answer(err, dir_field).into_response(),
-        DropBlockingError::Driven(driven) => crate::row_asker::driven_prose_refusal(
-            &lowercase_lead_prose(driven.prose()),
-        )
-        .into_response(),
+        DropBlockingError::Driven(driven) => {
+            crate::row_asker::driven_prose_refusal(&lowercase_lead_prose(&driven.prose()))
+                .into_response()
+        }
         DropBlockingError::Held(refused) => {
             drop_hold_refusal_answer(refused, "save the dropped file").into_response()
         }
@@ -2911,13 +2912,12 @@ mod tests {
     fn drop_name_chips(body: &serde_json::Value) -> Vec<String> {
         body["segments"]
             .as_array()
-            .map(|segments| {
+            .map_or_else(Vec::new, |segments| {
                 segments
                     .iter()
                     .filter_map(|segment| segment["name"].as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     async fn assert_route_drop_refusals_are_clauses() {

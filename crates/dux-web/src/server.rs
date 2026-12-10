@@ -8916,8 +8916,8 @@ mod tests {
             .create_agent_tab("s1".to_string(), None, None)
             .await
             .expect("an extra tab");
-        let params = crate::server::RouterParams::plain_http()
-            .with_max_websocket_connections(8, 8, 8, 8, 1);
+        let params =
+            crate::server::RouterParams::plain_http().with_max_websocket_connections(8, 8, 8, 8, 1);
         let (addr, state) = serve_with_state(handle, params).await;
         let count = || {
             state
@@ -9497,10 +9497,7 @@ mod tests {
             })
         });
         assert!(closed, "the quiet socket is sent its closing frame");
-        assert!(
-            matches!(action, PtyLoopAction::Break),
-            "and its loop ends"
-        );
+        assert!(matches!(action, PtyLoopAction::Break), "and its loop ends");
         assert!(
             lines
                 .iter()

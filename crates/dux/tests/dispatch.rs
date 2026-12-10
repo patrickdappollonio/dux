@@ -925,10 +925,7 @@ fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
     );
     assert!(!said.contains("remotes.toml"), "names no file: {said}");
     assert!(!said.contains(".."), "ends one sentence: {said}");
-    assert!(
-        !said.contains("--local"),
-        "offers no way out: {said}"
-    );
+    assert!(!said.contains("--local"), "offers no way out: {said}");
 
     let reset = with_variable(&["config", "reset"]);
     let said = String::from_utf8_lossy(&reset.stderr).into_owned();
