@@ -44924,7 +44924,9 @@ cyan = "#00ffff"
             app.status.text()
         );
 
-        // Every busy sentence a create shows names its agent.
+        // Every busy sentence a create shows names every name its request
+        // carries: the agent, the project, the source agent, the folder and the
+        // pull request.
         for request in every_create_request() {
             let busy = App::create_agent_request_message(&request, "feature");
             let segments = busy.segments().unwrap_or_else(|| {
@@ -44933,16 +44935,110 @@ cyan = "#00ffff"
                     busy.message()
                 )
             });
-            let names: Vec<&str> = segments
+            let names: Vec<String> = segments
                 .iter()
                 .filter_map(|segment| match segment {
-                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
                     dux_core::prose::ProseSegment::Text(_) => None,
                 })
                 .collect();
+            let expected: Vec<String> = match &request {
+                CreateAgentRequest::NewProject { project, .. } => {
+                    vec!["feature".to_string(), project.name.clone()]
+                }
+                CreateAgentRequest::PullRequest {
+                    project, number, ..
+                } => vec![
+                    "feature".to_string(),
+                    format!("PR #{number}"),
+                    project.name.clone(),
+                ],
+                CreateAgentRequest::Standalone { folder, .. } => vec![
+                    "feature".to_string(),
+                    dux_core::home_path::shorten_home(folder),
+                ],
+                CreateAgentRequest::StandaloneInNewFolder { root, .. } => vec![
+                    "feature".to_string(),
+                    dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
+                        root, "feature",
+                    )),
+                ],
+                CreateAgentRequest::ForkSession { source_label, .. } => {
+                    vec!["feature".to_string(), source_label.clone()]
+                }
+                CreateAgentRequest::ExistingManagedWorktree {
+                    project,
+                    worktree_path,
+                    ..
+                } => vec![
+                    "feature".to_string(),
+                    worktree_path.display().to_string(),
+                    project.name.clone(),
+                ],
+                CreateAgentRequest::ForkExternalWorktree {
+                    project,
+                    source_label,
+                    ..
+                } => vec![
+                    "feature".to_string(),
+                    source_label.clone(),
+                    project.name.clone(),
+                ],
+            };
+            for expected in expected {
+                assert!(
+                    names.contains(&expected),
+                    "{expected:?} must be a chip in {segments:?}"
+                );
+            }
+        }
+
+        // The busy keeps every chip it carries from the dispatch to the line.
+        let mut app = test_app(default_bindings());
+        let request = CreateAgentRequest::NewProject {
+            project: app.engine.projects[0].clone(),
+            custom_name: Some("feature".to_string()),
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        };
+        let busy = App::create_agent_request_message(&request, "feature");
+        app.dispatch_create_agent_request(request, busy.clone())
+            .expect("dispatch the create");
+        app.drain_events();
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the dispatched busy is on the line");
+        assert!(
+            shown.message().contains("Creating a new agent worktree"),
+            "{}",
+            shown.message()
+        );
+        let busy_names: Vec<String> = busy
+            .segments()
+            .expect("the busy carries its parts")
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        let shown_names: Vec<String> = shown
+            .prose()
+            .unwrap_or_else(|| panic!("the busy on the line was flattened: {shown:?}"))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        for name in busy_names {
             assert!(
-                names.contains(&"feature"),
-                "the agent must be a chip in {segments:?}"
+                shown_names.contains(&name),
+                "{name:?} left the busy on its way to the line: {shown:?}"
             );
         }
     }
