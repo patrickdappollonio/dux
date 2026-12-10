@@ -1050,9 +1050,20 @@ struct PatchSessionResponse {
 
 /// What a request that changes several fields answers when one failed: `why` alone
 /// when nothing had changed, otherwise which fields changed and which did not.
+#[cfg(test)]
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     let (prefix, suffix) = partly_applied_frame(changed, unchanged, why);
     format!("{prefix}{why}{suffix}")
+}
+
+/// [`partly_applied`] for a sentence with names, which stay chips.
+fn partly_applied_prose(
+    changed: &[&str],
+    unchanged: &[&str],
+    why: dux_core::prose::Prose,
+) -> dux_core::prose::Prose {
+    let (prefix, suffix) = partly_applied_frame(changed, unchanged, &why.plain());
+    dux_core::prose::Prose::new().text(prefix).then(why).text(suffix)
 }
 
 /// The text placed before and after `why` for [`partly_applied`].
@@ -1389,7 +1400,7 @@ fn stopped_at(
     };
     let (changed, unchanged) = words.split_at(applied);
     crate::row_asker::RowAsker::current()
-        .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
+        .amend_refusal(|why| partly_applied_prose(changed, unchanged, why));
     let reason = failure.reason();
     let why = match failure {
         crate::engine_actor::WireFailure::NotSent if applied > 0 => {
@@ -2040,36 +2051,48 @@ mod tests {
     use crate::test_support::router_no_auth;
 
     /// A request refused at a later field says what it had changed by then,
-    /// in the answer the refusal is sent with; one refused before any change
-    /// keeps the refusal as it was.
+    /// in the answer the refusal is sent with, keeping the sentence's names as
+    /// chips; one refused before any change keeps the refusal as it was.
     #[test]
     fn a_request_stopped_partway_says_what_it_changed() {
+        use dux_core::prose::{Prose, ProseSegment};
+
         let asker = crate::row_asker::RowAsker::default();
         assert!(!asker.amend_refusal(|_| unreachable!("nothing was refused")));
-        asker.refuse(dux_core::prose::Prose::new().text("Another device drives it."));
+        asker.refuse(
+            Prose::new()
+                .text("This agent is driven from ")
+                .name("Firefox on Linux")
+                .text("."),
+        );
         assert_eq!(
             super::partly_applied(&[], &["the name"], "Another device drives it."),
             "Another device drives it."
         );
+        assert!(asker.amend_refusal(|why| {
+            super::partly_applied_prose(&["the name"], &["the provider"], why)
+        }));
+        let mut names: Vec<String> = Vec::new();
+        let mut message = String::new();
+        assert!(asker.amend_refusal(|why| {
+            message = why.plain();
+            names = why
+                .segments()
+                .iter()
+                .filter_map(|segment| match segment {
+                    ProseSegment::Name { name, .. } => Some(name.clone()),
+                    ProseSegment::Text(_) => None,
+                })
+                .collect();
+            why
+        }));
+        assert!(message.contains("dux changed the name"), "{message}");
+        assert!(message.contains("did not change the provider"), "{message}");
         assert!(
-            asker.amend_refusal(|why| {
-                super::partly_applied(&["the name"], &["the provider"], why)
-            })
+            message.ends_with("This agent is driven from Firefox on Linux."),
+            "{message}"
         );
-        let mut answered = String::new();
-        asker.amend_refusal(|sentence| {
-            answered = sentence.to_string();
-            sentence.to_string()
-        });
-        assert!(answered.contains("dux changed the name"), "{answered}");
-        assert!(
-            answered.contains("did not change the provider"),
-            "{answered}"
-        );
-        assert!(
-            answered.ends_with("Another device drives it."),
-            "{answered}"
-        );
+        assert_eq!(names, vec!["Firefox on Linux"]);
     }
 
     /// An agent field the engine refused answers with everything the refusal

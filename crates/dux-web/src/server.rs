@@ -4989,6 +4989,16 @@ mod tests {
              did not make the change. Take it over on this device first, then try again."
         );
         assert_eq!(body["error"], "driven");
+        let segments: Vec<dux_core::prose::ProseSegment> =
+            serde_json::from_value(body["segments"].clone()).expect("the sentence's parts");
+        let names: Vec<&str> = segments
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["Firefox on Linux"]);
     }
 
     /// A followed rename (a guarded dispatch) the engine never answered is 503

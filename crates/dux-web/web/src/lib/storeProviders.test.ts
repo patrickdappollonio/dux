@@ -39,7 +39,7 @@ let holdPut: Promise<void> | null = null
 let putOutcome:
   | { kind: "ok"; response: SaveProvidersResult }
   | { kind: "stale" }
-  | { kind: "driven"; message: string }
+  | { kind: "driven"; message: string; segments?: unknown[] }
   | { kind: "bad"; message: string }
   | { kind: "failed"; message: string; segments: unknown[] }
   | { kind: "half-saved"; message: string; segments: unknown[]; operation: string }
@@ -180,6 +180,22 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         )
       }
       if (putOutcome.kind === "driven") {
+        if (putOutcome.segments !== undefined) {
+          return new Response(
+            JSON.stringify({
+              error: "driven",
+              message: putOutcome.message,
+              segments: putOutcome.segments,
+            }),
+            {
+              status: 423,
+              headers: {
+                "content-type": "application/json",
+                "x-dux-reason": "driven",
+              },
+            },
+          )
+        }
         return new Response(putOutcome.message, {
           status: 423,
           headers: { "x-dux-reason": "driven" },
@@ -504,6 +520,39 @@ describe("store providers dialog", () => {
 
     store.dismissProvidersDrivenRefusal()
     expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+  })
+
+  it("keeps the driving device and the agent in a 423 sentence as chips", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    const sentence =
+      "This would also change the agent \"refactor\", which is being driven from Chrome on macOS right now, and only the device driving it can change it, so dux did not make the change. Take that agent over on this device first, then try again."
+    putOutcome = {
+      kind: "driven",
+      message: sentence,
+      segments: [
+        "This would also change the agent ",
+        { name: "refactor", quoted: true },
+        ", which is being driven from ",
+        { name: "Chrome on macOS", quoted: false },
+        " right now, and only the device driving it can change it, so dux did not make the change. Take that agent over on this device first, then try again.",
+      ],
+    }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+
+    const { proseText } = await import("./prose")
+    const refusal = store.getSnapshot().providersDrivenRefusal
+    const parts = typeof refusal === "string" ? [refusal] : (refusal ?? [])
+    expect(proseText(parts)).toBe(sentence)
+    const chips = parts.flatMap((segment) =>
+      typeof segment === "string" ? [] : [segment.name],
+    )
+    expect(chips).toEqual(["refactor", "Chrome on macOS"])
   })
 
   it("toasts a 400 validation refusal from the server and keeps the dialog open", async () => {

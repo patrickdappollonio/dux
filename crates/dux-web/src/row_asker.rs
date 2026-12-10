@@ -70,13 +70,17 @@ impl RowAsker {
         self.refusal().get_or_insert(prose);
     }
 
-    /// Reword the refusal this request will be answered with, for a route that
-    /// applied part of the request before the refusal; answers whether there was one.
-    pub(crate) fn amend_refusal(&self, reword: impl FnOnce(&str) -> String) -> bool {
+    /// Reword the refusal this request will be answered with, keeping the names
+    /// it was built from so the browser still draws each as a chip; answers
+    /// whether there was one.
+    pub(crate) fn amend_refusal(
+        &self,
+        reword: impl FnOnce(dux_core::prose::Prose) -> dux_core::prose::Prose,
+    ) -> bool {
         let mut refusal = self.refusal();
-        match refusal.as_ref().map(|prose| reword(&prose.plain())) {
-            Some(reworded) => {
-                *refusal = Some(dux_core::prose::Prose::new().text(reworded));
+        match refusal.take() {
+            Some(prose) => {
+                *refusal = Some(reword(prose));
                 true
             }
             None => false,
@@ -90,40 +94,14 @@ impl RowAsker {
     }
 }
 
-/// `423 Locked` with the engine's sentence: another device drives the row.
-pub(crate) fn driven_refusal(sentence: &str) -> RouteRejection {
-    driven(sentence).into_response().into()
-}
-
-/// [`driven_refusal`] with the engine's prose, so the browser draws the driving
+/// `423 Locked` with the engine's sentence, so the browser draws the driving
 /// device and the agent or terminal it drives as chips.
 pub(crate) fn driven_prose_refusal(prose: &dux_core::prose::Prose) -> RouteRejection {
-    with_json_body(driven_prose(prose), prose).into()
-}
-
-fn driven(sentence: &str) -> crate::answer::Answer {
-    crate::answer::Answer::new(dux_core::answer::Reason::Driven, sentence)
+    driven_prose(prose).into_response().into()
 }
 
 fn driven_prose(prose: &dux_core::prose::Prose) -> crate::answer::Answer {
     crate::answer::Answer::prose(dux_core::answer::Reason::Driven, prose.clone())
-}
-
-/// `answer` with `prose` also sent as JSON, which is the only body a browser
-/// draws the names in it as chips from.
-fn with_json_body(answer: crate::answer::Answer, prose: &dux_core::prose::Prose) -> Response {
-    let mut response = answer.into_response();
-    let body = serde_json::json!({
-        "error": dux_core::answer::Reason::Driven.token(),
-        "message": prose.plain(),
-        "segments": prose.segments(),
-    });
-    response.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-    *response.body_mut() = axum::body::Body::from(body.to_string());
-    response
 }
 
 /// The well-formed page ids in the request's [`PAGE_HEADER`], read from its raw
@@ -185,7 +163,7 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
     if let Some(field) = list(FIELD_HEADER).into_iter().next() {
         refused = refused.field(field);
     }
-    with_json_body(refused, &refusal)
+    refused.into_response()
 }
 
 #[cfg(test)]
