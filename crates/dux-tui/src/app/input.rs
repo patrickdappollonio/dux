@@ -34042,10 +34042,14 @@ cyan = "#00ffff"
         );
     }
 
-    /// A review-copy ask for the pull request of `pr_offer`, as the clone
-    /// refusal puts it on a final before anything was cloned or added, which
-    /// names no project.
-    fn pr_review_copy_final(key: &str) -> dux_core::engine::StatusUpdate {
+    /// A review-copy ask for the pull request of `pr_offer`, as the server
+    /// puts it on a final: naming the project a clone or add left behind
+    /// without an agent when it made one, and naming none when it refused
+    /// before making any.
+    fn pr_review_copy_final(
+        key: &str,
+        project_id: Option<String>,
+    ) -> dux_core::engine::StatusUpdate {
         let mut update = dux_core::engine::StatusUpdate::keyed(
             key,
             crate::statusline::StatusTone::Error,
@@ -34061,7 +34065,7 @@ cyan = "#00ffff"
                     .into_segments(),
                 request: None,
                 by_flag: false,
-                project_id: None,
+                project_id,
                 pull_request: Some(
                     pr_offer(
                         "fix-docs",
@@ -34072,6 +34076,66 @@ cyan = "#00ffff"
             },
         )));
         update
+    }
+
+    #[test]
+    fn a_clone_that_kept_its_project_for_want_of_a_review_copy_answer_reopens_the_name_prompt() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        let project = app.engine.projects[0].clone();
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::Unknown,
+            ),
+        );
+        // The clone started; its own answer then succeeded, which settles the
+        // draft the worker would have handed back.
+        app.pr_clone_awaiting = app.pr_clone_snapshot();
+        app.clone_draft = None;
+        app.prompt = PromptState::None;
+
+        // The create the clone handed off to answers under a key of its own.
+        app.apply_reaction(dux_core::engine::EventReaction::Status(
+            pr_review_copy_final("the-creates-own-key", Some(project.id.clone())),
+        ));
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                request:
+                    CreateAgentRequest::PullRequest {
+                        project: asked_project,
+                        number,
+                        head_branch,
+                        custom_name,
+                        ..
+                    },
+                review_copy: Some(question),
+                focus,
+                ..
+            } => {
+                assert_eq!(asked_project.id, project.id);
+                assert_eq!((*number, head_branch.as_str()), (3, "fix-docs"));
+                assert_eq!(custom_name.as_deref(), Some("fix-docs"));
+                assert_eq!(question.warned, "busy:fix-docs-review");
+                assert!(!question.agreed);
+                assert_eq!(*focus, NameNewAgentFocus::ReviewCopyCheckbox);
+            }
+            other => panic!("expected the name prompt with the question, got {other:?}"),
+        }
+        assert_eq!(
+            app.status.text(),
+            "The server's sentence about the review copy.",
+            "the status line still carries the sentence"
+        );
+
+        // The record is spent, so the same question again is left to the line.
+        app.prompt = PromptState::None;
+        app.apply_reaction(dux_core::engine::EventReaction::Status(
+            pr_review_copy_final("another-key", Some(project.id)),
+        ));
+        assert!(matches!(app.prompt, PromptState::None));
     }
 
     #[test]
@@ -34092,7 +34156,7 @@ cyan = "#00ffff"
 
         // Nothing was cloned or added, so the final names no project.
         app.apply_reaction(dux_core::engine::EventReaction::Status(
-            pr_review_copy_final("the-clones-key"),
+            pr_review_copy_final("the-clones-key", None),
         ));
 
         let (_, destination, name, focus) = clone_prompt_fields(&app);
