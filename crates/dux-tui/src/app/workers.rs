@@ -2807,6 +2807,106 @@ mod tests {
         assert_eq!(land_reloads(&mut app, read), vec![RELOADED.to_string()]);
     }
 
+    /// A git checkout at `path` for a project to point at.
+    fn project_checkout(path: &Path) -> String {
+        let status = dux_core::test_git::fixture_git()
+            .args(["init", "-q", "-b", "main"])
+            .arg(path)
+            .status()
+            .expect("git runs");
+        assert!(status.success());
+        path.display().to_string()
+    }
+
+    fn project_ids(app: &App) -> Vec<String> {
+        app.engine.projects.iter().map(|p| p.id.clone()).collect()
+    }
+
+    /// A project is added while a reload reads the file, so the list the reload's
+    /// worker built is stale when it applies. The apply keeps the list on screen
+    /// and builds nothing on this thread; once the reload settles, the list is the
+    /// database's merged with the file, with each project's creation date, and the
+    /// database and the file hold that list.
+    #[test]
+    fn a_reload_whose_worker_list_went_stale_lands_the_databases_list_once_settled() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let paths = app.engine.paths.clone();
+        let first = project_checkout(&paths.root.join("first"));
+        let second = project_checkout(&paths.root.join("second"));
+        std::fs::write(
+            &paths.config_path,
+            format!("[[projects]]\nid = \"p1\"\npath = \"{first}\"\nname = \"first\"\n"),
+        )
+        .expect("a config file");
+        ask_for_a_reload(&mut app);
+        let read = next_reload_read(&app);
+        land_reloads(&mut app, read);
+        let mut settled = project_ids(&app);
+        assert!(settled.contains(&"p1".to_string()), "{settled:?}");
+        settled.push("p2".to_string());
+
+        ask_for_a_reload(&mut app);
+        let read = next_reload_read(&app);
+        let added = dux_core::config::ProjectConfig {
+            id: "p2".to_string(),
+            path: second,
+            name: Some("second".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        };
+        app.engine
+            .session_store
+            .upsert_project(&added)
+            .expect("the added project's row");
+        let created = app
+            .engine
+            .session_store
+            .load_project_created_ats()
+            .expect("creation dates");
+        let built = crate::app::load_projects(&[added], &created, &app.engine.config);
+        app.engine.projects.extend(built);
+        let on_screen = project_ids(&app);
+
+        let reaction = app.engine.process_worker_event(read);
+        app.apply_reaction(reaction);
+        assert_eq!(
+            project_ids(&app),
+            on_screen,
+            "the apply kept the list on screen rather than building one"
+        );
+        assert!(app.engine.reloading, "a reload rebuilds the list");
+
+        let read = next_reload_read(&app);
+        land_reloads(&mut app, read);
+        assert_eq!(project_ids(&app), settled);
+        for project in &app.engine.projects {
+            assert_eq!(
+                project.created_at,
+                created.get(&project.id).copied(),
+                "{} keeps its creation date",
+                project.id
+            );
+        }
+        let stored: Vec<String> = app
+            .engine
+            .session_store
+            .load_projects()
+            .expect("the stored projects")
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(stored, settled);
+        let file = crate::config::ensure_config(&paths).expect("the config file");
+        let mut in_file: Vec<String> = file.projects.into_iter().map(|p| p.id).collect();
+        in_file.sort();
+        settled.sort();
+        assert_eq!(in_file, settled);
+    }
+
     fn test_session(worktree: &Path) -> AgentSession {
         AgentSession {
             id: "session-1".to_string(),

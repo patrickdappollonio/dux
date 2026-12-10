@@ -864,6 +864,9 @@ pub(crate) struct App {
     /// suffices.
     pub(crate) pending_config_reload_op:
         Option<dux_core::engine::HandlerStatusOp<TuiConfigReloadOutcome>>,
+    /// Whether the reload running now was asked for by an apply whose reload worker
+    /// could not build the project list, so a second failure asks for no third.
+    pub(crate) project_list_reload_asked: bool,
     /// The Change base branch picker's in-flight branch listing, if any.
     pub(crate) pending_branch_listing: Option<PendingBranchListing>,
     /// The live agent-list filter: `Some` while filter mode is active. This is a
@@ -5257,6 +5260,7 @@ impl App {
             pending_changed_files_refresh: None,
             pending_server_flip_op: None,
             pending_config_reload_op: None,
+            project_list_reload_asked: false,
             pending_branch_listing: None,
             agent_filter: None,
             #[cfg(test)]
@@ -7274,23 +7278,66 @@ impl App {
             dux_core::engine::GithubIntegration::Disabled
         };
         self.engine.github_integration_enabled = config.ui.github_integration;
-        if let Some(projects) = self.engine.take_reloaded_projects() {
-            // The reload worker built and saved these already, so nothing
-            // here touches SQLite, git or the config file again.
+        let worker_built = self
+            .engine
+            .reloaded_projects
+            .as_ref()
+            .map(|reload| reload.built.is_some());
+        // The reload worker built and saved the list, so nothing here touches
+        // SQLite, git or the config file. Without it the list on screen stays
+        // until a reload's worker builds one.
+        let rebuild = if let Some(projects) = self.engine.take_reloaded_projects() {
             self.engine.projects = projects;
+            self.project_list_reload_asked = false;
+            false
         } else {
-            // The worker could not save the list, or the workspace changed it while
-            // the reload ran: built from the reloaded config alone, so this thread
-            // reads no SQLite and writes no file; the next save brings the store in
-            // line, as it does on the engine's own path that cannot read it.
-            self.engine.projects = load_projects(&config.projects, &HashMap::new(), &config);
-        }
+            match worker_built {
+                // Not a reload's apply: no worker was asked for a list.
+                None => false,
+                // The projects changed while the worker read them.
+                Some(true) => true,
+                // The worker could not read or save the list: asked again once.
+                Some(false) if self.project_list_reload_asked => {
+                    self.project_list_reload_asked = false;
+                    dux_core::logger::warn(
+                        "the config reload asked for to rebuild the project list could not \
+                         build it either; the list stays as it is until the next reload",
+                    );
+                    false
+                }
+                Some(false) => {
+                    self.project_list_reload_asked = true;
+                    true
+                }
+            }
+        };
         let before = std::mem::replace(&mut self.engine.config, config);
         self.engine.pin_removed_provider_configs(&before, None);
         self.engine.retune_after_config_swap();
         self.run_config_swap_effects(&before, github_was_enabled);
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
+        }
+        if rebuild {
+            self.reload_for_the_project_list();
+        }
+    }
+
+    /// Ask for the reload whose worker builds the project list an apply could not
+    /// take, quietly, as the reload dux owes after a write of its own.
+    fn reload_for_the_project_list(&mut self) {
+        if self.engine.reloading {
+            // The reload already running builds it.
+            return;
+        }
+        match self
+            .engine
+            .reload_after_own_config_write(|engine| engine.apply(Command::ReloadConfig))
+        {
+            Ok(reaction) => self.apply_reaction(reaction),
+            Err(err) => {
+                self.report_runtime_error("config reload for the project list failed", err.as_ref())
+            }
         }
     }
 
@@ -12258,27 +12305,47 @@ leading_branch = "main"
         }
     }
 
-    /// A reload whose worker handed back no project list (it could not save one, or
-    /// a project changed while it ran) lands the config's own list, and asking the
-    /// store is not part of landing it: a database that cannot answer even one read
-    /// leaves the reload standing.
+    /// The apply of a reload whose worker could not build a project list, as the
+    /// reload's answer hands it over.
+    fn apply_a_reload_without_a_worker_list(app: &mut App) {
+        app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
+            at_start: app.engine.projects.clone(),
+            built: None,
+        });
+        let mut config = app.engine.config.clone();
+        config.projects = vec![config_project_for_a_reload(app, "from-config")];
+        app.apply_reloaded_config(config);
+    }
+
+    /// A reload whose worker could not build the project list keeps the list on
+    /// screen without asking the store, and asks once for a reload whose worker
+    /// builds it; when that one cannot either, no third is asked for.
     #[test]
     fn a_reload_without_a_worker_project_list_never_reads_the_store() {
         let mut app = test_support::test_app(test_support::default_bindings());
         app.engine
             .session_store
             .run_sql_for_tests("drop table projects");
+        let on_screen: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
 
-        let mut config = app.engine.config.clone();
-        config.projects = vec![config_project_for_a_reload(&app, "from-config")];
-        app.apply_reloaded_config(config);
+        apply_a_reload_without_a_worker_list(&mut app);
+        let ids: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, on_screen, "the list on screen stays");
+        assert!(app.engine.reloading, "a reload is asked for to build it");
 
-        let ids: Vec<&str> = app.engine.projects.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["from-config"],
-            "the list is the reloaded config's own"
-        );
+        let answer = loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the reload ends");
+            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+        };
+        app.engine.process_worker_event(answer);
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(!app.engine.reloading, "no third reload is asked for");
     }
 
     /// The same fallback writes no file either: the store is brought in line by the
