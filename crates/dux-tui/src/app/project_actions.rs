@@ -849,19 +849,20 @@ impl App {
             };
             let base = project.leading_branch.clone();
             self.prompt = PromptState::ChangeBaseBranch(Box::new(prompt.previous));
-            self.set_info(match base {
-                Some(base) => dux_core::status_text![
+            self.set_info(if let Some(base) = base {
+                dux_core::status_text![
                     "Cancelled changing the base branch of project ",
                     q(&name),
                     ". Nothing was checked out, and new worktrees still branch from ",
                     q(&base),
                     "."
-                ],
-                None => dux_core::status_text![
+                ]
+            } else {
+                dux_core::status_text![
                     "Cancelled changing the base branch of project ",
                     q(&name),
                     ". Nothing was checked out, and the project's base branch is unchanged."
-                ],
+                ]
             });
             return false;
         }
