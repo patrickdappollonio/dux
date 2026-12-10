@@ -34,9 +34,9 @@ use dux_core::serve_log::{LogLine, LogRole, LogTone};
 pub enum ServerScreenTick {
     /// No exit key pressed: keep serving.
     Continue,
-    /// The key bound to close: stop the server and flip back to the TUI.
+    /// The keys bound to close: stop the server and flip back to the TUI.
     ReturnToTui,
-    /// The key bound to quit: quit dux entirely.
+    /// The keys bound to quit: quit dux entirely.
     QuitProcess,
 }
 
@@ -1745,6 +1745,53 @@ mod tests {
         let rebound = RuntimeBindings::from_keys_config(&keys);
         let lines = viewer_footer_lines(&theme, &rebound, 100);
         assert_eq!(line_text(&lines[1]), "<Ctrl-r> close the log");
+    }
+
+    /// Every key the viewer's footer names closes the log when it is pressed
+    /// there, with the default bindings and after one is rebound.
+    #[test]
+    fn every_key_the_viewer_footer_names_closes_the_log() {
+        let theme = Theme::default_dark();
+        let dir = tempfile::tempdir().unwrap();
+        let mut viewer = ServerLogViewer::open(dir.path().join("server.log"), 10);
+        let b = bindings();
+        let default_keys = BINDING_DEFS
+            .iter()
+            .find(|def| def.action == Action::ServerScreenReturn)
+            .map_or_default(|def| def.default_keys.to_vec());
+        let footer = line_text(&viewer_footer_lines(&theme, &b, 100)[1]);
+        for (combination, label) in default_keys
+            .iter()
+            .zip(b.labels_list_for(Action::ServerScreenReturn))
+        {
+            assert!(
+                footer.contains(&label),
+                "the footer must name the key labelled {label}: {footer}"
+            );
+            let event: KeyEvent = (*combination).into();
+            assert_eq!(
+                viewer.handle_key(event, &b),
+                ServerLogKey::Close,
+                "{label} must close the log where the footer names it"
+            );
+        }
+
+        let mut keys = KeysConfig::default();
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
+        let rebound = RuntimeBindings::from_keys_config(&keys);
+        let footer = line_text(&viewer_footer_lines(&theme, &rebound, 100)[1]);
+        assert!(
+            footer.contains("Ctrl-r"),
+            "the footer must name the rebound key: {footer}"
+        );
+        assert_eq!(
+            viewer.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL), &rebound),
+            ServerLogKey::Close,
+            "the rebound key must close the log"
+        );
     }
 
     /// The viewer closes on the flip's own close keys and scrolls on the same
