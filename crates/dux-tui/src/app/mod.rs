@@ -3598,10 +3598,13 @@ pub(crate) fn project_worktree_visual_rows(
     let mut rows = Vec::new();
     rows.push(ProjectWorktreeVisualRow::Header("Available Worktrees"));
     if available.is_empty() {
-        rows.push(ProjectWorktreeVisualRow::Empty(
+        // The note points at the agent-held section only when it is drawn.
+        let message = if disabled.is_empty() {
+            "No available worktrees."
+        } else {
             "No available worktrees. Worktrees that already have agents are shown below."
-                .to_string(),
-        ));
+        };
+        rows.push(ProjectWorktreeVisualRow::Empty(message.to_string()));
     } else {
         rows.extend(available.into_iter().map(ProjectWorktreeVisualRow::Entry));
     }
@@ -11603,6 +11606,80 @@ leading_branch = "main"
                 .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Project Checkout")))
         );
         assert_eq!(selectable_project_worktree_indices(&entries), vec![0]);
+    }
+
+    /// With nothing selectable and nothing an agent holds, the empty state
+    /// promises no section: the picker draws only the project checkout below.
+    #[test]
+    fn the_empty_worktree_list_promises_no_section_it_does_not_draw() {
+        let entries = vec![ProjectWorktreeEntry {
+            path: PathBuf::from("/repo/main"),
+            branch_name: "main".to_string(),
+            branch: Some("main".to_string()),
+            is_managed_by_dux: false,
+            existing_session_id: None,
+            is_project_checkout: true,
+        }];
+
+        let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
+
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                ProjectWorktreeVisualRow::Header("Project Checkout")
+            )),
+            "{rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|row| matches!(
+                row,
+                ProjectWorktreeVisualRow::Header("Already Has Agent")
+            )),
+            "no agent-held section is drawn: {rows:?}"
+        );
+        let empty = rows
+            .iter()
+            .find_map(|row| match row {
+                ProjectWorktreeVisualRow::Empty(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("the empty row");
+        assert_eq!(empty, "No available worktrees.");
+    }
+
+    /// When agent-held worktrees are drawn below, the empty state says where
+    /// they are.
+    #[test]
+    fn the_empty_worktree_list_points_at_the_agent_held_section_it_draws() {
+        let entries = vec![ProjectWorktreeEntry {
+            path: PathBuf::from("/repo/managed"),
+            branch_name: "feature".to_string(),
+            branch: Some("feature".to_string()),
+            is_managed_by_dux: true,
+            existing_session_id: Some("s1".to_string()),
+            is_project_checkout: false,
+        }];
+
+        let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
+
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                ProjectWorktreeVisualRow::Header("Already Has Agent")
+            )),
+            "{rows:?}"
+        );
+        let empty = rows
+            .iter()
+            .find_map(|row| match row {
+                ProjectWorktreeVisualRow::Empty(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("the empty row");
+        assert_eq!(
+            empty,
+            "No available worktrees. Worktrees that already have agents are shown below."
+        );
     }
 
     #[test]
