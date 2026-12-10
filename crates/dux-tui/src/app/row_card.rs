@@ -178,7 +178,9 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::MoveTerminalUp
         | Action::MoveTerminalDown
         | Action::MoveTerminalTop
-        | Action::MoveTerminalBottom => false,
+        | Action::MoveTerminalBottom
+        | Action::ServerScreenReturn
+        | Action::ServerScreenQuit => false,
     }
 }
 

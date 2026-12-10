@@ -967,11 +967,11 @@ fn wrapped_row_count(segments: &ScreenLine, inner_width: u16) -> u16 {
     usize_to_u16_wrapping(chars.div_ceil(width))
 }
 
-/// Map a key to what it does here. The exit keys come from the bindings the
-/// whole application shares: the key bound to `Quit` quits dux, and the key
-/// bound to `CloseOverlay` goes back to the terminal UI. They are answered
-/// before the screen's own `ServerScreen` scope, so the way back is never taken
-/// by a scroll binding.
+/// Map a key to what it does here. The exit keys come from the screen's own
+/// `ServerScreen` scope: the key bound to `ServerScreenReturn` goes back to the
+/// terminal UI and the key bound to `ServerScreenQuit` quits dux. They are
+/// answered before the scroll bindings in the same scope, so the way back is
+/// never taken by one of those.
 fn screen_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ScreenKey> {
     if let Some(exit) = action_for_key(key, bindings) {
         return Some(ScreenKey::Exit(exit));
@@ -992,16 +992,16 @@ fn screen_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ScreenKey> {
     }
 }
 
-/// What the bindings make of `key` among the exit actions. Release events are
-/// ignored so one press is one action on terminals that report them (kitty
-/// protocol).
+/// What the screen's own bindings make of `key` among its exit actions.
+/// Release events are ignored so one press is one action on terminals that
+/// report them (kitty protocol).
 fn action_for_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ExitKind> {
     if key.kind == KeyEventKind::Release {
         return None;
     }
-    match bindings.lookup(&key, BindingScope::Global) {
-        Some(Action::Quit) => Some(ExitKind::QuitProcess),
-        Some(Action::CloseOverlay) => Some(ExitKind::ReturnToTui),
+    match bindings.server_screen_exit(&key) {
+        Some(Action::ServerScreenReturn) => Some(ExitKind::ReturnToTui),
+        Some(Action::ServerScreenQuit) => Some(ExitKind::QuitProcess),
         _ => None,
     }
 }
@@ -1106,12 +1106,12 @@ fn footer_lines(
             Hint::key(first(Action::ScrollToBottom), "latest"),
         ]),
         row(&[Hint::keys(
-            bindings.labels_list_for(Action::CloseOverlay),
+            bindings.labels_list_for(Action::ServerScreenReturn),
             "stop the server and return to dux",
         )
         .pinned()]),
         row(&[Hint::keys(
-            bindings.labels_list_for(Action::Quit),
+            bindings.labels_list_for(Action::ServerScreenQuit),
             match shutdown {
                 ShutdownPhase::Waiting(_) => "stop waiting and quit now",
                 ShutdownPhase::Serving | ShutdownPhase::Done(_) => "quit dux entirely",
@@ -1494,18 +1494,18 @@ mod tests {
         assert_eq!(header_urls(&live, &captured), live);
     }
 
-    /// The exit keys are the ones the bindings hold: `q` is bound to Quit, so
-    /// here it quits dux rather than going back.
+    /// `q` is one of the keys this screen answers with going back, so with the
+    /// default bindings it returns to dux rather than quitting it.
     #[test]
-    fn q_quits_the_process() {
+    fn q_returns_to_the_terminal_ui() {
         assert_eq!(
             screen_key(key(KeyCode::Char('q'), KeyModifiers::NONE), &bindings()),
-            Some(ScreenKey::Exit(ExitKind::QuitProcess))
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
     }
 
-    /// The binding is the lowercase key the rest of dux binds to Quit, so the
-    /// shifted spelling is not an exit key here either.
+    /// The binding is the lowercase key this screen answers with going back, so
+    /// the shifted spelling is not an exit key here either.
     #[test]
     fn an_unbound_shifted_q_is_ignored() {
         assert_eq!(
@@ -1542,16 +1542,18 @@ mod tests {
         assert!(screen_key(ev, &bindings()).is_none());
     }
 
-    /// The exit keys are the ones the bindings hold: a rebound quit quits here
-    /// too, and a rebound close goes back, while the keys they left behind stop
-    /// exiting.
+    /// The exit keys are the ones the screen's own bindings hold: a rebound
+    /// quit quits here too, and a rebound return goes back, while the keys they
+    /// left behind stop exiting.
     #[test]
     fn the_exit_keys_are_the_ones_the_bindings_hold() {
         let mut keys = KeysConfig::default();
         keys.bindings
-            .insert("quit".to_string(), vec!["ctrl-q".to_string()]);
-        keys.bindings
-            .insert("close_overlay".to_string(), vec!["ctrl-r".to_string()]);
+            .insert("server_screen_quit".to_string(), vec!["ctrl-q".to_string()]);
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
         let b = RuntimeBindings::from_keys_config(&keys);
         assert_eq!(
             screen_key(key(KeyCode::Char('q'), KeyModifiers::CONTROL), &b),
@@ -1561,7 +1563,7 @@ mod tests {
         assert_eq!(
             screen_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL), &b),
             Some(ScreenKey::Exit(ExitKind::ReturnToTui)),
-            "the rebound close key goes back"
+            "the rebound return key goes back"
         );
         for code in [
             KeyCode::Esc,
@@ -1580,7 +1582,7 @@ mod tests {
                 screen_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &b),
                 Some(ScreenKey::Exit(_))
             ),
-            "Ctrl-c was rebound away from Quit"
+            "Ctrl-c was rebound away from the quit key"
         );
     }
 
@@ -1607,14 +1609,14 @@ mod tests {
         assert_eq!(press(KeyCode::Char('x')), None);
     }
 
-    /// `q` is bound to "jump to latest" in this scope too, but the exit action
-    /// bound to it in `Global` is answered first, so it quits rather than
+    /// `q` is bound to "jump to latest" in this scope too, but it is one of the
+    /// keys the screen answers with going back first, so it returns rather than
     /// scrolling.
     #[test]
-    fn q_quits_even_though_a_scroll_action_is_bound_to_it() {
+    fn q_returns_even_though_a_scroll_action_is_bound_to_it() {
         assert_eq!(
             screen_key(key(KeyCode::Char('q'), KeyModifiers::NONE), &bindings()),
-            Some(ScreenKey::Exit(ExitKind::QuitProcess))
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
     }
 
@@ -1957,7 +1959,7 @@ mod tests {
             ShutdownPhase::Done("All 1 agent exited."),
             100,
         );
-        assert_eq!(line_text(&lines[2]), "<q>/<Ctrl-c> quit dux entirely");
+        assert_eq!(line_text(&lines[2]), "<Ctrl-c> quit dux entirely");
         assert_eq!(line_text(&lines[3]), "All 1 agent exited.");
     }
 
@@ -1970,10 +1972,7 @@ mod tests {
             ShutdownPhase::Waiting("Requesting 1 agent"),
             100,
         );
-        assert_eq!(
-            line_text(&lines[2]),
-            "<q>/<Ctrl-c> stop waiting and quit now"
-        );
+        assert_eq!(line_text(&lines[2]), "<Ctrl-c> stop waiting and quit now");
     }
 
     /// Measures one frame's log work (sync a new line, cut the visible window)
@@ -2219,8 +2218,8 @@ mod tests {
             text,
             vec![
                 "<PageUp>/<PageDown> scroll the log  <Home> oldest  <End> latest".to_string(),
-                "<Esc> stop the server and return to dux".to_string(),
-                "<q>/<Ctrl-c> quit dux entirely".to_string(),
+                "<q>/<Esc> stop the server and return to dux".to_string(),
+                "<Ctrl-c> quit dux entirely".to_string(),
             ]
         );
         for span in lines.iter().flat_map(|line| &line.spans) {
@@ -2237,12 +2236,12 @@ mod tests {
         );
         assert_eq!(
             press(KeyCode::Char('q')),
-            Some(ScreenKey::Exit(ExitKind::QuitProcess))
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
 
         // A narrow screen drops the scroll hints before the way out.
         let narrow = footer_lines(&theme, &b, ShutdownPhase::Serving, 30);
-        assert_eq!(line_text(&narrow[2]), "<q>/<Ctrl-c> quit dux entirely");
+        assert_eq!(line_text(&narrow[2]), "<Ctrl-c> quit dux entirely");
     }
 
     #[test]

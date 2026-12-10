@@ -204,7 +204,7 @@ fn run_tui_with_flip() -> Result<()> {
                         },
                         on_shutdown_wait: || {
                             // The screen holds the terminal in raw mode, so a second
-                            // Ctrl-c during the shutdown wait is a key it reads and redraws on each turn.
+                            // press of the quit key during the shutdown wait is a key it reads and redraws on each turn.
                             match screen.borrow_mut().as_mut() {
                                 Some(screen) => screen.shutdown_tick(),
                                 None => false,

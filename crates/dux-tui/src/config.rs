@@ -3978,6 +3978,39 @@ name = "test"
         );
     }
 
+    /// The status screen's return and quit keys are rows of the file too, filed
+    /// under their own section, so a user who wants another key for either one
+    /// finds its name and what it does.
+    #[test]
+    fn canonical_template_documents_the_server_screen_keys() {
+        let rendered = render_default_config();
+        assert!(
+            rendered.contains("server_screen_return = [\"q\", \"esc\"]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("server_screen_quit = [\"ctrl-c\"]"),
+            "{rendered}"
+        );
+        let mut section = "";
+        for line in rendered.lines() {
+            let line = line.trim();
+            if let Some(name) = line
+                .strip_prefix("# -- ")
+                .and_then(|n| n.strip_suffix(" --"))
+            {
+                section = name;
+            }
+            if line.starts_with("server_screen_return =") {
+                break;
+            }
+        }
+        assert_eq!(
+            section, "Web server screen",
+            "the status screen's keys must be filed under the screen they act in"
+        );
+    }
+
     /// The `gh` re-check interval is only understandable alongside the reason it
     /// exists, so the template must carry both: the value, and that dux keeps
     /// asking while GitHub features are unavailable.

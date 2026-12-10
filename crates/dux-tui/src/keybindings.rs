@@ -1620,11 +1620,28 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         help: None,
         hint_contexts: &[],
     },
+    // ── Web server screen ─────────────────────────────────────────
+    // No help entry: the status screen builds its own rows from these
+    // bindings, with the log's wording (see `server_screen_help`).
+    BindingDef {
+        action: Action::ServerScreenReturn,
+        default_keys: &[key!(q), key!(esc)],
+        scopes: &[BindingScope::ServerScreen],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
+        action: Action::ServerScreenQuit,
+        default_keys: &[key!(ctrl - c)],
+        scopes: &[BindingScope::ServerScreen],
+        help: None,
+        hint_contexts: &[],
+    },
 ];
 
 /// The help section, and the scope's display name, for the `start-web-server`
 /// flip's status screen.
-pub(crate) const SERVER_SCREEN_HELP_SECTION: &str = "Web server screen";
+pub(crate) const SERVER_SCREEN_HELP_SECTION: &str = dux_core::action::WEB_SERVER_SCREEN_SECTION;
 
 const HELP_SECTION_ORDER: &[&str] = &[
     "Global",
@@ -1957,10 +1974,21 @@ impl RuntimeBindings {
         scope: BindingScope,
         modifiers: ModifierMatch,
     ) -> Option<Action> {
+        self.lookup_matching_of(key, scope, modifiers, |_| true)
+    }
+
+    /// [`Self::lookup_matching`] for the actions `accept` lets through.
+    fn lookup_matching_of(
+        &self,
+        key: &KeyEvent,
+        scope: BindingScope,
+        modifiers: ModifierMatch,
+        accept: impl Fn(Action) -> bool,
+    ) -> Option<Action> {
         let incoming = normalized_combination(key);
         self.bindings
             .iter()
-            .filter(|b| b.scopes.contains(&scope))
+            .filter(|b| b.scopes.contains(&scope) && accept(b.action))
             .find(|b| {
                 b.keys.iter().any(|k| {
                     let norm = normalize_ctrl_punct(normalize_backtab(k.normalized()));
@@ -2042,15 +2070,34 @@ impl RuntimeBindings {
             })
     }
 
-    /// Whether `key` reaches the server status screen's scroll bindings: the keys
-    /// bound to quit and to go back are answered before them, so a scroll
+    /// The web server status screen's own exit action for `key`, if one is
+    /// bound: the key bound to going back, or the one bound to quitting dux.
+    /// The screen answers these before the rest of its scope, so a scroll
+    /// binding on one never fires there.
+    pub(crate) fn server_screen_exit(&self, key: &KeyEvent) -> Option<Action> {
+        let accept = server_screen_exit_action;
+        self.lookup_matching_of(
+            key,
+            BindingScope::ServerScreen,
+            ModifierMatch::Exact,
+            accept,
+        )
+        .or_else(|| {
+            self.lookup_matching_of(
+                key,
+                BindingScope::ServerScreen,
+                ModifierMatch::Extending,
+                accept,
+            )
+        })
+    }
+
+    /// Whether `key` reaches the server status screen's scroll bindings: the
+    /// keys bound to go back and to quit are answered before them, so a scroll
     /// binding on one never fires there.
     pub(crate) fn server_screen_reaches(&self, key: KeyCombination) -> bool {
         let event: KeyEvent = key.into();
-        !matches!(
-            self.lookup(&event, BindingScope::Global),
-            Some(Action::Quit | Action::CloseOverlay)
-        )
+        self.server_screen_exit(&event).is_none()
     }
 
     /// The server status screen's entries for the `?` help: its scroll keys that
@@ -2091,10 +2138,10 @@ impl RuntimeBindings {
         entries.retain(|(label, _)| !label.is_empty());
         for (action, description) in [
             (
-                Action::CloseOverlay,
+                Action::ServerScreenReturn,
                 "Stop the web server and return to dux",
             ),
-            (Action::Quit, "Stop the web server and quit dux"),
+            (Action::ServerScreenQuit, "Stop the web server and quit dux"),
         ] {
             let label = self.labels_for(action);
             if !label.is_empty() {
@@ -2502,6 +2549,15 @@ fn conflict_scope(
     (action_a, a): (Action, BindingScope),
     (action_b, b): (Action, BindingScope),
 ) -> Option<(BindingScope, ConflictKind, bool)> {
+    // The status screen answers its own return and quit keys before the rest
+    // of its scope, so a scroll binding on one of them is shadowed by design
+    // (see `RuntimeBindings::server_screen_exit`).
+    if a == BindingScope::ServerScreen
+        && b == a
+        && server_screen_exit_action(action_a) != server_screen_exit_action(action_b)
+    {
+        return None;
+    }
     if a == b {
         return Some((a, ConflictKind::Collision, false));
     }
@@ -2527,6 +2583,15 @@ fn conflict_scope(
         )),
         _ => None,
     }
+}
+
+/// Whether `action` is one the web server's status screen answers before the
+/// rest of its scope: going back, or quitting dux.
+fn server_screen_exit_action(action: Action) -> bool {
+    matches!(
+        action,
+        Action::ServerScreenReturn | Action::ServerScreenQuit
+    )
 }
 
 /// Whether a `Global` binding is answered before `scope`'s own on the same key:
@@ -4354,12 +4419,14 @@ mod tests {
     fn every_keyed_binding_has_help_entry() {
         // Every BindingDef that has keys assigned should have a help entry,
         // so it appears in the help overlay. MoveUp is the sole exception
-        // because it's shown via MoveDown's combined "j/k" label.
+        // because it's shown via MoveDown's combined "j/k" label, and the
+        // server screen's exit keys are its own rows in `server_screen_help`.
         for def in BINDING_DEFS {
             // SelectTab2..9 are shown via SelectTab1's combined "Focus tab 1-9"
             // label, mirroring how MoveUp rides MoveDown's "j/k" label.
             if def.default_keys.is_empty()
                 || def.action == Action::MoveUp
+                || server_screen_exit_action(def.action)
                 || matches!(
                     def.action,
                     Action::SelectTab2
@@ -4767,9 +4834,11 @@ mod tests {
     fn the_server_screen_help_names_the_bound_exit_keys() {
         let mut keys = crate::config::KeysConfig::default();
         keys.bindings
-            .insert("quit".to_string(), vec!["ctrl-q".to_string()]);
-        keys.bindings
-            .insert("close_overlay".to_string(), vec!["ctrl-r".to_string()]);
+            .insert("server_screen_quit".to_string(), vec!["ctrl-q".to_string()]);
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
         let bindings = RuntimeBindings::from_keys_config(&keys);
         let sections = bindings.help_sections();
         let (_, entries) = sections
