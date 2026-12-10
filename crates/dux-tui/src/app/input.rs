@@ -6240,7 +6240,6 @@ impl App {
         };
         if name.is_empty() {
             self.set_error("Agent name cannot be empty.");
-            self.prompt = PromptState::None;
             return Ok(());
         }
         if !git::is_valid_agent_name(&name) {
@@ -17395,6 +17394,64 @@ not_a_real_action = ["x"]
             )
         );
         assert_eq!(app.engine.sessions[0].title.as_deref(), Some("shiny"));
+    }
+
+    /// An empty name cannot confirm a new agent either: the dialog stays up
+    /// with the request, the pet-name setting, the copy-changes choice and the
+    /// answered review-copy question, and the status line says what is wrong.
+    #[test]
+    fn an_empty_create_agent_name_keeps_the_dialog_and_what_was_entered() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::ForkSession {
+                project: app.engine.projects[0].clone(),
+                source_session: Box::new(app.engine.sessions[0].clone()),
+                source_label: "agent-branch".to_string(),
+                custom_name: None,
+            },
+            input: TextInput::with_text(String::new()),
+            randomize_name: true,
+            randomized_name: Some("pet-name".to_string()),
+            copy_changes: true,
+            review_copy: Some(crate::app::ReviewCopyQuestion {
+                warned: "diverged:pr-head-review".to_string(),
+                warning: dux_core::prose::Prose::new()
+                    .text("Pushes from this agent would land on ")
+                    .name("pr-head-review")
+                    .text(", not on the pull request."),
+                agreed: true,
+            }),
+            focus: NameNewAgentFocus::Input,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        let PromptState::NameNewAgent {
+            request,
+            input,
+            randomize_name,
+            randomized_name,
+            copy_changes,
+            review_copy,
+            ..
+        } = &app.prompt
+        else {
+            panic!("the dialog must stay open, got {:?}", app.prompt);
+        };
+        assert!(
+            matches!(request, CreateAgentRequest::ForkSession { .. }),
+            "the fork request must survive the refusal"
+        );
+        assert_eq!(input.text, "", "the field keeps what was typed");
+        assert!(*randomize_name);
+        assert_eq!(randomized_name.as_deref(), Some("pet-name"));
+        assert!(*copy_changes);
+        assert_eq!(
+            review_copy.as_ref().map(|question| question.agreed),
+            Some(true)
+        );
+        assert_eq!(app.status.text(), "Agent name cannot be empty.");
     }
 
     /// Any refusal keeps the dialog open with the name as typed, so it can be
