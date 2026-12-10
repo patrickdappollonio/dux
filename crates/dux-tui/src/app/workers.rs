@@ -4205,8 +4205,7 @@ mod tests {
     /// project and agent as chips.
     #[test]
     fn the_initial_commit_status_and_a_refused_resume_draw_their_names_as_chips() {
-        let status: dux_core::status_text::StatusText =
-            initial_commit_project_status("demo", RepoSetup::Initialized).into();
+        let status = initial_commit_project_status("demo", RepoSetup::Initialized);
         assert!(
             status_text_chip_names(&status).contains(&"demo".to_string()),
             "{status:?}"
@@ -4215,8 +4214,7 @@ mod tests {
         let mut pty = pruned_agent("feat/x");
         pty.refused_resume_excerpt =
             Some(vec!["That session cannot be continued here.".to_string()]);
-        let status: dux_core::status_text::StatusText =
-            pruned_agent_exit_message(&pty, "Ctrl-r").into();
+        let status = pruned_agent_exit_message(&pty, "Ctrl-r");
         assert!(
             status_text_chip_names(&status).contains(&"feat/x".to_string()),
             "{status:?}"

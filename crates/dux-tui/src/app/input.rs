@@ -7197,11 +7197,7 @@ impl App {
             return;
         }
         if text.is_empty() {
-            self.set_warning(dux_core::status_text![
-                "Macro ",
-                q(&name),
-                " has no text yet, so nothing was saved."
-            ]);
+            self.warn_macro_has_no_text(&name);
             return;
         }
 
@@ -7212,11 +7208,7 @@ impl App {
             .iter()
             .any(|(n, _, _)| *n == name && old_id.as_deref() != Some(n.as_str()));
         if taken {
-            self.set_warning(dux_core::status_text![
-                "Name ",
-                q(&name),
-                " is already in use. Choose another."
-            ]);
+            self.warn_macro_name_taken(&name);
             return;
         }
         if self
@@ -7294,6 +7286,24 @@ impl App {
             WaitedSave::InTheWay(_) => {}
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+    }
+
+    /// Refuse a macro save that has no body, naming the macro.
+    fn warn_macro_has_no_text(&mut self, name: &str) {
+        self.set_warning(dux_core::status_text![
+            "Macro ",
+            q(name),
+            " has no text yet, so nothing was saved."
+        ]);
+    }
+
+    /// Refuse a macro save whose name another macro already uses.
+    fn warn_macro_name_taken(&mut self, name: &str) {
+        self.set_warning(dux_core::status_text![
+            "Name ",
+            q(name),
+            " is already in use. Choose another."
+        ]);
     }
 
     /// Save `candidate`, whose macros the editor changed, unless a macro save
@@ -44451,6 +44461,21 @@ cyan = "#00ffff"
             .collect()
     }
 
+    /// The names a status text carries as chips.
+    fn status_text_chip_names(status: &dux_core::status_text::StatusText) -> Vec<String> {
+        let prose = status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
     /// The macro editor names the macro it saves, deletes or fails to save as a
     /// chip.
     #[test]
@@ -44552,6 +44577,15 @@ cyan = "#00ffff"
         });
     }
 
+    /// Assert the macro bar's sentence names "greet" as a chip.
+    fn assert_macro_as_a_chip(app: &App, context: &str) {
+        assert!(
+            status_chip_names(app, context).contains(&"greet".to_string()),
+            "{context}: {}",
+            app.status.text()
+        );
+    }
+
     /// A macro picked from the macro bar names itself as a chip whether it was
     /// sent or one of the four ways it was not.
     #[test]
@@ -44562,11 +44596,7 @@ cyan = "#00ffff"
         macro_bar_on_one(&mut app, "greet");
         app.handle_macro_bar_key(key(KeyCode::Enter));
         assert_eq!(app.status.message(), "Sent macro \"greet\".");
-        assert!(
-            status_chip_names(&app, "macro sent").contains(&"greet".to_string()),
-            "{}",
-            app.status.text()
-        );
+        assert_macro_as_a_chip(&app, "macro sent");
 
         // 2. Nothing is running in the terminal to receive it.
         let mut app = test_app(default_bindings());
@@ -44579,11 +44609,7 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
-        assert!(
-            status_chip_names(&app, "macro stopped").contains(&"greet".to_string()),
-            "{}",
-            app.status.text()
-        );
+        assert_macro_as_a_chip(&app, "macro stopped");
 
         // 3. Nobody is driving the terminal yet.
         let (mut app, _recorded, _seat) =
@@ -44597,11 +44623,7 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
-        assert!(
-            status_chip_names(&app, "macro free").contains(&"greet".to_string()),
-            "{}",
-            app.status.text()
-        );
+        assert_macro_as_a_chip(&app, "macro free");
 
         // 4. Another device drives the terminal.
         let (mut app, _recorded, seat) =
@@ -44628,11 +44650,7 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
-        assert!(
-            status_chip_names(&app, "macro elsewhere").contains(&"greet".to_string()),
-            "{}",
-            app.status.text()
-        );
+        assert_macro_as_a_chip(&app, "macro elsewhere");
 
         // 5. The terminal's write queue is full: a program that reads nothing
         // fills it for good once a wait frees no room in it.
@@ -44679,11 +44697,7 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
-        assert!(
-            status_chip_names(&app, "macro dropped").contains(&"greet".to_string()),
-            "{}",
-            app.status.text()
-        );
+        assert_macro_as_a_chip(&app, "macro dropped");
     }
 
     /// The macro editor's two refusals name the macro as a chip.
@@ -44790,6 +44804,54 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
+    }
+
+    /// Every name a create request carries that its busy sentence must draw as
+    /// a chip, under the agent name "feature".
+    fn create_request_chip_names(request: &CreateAgentRequest) -> Vec<String> {
+        match request {
+            CreateAgentRequest::NewProject { project, .. } => {
+                vec!["feature".to_string(), project.name.clone()]
+            }
+            CreateAgentRequest::PullRequest {
+                project, number, ..
+            } => vec![
+                "feature".to_string(),
+                format!("PR #{number}"),
+                project.name.clone(),
+            ],
+            CreateAgentRequest::Standalone { folder, .. } => vec![
+                "feature".to_string(),
+                dux_core::home_path::shorten_home(folder),
+            ],
+            CreateAgentRequest::StandaloneInNewFolder { root, .. } => vec![
+                "feature".to_string(),
+                dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
+                    root, "feature",
+                )),
+            ],
+            CreateAgentRequest::ForkSession { source_label, .. } => {
+                vec!["feature".to_string(), source_label.clone()]
+            }
+            CreateAgentRequest::ExistingManagedWorktree {
+                project,
+                worktree_path,
+                ..
+            } => vec![
+                "feature".to_string(),
+                worktree_path.display().to_string(),
+                project.name.clone(),
+            ],
+            CreateAgentRequest::ForkExternalWorktree {
+                project,
+                source_label,
+                ..
+            } => vec![
+                "feature".to_string(),
+                source_label.clone(),
+                project.name.clone(),
+            ],
+        }
     }
 
     /// One create of every kind, for the busy-sentence test below.
@@ -44929,66 +44991,16 @@ cyan = "#00ffff"
         // pull request.
         for request in every_create_request() {
             let busy = App::create_agent_request_message(&request, "feature");
-            let segments = busy.segments().unwrap_or_else(|| {
-                panic!(
-                    "busy was built from a flattened string: {:?}",
-                    busy.message()
-                )
-            });
-            let names: Vec<String> = segments
-                .iter()
-                .filter_map(|segment| match segment {
-                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
-                    dux_core::prose::ProseSegment::Text(_) => None,
-                })
-                .collect();
-            let expected: Vec<String> = match &request {
-                CreateAgentRequest::NewProject { project, .. } => {
-                    vec!["feature".to_string(), project.name.clone()]
-                }
-                CreateAgentRequest::PullRequest {
-                    project, number, ..
-                } => vec![
-                    "feature".to_string(),
-                    format!("PR #{number}"),
-                    project.name.clone(),
-                ],
-                CreateAgentRequest::Standalone { folder, .. } => vec![
-                    "feature".to_string(),
-                    dux_core::home_path::shorten_home(folder),
-                ],
-                CreateAgentRequest::StandaloneInNewFolder { root, .. } => vec![
-                    "feature".to_string(),
-                    dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
-                        root, "feature",
-                    )),
-                ],
-                CreateAgentRequest::ForkSession { source_label, .. } => {
-                    vec!["feature".to_string(), source_label.clone()]
-                }
-                CreateAgentRequest::ExistingManagedWorktree {
-                    project,
-                    worktree_path,
-                    ..
-                } => vec![
-                    "feature".to_string(),
-                    worktree_path.display().to_string(),
-                    project.name.clone(),
-                ],
-                CreateAgentRequest::ForkExternalWorktree {
-                    project,
-                    source_label,
-                    ..
-                } => vec![
-                    "feature".to_string(),
-                    source_label.clone(),
-                    project.name.clone(),
-                ],
-            };
-            for expected in expected {
+            assert!(
+                busy.segments().is_some(),
+                "busy was built from a flattened string: {:?}",
+                busy.message()
+            );
+            let names = status_text_chip_names(&busy);
+            for expected in create_request_chip_names(&request) {
                 assert!(
                     names.contains(&expected),
-                    "{expected:?} must be a chip in {segments:?}"
+                    "{expected:?} must be a chip in {busy:?}"
                 );
             }
         }
@@ -45016,25 +45028,8 @@ cyan = "#00ffff"
             "{}",
             shown.message()
         );
-        let busy_names: Vec<String> = busy
-            .segments()
-            .expect("the busy carries its parts")
-            .iter()
-            .filter_map(|segment| match segment {
-                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
-                dux_core::prose::ProseSegment::Text(_) => None,
-            })
-            .collect();
-        let shown_names: Vec<String> = shown
-            .prose()
-            .unwrap_or_else(|| panic!("the busy on the line was flattened: {shown:?}"))
-            .segments()
-            .iter()
-            .filter_map(|segment| match segment {
-                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
-                dux_core::prose::ProseSegment::Text(_) => None,
-            })
-            .collect();
+        let busy_names = status_text_chip_names(&busy);
+        let shown_names = status_text_chip_names(&shown);
         for name in busy_names {
             assert!(
                 shown_names.contains(&name),
