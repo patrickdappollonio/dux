@@ -26927,6 +26927,62 @@ mod tests {
         assert!(rows.contains("OK"), "the OK button must survive:\n{rows}");
     }
 
+    /// The Recover button is unavailable until the box is ticked, and it stays a
+    /// focus stop: with the focus on it the dialog still shows which control has
+    /// focus, so the ring is drawn while the label is dimmed.
+    #[test]
+    fn the_unavailable_recover_button_still_shows_the_focus_ring() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::ConfigReloadFailed {
+            error: "bad toml".to_string(),
+            recover_old_config: false,
+            focus: ConfigReloadFailedFocus::Apply,
+            scroll: 0,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let OverlayMouseLayout::ConfigReloadFailed {
+            close_button,
+            apply_button,
+            ..
+        } = app.overlay_layout.active
+        else {
+            panic!("the dialog publishes both its buttons");
+        };
+        assert_eq!(
+            buf[(apply_button.x, apply_button.y)].fg,
+            app.theme.button_confirm_border,
+            "the focused Recover button keeps its focus ring"
+        );
+        assert_eq!(
+            buf[(close_button.x, close_button.y)].fg,
+            app.theme.border_normal,
+            "the button without focus has no ring"
+        );
+        let label: Vec<(String, Color, Modifier)> = (apply_button.x + 1
+            ..apply_button.right().saturating_sub(1))
+            .map(|x| {
+                let cell = &buf[(x, apply_button.y + 1)];
+                (cell.symbol().to_string(), cell.fg, cell.modifier)
+            })
+            .filter(|(symbol, ..)| symbol != " ")
+            .collect();
+        assert!(!label.is_empty(), "the label is drawn");
+        for (symbol, fg, modifier) in &label {
+            assert_eq!(*fg, app.theme.hint_dim_desc_fg, "{symbol:?} is dimmed");
+            assert!(
+                !modifier.contains(Modifier::BOLD),
+                "{symbol:?} is not bold"
+            );
+        }
+    }
+
     #[test]
     fn the_error_dialog_marker_never_covers_a_full_width_message_line() {
         // The message is rendered with a leading space in a 66-column content

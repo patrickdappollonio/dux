@@ -65,10 +65,15 @@ impl<'a> ConfirmButton<'a> {
         }
     }
 
-    /// Draw the button disabled while it is not available.
+    /// Draw the button disabled while it is not available, keeping its focus
+    /// ring if the focus is on it.
     pub(crate) fn availability(mut self, availability: Availability) -> Self {
         if availability == Availability::Disabled {
-            self.resting = ButtonState::Disabled;
+            self.resting = if self.resting == ButtonState::Focused {
+                ButtonState::DisabledFocused
+            } else {
+                ButtonState::Disabled
+            };
         }
         self
     }

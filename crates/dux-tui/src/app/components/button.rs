@@ -65,12 +65,22 @@ pub(crate) fn button_row<const N: usize>(area: Rect, width: u16) -> [Rect; N] {
 }
 
 /// Visual focus state of a button, mapped at render time to a border and label
-/// color pair; `Disabled` overrides any focus state.
+/// color pair; `Disabled` overrides any focus state, and `DisabledFocused` keeps
+/// the focus ring of its kind with a dimmed label, so a dialog still shows which
+/// control has focus while that control cannot be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonState {
     Normal,
     Focused,
     Disabled,
+    DisabledFocused,
+}
+
+impl ButtonState {
+    /// Whether the button cannot be pressed.
+    pub(crate) fn unavailable(self) -> bool {
+        matches!(self, ButtonState::Disabled | ButtonState::DisabledFocused)
+    }
 }
 
 /// Identifier for every modal button that can be activated by mouse; `app::input`
@@ -174,8 +184,8 @@ pub(crate) fn button_state_for(
     pressed: Option<PressedButton>,
     resting: ButtonState,
 ) -> ButtonState {
-    if resting == ButtonState::Disabled {
-        return ButtonState::Disabled;
+    if resting.unavailable() {
+        return resting;
     }
     if matches!(pressed, Some(p) if p.target == target && p.inside) {
         return ButtonState::Focused;
@@ -232,12 +242,16 @@ impl<'a> Button<'a> {
                 ButtonKind::Confirm => (theme.button_confirm_border, theme.button_active_fg),
                 ButtonKind::Danger => (theme.button_danger_border, theme.button_active_fg),
             },
+            ButtonState::DisabledFocused => match self.kind {
+                ButtonKind::Confirm => (theme.button_confirm_border, theme.hint_dim_desc_fg),
+                ButtonKind::Danger => (theme.button_danger_border, theme.hint_dim_desc_fg),
+            },
             ButtonState::Normal => (theme.border_normal, theme.hint_desc_fg),
             ButtonState::Disabled => (theme.border_normal, theme.hint_dim_desc_fg),
         };
         // Disabled buttons drop BOLD so they fade; the rest stay bold to keep the row legible.
         let mut label_style = Style::default().fg(fg);
-        if self.state != ButtonState::Disabled {
+        if !self.state.unavailable() {
             label_style = label_style.add_modifier(Modifier::BOLD);
         }
         let block = Block::default()
