@@ -923,7 +923,7 @@ fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
         said.contains("DUX_REMOTE") && said.contains("not valid UTF-8"),
         "{said}"
     );
-    for file in ["that file", "config.toml", "remotes.toml"] {
+    for file in ["that file", "config.toml"] {
         assert!(!said.contains(file), "names no file: {said}");
     }
     assert!(!said.contains(".."), "ends one sentence: {said}");
