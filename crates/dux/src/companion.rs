@@ -60,20 +60,21 @@ impl WebCompanion {
     }
 
     /// Answer what the retiring cores still owe, one turn's worth each; `true`
-    /// once none is left, and what their turns did is carried to the next
-    /// service turn.
+    /// once none is left. What each turn did is carried to this service turn,
+    /// and what they hold for the first browser moves to the core there is.
     fn turn_retiring(&mut self, engine: &mut Engine) -> bool {
         let mut owed = Vec::new();
         self.retiring.retain_mut(|retiring| {
-            if !retiring.turn(engine) {
-                return true;
-            }
+            let gone = retiring.turn(engine);
             owed.push(retiring.take_handed());
-            false
+            !gone
         });
         for handed in owed {
             self.carried.absorb(handed.drained);
-            self.held_unwatched.extend(handed.held_unwatched);
+            match self.server.as_mut() {
+                Some(server) => server.restore_held_unwatched(handed.held_unwatched),
+                None => self.held_unwatched.extend(handed.held_unwatched),
+            }
             if let Some(err) = handed.error {
                 dux_core::logger::warn(&format!(
                     "[server] the background web server had already stopped serving before it was \
@@ -753,6 +754,189 @@ mod tests {
 
         drop(slow_body);
         companion.service(&mut engine);
+        companion.release(&mut engine);
+    }
+
+    /// `method <uri>` with a JSON `body` over the control socket at `path`, on
+    /// its own thread.
+    fn control_request_with_body(
+        path: &std::path::Path,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> std::thread::JoinHandle<Result<String, String>> {
+        let (path, method, uri, body) = (
+            path.to_path_buf(),
+            method.to_string(),
+            uri.to_string(),
+            body.to_string(),
+        );
+        std::thread::spawn(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(&path)
+                .map_err(|e| format!("connect failed: {e}"))?;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .map_err(|e| e.to_string())?;
+            write!(
+                stream,
+                "{method} {uri} HTTP/1.1\r\nHost: dux\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .map_err(|e| format!("write failed: {e}"))?;
+            let mut response = String::new();
+            stream
+                .read_to_string(&mut response)
+                .map_err(|e| format!("read failed: {e}"))?;
+            Ok(response)
+        })
+    }
+
+    /// Stopping the serve closes its web listeners at once, while the control
+    /// socket's request it accepted is still unfinished: a browser that comes
+    /// after the stop is not served, and the port can be bound again.
+    #[test]
+    fn a_stop_closes_the_web_listeners_at_once() {
+        let (mut engine, scratch) = engine_with_control_socket("stop-closes-web", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        let addr = start_companion_on_loopback(&mut companion, &mut engine);
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        std::thread::sleep(Duration::from_millis(100));
+
+        companion.stop(&mut engine);
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "{addr} still accepts browsers after the stop"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        TcpListener::bind(addr).expect("the port is free again right after the stop");
+
+        drop(slow_body);
+        companion.release(&mut engine);
+    }
+
+    /// While a control-socket request the stopped serve accepted never finishes,
+    /// no turn waits for that serve: not while it answers, and not when its bound
+    /// passes and the request is cut.
+    #[test]
+    fn no_turn_waits_for_a_stopped_serve_whose_request_never_finishes() {
+        let (mut engine, scratch) = engine_with_control_socket("stop-cut", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        start_companion_on_loopback(&mut companion, &mut engine);
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        std::thread::sleep(Duration::from_millis(100));
+
+        companion.stop(&mut engine);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut longest = Duration::ZERO;
+        while !companion.retiring.is_empty() {
+            assert!(Instant::now() < deadline, "the stopped serve never ended");
+            let started = Instant::now();
+            companion.service(&mut engine);
+            longest = longest.max(started.elapsed());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            longest < Duration::from_millis(500),
+            "a turn waited {longest:?} for the stopped serve"
+        );
+
+        drop(slow_body);
+        companion.release(&mut engine);
+    }
+
+    /// A change a control-socket request makes on the serve a stop left behind
+    /// reaches the terminal UI on the turn that answered it, while that serve
+    /// is still there.
+    #[test]
+    fn a_change_a_stopped_serve_answers_reaches_the_turn_that_answered_it() {
+        let (mut engine, scratch) = engine_with_control_socket("stop-change", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        start_companion_on_loopback(&mut companion, &mut engine);
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        let change = control_request_with_body(
+            &socket,
+            "PUT",
+            "/api/v1/ui/changes-pane",
+            r#"{"visible":false}"#,
+        );
+        std::thread::sleep(Duration::from_millis(100));
+
+        companion.stop(&mut engine);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut reported = false;
+        while !reported && !change.is_finished() {
+            assert!(Instant::now() < deadline, "the change was never answered");
+            reported = companion.service(&mut engine).mutated;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reported |= companion.service(&mut engine).mutated;
+        assert!(
+            !companion.retiring.is_empty(),
+            "test premise: the stopped serve is still there"
+        );
+        assert!(
+            reported,
+            "the change reached the terminal UI while the stopped serve was there"
+        );
+        let answer = change
+            .join()
+            .expect("the request thread")
+            .expect("answered");
+        assert!(answer.starts_with("HTTP/1.1 2"), "{answer}");
+
+        drop(slow_body);
+        companion.release(&mut engine);
+    }
+
+    /// A warning the stopped serve holds for the first browser, raised after the
+    /// stop took the ones it held then, reaches the first browser of the serve
+    /// that replaced it.
+    #[test]
+    fn a_warning_a_stopped_serve_holds_reaches_the_next_serves_first_browser() {
+        let (mut engine, _scratch) = engine_with_control_socket("stop-held", "");
+        while engine.worker_rx.try_recv().is_ok() {}
+        let mut companion = WebCompanion::new();
+        start_companion_on_loopback(&mut companion, &mut engine);
+
+        // Stopped the way `stop` stops it, with a warning in hand that the stop
+        // did not take: one the serve raised once it was stopping.
+        let mut server = companion.server.take().expect("serving");
+        server.restore_held_unwatched(vec![dux_core::statusline::KeyedWireStatus {
+            key: Some("raised-while-stopping".to_string()),
+            tone: "warning".to_string(),
+            message: "Could not refresh pull requests right now.".to_string(),
+            segments: None,
+            scope: dux_core::statusline::StatusScope::All,
+            sticky: false,
+        }]);
+        companion.retiring.push(server.retire());
+        let addr = start_companion_on_loopback(&mut companion, &mut engine);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !companion.retiring.is_empty() {
+            assert!(Instant::now() < deadline, "the stopped serves never ended");
+            companion.service(&mut engine);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let frames = connect_and_collect(
+            &mut companion,
+            &mut engine,
+            addr,
+            Duration::from_millis(350),
+        );
+        assert_eq!(
+            count_status_key(&frames, "raised-while-stopping"),
+            1,
+            "the next serve's first browser sees it: {frames:?}"
+        );
         companion.release(&mut engine);
     }
 }

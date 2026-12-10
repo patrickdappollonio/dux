@@ -87,14 +87,16 @@ pub struct HandedOver {
 /// answered before the core stops anyway.
 const HAND_OVER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// A serve that stopped accepting on the control socket and still owes answers to
-/// the requests it already accepted: [`Retiring::turn`] answers them a turn at a
-/// time, so the thread that draws the screen never waits for them.
+/// A serve whose web listeners are closed and that stopped accepting on the
+/// control socket, and still owes answers to the requests it already accepted:
+/// [`Retiring::turn`] answers them a turn at a time, and its teardown runs on a
+/// thread of its own, so the thread that draws the screen never waits for either.
 #[derive(Debug)]
 pub struct Retiring {
     core: Option<BackgroundServer>,
-    /// What the turns have done so far, owed to the terminal UI's next turn once
-    /// the core is gone.
+    /// The core's teardown, once it has answered what it could.
+    teardown: Option<std::thread::JoinHandle<Option<anyhow::Error>>>,
+    /// What the turns have done since [`Self::take_handed`] last took it.
     handed: HandedOver,
     deadline: std::time::Instant,
 }
@@ -102,28 +104,47 @@ pub struct Retiring {
 impl Retiring {
     /// Answer what the retiring serve still owes, one turn's worth; `true` once
     /// it is gone, every request it accepted answered or [`HAND_OVER_BOUND`]
-    /// passed and the rest cut.
+    /// passed and the rest cut by its teardown.
     pub fn turn(&mut self, engine: &mut Engine) -> bool {
-        let Some(server) = self.core.as_mut() else {
-            return true;
-        };
-        if !server.core.control_socket_drained() && std::time::Instant::now() < self.deadline {
-            self.handed.drained.absorb(server.service(engine));
-            return false;
-        }
-        if let Some(mut server) = self.core.take() {
-            // This core is stopping on purpose, so its loop ending is no news.
-            self.handed.drained.stopped = false;
+        if let Some(server) = self.core.as_mut() {
+            let answering =
+                !server.core.control_socket_drained() && std::time::Instant::now() < self.deadline;
+            if answering {
+                let mut outcome = server.service(engine);
+                // This core is stopping on purpose, so its loop ending is no news.
+                outcome.stopped = false;
+                self.handed.drained.absorb(outcome);
+            }
             self.handed
                 .held_unwatched
                 .extend(server.service.drain_held_unwatched());
-            self.handed.error = server.stop();
+            if answering {
+                return false;
+            }
+            if let Some(server) = self.core.take() {
+                self.teardown = Some(server.stop_detached());
+            }
         }
-        true
+        match self.teardown.take() {
+            Some(teardown) if !teardown.is_finished() => {
+                self.teardown = Some(teardown);
+                false
+            }
+            Some(teardown) => {
+                self.handed.error = teardown.join().unwrap_or_else(|_| {
+                    Some(anyhow::anyhow!(
+                        "the background web server's teardown panicked"
+                    ))
+                });
+                true
+            }
+            None => true,
+        }
     }
 
-    /// What the turns did: a change one of them made, the statuses it raised and
-    /// the first listener failure, all owed once the core is gone.
+    /// What the turns did since this was last asked: a change one of them made,
+    /// the statuses it raised, the warnings it held for the first browser and
+    /// the first listener failure.
     pub fn take_handed(&mut self) -> HandedOver {
         HandedOver {
             drained: std::mem::take(&mut self.handed.drained),
@@ -287,13 +308,17 @@ impl BackgroundServer {
         retiring.take_handed()
     }
 
-    /// Stop accepting on the control socket and hand this serve back as a
-    /// [`Retiring`] one: nothing waits here for the requests it already
-    /// accepted, which [`Retiring::turn`] answers one turn at a time.
+    /// Close the web listeners, stop accepting on the control socket and hand
+    /// this serve back as a [`Retiring`] one: nothing waits here for the requests
+    /// it already accepted, which [`Retiring::turn`] answers one turn at a time.
     pub fn retire(self) -> Retiring {
         self.core.stop_control_socket();
+        // Each web leg drops its listener as soon as it sees this, so the port
+        // is free while the control socket's requests are still being answered.
+        self.core.shutdown.trigger();
         Retiring {
             core: Some(self),
+            teardown: None,
             handed: HandedOver {
                 drained: ServiceOutcome::default(),
                 held_unwatched: Vec::new(),
@@ -361,6 +386,16 @@ impl BackgroundServer {
     /// if one was recorded. Consumes `self` because dropping the runtime reaps the tasks.
     pub fn stop(self) -> Option<anyhow::Error> {
         self.core.stop(&self.shutdown_flag)
+    }
+
+    /// [`Self::stop`] on a thread of its own, answering through its handle.
+    fn stop_detached(self) -> std::thread::JoinHandle<Option<anyhow::Error>> {
+        let Self {
+            core,
+            shutdown_flag,
+            ..
+        } = self;
+        std::thread::spawn(move || core.stop(&shutdown_flag))
     }
 
     /// Do the web layer's share of one reaction the terminal UI drained, before
