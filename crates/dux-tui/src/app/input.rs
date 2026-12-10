@@ -7389,7 +7389,7 @@ impl App {
             WaitedSave::NotSaved(err) => self.set_error(dux_core::status_text![
                 "Macro ",
                 q(&name),
-                format!(" is active this session, but saving to config failed: {err}")
+                format!(" is removed for this session, but saving to config failed: {err}")
             ]),
             WaitedSave::StillWriting(busy) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
@@ -44719,6 +44719,44 @@ cyan = "#00ffff"
             status_chip_names(&app, "macro name in use").contains(&"farewell".to_string()),
             "{}",
             app.status.text()
+        );
+    }
+
+    /// A macro delete the config write refused says the macro is gone for this
+    /// session and the save failed, not that it somehow stayed active.
+    #[test]
+    fn a_macro_delete_the_config_refuses_says_the_macro_is_gone_but_unsaved() {
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let text = app.status.text();
+        assert!(
+            text.contains("is removed for this session"),
+            "the sentence must say the macro is gone: {text}"
+        );
+        assert!(
+            text.contains("saving to config failed"),
+            "the sentence must say the save failed: {text}"
+        );
+        assert!(
+            !text.contains("active this session"),
+            "the macro is not active anywhere: {text}"
         );
     }
 
