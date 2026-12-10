@@ -13447,18 +13447,29 @@ impl App {
         mark: CheckMark,
         state: CheckboxState,
     ) -> Rect {
-        let (rect, box_height) =
+        let (_, box_height) =
             self.render_overlay_checkbox(frame, area, PET_NAME_LABEL, mark, state, None);
         // The hint wraps rather than ending at the dialog's edge, where a
-        // narrow terminal would cut it with no mark.
+        // narrow terminal would cut it with no mark. It is clipped to the rows
+        // the box was given, so a short dialog never paints over the control
+        // below it, and its rows stay part of the box's click target.
         let hint = self.pet_name_hint_lines(area.width);
+        let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
+        let bounds = area.intersection(frame.area());
         let hint_area = Rect {
             y: area.y.saturating_add(box_height),
-            height: u16::try_from(hint.len()).unwrap_or(u16::MAX),
+            height: hint_rows,
             ..area
-        };
-        Paragraph::new(hint).render(hint_area, frame.buffer_mut());
-        rect
+        }
+        .intersection(bounds);
+        if !hint_area.is_empty() {
+            Paragraph::new(hint).render(hint_area, frame.buffer_mut());
+        }
+        Rect {
+            height: box_height.saturating_add(hint_rows),
+            ..area
+        }
+        .intersection(bounds)
     }
 
     /// The pet-name box and its wrapped hint at `width`, without the blank row
@@ -29835,6 +29846,91 @@ mod tests {
         assert!(
             text.contains("The agent runs in "),
             "the folder's prose must be whole too:\n{text}"
+        );
+    }
+
+    /// The pet-name hint is clipped to the rows the dialog gave its box, so a
+    /// short dialog never writes the wrapped hint over the control or border
+    /// below it.
+    #[test]
+    fn the_pet_name_hint_stays_inside_the_rows_the_dialog_gives_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let app = test_app(default_bindings());
+        let mut terminal = Terminal::new(TestBackend::new(30, 12)).expect("terminal");
+        let area = Rect::new(2, 1, 20, 3);
+        terminal
+            .draw(|frame| {
+                for y in 0..12 {
+                    for x in 0..30 {
+                        frame.buffer_mut()[(x, y)].set_symbol("X");
+                    }
+                }
+                app.render_pet_name_checkbox(
+                    frame,
+                    area,
+                    CheckMark::Unchecked,
+                    CheckboxState::Normal,
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        for y in area.bottom()..12 {
+            for x in 0..30 {
+                assert_eq!(
+                    buf[(x, y)].symbol(),
+                    "X",
+                    "the hint wrote over row {y}, below the rows the box was given"
+                );
+            }
+        }
+    }
+
+    /// A click on a hint row toggles the pet-name box: the box publishes the
+    /// hint's rows as its own click target, as it did before the hint wrapped.
+    #[test]
+    fn a_click_on_the_pet_name_hint_toggles_the_box() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::New,
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let OverlayMouseLayout::NameStandaloneAgent {
+            checkbox: Some(checkbox),
+            ..
+        } = app.overlay_layout.active
+        else {
+            panic!("the dialog publishes its pet-name box");
+        };
+        let box_height = Checkbox::new(PET_NAME_LABEL).height_at(checkbox.rect.width);
+        let hint_row = checkbox.rect.y + box_height;
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: checkbox.rect.x + 1,
+            row: hint_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(
+            matches!(
+                app.prompt,
+                PromptState::NameStandaloneAgent {
+                    randomize_name: true,
+                    ..
+                }
+            ),
+            "a click on the hint's row must tick the box at row {hint_row}"
         );
     }
 
