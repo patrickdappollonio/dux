@@ -6286,6 +6286,7 @@ mod tests {
             pr_clone_awaiting: None,
             notes_fetch_rx: None,
             notes_fetch_key: None,
+            release_notes_api_base: "http://127.0.0.1:1",
             deferred_first_load_notes: None,
             notes_fetch_explicit_request: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 false,

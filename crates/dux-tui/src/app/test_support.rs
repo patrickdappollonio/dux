@@ -415,6 +415,9 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pr_clone_awaiting: None,
         notes_fetch_rx: None,
         notes_fetch_key: None,
+        // Nothing listens on port 1, so a fetch a test starts fails at once
+        // instead of asking GitHub.
+        release_notes_api_base: "http://127.0.0.1:1",
         deferred_first_load_notes: None,
         notes_fetch_explicit_request: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,

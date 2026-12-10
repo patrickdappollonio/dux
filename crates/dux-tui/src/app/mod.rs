@@ -588,6 +588,8 @@ pub(crate) struct App {
     /// The status key the in-flight release-notes fetch shows its busy under, so
     /// a worker that dies without answering takes that busy down with it.
     pub(crate) notes_fetch_key: Option<String>,
+    /// The GitHub API base the release-notes fetch asks.
+    pub(crate) release_notes_api_base: &'static str,
     /// Notes that arrived while another modal was open, parked because
     /// `PromptState` is a single slot, and re-offered once it is free.
     pub(crate) deferred_first_load_notes: Option<Box<dux_core::release_notes::ReleaseNotes>>,
@@ -5136,6 +5138,7 @@ impl App {
             pr_clone_awaiting: None,
             notes_fetch_rx: None,
             notes_fetch_key: None,
+            release_notes_api_base: dux_core::urls::GITHUB_API_BASE,
             deferred_first_load_notes: None,
             notes_fetch_explicit_request: Arc::new(AtomicBool::new(false)),
             fullscreen_overlay: FullscreenOverlay::None,

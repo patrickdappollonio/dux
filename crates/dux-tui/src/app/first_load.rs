@@ -779,6 +779,7 @@ impl App {
     pub(crate) fn spawn_release_notes_fetch(&mut self, purpose: NotesFetchPurpose) {
         let root = self.engine.paths.root.clone();
         let version = dux_core::display_version().to_string();
+        let api_base = self.release_notes_api_base;
         let worker_tx = self.engine.worker_tx.clone();
         let (tx, rx) = mpsc::channel();
         self.notes_fetch_rx = Some(rx);
@@ -792,7 +793,8 @@ impl App {
         self.notes_fetch_key.clone_from(&pending.key);
 
         thread::spawn(move || {
-            let result = dux_core::release_notes::load_release_notes(&root, &version);
+            let result =
+                dux_core::release_notes::load_release_notes_from(api_base, &root, &version);
             let outcome = dux_core::release_notes::outcome_of(&result);
             if let Err(err) = &result {
                 // Info, not warn, for a definitive `NoSuchRelease`: a dev, local, or
@@ -2154,18 +2156,14 @@ mod tests {
             0,
             "no keyed busy is left live to bring the spinner back"
         );
-        // The sentence's own window passes, and the spinner must not be waiting
-        // behind it to take the line again.
-        let _ = app.status.tick(
-            std::time::Instant::now() + std::time::Duration::from_secs(30),
-            dux_core::statusline::BUSY_TIMEOUT,
-        );
+        // The spinner must not be queued behind the sentence, ready to take the
+        // line again once the sentence goes.
+        let queued = app.status.snapshot();
         assert!(
-            !app.status
-                .message()
-                .contains("Fetching the dux release notes"),
-            "the spinner never comes back after the sentence, got {:?}",
-            app.status.message()
+            !queued
+                .iter()
+                .any(|s| s.message.contains("Fetching the dux release notes")),
+            "the spinner never comes back after the sentence, got {queued:?}"
         );
 
         app.show_release_notes_command();
