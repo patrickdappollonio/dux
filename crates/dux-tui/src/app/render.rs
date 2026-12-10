@@ -30,11 +30,9 @@ use super::text_input::TextInput;
 use super::{
     AgentInfoTone, AgentRowCues, AgentTerminalContext, App, BranchHolder, BrowseProjectsFooterKeys,
     BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode, CloneProjectFocus,
-    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmKillRunningPrompt,
-    ConfirmNonDefaultBranchFocus,
+    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmNonDefaultBranchFocus,
     CpuWindow, DeleteAgentFocus, DeleteAgentTarget, DeleteWorktreeFocus, DiffRowCache,
-    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningAction,
-    KillRunningFocus,
+    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
     KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind, LeftItem, Listing,
     MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus,
     OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget,
@@ -16084,8 +16082,9 @@ mod tests {
     }
     use super::*;
     use crate::app::{
-        AgentInfoPrompt, ConfirmDeleteWorktreePrompt, ManageWorktreesPrompt, ReviewCopyQuestion,
-        SearchableList, StartupCommandLogPrompt, StartupLogViewer,
+        AgentInfoPrompt, ConfirmDeleteWorktreePrompt, ConfirmKillRunningPrompt, KillRunningAction,
+        ManageWorktreesPrompt, ReviewCopyQuestion, SearchableList, StartupCommandLogPrompt,
+        StartupLogViewer,
     };
     use crate::keybindings::{RuntimeBindings, text_field_owns_key};
     use crate::numeric::usize_to_i64;

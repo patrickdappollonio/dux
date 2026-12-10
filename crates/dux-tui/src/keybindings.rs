@@ -1626,16 +1626,6 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
 /// flip's status screen.
 pub(crate) const SERVER_SCREEN_HELP_SECTION: &str = "Web server screen";
 
-/// Whether a key reaches the server status screen's bindings: its own return
-/// and quit keys are answered first, so a binding on one never fires there.
-pub(crate) fn server_screen_reaches(key: KeyCombination) -> bool {
-    let event: KeyEvent = key.into();
-    let ctrl_c =
-        event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL);
-    let quit_or_back = matches!(event.code, KeyCode::Esc | KeyCode::Char('q' | 'Q'));
-    !(ctrl_c || quit_or_back)
-}
-
 const HELP_SECTION_ORDER: &[&str] = &[
     "Global",
     "Projects pane",
@@ -2052,15 +2042,26 @@ impl RuntimeBindings {
             })
     }
 
+    /// Whether `key` reaches the server status screen's scroll bindings: the keys
+    /// bound to quit and to go back are answered before them, so a scroll
+    /// binding on one never fires there.
+    pub(crate) fn server_screen_reaches(&self, key: KeyCombination) -> bool {
+        let event: KeyEvent = key.into();
+        !matches!(
+            self.lookup(&event, BindingScope::Global),
+            Some(Action::Quit | Action::CloseOverlay)
+        )
+    }
+
     /// The server status screen's entries for the `?` help: its scroll keys that
-    /// reach the screen, then its own return and quit keys.
+    /// reach the screen, then the keys bound to quit and to go back.
     pub(crate) fn server_screen_help(&self) -> Vec<(String, &'static str)> {
         let label = |action| {
-            self.labels_reaching(action, server_screen_reaches)
+            self.labels_reaching(action, |key| self.server_screen_reaches(key))
                 .join("/")
         };
         let first = |action| {
-            self.labels_reaching(action, server_screen_reaches)
+            self.labels_reaching(action, |key| self.server_screen_reaches(key))
                 .into_iter()
                 .next()
                 .unwrap_or_default()
@@ -2088,8 +2089,15 @@ impl RuntimeBindings {
             ),
         ];
         entries.retain(|(label, _)| !label.is_empty());
-        entries.push(("q/Esc".to_string(), "Stop the web server and return to dux"));
-        entries.push(("Ctrl-c".to_string(), "Stop the web server and quit dux"));
+        for (action, description) in [
+            (Action::CloseOverlay, "Stop the web server and return to dux"),
+            (Action::Quit, "Stop the web server and quit dux"),
+        ] {
+            let label = self.labels_for(action);
+            if !label.is_empty() {
+                entries.push((label, description));
+            }
+        }
         entries
     }
 
@@ -4748,6 +4756,28 @@ mod tests {
             entries.iter().any(|(l, _)| l == "Ctrl-u/PageDown"),
             "{entries:?}"
         );
+    }
+
+    /// The status screen's help names the keys the user bound to quit and to go
+    /// back, so a rebinding is told the keys they actually press.
+    #[test]
+    fn the_server_screen_help_names_the_bound_exit_keys() {
+        let mut keys = crate::config::KeysConfig::default();
+        keys.bindings
+            .insert("quit".to_string(), vec!["ctrl-q".to_string()]);
+        keys.bindings
+            .insert("close_overlay".to_string(), vec!["ctrl-r".to_string()]);
+        let bindings = RuntimeBindings::from_keys_config(&keys);
+        let sections = bindings.help_sections();
+        let (_, entries) = sections
+            .iter()
+            .find(|(name, _)| *name == SERVER_SCREEN_HELP_SECTION)
+            .expect("the help lists the server screen");
+        let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+        assert!(labels.contains(&"Ctrl-r"), "{labels:?}");
+        assert!(labels.contains(&"Ctrl-q"), "{labels:?}");
+        assert!(!labels.contains(&"q/Esc"), "{labels:?}");
+        assert!(!labels.contains(&"Ctrl-c"), "{labels:?}");
     }
 
     #[test]
