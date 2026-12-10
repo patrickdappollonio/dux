@@ -7317,10 +7317,7 @@ impl App {
                     );
                     false
                 }
-                (Some(false), ProjectListReload::NotAsked) => {
-                    self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
-                    true
-                }
+                (Some(false), ProjectListReload::NotAsked) => true,
             }
         };
         let before = std::mem::replace(&mut self.engine.config, config);
@@ -7330,28 +7327,39 @@ impl App {
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
         }
-        if rebuild {
-            self.reload_for_the_project_list();
+        if rebuild
+            && self.reload_for_the_project_list()
+        {
+            // Asked once a worker could not build the list; a follow-up that never
+            // starts leaves the next reload to ask again.
+            self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
         }
     }
 
     /// Ask for the reload whose worker builds the project list an apply could not
-    /// take, quietly, as the reload dux owes after a write of its own.
-    fn reload_for_the_project_list(&mut self) {
+    /// take, quietly, as the reload dux owes after a write of its own. Says
+    /// whether a reload was asked for: one already running builds it, and a
+    /// writer that will not pause leaves nothing to wait for.
+    fn reload_for_the_project_list(&mut self) -> bool {
         if self.engine.reloading {
             // The reload already running builds it.
-            return;
+            return false;
         }
         match self
             .engine
             .reload_after_own_config_write(|engine| engine.apply(Command::ReloadConfig))
         {
-            Ok(reaction) => self.apply_reaction(reaction),
+            Ok(reaction) => {
+                let asked = matches!(reaction, dux_core::engine::EventReaction::Nothing);
+                self.apply_reaction(reaction);
+                asked
+            }
             Err(err) => {
                 self.report_runtime_error(
                     "config reload for the project list failed",
                     err.as_ref(),
                 );
+                false
             }
         }
     }
@@ -12380,6 +12388,54 @@ leading_branch = "main"
         assert!(
             !app.engine.paths.config_path.exists(),
             "the apply wrote config.toml"
+        );
+    }
+
+    /// A follow-up reload that never starts, or that ends before it applies, does
+    /// not use up the one asking: a later reload whose worker brings no list
+    /// still asks for its own follow-up.
+    #[test]
+    fn a_follow_up_reload_that_never_applies_lets_a_later_reload_ask_for_one() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let writer = std::mem::replace(
+            &mut app.engine.config_writer,
+            dux_core::config_queue::ConfigWriteQueue::with_dead_writer(),
+        );
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            !app.engine.reloading,
+            "the follow-up reload never starts while the writer will not pause, so its turn \
+             is not spent"
+        );
+        app.engine.config_writer = writer;
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(app.engine.reloading, "a later reload asks for its own follow-up");
+
+        // The follow-up finds no config file, so it ends before it applies.
+        let answer = loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the follow-up reload ends");
+            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+        };
+        let reaction = app.engine.process_worker_event(answer);
+        app.apply_reaction(reaction);
+        assert!(!app.engine.reloading, "the follow-up reload ended");
+        assert!(
+            matches!(app.prompt, PromptState::ConfigReloadFailed { .. }),
+            "the follow-up reload failed before it applied: {:?}",
+            app.prompt
+        );
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a reload after the failed follow-up asks for its own"
         );
     }
 

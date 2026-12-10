@@ -1331,6 +1331,9 @@ impl App {
     }
 
     fn apply_open_config_reload_failed_modal(&mut self, message: String) {
+        // The reload ended without applying, so a follow-up it was asked for to
+        // build the project list is owed again by the next reload.
+        self.project_list_reload = crate::app::ProjectListReload::NotAsked;
         self.engine
             .finish_config_reload_operations(&ConfigReloadOutcome::Refused(message.clone()));
         self.open_config_reload_failed_modal(message);
