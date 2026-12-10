@@ -6235,7 +6235,6 @@ mod tests {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
-            discard_file_fate: crate::app::DiscardFileFate::Restore,
             unstaged_window_start: 0,
             staged_window_start: 0,
             files_search: TextInput::new(),

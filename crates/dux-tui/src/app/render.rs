@@ -10215,6 +10215,7 @@ impl App {
             file_path,
             kind,
             plain_folder,
+            fate,
             focus,
         } = &self.prompt
         else {
@@ -10224,7 +10225,7 @@ impl App {
         let lines = if plain_folder {
             self.plain_folder_discard_body(file_path, kind)
         } else {
-            self.discard_file_body(file_path, kind)
+            self.discard_file_body(file_path, kind, *fate)
         };
         let deletes_folder = !plain_folder && *kind != dux_core::model::ChangedFileKind::File;
         let (cancel, act) = confirm_focus_buttons(
@@ -10287,8 +10288,8 @@ impl App {
     }
 
     /// What a single file's discard does to it, in the dialog's words.
-    fn discard_file_note(&self) -> &'static str {
-        match self.discard_file_fate {
+    fn discard_file_note(fate: DiscardFileFate) -> &'static str {
+        match fate {
             DiscardFileFate::Delete => {
                 " A file git does not track will be permanently DELETED from disk."
             }
@@ -10302,6 +10303,7 @@ impl App {
         &self,
         file_path: &str,
         kind: &dux_core::model::ChangedFileKind,
+        fate: DiscardFileFate,
     ) -> Vec<Line<'static>> {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
@@ -10349,7 +10351,7 @@ impl App {
                 // A file's discard is a delete of an untracked file or a
                 // restore of a tracked one, so the dialog names the one that
                 // will happen to this file.
-                notes.push(self.discard_file_note().to_string());
+                notes.push(Self::discard_file_note(fate).to_string());
             }
             dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
@@ -27117,6 +27119,62 @@ mod tests {
         assert!(
             !tracked.contains("DELETED from disk"),
             "a tracked file is never deleted:\n{tracked}"
+        );
+    }
+
+    /// The sentence comes from the prompt that shows it: a confirmation for a
+    /// tracked file says restore even when the confirmation before it was for
+    /// an untracked file, so no earlier dialog decides this one's words.
+    #[test]
+    fn the_discard_sentence_comes_from_the_prompt_that_opened_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+            status: "??".to_string(),
+            path: "notes.md".to_string(),
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }];
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.confirm_discard_selected_file();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let untracked = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            untracked.contains("will be permanently DELETED from disk"),
+            "the untracked file's delete must be named:\n{untracked}"
+        );
+
+        // A tracked file's confirmation, built without going back through the
+        // earlier one's state.
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "notes.md".to_string(),
+            kind: dux_core::model::ChangedFileKind::File,
+            plain_folder: false,
+            fate: DiscardFileFate::Restore,
+            focus: ConfirmFocus::Cancel,
+        };
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let tracked = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            tracked.contains("will be restored to its last committed state"),
+            "the tracked file's restore must be named:\n{tracked}"
+        );
+        assert!(
+            !tracked.contains("DELETED from disk"),
+            "the earlier untracked file must not decide this sentence:\n{tracked}"
         );
     }
 

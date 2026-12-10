@@ -3155,7 +3155,7 @@ impl App {
         // dialog says which, from the row's status ("??" for an untracked
         // file, "?" for one inside an untracked folder). The status is read
         // again when the discard runs.
-        self.discard_file_fate = if matches!(file.status.trim(), "?" | "??") {
+        let fate = if matches!(file.status.trim(), "?" | "??") {
             DiscardFileFate::Delete
         } else {
             DiscardFileFate::Restore
@@ -3164,6 +3164,7 @@ impl App {
             file_path,
             kind,
             plain_folder,
+            fate,
             focus: ConfirmFocus::Cancel,
         };
     }
@@ -30672,6 +30673,7 @@ cyan = "#00ffff"
             file_path: "src/main.rs".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Confirm,
         };
         install_confirm_discard_overlay(&mut app);
@@ -44452,6 +44454,7 @@ cyan = "#00ffff"
             file_path: "a.txt".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();

@@ -524,11 +524,6 @@ pub(crate) struct App {
     pub(crate) stopped_layout: Option<(String, DockLayout)>,
     pub(crate) right_section: RightSection,
     pub(crate) files_index: usize,
-    /// What the single-file discard dialog's file is: one git does not track is
-    /// deleted from disk, a tracked one restored. Taken from the row's status
-    /// when the dialog opens, so the dialog and the discard's worker judge the
-    /// same row.
-    pub(crate) discard_file_fate: DiscardFileFate,
     /// The first row each changes list drew, carried across frames so a click or
     /// a key step moves the window only as far as the selection needs.
     pub(crate) unstaged_window_start: usize,
@@ -3405,8 +3400,11 @@ pub(crate) enum PromptState {
         /// True for a dux-created standalone folder with no git repository:
         /// Discard permanently deletes the entry from disk instead of running git.
         plain_folder: bool,
-        // No tracked/untracked flag: the classification is re-derived from live
-        // git status at confirm time, since an agent may be mutating the worktree.
+        /// What the row said the discard would do: a file git does not track is
+        /// deleted, a tracked one restored. It spells this dialog's sentence;
+        /// the discard's worker re-derives it from live git status, since an
+        /// agent may be mutating the worktree.
+        fate: DiscardFileFate,
         focus: ConfirmFocus, // Cancel (default) or Discard
     },
     /// Shown when adding a repo with no commits yet: confirming creates an empty
@@ -5084,7 +5082,6 @@ impl App {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
-            discard_file_fate: DiscardFileFate::Restore,
             unstaged_window_start: 0,
             staged_window_start: 0,
             files_search: TextInput::new(),

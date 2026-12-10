@@ -957,6 +957,7 @@ fn the_discard_dialog_chips_the_file() {
             file_path: "src/discard-me.rs".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         },
     );

@@ -2066,6 +2066,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -2103,6 +2104,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -2157,6 +2159,7 @@ mod tests {
             file_path: "vendor/lib".to_string(),
             kind: ChangedFileKind::NestedRepository,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -3125,6 +3128,7 @@ mod tests {
             file_path: "nested/untracked.txt".to_string(),
             kind: ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
@@ -3151,6 +3155,7 @@ mod tests {
             file_path: "nested/tracked.txt".to_string(),
             kind: ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
@@ -3183,6 +3188,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
