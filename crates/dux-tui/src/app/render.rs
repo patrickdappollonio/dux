@@ -27464,6 +27464,120 @@ mod tests {
         ]
     }
 
+    /// The words of the review-copy question `outlook` asks, segment by segment.
+    fn outlook_question_words(outlook: &dux_core::status_text::ReviewCopyOutlook) -> Vec<String> {
+        use dux_core::prose::ProseSegment;
+        use dux_core::status_text::ReviewCopyOutlook;
+
+        match outlook {
+            ReviewCopyOutlook::Needed { warning, .. }
+            | ReviewCopyOutlook::NoFreeName {
+                message: warning, ..
+            } => warning
+                .iter()
+                .map(|segment| match segment {
+                    ProseSegment::Text(text) => text.clone(),
+                    ProseSegment::Name { name, .. } => name.clone(),
+                })
+                .collect(),
+            ReviewCopyOutlook::NotNeeded | ReviewCopyOutlook::Unknown => Vec::new(),
+        }
+    }
+
+    /// The pull-request form for a free folder `/srv/mine` with projects
+    /// present, in `outlook`'s review-copy state, showing `refusal`.
+    fn pr_form_with_projects(
+        outlook: dux_core::status_text::ReviewCopyOutlook,
+        agent_name: TextInput,
+        refusal: &str,
+    ) -> PromptState {
+        let mut destination = TextInput::new();
+        destination.set_text("/srv/mine".to_string());
+        PromptState::CloneProject {
+            address: TextInput::new(),
+            destination,
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv/mine"),
+            agent_name,
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Destination,
+            pull_request: Some(Box::new(crate::app::PullRequestClone {
+                offer: dux_core::pr_reference::PullRequestCloneFacts {
+                    address: "github.com/acme/widget.git".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/widget".to_string(),
+                    number: 3,
+                    title: "Add the auth check".to_string(),
+                    state: "OPEN".to_string(),
+                    head_branch: "fix-auth".to_string(),
+                    head_oid: None,
+                    review_copy: outlook.clone(),
+                },
+                reference: "acme/widget#3".to_string(),
+                incomplete_summary: None,
+                has_projects: true,
+                folder: crate::app::PrFolder::Free,
+                review_copy: outlook,
+                review_copy_agreed: false,
+                checked_review: None,
+                edits: 0,
+                checking: false,
+                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                error: Some(refusal.to_string().into()),
+            })),
+        }
+    }
+
+    /// The drawn pull-request form's fields each keep an input row, and its
+    /// review-copy box (when its outlook asks for one) and choose-existing
+    /// button are drawn whole inside `inner`.
+    fn assert_pr_form_controls_inside(app: &App, inner: Rect, context: &str) {
+        let PromptState::CloneProject {
+            pull_request: Some(form),
+            ..
+        } = &app.prompt
+        else {
+            panic!("the pull-request form is open");
+        };
+        let needs_box = matches!(
+            form.review_copy,
+            dux_core::status_text::ReviewCopyOutlook::Needed { .. }
+        );
+        let OverlayMouseLayout::CloneProject {
+            destination,
+            agent_name,
+            review_copy_checkbox,
+            choose_existing,
+            ..
+        } = &app.overlay_layout.active
+        else {
+            panic!("the pull-request form publishes its layout");
+        };
+        for (field, rect) in [("folder", destination), ("name", agent_name)] {
+            assert!(
+                rect.height == 1 && inner.contains(rect.as_position()),
+                "the {field} field keeps its input row {context}"
+            );
+        }
+        assert_eq!(
+            review_copy_checkbox.is_some(),
+            needs_box,
+            "the review-copy box is drawn exactly when it is asked {context}"
+        );
+        if let Some(checkbox) = review_copy_checkbox {
+            assert!(
+                inner.intersection(checkbox.rect) == checkbox.rect && checkbox.rect.height > 0,
+                "the review-copy box is drawn whole {context}"
+            );
+        }
+        let button = choose_existing.expect("the choose-existing button is drawn");
+        assert!(
+            inner.intersection(button) == button && button.height == BUTTON_HEIGHT,
+            "the choose-existing button is drawn whole inside the form {context}"
+        );
+    }
+
     /// The same refusal on an 80 by 24 terminal, with projects present so the
     /// "choose an existing project" button takes rows too: in every state of the
     /// review-copy part each field keeps its input row, every control and the
@@ -27485,59 +27599,8 @@ mod tests {
         );
         let outlooks = review_copy_outlooks();
         for (state, outlook, agent_name, question_rows) in outlooks {
-            let question_words: Vec<String> = match &outlook {
-                dux_core::status_text::ReviewCopyOutlook::Needed { warning, .. }
-                | dux_core::status_text::ReviewCopyOutlook::NoFreeName {
-                    message: warning, ..
-                } => warning
-                    .iter()
-                    .map(|segment| match segment {
-                        dux_core::prose::ProseSegment::Text(text) => text.clone(),
-                        dux_core::prose::ProseSegment::Name { name, .. } => name.clone(),
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let needs_box = matches!(
-                outlook,
-                dux_core::status_text::ReviewCopyOutlook::Needed { .. }
-            );
-            let mut destination = TextInput::new();
-            destination.set_text("/srv/mine".to_string());
-            app.prompt = PromptState::CloneProject {
-                address: TextInput::new(),
-                destination,
-                destination_edited: true,
-                start_folder: std::path::PathBuf::from("/srv/mine"),
-                agent_name,
-                randomize_name: false,
-                randomized_name: None,
-                focus: CloneProjectFocus::Destination,
-                pull_request: Some(Box::new(crate::app::PullRequestClone {
-                    offer: dux_core::pr_reference::PullRequestCloneFacts {
-                        address: "github.com/acme/widget.git".to_string(),
-                        host: "github.com".to_string(),
-                        owner_repo: "acme/widget".to_string(),
-                        number: 3,
-                        title: "Add the auth check".to_string(),
-                        state: "OPEN".to_string(),
-                        head_branch: "fix-auth".to_string(),
-                        head_oid: None,
-                        review_copy: outlook.clone(),
-                    },
-                    reference: "acme/widget#3".to_string(),
-                    incomplete_summary: None,
-                    has_projects: true,
-                    folder: crate::app::PrFolder::Free,
-                    review_copy: outlook,
-                    review_copy_agreed: false,
-                    checked_review: None,
-                    edits: 0,
-                    checking: false,
-                    check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
-                    error: Some(refusal.clone().into()),
-                })),
-            };
+            let question_words = outlook_question_words(&outlook);
+            app.prompt = pr_form_with_projects(outlook, agent_name, &refusal);
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
             terminal
                 .draw(|frame| app.render(frame))
@@ -27571,45 +27634,15 @@ mod tests {
                 4,
                 "the fixture's error wraps to four rows ({state}):\n{screen}"
             );
-            let OverlayMouseLayout::CloneProject {
-                destination,
-                agent_name: name_rect,
-                review_copy_checkbox,
-                choose_existing,
-                ..
-            } = &app.overlay_layout.active
-            else {
-                panic!("the pull-request form publishes its layout");
-            };
-            for (field, rect) in [("folder", destination), ("name", name_rect)] {
-                assert!(
-                    rect.height == 1 && inner.contains(rect.as_position()),
-                    "the {field} field keeps its input row ({state}):\n{screen}"
-                );
-            }
+            let context = format!("({state}):\n{screen}");
+            assert_pr_form_controls_inside(&app, inner, &context);
             assert!(
                 text.contains("/srv/mine") && text.contains("fix-auth"),
-                "both fields show what they hold ({state}):\n{screen}"
-            );
-            assert_eq!(
-                review_copy_checkbox.is_some(),
-                needs_box,
-                "the review-copy box is drawn exactly when it is asked ({state}):\n{screen}"
-            );
-            if let Some(checkbox) = review_copy_checkbox {
-                assert!(
-                    inner.intersection(checkbox.rect) == checkbox.rect && checkbox.rect.height > 0,
-                    "the review-copy box is drawn whole ({state}):\n{screen}"
-                );
-            }
-            let button = choose_existing.expect("the choose-existing button is drawn");
-            assert!(
-                inner.intersection(button) == button && button.height == BUTTON_HEIGHT,
-                "the choose-existing button is drawn whole inside the form ({state}):\n{screen}"
+                "both fields show what they hold {context}"
             );
             assert!(
                 text.contains(PR_CHOOSE_EXISTING_LABEL),
-                "the choose-existing button shows its label ({state}):\n{screen}"
+                "the choose-existing button shows its label {context}"
             );
             let hint_row: String = (inner.x..inner.right())
                 .map(|x| buf[(x, inner.bottom() - 1)].symbol())
