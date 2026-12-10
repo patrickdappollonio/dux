@@ -356,6 +356,10 @@ const REGENERATE: &str = "website/docs/cli-reference.md no longer matches the co
      definitions. Regenerate it with `DUX_REGENERATE_CLI_REFERENCE=1 cargo test -p dux \
      cli_reference`, then commit the file.";
 
+/// How to write the page again, for one that is not there or cannot be read.
+const HOW_TO_REGENERATE: &str = "Regenerate it with `DUX_REGENERATE_CLI_REFERENCE=1 cargo test \
+     -p dux cli_reference`, then commit the file.";
+
 /// Where the golden test runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Runner {
@@ -383,11 +387,14 @@ fn reconcile(
         return std::fs::write(path, rendered)
             .map_err(|error| format!("could not write {}: {error}", path.display()));
     }
-    let Ok(committed) = std::fs::read_to_string(path) else {
-        return Err(format!(
-            "{REGENERATE}\n{} could not be read.",
-            path.display()
-        ));
+    let committed = match std::fs::read_to_string(path) {
+        Ok(committed) => committed,
+        Err(error) => {
+            return Err(format!(
+                "{} could not be read: {error}. {HOW_TO_REGENERATE}",
+                path.display()
+            ));
+        }
     };
     if committed == rendered {
         return Ok(());
@@ -439,6 +446,22 @@ mod tests {
         if let Err(message) = reconcile(path, &rendered, on_mismatch, runner) {
             panic!("{message}");
         }
+    }
+
+    /// A committed page that cannot be read says so, and why, and is never
+    /// called a stale page.
+    #[test]
+    fn an_unreadable_page_says_it_could_not_be_read_and_why() {
+        let path = scratch("unreadable");
+        std::fs::create_dir_all(&path).expect("a directory where the page should be");
+        let message = reconcile(&path, "fresh", OnMismatch::Fail, Runner::Local)
+            .expect_err("a directory is not a page");
+        assert!(message.contains("could not be read"), "{message}");
+        assert!(
+            !message.contains("no longer matches"),
+            "an unread page is not a stale one: {message}"
+        );
+        assert!(message.contains("Regenerate it with"), "{message}");
     }
 
     #[test]
