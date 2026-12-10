@@ -431,7 +431,7 @@ fn same_file(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> bool {
 /// The warning shown when the best-effort Tailscale listener cannot bind because
 /// something else holds the address; it names the address, the cause and the remedies.
 pub fn tailscale_bind_warning(addr: SocketAddr, err: &dyn Display) -> String {
-    tailscale_bind_warning_text(addr, err).into()
+    tailscale_bind_warning_text(addr, err).message().to_string()
 }
 
 /// [`tailscale_bind_warning`] with the address marked as a name, for a surface

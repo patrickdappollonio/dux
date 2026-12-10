@@ -286,12 +286,6 @@ impl From<&StatusText> for StatusText {
     }
 }
 
-impl From<StatusText> for String {
-    fn from(text: StatusText) -> Self {
-        text.message
-    }
-}
-
 /// A sentence reads as its plain spelling wherever it is only looked at, so a
 /// producer that builds one from parts changes nothing for such a reader.
 impl std::ops::Deref for StatusText {
@@ -512,6 +506,6 @@ mod tests {
         assert_eq!(built, "Opened 42.");
         assert_eq!(built, "Opened 42.".to_string());
         assert_eq!(built.to_string(), "Opened 42.");
-        assert_eq!(String::from(built), "Opened 42.");
+        assert_eq!(built.message(), "Opened 42.");
     }
 }

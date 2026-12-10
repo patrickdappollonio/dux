@@ -873,7 +873,7 @@ impl App {
         if std::mem::take(&mut self.reload_listener_changes.tailscale) {
             let problem = outcome
                 .failed()
-                .then(|| String::from(outcome.report(mode).message));
+                .then(|| outcome.report(mode).message.to_string());
             self.engine
                 .operations
                 .listener_change_done(problem, std::time::Instant::now());

@@ -216,7 +216,7 @@ impl TmuxReport {
 
     /// The status-line warning raised when `extended_keys` is `on` and tmux is
     /// not set up, `None` for [`Self::Ready`]; the tmux.conf lines are quoted.
-    pub(crate) fn warning(&self) -> Option<String> {
+    pub(crate) fn warning(&self) -> Option<dux_core::status_text::StatusText> {
         use dux_core::status_text;
         let sentence = match self {
             Self::Ready => return None,
@@ -249,12 +249,12 @@ impl TmuxReport {
                      dux.log has the details."
             )],
         };
-        Some(String::from(status_text![
+        Some(status_text![
             sentence,
             " Then run the ",
             q("force-redraw"),
             " palette command."
-        ]))
+        ])
     }
 }
 
@@ -279,7 +279,7 @@ pub(crate) struct Plan {
     pub(crate) push_kitty: bool,
     pub(crate) request_tmux: bool,
     pub(crate) log: Option<(LogLevel, String)>,
-    pub(crate) warning: Option<String>,
+    pub(crate) warning: Option<dux_core::status_text::StatusText>,
 }
 
 /// Decide what to switch on: outside tmux the host's Kitty answer (asked only

@@ -9500,6 +9500,43 @@ mod tests {
         assert_eq!(app.status.tone(), StatusTone::Warning);
     }
 
+    /// The tmux warning quotes the lines the user must add to their tmux.conf, so
+    /// each is a chip rather than words inside a flattened sentence.
+    #[test]
+    fn the_tmux_extended_keys_warning_draws_its_tmux_conf_lines_as_chips() {
+        use crate::host_keys::TmuxReport;
+        use dux_core::config::ExtendedKeysMode;
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.host_keys.host = crate::host_keys::Host::Tmux;
+        let record = crate::host_keys::HostKeysRecord::new();
+        let probe = app.host_keys.probes.start();
+        app.apply_tmux_report_to(
+            &mut Vec::new(),
+            &record,
+            probe,
+            ExtendedKeysMode::On,
+            Some(TmuxReport::XtermFormat),
+        );
+        let (_, _, warning) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the warning is on the line");
+        let names: Vec<&str> = warning
+            .segments()
+            .unwrap_or_else(|| panic!("flattened warning {:?}", warning.message()))
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&"set -s extended-keys-format csi-u")
+                && names.contains(&"force-redraw"),
+            "{names:?}"
+        );
+    }
+
     /// Every ready answer asks tmux again, the bit already set or not, so a
     /// force redraw restores a pane whose mode was reset since; and nothing is
     /// written when this run's host is not a verified tmux.

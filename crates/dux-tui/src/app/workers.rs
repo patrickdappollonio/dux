@@ -381,14 +381,14 @@ impl App {
             "Select the agent and press \"{key}\" to relaunch it, or run \
              force-reconnect-agent from the palette to start a fresh session."
         );
-        let notices: Vec<String> = pruned
+        let notices: Vec<dux_core::status_text::StatusText> = pruned
             .iter()
             .filter(|pty| {
                 pty.kind == PrunedPtyKind::Agent
                     && pty.agent_detached
                     && reported != Some(pty.id.as_str())
             })
-            .map(|pty| dux_core::engine::detached_agent_notice(pty, &remedy).into())
+            .map(|pty| dux_core::engine::detached_agent_notice(pty, &remedy))
             .collect();
         for notice in notices {
             self.set_warning(notice);
@@ -2612,6 +2612,11 @@ mod tests {
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(tone, dux_core::statusline::StatusTone::Warning);
         assert_eq!(message, "Agent \"docs-pass\" exited.");
+        assert!(
+            status_chip_names(&app).contains(&"docs-pass".to_string()),
+            "the agent must be a chip: {}",
+            app.status.text()
+        );
 
         // The selected agent's own richer line already said it, so the sweep
         // stays quiet rather than saying it a second time.

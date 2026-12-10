@@ -3387,7 +3387,7 @@ impl EngineService {
                 if let Some(operations) = operations {
                     let problem = outcome
                         .failed()
-                        .then(|| String::from(report.message.clone()));
+                        .then(|| report.message.message().to_string());
                     operations.listener_change_done(problem, Instant::now());
                 }
                 let tone = if report.warning { "warning" } else { "info" };
@@ -3402,7 +3402,7 @@ impl EngineService {
         }
         // The operation record keeps the plain spelling, which the command line
         // prints.
-        restart_warning.map(String::from)
+        restart_warning.map(|warning| warning.message().to_string())
     }
 
     /// Adopt the two live `[server]` limits from a config the drainer has already
