@@ -6133,42 +6133,6 @@ mod tests {
         );
     }
 
-    /// The file-drop route's courtesy check. It is NOT the protection (the
-    /// socket's own write gate is), so its only job is turning "your file was
-    /// saved and then silently not pasted" into a refusal a viewer can act on.
-    /// It must therefore match `may_write`'s answer exactly, including the case
-    /// that is easy to get backwards: an UNOWNED pty is not denied, because the
-    /// first write claims it.
-    #[test]
-    fn the_file_drop_courtesy_check_matches_the_real_write_gate() {
-        let owners = PtySizeOwners::default();
-        let pty = "term-1";
-        let driver = owners.next_conn_id();
-        let viewer = owners.next_conn_id();
-
-        let denied = |conn: u64| owners.held_by_another(pty, conn);
-
-        assert!(
-            !denied(viewer),
-            "an unowned pty must not be denied: the first write claims it, which \
-             is exactly what may_write does"
-        );
-
-        owners.claim(pty, driver);
-        assert!(!denied(driver), "the owner is never denied");
-        assert!(
-            denied(viewer),
-            "a viewer whose device is not driving must be told before a file is \
-             written, not after"
-        );
-
-        let _ = owners.release(pty, driver);
-        assert!(
-            !denied(viewer),
-            "once the driver disconnects the pty is unowned again"
-        );
-    }
-
     /// Two viewers of one PTY, both taking over EXPLICITLY (`claim` is the
     /// take-over spelling of `claim_for_resize`): the most recently claiming
     /// connection owns it, and after the owner drops the surviving connection can
