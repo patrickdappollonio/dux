@@ -2090,7 +2090,10 @@ impl RuntimeBindings {
         ];
         entries.retain(|(label, _)| !label.is_empty());
         for (action, description) in [
-            (Action::CloseOverlay, "Stop the web server and return to dux"),
+            (
+                Action::CloseOverlay,
+                "Stop the web server and return to dux",
+            ),
             (Action::Quit, "Stop the web server and quit dux"),
         ] {
             let label = self.labels_for(action);

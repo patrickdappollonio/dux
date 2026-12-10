@@ -13736,7 +13736,11 @@ mod tests {
         let confirm = app.bindings.label_for(Action::Confirm);
         let close = app.bindings.label_for(Action::CloseOverlay);
         let select = app.bindings.label_for(Action::ToggleMarked);
-        for (label, key) in [(&confirm, "ctrl-x"), (&close, "ctrl-q"), (&select, "ctrl-y")] {
+        for (label, key) in [
+            (&confirm, "ctrl-x"),
+            (&close, "ctrl-q"),
+            (&select, "ctrl-y"),
+        ] {
             assert_eq!(
                 label.to_lowercase(),
                 key,

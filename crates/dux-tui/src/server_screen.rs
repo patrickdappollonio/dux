@@ -1525,19 +1525,14 @@ mod tests {
     #[test]
     fn ctrl_c_quits_process() {
         assert_eq!(
-            screen_key(
-                key(KeyCode::Char('c'), KeyModifiers::CONTROL),
-                &bindings()
-            ),
+            screen_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &bindings()),
             Some(ScreenKey::Exit(ExitKind::QuitProcess))
         );
     }
 
     #[test]
     fn plain_c_is_ignored() {
-        assert!(
-            screen_key(key(KeyCode::Char('c'), KeyModifiers::NONE), &bindings()).is_none()
-        );
+        assert!(screen_key(key(KeyCode::Char('c'), KeyModifiers::NONE), &bindings()).is_none());
     }
 
     #[test]
@@ -1578,10 +1573,7 @@ mod tests {
                 screen_key(key(code, KeyModifiers::NONE), &b),
                 Some(ScreenKey::Exit(_))
             );
-            assert!(
-                !exits,
-                "{code:?} is no longer bound to an exit here"
-            );
+            assert!(!exits, "{code:?} is no longer bound to an exit here");
         }
         assert!(
             !matches!(

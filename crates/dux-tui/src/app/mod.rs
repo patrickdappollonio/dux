@@ -1776,7 +1776,10 @@ pub(crate) fn agent_info_lines(
                 }
             };
             lines.push((
-                format!("Original:     {}", unknown_if_empty(&managed.initial_branch)),
+                format!(
+                    "Original:     {}",
+                    unknown_if_empty(&managed.initial_branch)
+                ),
                 AgentInfoTone::Neutral,
             ));
             lines.push((
@@ -10067,15 +10070,11 @@ mod tests {
             .source_branch = String::new();
         let lines = agent_info_lines(&s, None, &[], WorkingCopy::Present);
         assert!(
-            lines
-                .iter()
-                .any(|(l, _)| l == "Original:     Unknown"),
+            lines.iter().any(|(l, _)| l == "Original:     Unknown"),
             "{lines:?}"
         );
         assert!(
-            lines
-                .iter()
-                .any(|(l, _)| l == "Forked from:  Unknown"),
+            lines.iter().any(|(l, _)| l == "Forked from:  Unknown"),
             "{lines:?}"
         );
     }
@@ -11661,17 +11660,14 @@ leading_branch = "main"
         let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
 
         assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                ProjectWorktreeVisualRow::Header("Project Checkout")
-            )),
+            rows.iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Project Checkout"))),
             "{rows:?}"
         );
         assert!(
-            !rows.iter().any(|row| matches!(
-                row,
-                ProjectWorktreeVisualRow::Header("Already Has Agent")
-            )),
+            !rows
+                .iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Already Has Agent"))),
             "no agent-held section is drawn: {rows:?}"
         );
         let empty = rows
@@ -11700,10 +11696,8 @@ leading_branch = "main"
         let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
 
         assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                ProjectWorktreeVisualRow::Header("Already Has Agent")
-            )),
+            rows.iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Already Has Agent"))),
             "{rows:?}"
         );
         let empty = rows

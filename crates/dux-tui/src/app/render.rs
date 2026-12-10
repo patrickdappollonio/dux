@@ -10302,8 +10302,7 @@ impl App {
         let mut bare_note: Option<Line<'static>> = None;
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
-            dux_core::model::ChangedFileKind::File
-            | dux_core::model::ChangedFileKind::Symlink => {
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
                 // A file's discard is a delete of an untracked file or a
                 // restore of a tracked one, so the dialog names both, since
                 // the status is re-derived at confirm time.
@@ -11243,9 +11242,7 @@ impl App {
         let status_lines = self.pr_clone_status_lines(form, hint_style, inner_width);
         // The row keeps its height when there is nothing to say, so the form
         // never moves under the pointer.
-        let status_height = u16::try_from(status_lines.len())
-            .unwrap_or(u16::MAX)
-            .max(1);
+        let status_height = u16::try_from(status_lines.len()).unwrap_or(u16::MAX).max(1);
 
         let rows = [
             body_height,            // 0 body
@@ -27240,10 +27237,7 @@ mod tests {
         assert!(!label.is_empty(), "the label is drawn");
         for (symbol, fg, modifier) in &label {
             assert_eq!(*fg, app.theme.hint_dim_desc_fg, "{symbol:?} is dimmed");
-            assert!(
-                !modifier.contains(Modifier::BOLD),
-                "{symbol:?} is not bold"
-            );
+            assert!(!modifier.contains(Modifier::BOLD), "{symbol:?} is not bold");
         }
     }
 
