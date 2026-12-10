@@ -661,6 +661,14 @@ mod tests {
                 &s("repository"),
                 s("number").parse().expect("number"),
             ),
+            "use_existing_branch_body" => crate::use_existing_branch_prose::attach_body_prose(
+                &s("branch"),
+                match s("location").as_str() {
+                    "local" => crate::git::BranchLocation::Local,
+                    "remote" => crate::git::BranchLocation::Remote,
+                    other => panic!("no such branch location: {other}"),
+                },
+            ),
             plain if plain.starts_with("plain_discard_") => build_plain_discard(plain, args),
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {
                 build_delete_agent_box(delete_box, args)

@@ -2147,6 +2147,38 @@
       "segments": [
         "dux only discards files from this pane in a standalone folder it created that has no git repository."
       ]
+    },
+    {
+      "what": "attaching a new agent to a branch that already exists on the remote",
+      "sentence": "use_existing_branch_body",
+      "args": {
+        "branch": "fix-auth",
+        "location": "remote"
+      },
+      "segments": [
+        "A branch named ",
+        {
+          "name": "fix-auth",
+          "quoted": false
+        },
+        " already exists on the remote (origin). Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name."
+      ]
+    },
+    {
+      "what": "attaching a new agent to a branch that already exists locally",
+      "sentence": "use_existing_branch_body",
+      "args": {
+        "branch": "fix-auth",
+        "location": "local"
+      },
+      "segments": [
+        "A branch named ",
+        {
+          "name": "fix-auth",
+          "quoted": false
+        },
+        " already exists locally. Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name."
+      ]
     }
   ]
 }

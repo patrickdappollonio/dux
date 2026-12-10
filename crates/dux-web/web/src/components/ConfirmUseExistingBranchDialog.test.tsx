@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
@@ -72,5 +76,45 @@ describe("ConfirmUseExistingBranchDialog", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Attach to branch" }))
     await vi.waitFor(() => expect(closeExistingBranch).toHaveBeenCalled())
+  })
+
+  // The sentence is dux's, not this dialog's: `attach_body_prose` in dux-core
+  // builds it for the terminal UI too, and the shared fixture holds both
+  // surfaces to the same words and the same name.
+  it("says dux's shared sentence about the branch it would attach to", () => {
+    type Segment = string | { name: string; quoted: boolean }
+    type SharedCase = {
+      what: string
+      sentence: string
+      args: Record<string, unknown>
+      segments: Segment[]
+    }
+    const fixture = JSON.parse(
+      readFileSync(
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../../dux-core/tests/fixtures/prose_cross_language.json",
+        ),
+        "utf8",
+      ),
+    ) as { cases: SharedCase[] }
+    const cases = fixture.cases.filter(
+      (c) => c.sentence === "use_existing_branch_body",
+    )
+    // Both places a branch is found, since the sentence says where it is.
+    expect(cases).toHaveLength(2)
+    for (const shared of cases) {
+      const name = shared.args.branch as string
+      const location = shared.args.location as "remote" | "local"
+      mockState = {
+        existingBranchTarget: { projectId: "p1", name, location },
+      } as unknown as DuxState
+      render(<ConfirmUseExistingBranchDialog />)
+      const sentence = shared.segments
+        .map((segment) => (typeof segment === "string" ? segment : segment.name))
+        .join("")
+      expect(screen.getByText(/already exists/).textContent).toBe(sentence)
+      cleanup()
+    }
   })
 })

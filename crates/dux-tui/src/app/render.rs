@@ -10662,27 +10662,8 @@ impl App {
         else {
             return;
         };
-        let location_label = match location {
-            crate::git::BranchLocation::Local => "local",
-            crate::git::BranchLocation::Remote => "remote",
-        };
-        let mut lines = vec![Line::from("")];
-        lines.push(Line::from(vec![
-            Span::raw(" A "),
-            Span::raw(location_label),
-            Span::raw(" branch named "),
-            name_chip(branch_name, &self.theme),
-        ]));
-        lines.push(Line::from(" already exists."));
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            " A new worktree will be created using this branch,",
-            Style::default().fg(self.theme.warning_fg),
-        )));
-        lines.push(Line::from(Span::styled(
-            " allowing you to continue working on it.",
-            Style::default().fg(self.theme.warning_fg),
-        )));
+        let body = dux_core::use_existing_branch_prose::attach_body_prose(branch_name, *location);
+        let lines = self.prose_body(&body);
         // "Use Existing" reuses a branch that already exists and is not
         // destructive, so it shares the Confirm kind with Cancel.
         let (cancel, act) = confirm_focus_buttons(
@@ -27082,6 +27063,51 @@ mod tests {
             assert_eq!(
                 affected, "Affected: 1 agent",
                 "{name} is one agent:\n{text}"
+            );
+        }
+    }
+
+    /// The Use Existing Branch dialog explains the act with dux's own sentence,
+    /// the one the browser's dialog prints, so both surfaces say the same thing
+    /// about what attaching to a branch does.
+    #[test]
+    fn the_use_existing_branch_dialog_says_the_shared_sentence() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for location in [
+            crate::git::BranchLocation::Local,
+            crate::git::BranchLocation::Remote,
+        ] {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            app.prompt = PromptState::ConfirmUseExistingBranch {
+                request: dux_core::worker::CreateAgentRequest::NewProject {
+                    project,
+                    custom_name: None,
+                    use_existing_branch: true,
+                    pull_before_create: false,
+                    copy_uncommitted_changes: false,
+                    cloned: None,
+                },
+                branch_name: "fix-auth".to_string(),
+                location,
+                focus: ConfirmFocus::Cancel,
+            };
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let text = modal_words(&app, terminal.backend().buffer());
+            let shared =
+                dux_core::use_existing_branch_prose::attach_body_prose("fix-auth", location);
+            let shared = on_screen(&shared)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                text.contains(&shared),
+                "{location:?}: the dialog must print dux's sentence:\n{text}\nexpected:\n{shared}"
             );
         }
     }
