@@ -4477,9 +4477,11 @@ impl App {
             selected,
             current,
         });
-        self.set_info(
-            "Themes preview live as you move. Enter saves the choice; Esc reverts to the previous theme.",
-        );
+        self.set_info(format!(
+            "Themes preview live as you move. {} saves the choice; {} reverts to the previous theme.",
+            self.bindings.label_for(Action::Confirm),
+            self.bindings.label_for(Action::CloseOverlay),
+        ));
     }
 
     /// Live-preview the theme at the picker's selection, so the UI repaints
@@ -10280,6 +10282,30 @@ mod tests {
                 .options
                 .iter()
                 .all(|option| previews.loaded.contains_key(&option.id))
+        );
+    }
+
+    /// The picker's sentence names the keys the user bound to saving and to
+    /// going back, so a rebind is the key it tells them to press.
+    #[test]
+    fn the_theme_picker_sentence_names_the_bound_keys() {
+        let mut keys = crate::config::KeysConfig::default();
+        keys.bindings
+            .insert("confirm".to_string(), vec!["ctrl-s".to_string()]);
+        keys.bindings
+            .insert("close_overlay".to_string(), vec!["ctrl-r".to_string()]);
+        let mut app = crate::app::test_support::test_app(RuntimeBindings::from_keys_config(&keys));
+        app.show_change_theme_prompt(
+            vec![crate::theme::ThemeListing {
+                id: "dux_dark".to_string(),
+                display_name: "dux dark".to_string(),
+                source: dux_core::theme::ThemeSource::Bundled,
+            }],
+            std::collections::HashMap::new(),
+        );
+        assert_eq!(
+            app.status.text(),
+            "Themes preview live as you move. Ctrl-s saves the choice; Ctrl-r reverts to the previous theme."
         );
     }
 

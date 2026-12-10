@@ -8745,9 +8745,12 @@ impl App {
         };
         if !enabled {
             if matches!(action, KillRunningFooterAction::Selected) {
-                self.set_info(
-                    "Select one or more runtimes before using Kill Selected. Press Space to mark the highlighted row.",
-                );
+                // The mark key is the one the bindings hold, since the list's
+                // footer names the same key it tells the user to press.
+                self.set_info(format!(
+                    "Select one or more runtimes before using Kill Selected. Press {} to mark the highlighted row.",
+                    self.bindings.label_for(Action::ToggleMarked),
+                ));
             }
             return;
         }
@@ -15827,6 +15830,23 @@ not_a_real_action = ["x"]
             selected_ids: std::collections::HashSet::new(),
             focus,
         })
+    }
+
+    /// The kill list's sentence names the key bound to marking a row, so a
+    /// rebound mark key is the one it tells the user to press.
+    #[test]
+    fn the_kill_list_sentence_names_the_bound_mark_key() {
+        let mut keys = crate::config::KeysConfig::default();
+        keys.bindings
+            .insert("toggle_marked".to_string(), vec!["x".to_string()]);
+        let mut app = test_app(RuntimeBindings::from_keys_config(&keys));
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Selected));
+        app.execute_kill_running_footer_action(KillRunningFooterAction::Selected);
+        assert_eq!(
+            app.status.text(),
+            "Select one or more runtimes before using Kill Selected. Press x to mark the highlighted row."
+        );
     }
 
     fn init_git_repo_with_modified_file(
