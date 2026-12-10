@@ -923,7 +923,9 @@ fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
         said.contains("DUX_REMOTE") && said.contains("not valid UTF-8"),
         "{said}"
     );
-    assert!(!said.contains("remotes.toml"), "names no file: {said}");
+    for file in ["that file", "config.toml", "remotes.toml"] {
+        assert!(!said.contains(file), "names no file: {said}");
+    }
     assert!(!said.contains(".."), "ends one sentence: {said}");
     assert!(!said.contains("--local"), "offers no way out: {said}");
 
@@ -931,9 +933,22 @@ fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
     let said = String::from_utf8_lossy(&reset.stderr).into_owned();
     assert_eq!(reset.status.code(), Some(2), "{said}");
     assert!(said.contains("DUX_REMOTE"), "{said}");
+    assert!(!said.contains("that file"), "names no file: {said}");
     assert_eq!(
         std::fs::read_to_string(dir.join("config.toml")).expect("the config is still there"),
         config
+    );
+
+    let local_reset = with_variable(&["--local", "config", "reset"]);
+    assert_eq!(
+        local_reset.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&local_reset.stderr)
+    );
+    assert!(
+        !dir.join("config.toml").exists(),
+        "dux --local config reset removed this machine's config"
     );
 
     let local = with_variable(&["--local", "config", "path"]);
