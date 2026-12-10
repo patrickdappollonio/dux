@@ -924,11 +924,11 @@ mod tests {
                 "the change's status never reached the terminal UI"
             );
             let outcome = companion.service(&mut engine);
-            if !outcome.statuses.is_empty() {
+            if outcome.statuses.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            } else {
                 retiring_when_raised = !companion.retiring.is_empty();
                 raised.extend(outcome.statuses);
-            } else {
-                std::thread::sleep(Duration::from_millis(5));
             }
         }
         assert!(

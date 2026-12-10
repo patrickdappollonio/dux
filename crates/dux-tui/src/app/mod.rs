@@ -7306,8 +7306,6 @@ impl App {
             match (worker_built, self.project_list_reload) {
                 // Not a reload's apply: no worker was asked for a list.
                 (None, _) => false,
-                // The projects changed while the worker read them.
-                (Some(true), _) => true,
                 // The worker could not read or save the list: asked again once.
                 (Some(false), ProjectListReload::AskedAfterAFailedWorker) => {
                     self.project_list_reload = ProjectListReload::NotAsked;
@@ -7317,7 +7315,9 @@ impl App {
                     );
                     false
                 }
-                (Some(false), ProjectListReload::NotAsked) => true,
+                // The projects changed while the worker read them, or the worker
+                // could not read or save the list at all.
+                _ => true,
             }
         };
         let before = std::mem::replace(&mut self.engine.config, config);
