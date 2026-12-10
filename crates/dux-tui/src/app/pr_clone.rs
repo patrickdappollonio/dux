@@ -388,6 +388,7 @@ impl App {
                 } = &mut self.prompt
                 {
                     form.checking = false;
+                    form.check_purpose = PrFolderCheck::Open;
                     form.error = Some(
                         format!(
                             "The folder check stopped unexpectedly. Press {confirm_key} to check \

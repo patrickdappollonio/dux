@@ -34101,6 +34101,45 @@ cyan = "#00ffff"
         assert_eq!(app.status.text(), "Type a name for the agent, or cancel.");
     }
 
+    /// A folder check whose worker dies leaves no check out, so a later edit
+    /// keeps the sentence that says the check stopped rather than claiming the
+    /// form changed under a check that no longer exists.
+    #[test]
+    fn a_folder_check_that_dies_is_not_still_out_for_the_next_edit() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        // The press went out for its check, and the worker owns the only sender.
+        let (tx, rx) = std::sync::mpsc::channel::<crate::app::PrCloneFolderAnswer>();
+        app.pr_clone_check_rx = Some(rx);
+        pr_form_mut(&mut app).checking = true;
+        pr_form_mut(&mut app).check_purpose = crate::app::pr_clone::PrFolderCheck::Submit;
+        drop(tx);
+
+        app.drain_pr_clone_folder_check();
+        let stopped = pr_form(&app).error.as_deref().map(str::to_string);
+        assert!(
+            stopped
+                .as_deref()
+                .is_some_and(|sentence| sentence.contains("stopped unexpectedly")),
+            "the line must say the check stopped, got {stopped:?}"
+        );
+
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Name);
+
+        assert_eq!(
+            pr_form(&app).error.as_deref(),
+            stopped.as_deref(),
+            "no check is out, so the sentence about the stopped one stays"
+        );
+    }
+
     #[test]
     fn a_refused_pr_clone_destination_draws_the_path_as_a_chip() {
         use ratatui::Terminal;
