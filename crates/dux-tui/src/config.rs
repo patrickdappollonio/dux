@@ -3992,6 +3992,16 @@ name = "test"
             rendered.contains("server_screen_quit = [\"ctrl-c\"]"),
             "{rendered}"
         );
+        assert!(
+            rendered.contains(
+                "# Stop the web server and return to dux from its status screen."
+            ),
+            "the return key must say what it does: {rendered}"
+        );
+        assert!(
+            rendered.contains("# Stop the web server and quit dux from its status screen."),
+            "the quit key must say what it does: {rendered}"
+        );
         let mut section = "";
         for line in rendered.lines() {
             let line = line.trim();
