@@ -5204,27 +5204,41 @@ mod tests {
             app.status.text()
         );
 
-        // 3. An earlier write to config.toml is still running, so this one is
-        // refused with the sentence that names what it was writing.
+        // 3. An earlier write to config.toml is still writing, so this one is
+        // refused with the sentence that names what it was writing. Holding the
+        // file's lock keeps the earlier write out however fast the writer is.
         let mut app =
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
         app.engine
             .config_writer
             .set_eager_wait(std::time::Duration::ZERO);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&app.engine.paths.config_path)
+            .expect("the config lock");
         let project = app.engine.projects[0].clone();
         app.continue_after_base_saved(project.clone(), inspection(), Some(Ok(BaseSaved::Saved)));
-        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        drop(held);
+        // The first ask opened the name prompt, so the second ask goes through
+        // the sentence that says its prompt was not opened.
         assert!(
-            app.status
-                .text()
-                .contains("Another change is still running"),
-            "{}",
-            app.status.text()
+            matches!(app.prompt, crate::app::PromptState::NameNewAgent { .. }),
+            "the first ask left the name prompt open: {:?}",
+            app.prompt
+        );
+        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), StatusTone::Error, "{text}");
+        assert!(text.contains("Another change is still running"), "{text}");
+        assert!(
+            !text.contains("Branch check complete"),
+            "the refusal is on the line, not that sentence: {text}"
+        );
+        assert!(
+            !text.contains("was not opened"),
+            "the refusal is on the line, not that sentence: {text}"
         );
         assert!(
             status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
-            "the write in the way names its project as a chip: {}",
-            app.status.text()
+            "the write in the way names its project as a chip: {text}"
         );
     }
 
