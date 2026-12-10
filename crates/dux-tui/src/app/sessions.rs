@@ -5391,7 +5391,10 @@ impl App {
             editors,
             selected,
         };
-        self.set_prompt_hint("Choose an editor and press Enter to open the selected worktree.");
+        let confirm = self.bindings.label_for(Action::Confirm);
+        self.set_prompt_hint(format!(
+            "Choose an editor and press {confirm} to open the selected worktree."
+        ));
     }
 
     pub(crate) fn open_worktree_in_editor(
@@ -5666,12 +5669,15 @@ impl App {
             let message = match action {
                 KillRunningAction::Hovered => {
                     "No running agent or terminal is highlighted. Move to a visible row first."
+                        .to_string()
                 }
-                KillRunningAction::Selected => {
-                    "No running agents or terminals are selected. Press Space to select one or more runtimes first."
-                }
+                KillRunningAction::Selected => format!(
+                    "No running agents or terminals are selected. Press {} to select one or more runtimes first.",
+                    self.bindings.label_for(Action::ToggleMarked)
+                ),
                 KillRunningAction::Visible => {
                     "No running agents or terminals are visible for the current filter. Clear or change the search first."
+                        .to_string()
                 }
             };
             self.set_error(message);
@@ -5685,8 +5691,10 @@ impl App {
             target_ids,
             focus: ConfirmFocus::Cancel,
         });
+        let confirm = self.bindings.label_for(Action::Confirm);
+        let close = self.bindings.label_for(Action::CloseOverlay);
         self.set_info(format!(
-            "{} is ready. Review the warning and press Enter to confirm, or Esc to keep your running sessions alive.",
+            "{} is ready. Review the warning and press {confirm} to confirm, or {close} to keep your running sessions alive.",
             action.button_label()
         ));
     }
@@ -13706,6 +13714,88 @@ mod tests {
                     .contains("still being written to config.toml"),
             "do_delete_terminal_row must route InTheWay through set_engine_error: {}",
             app.status.text()
+        );
+    }
+
+    /// The three sentences that tell the user which key acts name the keys bound
+    /// to those actions, so a user who rebinds them is told what they press.
+    #[test]
+    fn the_dialog_sentences_name_the_keys_the_user_bound() {
+        let mut config = crate::config::KeysConfig::default();
+        for (action, key) in [
+            ("confirm", "ctrl-x"),
+            ("close_overlay", "ctrl-q"),
+            ("toggle_marked", "ctrl-y"),
+        ] {
+            config
+                .bindings
+                .insert(action.to_string(), vec![key.to_string()]);
+        }
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        app.bindings = RuntimeBindings::from_keys_config(&config);
+        let confirm = app.bindings.label_for(Action::Confirm);
+        let close = app.bindings.label_for(Action::CloseOverlay);
+        let select = app.bindings.label_for(Action::ToggleMarked);
+        for (label, key) in [(&confirm, "ctrl-x"), (&close, "ctrl-q"), (&select, "ctrl-y")] {
+            assert_eq!(
+                label.to_lowercase(),
+                key,
+                "the test rebinds every key it reads"
+            );
+        }
+
+        // The editor picker's instruction to open the highlighted editor.
+        app.open_editor_picker_with(
+            "/tmp/worktree".to_string(),
+            "agent".to_string(),
+            vec![dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::VsCode,
+                label: "Visual Studio Code",
+                config_key: "vscode",
+                command: "true".to_string(),
+            }],
+        );
+        let hint = app.status.message();
+        assert!(
+            hint.contains(&format!("press {confirm} to open the selected worktree")),
+            "the picker must name the bound confirm key: {hint}"
+        );
+
+        // Kill Running's refusal with nothing marked.
+        app.prompt = PromptState::KillRunning(KillRunningPrompt {
+            runtimes: Vec::new(),
+            list: SearchableList::new(),
+            selected_ids: HashSet::new(),
+            focus: KillRunningFocus::List,
+        });
+        app.open_confirm_kill_running_action(KillRunningAction::Selected);
+        let refusal = app.status.message();
+        assert!(
+            refusal.contains(&format!("Press {select} to select one or more runtimes")),
+            "the refusal must name the bound select key: {refusal}"
+        );
+
+        // Kill Running's warning once something is marked.
+        let runtime = KillableRuntime {
+            id: RuntimeTargetId::Agent("a".to_string()),
+            kind: KillableRuntimeKind::Agent,
+            label: "agent".to_string(),
+            context: "in /tmp/worktree".to_string(),
+            search_text: "agent".to_string(),
+        };
+        app.prompt = PromptState::KillRunning(KillRunningPrompt {
+            runtimes: vec![runtime.clone()],
+            list: SearchableList::new(),
+            selected_ids: HashSet::from([runtime.id.clone()]),
+            focus: KillRunningFocus::List,
+        });
+        app.open_confirm_kill_running_action(KillRunningAction::Selected);
+        let warning = app.status.message();
+        assert!(
+            warning.contains(&format!(
+                "press {confirm} to confirm, or {close} to keep your running sessions alive"
+            )),
+            "the warning must name the bound confirm and cancel keys: {warning}"
         );
     }
 }
