@@ -590,11 +590,13 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            self.status.set(
+            self.status.set_scoped(
                 Instant::now(),
                 Some(key.clone()),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -643,11 +645,13 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            self.status.set(
+            self.status.set_scoped(
                 Instant::now(),
                 Some(key.clone()),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -784,13 +788,16 @@ impl App {
                         ]
                     }
                 } else {
-                    format!(
-                        "Expanded \"{label}\": {} and {} directly inside, {} in all.",
-                        dux_core::model::count_words(folders, "folder", "folders"),
-                        dux_core::model::count_words(files, "file", "files"),
-                        dux_core::model::count_words(total, "file", "files"),
-                    )
-                    .into()
+                    dux_core::status_text![
+                        "Expanded ",
+                        q(label),
+                        format!(
+                            ": {} and {} directly inside, {} in all.",
+                            dux_core::model::count_words(folders, "folder", "folders"),
+                            dux_core::model::count_words(files, "file", "files"),
+                            dux_core::model::count_words(total, "file", "files"),
+                        )
+                    ]
                 };
                 (StatusTone::Info, summary)
             }
@@ -798,20 +805,28 @@ impl App {
                 entry.error = Some(err.clone());
                 (
                     StatusTone::Error,
-                    format!(
-                        "Could not list what is inside \"{label}\": {}. Collapse it and expand \
-                         it again to retry.",
-                        err.trim().trim_end_matches('.')
-                    )
-                    .into(),
+                    dux_core::status_text![
+                        "Could not list what is inside ",
+                        q(label),
+                        format!(
+                            ": {}. Collapse it and expand it again to retry.",
+                            err.trim().trim_end_matches('.')
+                        )
+                    ],
                 )
             }
         };
         // The folder's rows changed (its contents, or why they failed).
         self.bump_changes_tree();
         if let Some(key) = status_key {
-            self.status
-                .set(Instant::now(), Some(key), message.0, message.1);
+            self.status.set_scoped(
+                Instant::now(),
+                Some(key),
+                message.0,
+                message.1,
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
+            );
         }
     }
 
@@ -1166,7 +1181,7 @@ impl App {
         let any = !landed.is_empty();
         let mut reload = false;
         for (pending, outcome) in landed {
-            let (tone, message) = match outcome {
+            let (tone, message): (StatusTone, dux_core::status_text::StatusText) = match outcome {
                 Ok(()) => {
                     if self.selected_session().map(|s| s.id.as_str())
                         == Some(pending.session_id.as_str())
@@ -1181,10 +1196,16 @@ impl App {
                         .into(),
                     )
                 }
-                Err(message) => (StatusTone::Error, message),
+                Err(message) => (StatusTone::Error, message.into()),
             };
-            self.status
-                .set(Instant::now(), Some(pending.status_key), tone, message);
+            self.status.set_scoped(
+                Instant::now(),
+                Some(pending.status_key),
+                tone,
+                message,
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
+            );
         }
         if reload {
             self.reload_changed_files();
@@ -2906,6 +2927,68 @@ mod tests {
         app.apply_reaction(reaction);
         drain_engine_until_error(&mut app, "discard changed folder");
         assert_status_chip(&mut app, "notes.md/");
+    }
+
+    /// A folder a listing narrates, and the file a plain-folder delete removes,
+    /// reach the status line as a chip busy and final alike.
+    #[test]
+    fn folder_listing_and_plain_delete_statuses_draw_the_name_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "node_modules/");
+        settle(&mut app, idle);
+        assert_status_chip(&mut app, "node_modules/");
+
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain.path().join("inside")).unwrap();
+        std::fs::write(plain.path().join("inside/a.txt"), "a\n").unwrap();
+        let session_id = app.selected_session().unwrap().id.clone();
+        let seq = app.spawn_plain_folder_listing(
+            &session_id,
+            plain.path().to_path_buf(),
+            ChangesSide::Unstaged,
+            "inside",
+            ListingStatus::Announced,
+        );
+        app.changes_tree
+            .by_session
+            .entry(session_id)
+            .or_default()
+            .expanded
+            .entry(ChangesSide::Unstaged)
+            .or_default()
+            .insert(
+                "inside".to_string(),
+                FolderListing {
+                    children: None,
+                    pending_seq: Some(seq),
+                    error: None,
+                    seen: ExpandedFolderSeen::Plain { revision: 0 },
+                },
+            );
+        assert_status_chip(&mut app, "inside/");
+        settle(&mut app, idle);
+        assert_status_chip(&mut app, "inside/");
+
+        let (tx, rx) = mpsc::channel();
+        // Take the listing's finals off the line: under `Retain` an `Info`
+        // leaves through the queue's dwell, one turn per tick.
+        let mut now = Instant::now();
+        for _ in 0..8 {
+            now += Duration::from_secs(60);
+            let _ = app.status.tick(now, dux_core::statusline::BUSY_TIMEOUT);
+        }
+        app.changes_tree
+            .pending_plain_discards
+            .push(PendingPlainDiscard {
+                session_id: "s_elsewhere".to_string(),
+                label: "notes.txt".to_string(),
+                status_key: "plain-discard-status".to_string(),
+                rx,
+            });
+        tx.send(Ok(())).unwrap();
+        app.drain_plain_discards();
+        assert_status_chip(&mut app, "notes.txt");
     }
 
     fn app_with_driven_nested_agent() -> (App, PathBuf) {
