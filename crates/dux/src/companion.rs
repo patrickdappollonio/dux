@@ -5,13 +5,18 @@ use dux_core::background_serve::{
     BackgroundServeCompanion, DrainedMaintenance, PtyOwnershipEvent, ServiceOutcome, TuiOwnership,
 };
 use dux_core::engine::{Engine, EventReaction};
-use dux_web::background::BackgroundServer;
+use dux_web::background::{BackgroundServer, Retiring};
 
 /// Holds the background web server, or the control socket's own core, when
 /// either is running.
 #[derive(Default)]
 pub(crate) struct WebCompanion {
     server: Option<BackgroundServer>,
+    /// A core a start or a stop asked to stop that still owes answers to the
+    /// requests it already accepted: `service` answers them a turn at a time, so
+    /// the thread that draws the screen never waits for them. A list, because a
+    /// second start or stop can arrive inside the first's bound.
+    retiring: Vec<Retiring>,
     /// What the last hand-over's drain did, reported with the next service turn.
     carried: ServiceOutcome,
     /// Unwatched warnings/errors carried across core hand-overs for the first browser.
@@ -32,20 +37,51 @@ impl WebCompanion {
     }
 
     /// Stop the core there is, letting the control socket finish what it
-    /// already accepted.
+    /// already accepted on the caller's thread: the terminal UI is leaving, so
+    /// no later turn will do it.
     fn hand_over(&mut self, engine: &mut Engine) {
-        let Some(server) = self.server.take() else {
+        self.retire();
+        while !self.turn_retiring(engine) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// Take the core there is into `retiring`, with its control socket asked to
+    /// stop: a start or a stop that follows answers what it already accepted
+    /// one turn at a time, so nothing waits here.
+    fn retire(&mut self) {
+        let Some(mut server) = self.server.take() else {
             return;
         };
-        let handed = server.hand_over(engine);
-        self.carried.absorb(handed.drained);
-        self.held_unwatched.extend(handed.held_unwatched);
-        if let Some(err) = handed.error {
-            dux_core::logger::warn(&format!(
-                "[server] the background web server had already stopped serving before it was \
-                 turned off: {err:#}"
-            ));
+        // What the core held for the first browser leaves with it now, so the
+        // serve that replaces it restores them before any browser connects.
+        self.held_unwatched.extend(server.drain_held_unwatched());
+        self.retiring.push(server.retire());
+    }
+
+    /// Answer what the retiring cores still owe, one turn's worth each; `true`
+    /// once none is left, and what their turns did is carried to the next
+    /// service turn.
+    fn turn_retiring(&mut self, engine: &mut Engine) -> bool {
+        let mut owed = Vec::new();
+        self.retiring.retain_mut(|retiring| {
+            if !retiring.turn(engine) {
+                return true;
+            }
+            owed.push(retiring.take_handed());
+            false
+        });
+        for handed in owed {
+            self.carried.absorb(handed.drained);
+            self.held_unwatched.extend(handed.held_unwatched);
+            if let Some(err) = handed.error {
+                dux_core::logger::warn(&format!(
+                    "[server] the background web server had already stopped serving before it was \
+                     turned off: {err:#}"
+                ));
+            }
         }
+        self.retiring.is_empty()
     }
 
     /// Drop a serve whose required listener died, returning the sentence that
@@ -134,6 +170,9 @@ impl BackgroundServeCompanion for WebCompanion {
     }
 
     fn service(&mut self, engine: &mut Engine) -> ServiceOutcome {
+        // A retiring core's turn comes first: it owes answers to the requests
+        // the start or stop before it left behind.
+        self.turn_retiring(engine);
         // A hand-over before this turn (a start or a stop) owes its drain first;
         // one this turn runs (a retirement) owes it after.
         let mut reported = self.take_handed_over();
@@ -169,7 +208,7 @@ impl BackgroundServeCompanion for WebCompanion {
     }
 
     fn has_core(&self) -> bool {
-        self.server.is_some()
+        self.server.is_some() || !self.retiring.is_empty()
     }
 
     fn start_control_socket(&mut self, engine: &mut Engine) {
@@ -216,8 +255,9 @@ impl BackgroundServeCompanion for WebCompanion {
         if self.is_serving() {
             return Err("The web UI is already serving in the background.".to_string());
         }
-        // The control socket moves to the new serve.
-        self.hand_over(engine);
+        // The control socket moves to the new serve; the core it leaves answers
+        // what it already accepted on the next service turns.
+        self.retire();
         // The listeners are already bound, so a failure here is a runtime or
         // adoption problem, not a busy port; dropping them with the error releases the addresses.
         match BackgroundServer::start(engine, listeners, urls, claims, &startup) {
@@ -256,7 +296,9 @@ impl BackgroundServeCompanion for WebCompanion {
         if !self.is_serving() {
             return;
         }
-        self.hand_over(engine);
+        // The serve that was running answers what it already accepted on the
+        // next service turns, beside the control socket the plain core serves.
+        self.retire();
         self.start_control_socket(engine);
     }
 }
@@ -475,6 +517,73 @@ mod tests {
             .count()
     }
 
+    /// Send `GET <uri>` over the control socket at `path` on its own thread, so
+    /// it is in flight before anything answers it.
+    fn control_request(
+        path: &std::path::Path,
+        uri: &str,
+    ) -> std::thread::JoinHandle<Result<String, String>> {
+        use std::io::{Read, Write};
+
+        let path = path.to_path_buf();
+        let uri = uri.to_string();
+        std::thread::spawn(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(&path)
+                .map_err(|e| format!("connect failed: {e}"))?;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .map_err(|e| e.to_string())?;
+            write!(
+                stream,
+                "GET {uri} HTTP/1.1\r\nHost: dux\r\nConnection: close\r\n\r\n"
+            )
+            .map_err(|e| format!("write failed: {e}"))?;
+            let mut response = String::new();
+            stream
+                .read_to_string(&mut response)
+                .map_err(|e| format!("read failed: {e}"))?;
+            Ok(response)
+        })
+    }
+
+    /// A request whose body is still arriving, over the control socket at
+    /// `path`: the core that accepted it cannot finish while it waits for the
+    /// rest, so a hand-over that waited for that core would wait to its bound.
+    /// The stream is returned so the test decides when the body stops.
+    fn control_request_with_a_body_still_arriving(
+        path: &std::path::Path,
+    ) -> std::os::unix::net::UnixStream {
+        use std::io::Write;
+
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(path).expect("connect the control socket");
+        write!(
+            stream,
+            "POST /api/v1/auth/password HTTP/1.1\r\nHost: dux\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: 200\r\n\r\n{{"
+        )
+        .expect("send the headers and the body's first byte");
+        stream
+    }
+
+    /// Service `companion` the way the terminal UI's loop does until `request`
+    /// has its answer, and return that answer.
+    fn serviced_until_answered(
+        companion: &mut WebCompanion,
+        engine: &mut dux_core::engine::Engine,
+        request: std::thread::JoinHandle<Result<String, String>>,
+    ) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !request.is_finished() && Instant::now() < deadline {
+            companion.service(engine);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        request
+            .join()
+            .expect("the request thread")
+            .expect("the request was answered")
+    }
+
     #[test]
     fn starting_the_background_server_keeps_other_held_unwatched_messages_for_the_first_browser() {
         let (mut engine, _scratch) =
@@ -569,6 +678,78 @@ mod tests {
             "error held before stop/start must survive to the next serve's first browser: {after_restart:?}"
         );
 
+        companion.release(&mut engine);
+    }
+
+    /// Stopping the background serve never keeps the thread that draws the screen
+    /// waiting for the control socket's in-flight requests: it returns at once,
+    /// and the turns after it answer them before the hand-over completes.
+    #[test]
+    fn a_stop_answers_the_control_sockets_requests_after_it_returns() {
+        let (mut engine, scratch) = engine_with_control_socket("stop-in-flight", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        start_companion_on_loopback(&mut companion, &mut engine);
+        assert!(companion.is_serving());
+
+        let workspace = control_request(&socket, "/api/v1/workspace");
+        // No turn has run since, so the request waits on the core that took it.
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        std::thread::sleep(Duration::from_millis(100));
+
+        let started = Instant::now();
+        companion.stop(&mut engine);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "the stop kept the drawing thread for {took:?}"
+        );
+
+        let answer = serviced_until_answered(&mut companion, &mut engine, workspace);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("\"projects\""), "{answer}");
+
+        // The core the stop left still holds the connection it accepted, so the
+        // socket is served by whatever core comes next.
+        drop(slow_body);
+        companion.service(&mut engine);
+
+        // The plain core serves the socket again.
+        let workspace = control_request(&socket, "/api/v1/workspace");
+        let answer = serviced_until_answered(&mut companion, &mut engine, workspace);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        companion.release(&mut engine);
+    }
+
+    /// The same when the serve starts: an in-flight control request delays
+    /// nothing, and the turns after the start answer it.
+    #[test]
+    fn a_start_answers_the_control_sockets_requests_after_it_returns() {
+        let (mut engine, scratch) = engine_with_control_socket("start-in-flight", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        companion.start_control_socket(&mut engine);
+        assert!(!companion.is_serving());
+
+        let workspace = control_request(&socket, "/api/v1/workspace");
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        std::thread::sleep(Duration::from_millis(100));
+
+        let started = Instant::now();
+        start_companion_on_loopback(&mut companion, &mut engine);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "the start kept the drawing thread for {took:?}"
+        );
+        assert!(companion.is_serving(), "the serve the start asked for is up");
+
+        let answer = serviced_until_answered(&mut companion, &mut engine, workspace);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("\"projects\""), "{answer}");
+
+        drop(slow_body);
+        companion.service(&mut engine);
         companion.release(&mut engine);
     }
 }

@@ -87,6 +87,52 @@ pub struct HandedOver {
 /// answered before the core stops anyway.
 const HAND_OVER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// A serve that stopped accepting on the control socket and still owes answers to
+/// the requests it already accepted: [`Retiring::turn`] answers them a turn at a
+/// time, so the thread that draws the screen never waits for them.
+#[derive(Debug)]
+pub struct Retiring {
+    core: Option<BackgroundServer>,
+    /// What the turns have done so far, owed to the terminal UI's next turn once
+    /// the core is gone.
+    handed: HandedOver,
+    deadline: std::time::Instant,
+}
+
+impl Retiring {
+    /// Answer what the retiring serve still owes, one turn's worth; `true` once
+    /// it is gone, every request it accepted answered or [`HAND_OVER_BOUND`]
+    /// passed and the rest cut.
+    pub fn turn(&mut self, engine: &mut Engine) -> bool {
+        let Some(server) = self.core.as_mut() else {
+            return true;
+        };
+        if !server.core.control_socket_drained() && std::time::Instant::now() < self.deadline {
+            self.handed.drained.absorb(server.service(engine));
+            return false;
+        }
+        if let Some(mut server) = self.core.take() {
+            // This core is stopping on purpose, so its loop ending is no news.
+            self.handed.drained.stopped = false;
+            self.handed
+                .held_unwatched
+                .extend(server.service.drain_held_unwatched());
+            self.handed.error = server.stop();
+        }
+        true
+    }
+
+    /// What the turns did: a change one of them made, the statuses it raised and
+    /// the first listener failure, all owed once the core is gone.
+    pub fn take_handed(&mut self) -> HandedOver {
+        HandedOver {
+            drained: std::mem::take(&mut self.handed.drained),
+            held_unwatched: std::mem::take(&mut self.handed.held_unwatched),
+            error: self.handed.error.take(),
+        }
+    }
+}
+
 /// Choose between the live address list and the one captured at start. Only `None`,
 /// the registry saying it could not answer, uses the captured list; an empty list is an answer.
 fn urls_to_show(live: Option<Vec<String>>, captured: &[String]) -> Vec<String> {
@@ -233,21 +279,27 @@ impl BackgroundServer {
 
     /// Stop serving, first letting the control socket finish accepted requests; any other
     /// request still open after [`HAND_OVER_BOUND`] is cut, while an operation wait answers at once.
-    pub fn hand_over(mut self, engine: &mut Engine) -> HandedOver {
-        self.core.stop_control_socket();
-        let deadline = std::time::Instant::now() + HAND_OVER_BOUND;
-        let mut drained = ServiceOutcome::default();
-        while !self.core.control_socket_drained() && std::time::Instant::now() < deadline {
-            drained.absorb(self.service(engine));
+    pub fn hand_over(self, engine: &mut Engine) -> HandedOver {
+        let mut retiring = self.retire();
+        while !retiring.turn(engine) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        // This core is stopping on purpose, so its loop ending is no news.
-        drained.stopped = false;
-        let held_unwatched = self.service.drain_held_unwatched();
-        HandedOver {
-            drained,
-            held_unwatched,
-            error: self.stop(),
+        retiring.take_handed()
+    }
+
+    /// Stop accepting on the control socket and hand this serve back as a
+    /// [`Retiring`] one: nothing waits here for the requests it already
+    /// accepted, which [`Retiring::turn`] answers one turn at a time.
+    pub fn retire(self) -> Retiring {
+        self.core.stop_control_socket();
+        Retiring {
+            core: Some(self),
+            handed: HandedOver {
+                drained: ServiceOutcome::default(),
+                held_unwatched: Vec::new(),
+                error: None,
+            },
+            deadline: std::time::Instant::now() + HAND_OVER_BOUND,
         }
     }
 
