@@ -710,7 +710,7 @@ impl App {
                     path,
                 }) => dux_core::status_text!["agent ", q(agent), " at ", n(path)],
                 Some(BranchHolder { agent: None, path }) => dux_core::status_text![n(path)],
-                None => dux_core::status_text![holder.display().to_string()],
+                None => dux_core::status_text![n(holder.display())],
             };
             let message = dux_core::status_text![
                 "Can't change the base branch of project ",
@@ -1325,5 +1325,67 @@ mod tests {
             "the project is a chip: {}",
             app.status.text()
         );
+    }
+
+    /// The refusal for a branch checked out elsewhere chips the folder holding
+    /// it, whichever way dux knows that folder: matched to an agent working in
+    /// it, known only by its path, or named only by the branch listing.
+    #[test]
+    fn a_held_branch_refusal_chips_the_folder_however_it_is_known() {
+        use crate::statusline::StatusTone;
+
+        let names = |holder: Option<BranchHolder>| {
+            let mut app = test_app(default_bindings());
+            let mut held = branch("agent-one");
+            held.held_by = Some(PathBuf::from("/srv/wt/agent-one"));
+            app.prompt = picker(&app, Listing::Loaded, vec![branch("develop"), held]);
+            if let PromptState::ChangeBaseBranch(prompt) = &mut app.prompt {
+                prompt.list.selected = 1;
+                if let Some(holder) = holder {
+                    prompt.holders.insert("agent-one".to_string(), holder);
+                }
+            }
+            app.pick_change_base_branch_row();
+            assert_eq!(app.status.tone(), StatusTone::Warning);
+            assert!(
+                app.status.text().contains("it is checked out by"),
+                "{}",
+                app.status.text()
+            );
+            status_chip_names(&app)
+        };
+
+        // dux matched the folder to the agent working in it.
+        let chips = names(Some(BranchHolder {
+            agent: Some("Alpha".to_string()),
+            path: "/srv/wt/agent-one".to_string(),
+        }));
+        for expected in ["demo", "agent-one", "Alpha", "/srv/wt/agent-one"] {
+            assert!(
+                chips.contains(&expected.to_string()),
+                "{expected:?} is a chip in {chips:?}"
+            );
+        }
+
+        // The folder is known, and no agent of dux works in it.
+        let chips = names(Some(BranchHolder {
+            agent: None,
+            path: "/srv/wt/agent-one".to_string(),
+        }));
+        for expected in ["demo", "agent-one", "/srv/wt/agent-one"] {
+            assert!(
+                chips.contains(&expected.to_string()),
+                "{expected:?} is a chip in {chips:?}"
+            );
+        }
+
+        // Only the branch listing named the folder holding the branch.
+        let chips = names(None);
+        for expected in ["demo", "agent-one", "/srv/wt/agent-one"] {
+            assert!(
+                chips.contains(&expected.to_string()),
+                "{expected:?} is a chip in {chips:?}"
+            );
+        }
     }
 }
