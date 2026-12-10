@@ -462,6 +462,12 @@ mod tests {
             "an unread page is not a stale one: {message}"
         );
         assert!(message.contains("Regenerate it with"), "{message}");
+        // The reader's own words say why, not only that it failed.
+        let unreadable = std::fs::read_to_string(&path).expect_err("a directory is not a page");
+        assert!(
+            message.contains(&unreadable.to_string()),
+            "the message says why the page could not be read: {message}"
+        );
     }
 
     #[test]
