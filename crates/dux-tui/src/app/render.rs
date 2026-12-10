@@ -30,9 +30,11 @@ use super::text_input::TextInput;
 use super::{
     AgentInfoTone, AgentRowCues, AgentTerminalContext, App, BranchHolder, BrowseProjectsFooterKeys,
     BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode, CloneProjectFocus,
-    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmNonDefaultBranchFocus,
+    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmKillRunningPrompt,
+    ConfirmNonDefaultBranchFocus,
     CpuWindow, DeleteAgentFocus, DeleteAgentTarget, DeleteWorktreeFocus, DiffRowCache,
-    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
+    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningAction,
+    KillRunningFocus,
     KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind, LeftItem, Listing,
     MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus,
     OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget,
@@ -9204,13 +9206,25 @@ impl App {
             return;
         };
         let targets = confirm_prompt.target_ids.len();
-        let (agent_count, terminal_count) = confirm_prompt.target_ids.iter().fold(
-            (0usize, 0usize),
-            |(agents, terminals), target_id| match target_id {
-                RuntimeTargetId::Agent(_) | RuntimeTargetId::Tab(_) => (agents + 1, terminals),
-                RuntimeTargetId::Terminal(_) => (agents, terminals + 1),
-            },
-        );
+        // A tab is a provider session inside its agent, so killing one costs
+        // that agent, exactly as the agent's own row does: the count is of
+        // agents, never of the tabs picked inside them.
+        let mut agents: Vec<String> = Vec::new();
+        let mut terminal_count = 0usize;
+        for target_id in &confirm_prompt.target_ids {
+            match target_id {
+                RuntimeTargetId::Agent(session_id) => agents.push(session_id.clone()),
+                RuntimeTargetId::Tab(tab_id) => agents.push(
+                    self.engine
+                        .owning_session_for_tab(tab_id)
+                        .unwrap_or_else(|| tab_id.clone()),
+                ),
+                RuntimeTargetId::Terminal(_) => terminal_count += 1,
+            }
+        }
+        agents.sort_unstable();
+        agents.dedup();
+        let agent_count = agents.len();
         let mut summary = Vec::new();
         if agent_count > 0 {
             summary.push(count_of(agent_count, "agent"));
@@ -25725,6 +25739,23 @@ mod tests {
             .collect()
     }
 
+    /// The words inside the topmost modal's border ring, joined across the rows
+    /// the prose wraps to, so a test can look for a sentence it says.
+    fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        (modal.y + 1..modal.bottom().saturating_sub(1))
+            .flat_map(|y| {
+                let row: String = (modal.x + 1..modal.right().saturating_sub(1))
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                row.split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
     fn the_help_overlay_bottom_is_reachable_at_a_narrow_width() {
         use ratatui::Terminal;
@@ -26958,20 +26989,9 @@ mod tests {
             .draw(|frame| app.render(frame))
             .expect("render frame");
         let buf = terminal.backend().buffer();
-        let modal = app.overlay_layout.frame.get().expect("modal");
         // The words inside the border ring: the prose wraps, so they are joined
         // across rows before a sentence is looked for.
-        let words: Vec<String> = (modal.y + 1..modal.bottom().saturating_sub(1))
-            .flat_map(|y| {
-                let row: String = (modal.x + 1..modal.right().saturating_sub(1))
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect();
-                row.split_whitespace()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let text = words.join(" ");
+        let text = modal_words(&app, buf);
         assert!(
             text.contains("will be permanently DELETED from disk"),
             "an untracked file's delete must be named:\n{text}"
@@ -26980,6 +27000,84 @@ mod tests {
             text.contains("will be restored to its last committed state"),
             "a tracked file's restore must be named:\n{text}"
         );
+    }
+
+    /// The kill confirmation's Affected line counts agents, not their tabs: two
+    /// extra tabs of one agent are one agent, and an agent with one of its own
+    /// tabs is one agent too.
+    #[test]
+    fn the_kill_confirmation_counts_agents_not_their_tabs() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        for tab_id in ["tab-1", "tab-2"] {
+            app.engine.agent_tabs.insert(
+                TabId::new(tab_id),
+                dux_core::model::AgentTab {
+                    id: tab_id.to_string(),
+                    session_id: session_id.clone(),
+                    provider: dux_core::model::ProviderKind::new("codex"),
+                    sort_order: 1,
+                    created_at: chrono::Utc::now(),
+                },
+            );
+        }
+        let kill_prompt = |target_ids: Vec<RuntimeTargetId>| {
+            PromptState::ConfirmKillRunning(ConfirmKillRunningPrompt {
+                attached: Vec::new(),
+                previous: KillRunningPrompt {
+                    runtimes: Vec::new(),
+                    list: SearchableList::new(),
+                    selected_ids: std::collections::HashSet::new(),
+                    focus: KillRunningFocus::List,
+                },
+                action: KillRunningAction::Selected,
+                target_ids,
+                focus: ConfirmFocus::Cancel,
+            })
+        };
+        let cases = [
+            (
+                "two tabs of one agent",
+                vec![
+                    RuntimeTargetId::Tab("tab-1".to_string()),
+                    RuntimeTargetId::Tab("tab-2".to_string()),
+                ],
+            ),
+            (
+                "an agent and one of its tabs",
+                vec![
+                    RuntimeTargetId::Agent(session_id.clone()),
+                    RuntimeTargetId::Tab("tab-1".to_string()),
+                ],
+            ),
+        ];
+        for (name, target_ids) in cases {
+            app.prompt = kill_prompt(target_ids);
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let text = modal_words(&app, terminal.backend().buffer());
+            let buf = terminal.backend().buffer();
+            let modal = app.overlay_layout.frame.get().expect("modal");
+            let affected = (modal.y + 1..modal.bottom().saturating_sub(1))
+                .map(|y| {
+                    (modal.x + 1..modal.right().saturating_sub(1))
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("Affected:"))
+                .expect("the Affected line")
+                .trim()
+                .to_string();
+            assert_eq!(
+                affected, "Affected: 1 agent",
+                "{name} is one agent:\n{text}"
+            );
+        }
     }
 
     /// The Recover button is unavailable until the box is ticked, and it stays a
