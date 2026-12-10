@@ -4232,14 +4232,47 @@ mod tests {
             .collect()
     }
 
-    /// The initial-commit project status and a refused resume name their
-    /// project and agent as chips.
+    /// The first-commit project status draws the project as a chip in each of
+    /// its three cases, and keeps it on the way to the line through the code
+    /// that shows it; the refused-resume warning does too.
     #[test]
     fn the_initial_commit_status_and_a_refused_resume_draw_their_names_as_chips() {
-        let status = initial_commit_project_status("demo", RepoSetup::Initialized);
+        for repo in [
+            RepoSetup::InitializedWithGitignore,
+            RepoSetup::Initialized,
+            RepoSetup::Existing,
+        ] {
+            let status = initial_commit_project_status("demo", repo);
+            assert!(
+                status_text_chip_names(&status).contains(&"demo".to_string()),
+                "{repo:?}: {status:?}"
+            );
+        }
+
+        // The add that created the commit shows the sentence it was handed.
+        let folder = tempdir().expect("project folder");
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_add_project_after_initial_commit(
+            &folder.path().to_string_lossy(),
+            "seeded",
+            "main".to_string(),
+            "main".to_string(),
+            (true, true, None),
+        );
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the first-commit status is on the line");
         assert!(
-            status_text_chip_names(&status).contains(&"demo".to_string()),
-            "{status:?}"
+            shown
+                .segments()
+                .is_some_and(|segments| segments.iter().any(|segment| matches!(
+                    segment,
+                    dux_core::prose::ProseSegment::Name { name, quoted: true }
+                        if name == "seeded"
+                ))),
+            "the project must stay a chip on its way to the line: {shown:?}"
         );
 
         let mut pty = pruned_agent("feat/x");
@@ -4249,6 +4282,24 @@ mod tests {
         assert!(
             status_text_chip_names(&status).contains(&"feat/x".to_string()),
             "{status:?}"
+        );
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_selected_agent_exit_status(&pty);
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refused resume is on the line");
+        assert!(
+            shown
+                .segments()
+                .is_some_and(|segments| segments.iter().any(|segment| matches!(
+                    segment,
+                    dux_core::prose::ProseSegment::Name { name, quoted: true }
+                        if name == "feat/x"
+                ))),
+            "the agent must stay a chip on its way to the line: {shown:?}"
         );
     }
 

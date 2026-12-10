@@ -44823,6 +44823,14 @@ cyan = "#00ffff"
             !text.contains("active this session"),
             "the macro is not active anywhere: {text}"
         );
+        let cause = text
+            .split_once("saving to config failed: ")
+            .expect("the cause follows the colon")
+            .1;
+        assert!(
+            cause.contains("config.toml"),
+            "the sentence keeps the cause the save reported: {text}"
+        );
     }
 
     /// The project picker names the project it cannot use as a chip.

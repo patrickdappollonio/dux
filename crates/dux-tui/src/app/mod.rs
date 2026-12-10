@@ -12604,6 +12604,18 @@ mod pinned_warning_tests {
         let mut app = test_support::test_app(test_support::default_bindings());
         app.set_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
         assert_eq!(status_chip_names(&app, "warning"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_pinned_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "pinned warning"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_ui_hint(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "hint"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_ui_hint_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "hint that warns"), ["demo"]);
     }
 
     /// A changed-files read names its agent, and the palette's unknown command
