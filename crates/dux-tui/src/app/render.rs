@@ -10970,8 +10970,8 @@ impl App {
         let checkbox = Checkbox::new(checkbox_label)
             .checked(CheckMark::from(*randomize_name))
             .state(checkbox_state);
-        let hint_rows = u16::try_from(self.clone_pet_name_hint_lines(inner_width).len())
-            .unwrap_or(u16::MAX);
+        let hint_rows =
+            u16::try_from(self.clone_pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX);
         let checkbox_height = checkbox.height_at(inner_width).saturating_add(hint_rows);
         let area = self.centered_modal_exact(dialog_width, 17 + checkbox_height, frame.area());
         let inner = self
@@ -27384,11 +27384,7 @@ mod tests {
         use dux_core::status_text::ReviewCopyOutlook;
 
         let outlooks = [
-            (
-                "not needed",
-                ReviewCopyOutlook::NotNeeded,
-                TextInput::new(),
-            ),
+            ("not needed", ReviewCopyOutlook::NotNeeded, TextInput::new()),
             (
                 "needed",
                 ReviewCopyOutlook::Needed {

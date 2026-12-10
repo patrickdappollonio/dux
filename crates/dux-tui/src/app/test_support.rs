@@ -7,10 +7,10 @@ use crate::app::background_server::ReloadListenerChanges;
 use crate::app::{
     App, CenterMode, ChangeAgentProviderMode, ChangeAgentProviderOption, ChangeAgentProviderPrompt,
     ChangeDefaultProviderOption, ChangeDefaultProviderPrompt, ChangeProjectDefaultProviderOption,
-    ChangeProjectDefaultProviderPrompt, FocusPane, FullscreenOverlay,
-    InactiveTailState, InputTarget, LeftRowsState, MouseLayoutState, OneShotNotes,
-    OverlayMouseLayoutState, PaneFlags, PromptState, RawPaste, RedrawGate, RightSection,
-    ServingFlags, TextInput, ViewPrefs, WelcomeLogo,
+    ChangeProjectDefaultProviderPrompt, FocusPane, FullscreenOverlay, InactiveTailState,
+    InputTarget, LeftRowsState, MouseLayoutState, OneShotNotes, OverlayMouseLayoutState, PaneFlags,
+    PromptState, RawPaste, RedrawGate, RightSection, ServingFlags, TextInput, ViewPrefs,
+    WelcomeLogo,
 };
 use crate::clipboard::Clipboard;
 use crate::config::{DuxPaths, ProjectConfig};

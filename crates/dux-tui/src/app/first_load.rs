@@ -336,7 +336,10 @@ pub(crate) fn welcome_lines(
         }
         for (row, title) in title_lines.into_iter().enumerate() {
             let start = if row == 0 {
-                vec![Span::styled(prefix.clone(), colors.filled()), Span::raw(" ")]
+                vec![
+                    Span::styled(prefix.clone(), colors.filled()),
+                    Span::raw(" "),
+                ]
             } else {
                 vec![Span::raw(" ".repeat(indent))]
             };
@@ -1428,13 +1431,12 @@ mod tests {
     /// right edge of the prose column.
     #[test]
     fn a_welcome_step_title_wraps_to_the_prose_column() {
-        static STEPS: &[dux_core::welcome_screen::WelcomeStep] = &[
-            dux_core::welcome_screen::WelcomeStep {
+        static STEPS: &[dux_core::welcome_screen::WelcomeStep] =
+            &[dux_core::welcome_screen::WelcomeStep {
                 number: 1,
                 title: "Point dux at the repository you want it to watch and work in today",
                 detail: "Any git repo works.",
-            },
-        ];
+            }];
         let welcome = WelcomeScreen {
             tagline: "One worktree per agent.",
             paragraphs: Vec::new(),

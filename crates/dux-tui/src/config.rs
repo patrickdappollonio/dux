@@ -3993,9 +3993,7 @@ name = "test"
             "{rendered}"
         );
         assert!(
-            rendered.contains(
-                "# Stop the web server and return to dux from its status screen."
-            ),
+            rendered.contains("# Stop the web server and return to dux from its status screen."),
             "the return key must say what it does: {rendered}"
         );
         assert!(
