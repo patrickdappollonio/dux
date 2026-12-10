@@ -175,10 +175,20 @@ impl App {
     /// The branch list the Branches view reads, or nothing for an agent the
     /// engine refuses (gone, or standalone).
     fn pull_request_branches(&self, session_id: &str) -> Option<PrBranchesView> {
+        #[cfg(test)]
+        crate::app::PULL_REQUEST_BRANCH_BUILDS
+            .set(crate::app::PULL_REQUEST_BRANCH_BUILDS.get() + 1);
         self.engine.pull_request_branches(session_id).ok()
     }
 
-    pub(crate) fn pull_request_modal_rows(&self, prompt: &PullRequestsPrompt) -> Vec<ModalRow> {
+    /// The modal's rows for `prompt`, over the branch list the caller has
+    /// already built: a frame hands its own in, so the Branches view is built
+    /// once a frame rather than once per branch row.
+    pub(crate) fn pull_request_modal_rows(
+        &self,
+        prompt: &PullRequestsPrompt,
+        branches: Option<&PrBranchesView>,
+    ) -> Vec<ModalRow> {
         let mut rows = Vec::new();
         match prompt.view {
             PullRequestsView::PullRequests => {
@@ -218,7 +228,11 @@ impl App {
                 }
             }
             PullRequestsView::Branches => {
-                let Some(branches) = self.pull_request_branches(&prompt.session_id) else {
+                let built = branches
+                    .is_none()
+                    .then(|| self.pull_request_branches(&prompt.session_id))
+                    .flatten();
+                let Some(branches) = branches.or(built.as_ref()) else {
                     return rows;
                 };
                 rows.push(ModalRow::Heading(
@@ -244,8 +258,9 @@ impl App {
     fn pull_request_modal_selected(
         &self,
         prompt: &PullRequestsPrompt,
+        branches: Option<&PrBranchesView>,
     ) -> Option<(usize, ModalRow)> {
-        let rows = self.pull_request_modal_rows(prompt);
+        let rows = self.pull_request_modal_rows(prompt, branches);
         let selectable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].selectable()).collect();
         let at = *selectable.get(prompt.cursor.min(selectable.len().checked_sub(1)?))?;
         Some((at, rows[at].clone()))
@@ -274,7 +289,7 @@ impl App {
             .lookup(&key, BindingScope::PullRequestList)
             .or_else(|| self.bindings.lookup(&key, BindingScope::Palette));
         let selectable = self
-            .pull_request_modal_rows(&prompt)
+            .pull_request_modal_rows(&prompt, None)
             .iter()
             .filter(|row| row.selectable())
             .count();
@@ -349,7 +364,7 @@ impl App {
             return;
         };
         let at = self
-            .pull_request_modal_rows(prompt)
+            .pull_request_modal_rows(prompt, None)
             .iter()
             .filter(|row| row.selectable())
             .position(|row| *row == ModalRow::Pr(key.clone()));
@@ -378,7 +393,7 @@ impl App {
             return;
         };
         let prompt = prompt.clone();
-        let key = match self.pull_request_modal_selected(&prompt) {
+        let key = match self.pull_request_modal_selected(&prompt, None) {
             Some((_, ModalRow::Pr(key))) => key,
             Some((_, ModalRow::Branch(index))) => {
                 let branch = self
@@ -410,7 +425,7 @@ impl App {
             return;
         };
         let prompt = prompt.clone();
-        let Some((_, ModalRow::Pr(key))) = self.pull_request_modal_selected(&prompt) else {
+        let Some((_, ModalRow::Pr(key))) = self.pull_request_modal_selected(&prompt, None) else {
             return;
         };
         let Some(row) = self.agent_pr(&prompt.session_id, &key) else {
@@ -435,7 +450,7 @@ impl App {
             return;
         };
         let prompt = prompt.clone();
-        let Some((_, ModalRow::Pr(key))) = self.pull_request_modal_selected(&prompt) else {
+        let Some((_, ModalRow::Pr(key))) = self.pull_request_modal_selected(&prompt, None) else {
             return;
         };
         let outcome = self.engine.move_pull_request(&prompt.session_id, &key, to);
@@ -533,8 +548,9 @@ impl App {
         let area = self.centered_modal(84, 70, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let rows = self.pull_request_modal_rows(&prompt);
-        let selected = self.pull_request_modal_selected(&prompt);
+        let branches = self.pull_request_branches(&prompt.session_id);
+        let rows = self.pull_request_modal_rows(&prompt, branches.as_ref());
+        let selected = self.pull_request_modal_selected(&prompt, branches.as_ref());
         let [header_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(4), Constraint::Min(3)])
@@ -544,6 +560,7 @@ impl App {
             &prompt,
             selected.as_ref().map(|(_, row)| row),
             header_area.width.saturating_sub(2),
+            branches.as_ref(),
         );
         frame.render_widget(header, header_area);
 
@@ -551,9 +568,12 @@ impl App {
         let items: Vec<ListItem<'static>> = rows
             .iter()
             .map(|row| {
-                ListItem::new(Line::from(
-                    self.pull_request_modal_line(&prompt, row, width),
-                ))
+                ListItem::new(Line::from(self.pull_request_modal_line(
+                    &prompt,
+                    row,
+                    width,
+                    branches.as_ref(),
+                )))
             })
             .collect();
         let attach = self.bindings.label_for(Action::PullRequestsAttach);
@@ -585,7 +605,7 @@ impl App {
         let PromptState::PullRequests(prompt) = &self.prompt else {
             return None;
         };
-        let rows = self.pull_request_modal_rows(prompt);
+        let rows = self.pull_request_modal_rows(prompt, None);
         rows.get(item)
             .filter(|row| row.selectable())
             .map(|_| rows[..item].iter().filter(|row| row.selectable()).count())
@@ -596,6 +616,7 @@ impl App {
         prompt: &PullRequestsPrompt,
         selected: Option<&ModalRow>,
         hint_width: u16,
+        branches: Option<&PrBranchesView>,
     ) -> Paragraph<'static> {
         let label = Style::default().fg(self.theme.hint_desc_fg);
         let on = Style::default()
@@ -604,8 +625,7 @@ impl App {
         let ordered = self.ordered_prs(&prompt.session_id);
         let has_branches = self.pull_requests_has_branches(&prompt.session_id);
         let branch_count = if has_branches {
-            self.pull_request_branches(&prompt.session_id)
-                .map_or(0, |view| view.branches.len())
+            branches.map_or(0, |view| view.branches.len())
         } else {
             0
         };
@@ -727,6 +747,7 @@ impl App {
         prompt: &PullRequestsPrompt,
         row: &ModalRow,
         width: usize,
+        branches: Option<&PrBranchesView>,
     ) -> Vec<Span<'static>> {
         let heading = Style::default()
             .fg(self.theme.help_section_header_fg)
@@ -766,10 +787,7 @@ impl App {
                 self.pr_columns(prompt, pr, &where_from, tag, width)
             }
             ModalRow::Branch(index) => {
-                let Some(branch) = self
-                    .pull_request_branches(&prompt.session_id)
-                    .and_then(|view| view.branches.into_iter().nth(*index))
-                else {
+                let Some(branch) = branches.and_then(|view| view.branches.get(*index)) else {
                     return vec![Span::raw("")];
                 };
                 let text = Style::default().fg(self.theme.text_fg);
@@ -1444,6 +1462,44 @@ mod tests {
             .find(|line| line.contains(" #415 "))
             .expect(&shown);
         assert!(row.contains("hidden because it is finished"), "{row}");
+    }
+
+    /// The Branches view builds the agent's branch list once for the frame it
+    /// draws, however many branch rows there are, and the frame is the same.
+    #[test]
+    fn the_branches_view_builds_the_branch_list_once_per_drawn_frame() {
+        let mut app = test_app(default_bindings());
+        three_prs(&mut app);
+        let seen = chrono::DateTime::from_timestamp(1_760_000_000, 0).expect("a moment");
+        app.engine.branch_histories.insert(
+            "session-1".to_string(),
+            (0..5)
+                .map(|n| dux_core::branch_history::BranchHistoryEntry {
+                    name: format!("branch-{n}"),
+                    born_here: false,
+                    identity: None,
+                    tip: None,
+                    first_seen_at: Some(seen - chrono::Duration::seconds(i64::from(n))),
+                    former_names: Vec::new(),
+                })
+                .collect(),
+        );
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+
+        crate::app::PULL_REQUEST_BRANCH_BUILDS.set(0);
+        let shown = screen(&draw(&mut app, 160, 40));
+
+        assert_eq!(
+            crate::app::PULL_REQUEST_BRANCH_BUILDS.get(),
+            1,
+            "one drawn frame of the Branches view builds the branch list once",
+        );
+        // The same frame draws every branch row, the current branch counted last.
+        assert!(shown.contains("Branches (6)"), "{shown}");
+        for n in 0..5 {
+            assert!(shown.contains(&format!("branch-{n}")), "{n}: {shown}");
+        }
     }
 
     #[test]

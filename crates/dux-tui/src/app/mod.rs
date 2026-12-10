@@ -430,6 +430,10 @@ thread_local! {
     /// Count of [`App::engine_refusal_status`] calls on this thread, for tests
     /// checking that a confirm path uses the shared helper.
     pub(crate) static ENGINE_REFUSAL_STATUS_CALLS: Cell<usize> = const { Cell::new(0) };
+
+    /// Count of [`App::pull_request_branches`] calls on this thread, for a test
+    /// counting how often one drawn frame builds the branch view.
+    pub(crate) static PULL_REQUEST_BRANCH_BUILDS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The time the rest of a cut-off paste is measured by.
