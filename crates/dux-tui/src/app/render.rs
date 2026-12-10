@@ -27363,27 +27363,17 @@ mod tests {
         );
     }
 
-    /// The same refusal on an 80 by 24 terminal, with projects present so the
-    /// "choose an existing project" button takes rows too: the error still
-    /// wraps and stays readable to its end.
-    #[test]
-    fn a_long_folder_check_error_on_a_short_terminal_is_shown_whole() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut app = test_app(default_bindings());
-        let confirm_key = app.bindings.label_for(Action::Confirm);
-        let refusal = format!(
-            "The folder you picked holds a checkout of a different repository, so dux cannot \
-             tell whether this pull request's copy is already there. Choose an empty folder, or \
-             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
-             {confirm_key} to check the folder again.",
-            "github.com/acme/widget"
-        );
+    /// The three states the review-copy part of the pull-request form can be
+    /// in, with the agent name that asks each one.
+    fn review_copy_outlooks() -> [(
+        &'static str,
+        dux_core::status_text::ReviewCopyOutlook,
+        TextInput,
+    ); 3] {
         use dux_core::prose::ProseSegment;
         use dux_core::status_text::ReviewCopyOutlook;
 
-        let outlooks = [
+        [
             ("not needed", ReviewCopyOutlook::NotNeeded, TextInput::new()),
             (
                 "needed",
@@ -27421,7 +27411,27 @@ mod tests {
                 },
                 TextInput::with_text("fix-auth".to_string()),
             ),
-        ];
+        ]
+    }
+
+    /// The same refusal on an 80 by 24 terminal, with projects present so the
+    /// "choose an existing project" button takes rows too: the error still
+    /// wraps and stays readable to its end.
+    #[test]
+    fn a_long_folder_check_error_on_a_short_terminal_is_shown_whole() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let confirm_key = app.bindings.label_for(Action::Confirm);
+        let refusal = format!(
+            "The folder you picked holds a checkout of a different repository, so dux cannot \
+             tell whether this pull request's copy is already there. Choose an empty folder, or \
+             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
+             {confirm_key} to check the folder again.",
+            "github.com/acme/widget"
+        );
+        let outlooks = review_copy_outlooks();
         for (state, outlook, agent_name) in outlooks {
             let mut destination = TextInput::new();
             destination.set_text("/srv/mine".to_string());
