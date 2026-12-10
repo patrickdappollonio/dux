@@ -8122,24 +8122,23 @@ impl App {
                 // Folded folders count by the files inside them.
                 let staged = dux_core::model::total_file_count(&self.engine.staged_files);
                 let unstaged = dux_core::model::total_file_count(&self.engine.unstaged_files);
-                let message: dux_core::status_text::StatusText = if self
-                    .selected_session_is_plain_folder()
-                {
-                    dux_core::status_text![
-                        "Files for ",
-                        q(name),
-                        format!(
-                            " refreshed: {} in this folder.",
-                            dux_core::model::count_words(unstaged, "entry", "entries"),
-                        )
-                    ]
-                } else {
-                    dux_core::status_text![
-                        "Changed files for ",
-                        q(&name),
-                        format!(" refreshed: {staged} staged, {unstaged} unstaged.")
-                    ]
-                };
+                let message: dux_core::status_text::StatusText =
+                    if self.selected_session_is_plain_folder() {
+                        dux_core::status_text![
+                            "Files for ",
+                            q(name),
+                            format!(
+                                " refreshed: {} in this folder.",
+                                dux_core::model::count_words(unstaged, "entry", "entries"),
+                            )
+                        ]
+                    } else {
+                        dux_core::status_text![
+                            "Changed files for ",
+                            q(&name),
+                            format!(" refreshed: {staged} staged, {unstaged} unstaged.")
+                        ]
+                    };
                 self.status.set_scoped(
                     Instant::now(),
                     Some(pending.key),
@@ -12639,7 +12638,11 @@ mod pinned_warning_tests {
         app.pending_changed_files_refresh
             .as_mut()
             .expect("the quiet read")
-            .announce_at = Some(Instant::now() - Duration::from_secs(1));
+            .announce_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .expect("an instant one second ago"),
+        );
         app.announce_slow_changed_files_read(Instant::now());
         assert!(
             status_chip_names(&app, "late read busy").contains(&"feature".to_string()),
@@ -12662,7 +12665,11 @@ mod pinned_warning_tests {
             rx,
             label: "src/lib.rs".to_string(),
             scroll: 0,
-            announce_at: Some(Instant::now() - Duration::from_secs(1)),
+            announce_at: Some(
+                Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .expect("an instant one second ago"),
+            ),
         });
         app.announce_slow_diff(Instant::now());
         assert!(

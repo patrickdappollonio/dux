@@ -592,13 +592,11 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            self.status.set_scoped(
-                Instant::now(),
-                Some(key.clone()),
+            set_chip_status(
+                &mut self.status,
+                key.clone(),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
-                dux_core::statusline::StatusScope::All,
-                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -647,13 +645,11 @@ impl App {
                 .listing_status_owner
                 .insert(key.clone(), seq);
             self.engine.register_status_key(key);
-            self.status.set_scoped(
-                Instant::now(),
-                Some(key.clone()),
+            set_chip_status(
+                &mut self.status,
+                key.clone(),
                 StatusTone::Busy,
                 dux_core::status_text!["Listing what is inside ", q(format!("{dir}/")), "\u{2026}"],
-                dux_core::statusline::StatusScope::All,
-                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         let (tx, rx) = mpsc::channel();
@@ -821,14 +817,7 @@ impl App {
         // The folder's rows changed (its contents, or why they failed).
         self.bump_changes_tree();
         if let Some(key) = status_key {
-            self.status.set_scoped(
-                Instant::now(),
-                Some(key),
-                message.0,
-                message.1,
-                dux_core::statusline::StatusScope::All,
-                dux_core::statusline::Stickiness::Dismisses,
-            );
+            set_chip_status(&mut self.status, key, message.0, message.1);
         }
     }
 
@@ -986,14 +975,7 @@ impl App {
         };
         let busy = folder_op_busy(op, &label, &count_words);
         self.engine.register_status_key(&status_key);
-        self.status.set_scoped(
-            Instant::now(),
-            Some(status_key.clone()),
-            StatusTone::Busy,
-            busy,
-            dux_core::statusline::StatusScope::All,
-            dux_core::statusline::Stickiness::Dismisses,
-        );
+        set_chip_status(&mut self.status, status_key.clone(), StatusTone::Busy, busy);
 
         let (tx, rx) = mpsc::channel();
         let path = folder.path.clone();
@@ -1200,16 +1182,9 @@ impl App {
                         .into(),
                     )
                 }
-                Err(message) => (StatusTone::Error, message.into()),
+                Err(message) => (StatusTone::Error, message),
             };
-            self.status.set_scoped(
-                Instant::now(),
-                Some(pending.status_key),
-                tone,
-                message,
-                dux_core::statusline::StatusScope::All,
-                dux_core::statusline::Stickiness::Dismisses,
-            );
+            set_chip_status(&mut self.status, pending.status_key, tone, message);
         }
         if reload {
             self.reload_changed_files();
@@ -1281,6 +1256,24 @@ fn find_folder_row<'a>(
     }
 }
 
+/// Put `message` on the status line in `tone` under `key`, keeping the names it
+/// carries as chips.
+fn set_chip_status(
+    status: &mut crate::statusline::KeyedStatusController,
+    key: String,
+    tone: StatusTone,
+    message: dux_core::status_text::StatusText,
+) {
+    status.set_scoped(
+        Instant::now(),
+        Some(key),
+        tone,
+        message,
+        dux_core::statusline::StatusScope::All,
+        dux_core::statusline::Stickiness::Dismisses,
+    );
+}
+
 /// The spinner's sentence while `op` runs on the folder `label`.
 fn folder_op_busy(
     op: FolderOp,
@@ -1288,21 +1281,15 @@ fn folder_op_busy(
     count_words: &str,
 ) -> dux_core::status_text::StatusText {
     match op {
-        FolderOp::Stage => dux_core::status_text![
-            "Staging ",
-            q(label),
-            format!(" ({count_words})\u{2026}")
-        ],
-        FolderOp::Unstage => dux_core::status_text![
-            "Unstaging ",
-            q(label),
-            format!(" ({count_words})\u{2026}")
-        ],
-        FolderOp::Delete => dux_core::status_text![
-            "Deleting ",
-            q(label),
-            format!(" ({count_words})\u{2026}")
-        ],
+        FolderOp::Stage => {
+            dux_core::status_text!["Staging ", q(label), format!(" ({count_words})\u{2026}")]
+        }
+        FolderOp::Unstage => {
+            dux_core::status_text!["Unstaging ", q(label), format!(" ({count_words})\u{2026}")]
+        }
+        FolderOp::Delete => {
+            dux_core::status_text!["Deleting ", q(label), format!(" ({count_words})\u{2026}")]
+        }
     }
 }
 

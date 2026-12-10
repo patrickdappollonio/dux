@@ -4929,7 +4929,10 @@ mod tests {
         // 1. A support tab exited: the provider is a chip.
         let mut app =
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
-        app.apply_exited_agent_tab(Some("claude".to_string()), crate::theme::FocusState::Focused);
+        app.apply_exited_agent_tab(
+            Some("claude".to_string()),
+            crate::theme::FocusState::Focused,
+        );
         assert!(
             status_chip_names(&app).contains(&"claude".to_string()),
             "{}",

@@ -1144,12 +1144,12 @@ mod tests {
             )
         );
         assert!(
-            branches.segments().is_some_and(|segments| segments.contains(
-                &ProseSegment::Name {
+            branches
+                .segments()
+                .is_some_and(|segments| segments.contains(&ProseSegment::Name {
                     name: agent.clone(),
                     quoted: true,
-                }
-            )),
+                })),
             "the agent must be a chip: {:?}",
             branches.segments()
         );

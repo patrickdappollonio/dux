@@ -11295,11 +11295,7 @@ impl App {
         button
     }
 
-    fn pr_clone_status(
-        &self,
-        form: &PullRequestClone,
-        hint_style: Style,
-    ) -> Option<Line<'static>> {
+    fn pr_clone_status(&self, form: &PullRequestClone, hint_style: Style) -> Option<Line<'static>> {
         match (&form.error, form.checking) {
             (Some(error), _) => {
                 let fallback = dux_core::prose::Prose::new().text(error.message());

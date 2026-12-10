@@ -218,7 +218,8 @@ pub(crate) struct PrCloneFolderAnswer {
     pub(crate) agent_name: String,
     /// The form's edit count when the check started.
     pub(crate) edits: u64,
-    pub(crate) result: Result<(PrFolder, Option<ReviewCopyOutlook>), dux_core::status_text::StatusText>,
+    pub(crate) result:
+        Result<(PrFolder, Option<ReviewCopyOutlook>), dux_core::status_text::StatusText>,
 }
 
 /// Whether two pull requests are the same one, the repository compared

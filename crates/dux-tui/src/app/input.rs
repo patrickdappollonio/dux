@@ -33813,7 +33813,9 @@ cyan = "#00ffff"
         settle_pr_clone_check(&mut app);
 
         let mut terminal = Terminal::new(TestBackend::new(140, 50)).expect("terminal");
-        terminal.draw(|frame| app.render(frame)).expect("render app");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render app");
         let buf = terminal.backend().buffer();
         let rows: Vec<String> = (0..50)
             .map(|y| (0..140).map(|x| buf[(x, y)].symbol()).collect())
@@ -33831,8 +33833,7 @@ cyan = "#00ffff"
         for y in 0..50u16 {
             for x in 0..140u16.saturating_sub(len) {
                 let matches_text = needle.iter().enumerate().all(|(i, c)| {
-                    buf[(x + u16::try_from(i).expect("index fits"), y)].symbol()
-                        == c.to_string()
+                    buf[(x + u16::try_from(i).expect("index fits"), y)].symbol() == c.to_string()
                 });
                 if matches_text
                     && (x..x + len).all(|cx| {
@@ -44436,10 +44437,10 @@ cyan = "#00ffff"
             .collect()
     }
 
-    /// The macro editor, the project picker and the agent create name the macro,
-    /// project and agent they are about as chips.
+    /// The macro editor names the macro it saves, deletes or fails to save as a
+    /// chip.
     #[test]
-    fn macro_and_create_statuses_draw_names_as_chips() {
+    fn macro_statuses_draw_the_macro_as_a_chip() {
         // 1. Macro saved.
         let mut app = app_with_two_macros();
         open_macro_editor_on_body(&mut app);
@@ -44516,8 +44517,11 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
+    }
 
-        // 4. A project the picker cannot use.
+    /// The project picker names the project it cannot use as a chip.
+    #[test]
+    fn picker_statuses_draw_the_project_as_a_chip() {
         let mut app = test_app(default_bindings());
         app.open_standalone_agent_browser();
         if let PromptState::BrowseProjects {
@@ -44543,60 +44547,16 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
+    }
 
-        // 5. The two refusals a create meets before it starts: the project
-        // it was for is gone, and a branch of the name is already there.
-        let mut app = test_app(default_bindings());
-        let mut gone = app.engine.projects[0].clone();
-        gone.id = "project-gone".to_string();
-        app.continue_create_agent_after_preflight(
-            CreateAgentRequest::NewProject {
-                project: gone,
-                custom_name: None,
-                use_existing_branch: false,
-                pull_before_create: false,
-                copy_uncommitted_changes: false,
-                cloned: None,
-            },
-            "feature".to_string(),
-            dux_core::git::CreateAgentBranchPlan::Fresh,
-        );
-        assert!(
-            status_chip_names(&app, "create for a gone project").contains(&"feature".to_string()),
-            "{}",
-            app.status.text()
-        );
-
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::MacroText;
-        app.continue_create_agent_after_preflight(
-            CreateAgentRequest::NewProject {
-                project: app.engine.projects[0].clone(),
-                custom_name: None,
-                use_existing_branch: false,
-                pull_before_create: false,
-                copy_uncommitted_changes: false,
-                cloned: None,
-            },
-            "feature".to_string(),
-            dux_core::git::CreateAgentBranchPlan::ExistingBranch {
-                location: dux_core::git::BranchLocation::Local,
-            },
-        );
-        assert!(
-            status_chip_names(&app, "existing branch create").contains(&"feature".to_string()),
-            "{}",
-            app.status.text()
-        );
-
-        // 6. Every busy sentence a create shows names its agent, and the
-        // project or folder it goes in.
+    /// One create of every kind, for the busy-sentence test below.
+    fn every_create_request() -> Vec<CreateAgentRequest> {
         let app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         let session = app.engine.sessions[0].clone();
         let provider = ProviderKind::from_str("codex");
         let folder = std::path::PathBuf::from("/tmp/demo");
-        let requests = [
+        vec![
             CreateAgentRequest::NewProject {
                 project: project.clone(),
                 custom_name: None,
@@ -44649,8 +44609,59 @@ cyan = "#00ffff"
                 source_branch: "source".to_string(),
                 custom_name: None,
             },
-        ];
-        for request in requests {
+        ]
+    }
+
+    /// The refusals a create meets before it starts, and every busy sentence it
+    /// shows, name the agent and project as chips.
+    #[test]
+    fn create_statuses_draw_agent_and_project_names_as_chips() {
+        // The project the create was for is gone.
+        let mut app = test_app(default_bindings());
+        let mut gone = app.engine.projects[0].clone();
+        gone.id = "project-gone".to_string();
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: gone,
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::Fresh,
+        );
+        assert!(
+            status_chip_names(&app, "create for a gone project").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::MacroText;
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::ExistingBranch {
+                location: dux_core::git::BranchLocation::Local,
+            },
+        );
+        assert!(
+            status_chip_names(&app, "existing branch create").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // Every busy sentence a create shows names its agent.
+        for request in every_create_request() {
             let busy = App::create_agent_request_message(&request, "feature");
             let segments = busy.segments().unwrap_or_else(|| {
                 panic!(
