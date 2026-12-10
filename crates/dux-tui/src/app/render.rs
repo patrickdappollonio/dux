@@ -11598,7 +11598,6 @@ impl App {
             return;
         };
         let (lead, agent) = self.attach_pull_request_lead(session_id);
-        let has_own_repo = self.attach_pull_request_has_own_repo(session_id);
         let PromptState::AttachPullRequestInput { input, .. } = &self.prompt else {
             return;
         };
@@ -11620,11 +11619,7 @@ impl App {
             .areas(inner);
 
         let hint = Style::default().fg(self.theme.hint_desc_fg);
-        let prompt_label = if has_own_repo {
-            " Enter a PR URL, owner/repo#123, #123, or 123:"
-        } else {
-            " Enter a PR URL or owner/repo#123:"
-        };
+        let prompt_label = format!(" {}", self.attach_pull_request_instruction(session_id));
         let labels = vec![
             Line::from(vec![
                 Span::styled(format!(" {lead}"), hint),

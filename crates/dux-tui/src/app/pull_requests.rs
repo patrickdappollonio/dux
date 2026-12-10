@@ -132,15 +132,29 @@ impl App {
         self.input_target = super::InputTarget::None;
         self.fullscreen_overlay = super::FullscreenOverlay::None;
         self.prompt = PromptState::PullRequests(PullRequestsPrompt {
-            session_id,
+            session_id: session_id.clone(),
             view: PullRequestsView::PullRequests,
             cursor: 0,
             show_hidden: false,
         });
-        self.set_prompt_hint(
-            "Choose a pull request to open in your browser. A hidden one stays off the band and \
-             the row until you show it again.",
-        );
+        self.set_pull_requests_hint(&session_id, PullRequestsView::PullRequests);
+    }
+
+    /// Put the instruction for the view the Pull requests modal shows on the
+    /// status line.
+    fn set_pull_requests_hint(&mut self, session_id: &str, view: PullRequestsView) {
+        let hint = match view {
+            PullRequestsView::PullRequests => dux_core::status_text![
+                "Choose a pull request to open in your browser. A hidden one stays off the \
+                 band and the row until you show it again."
+            ],
+            PullRequestsView::Branches => dux_core::status_text![
+                "Every branch ",
+                q(self.pull_requests_agent_name(session_id)),
+                " has had checked out, with the pull requests dux found for each."
+            ],
+        };
+        self.set_prompt_hint(hint);
     }
 
     /// Whether `session_id` has a branch history (false for standalone agents).
@@ -285,13 +299,7 @@ impl App {
                     PullRequestsView::PullRequests => PullRequestsView::Branches,
                     PullRequestsView::Branches => PullRequestsView::PullRequests,
                 };
-                if view == PullRequestsView::Branches {
-                    let agent = self.pull_requests_agent_name(&prompt.session_id);
-                    self.set_prompt_hint(format!(
-                        "Every branch \"{agent}\" has had checked out, with the pull requests dux \
-                         found for each."
-                    ));
-                }
+                self.set_pull_requests_hint(&prompt.session_id, view);
                 self.prompt = PromptState::PullRequests(PullRequestsPrompt {
                     view,
                     cursor: 0,
@@ -443,11 +451,34 @@ impl App {
             );
             return;
         }
+        let instruction = self.attach_pull_request_instruction(&back.session_id);
         self.prompt = PromptState::AttachPullRequestInput {
             session_id: back.session_id.clone(),
             back,
             input: super::text_input::TextInput::new(),
         };
+        self.set_prompt_hint(instruction);
+    }
+
+    /// Close the attach field, putting the Pull requests modal and its
+    /// instruction back.
+    pub(crate) fn close_attach_pull_request_prompt(&mut self) {
+        let PromptState::AttachPullRequestInput { back, .. } = &self.prompt else {
+            return;
+        };
+        let back = back.clone();
+        self.prompt = PromptState::PullRequests(back.clone());
+        self.set_pull_requests_hint(&back.session_id, back.view);
+    }
+
+    /// The instruction the attach field shows, as its own label and on the
+    /// status line.
+    pub(crate) fn attach_pull_request_instruction(&self, session_id: &str) -> &'static str {
+        if self.attach_pull_request_has_own_repo(session_id) {
+            "Enter a PR URL, owner/repo#123, #123, or 123:"
+        } else {
+            "Enter a PR URL or owner/repo#123:"
+        }
     }
 
     /// The sentence over the attach field: what the new pull request joins.
@@ -1080,6 +1111,65 @@ mod tests {
             "{:?}",
             app.prompt
         );
+    }
+
+    #[test]
+    fn the_prompt_hint_follows_the_pull_requests_view_and_the_attach_field() {
+        use dux_core::prose::ProseSegment;
+
+        let list_hint = "Choose a pull request to open in your browser. A hidden one stays off \
+                         the band and the row until you show it again.";
+        let hint = |app: &App| {
+            app.status
+                .most_recent_tui_status()
+                .expect("a hint on the line")
+                .2
+        };
+
+        let mut app = test_app(default_bindings());
+        three_prs(&mut app);
+        app.engine.gh_status = crate::model::GhStatus::Available;
+        open_modal(&mut app);
+        assert_eq!(hint(&app).message(), list_hint);
+
+        // The branches view names the agent it describes as a chip.
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        let agent = app.pull_requests_agent_name("session-1");
+        let branches = hint(&app);
+        assert_eq!(
+            branches.message(),
+            format!(
+                "Every branch \"{agent}\" has had checked out, with the pull requests dux found \
+                 for each."
+            )
+        );
+        assert!(
+            branches.segments().is_some_and(|segments| segments.contains(
+                &ProseSegment::Name {
+                    name: agent.clone(),
+                    quoted: true,
+                }
+            )),
+            "the agent must be a chip: {:?}",
+            branches.segments()
+        );
+
+        // Back to the list: its own instruction again.
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        assert_eq!(hint(&app).message(), list_hint);
+
+        // The attach field's own instruction, then the list's again when it closes.
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert!(matches!(
+            app.prompt,
+            PromptState::AttachPullRequestInput { .. }
+        ));
+        assert_eq!(
+            hint(&app).message(),
+            "Enter a PR URL, owner/repo#123, #123, or 123:"
+        );
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(hint(&app).message(), list_hint);
     }
 
     #[test]

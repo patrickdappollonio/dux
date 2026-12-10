@@ -5989,11 +5989,7 @@ impl App {
         };
         match modal_key_step(action, key, crate::app::modal::TextFieldFocus::Field) {
             // Back to the Pull requests modal it was opened from, as it was.
-            ModalKeyStep::Close => {
-                if let PromptState::AttachPullRequestInput { back, .. } = &self.prompt {
-                    self.prompt = PromptState::PullRequests(back.clone());
-                }
-            }
+            ModalKeyStep::Close => self.close_attach_pull_request_prompt(),
             ModalKeyStep::Confirm => self.confirm_attach_pull_request_input(),
             ModalKeyStep::MoveFocus(_) | ModalKeyStep::ActivateFocus => {}
             ModalKeyStep::FallThroughToField => {

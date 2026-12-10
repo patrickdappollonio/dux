@@ -6287,12 +6287,17 @@ impl App {
 
     /// Put the open modal's instruction on the status line, keyed like a chrome hint and cleared
     /// rather than left to expire once the prompt is gone.
-    pub(crate) fn set_prompt_hint(&mut self, message: impl Into<String>) {
-        self.status.set(
+    pub(crate) fn set_prompt_hint(
+        &mut self,
+        message: impl Into<dux_core::status_text::StatusText>,
+    ) {
+        self.status.set_scoped(
             Instant::now(),
             Some(PROMPT_HINT_KEY.to_string()),
             StatusTone::Info,
             message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
         );
     }
 
