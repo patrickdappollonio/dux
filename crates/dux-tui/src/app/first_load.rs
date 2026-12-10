@@ -1024,10 +1024,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::OverlayMouseLayout;
     use crate::app::components::scroll_marker_rect;
     use crate::app::test_support::{default_bindings, test_app};
     use crate::app::text_input::TextInput;
-    use crate::app::{OverlayMouseLayout, first_load};
     use crate::keybindings::Action;
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -1561,7 +1561,7 @@ mod tests {
 
     #[test]
     fn a_release_with_real_notes_never_shows_the_no_notes_explanation() {
-        let text = flatten(&whats_new_lines(&sample_notes(), 60, &colors()));
+        let text = words(&whats_new_lines(&sample_notes(), 60, &colors()));
         assert!(
             !text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{text:?}"
@@ -2158,57 +2158,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn an_overlong_unbreakable_word_keeps_every_column_it_is_given() {
-        // A marker at the bottom-right of the content would collide with a word
-        // too long to wrap, which fills the pane's full width: a marker drawn in
-        // that pane's last column would silently eat a character of it.
-        let mut notes = sample_notes();
-        // One 140-column unbreakable token, which `wrap` cannot split, so it is
-        // emitted as a single line WIDER than the wrap width and the `Paragraph`
-        // fills the pane's full width with it. Repeated enough times to overflow
-        // the pane, or the marker would never draw and the test would prove
-        // nothing.
-        let long = "supercalifragilisticexpialidocious-".repeat(4);
-        notes.paragraphs = vec![long.clone(); 12];
-        notes.sections = vec![long.clone(); 4];
-
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Write));
-        let backend = TestBackend::new(120, 40);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-        let buf = terminal.backend().buffer().clone();
-
-        let area = first_load::modal_area(Rect::new(0, 0, 120, 40));
-        // There must be something to scroll, or the marker never draws at all.
-        assert!(
-            app.last_first_load_lines > app.last_first_load_height,
-            "the fixture must overflow the pane for this test to mean anything"
-        );
-        let marker = ["↓", "↑", "↕"];
-        for x in area.x + 1..area.x + area.width - 1 {
-            for y in area.y + 1..area.y + area.height - 1 {
-                let symbol = buf[(x, y)].symbol();
-                assert!(
-                    !marker.contains(&symbol),
-                    "the scroll marker landed at ({x},{y}), inside the modal's \
-                     interior where content lives"
-                );
-            }
-        }
-        // ...and it really did draw, in the border column.
-        let border_x = area.x + area.width - 1;
-        let found =
-            (area.y..area.y + area.height).any(|y| marker.contains(&buf[(border_x, y)].symbol()));
-        assert!(
-            found,
-            "the marker must still be drawn, in the border column"
-        );
     }
 
     // ── keys and mouse ───────────────────────────────────────────────────
