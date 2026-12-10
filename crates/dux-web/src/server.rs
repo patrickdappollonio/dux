@@ -2245,6 +2245,18 @@ struct AttachedPtySocket<'a> {
     heard: &'a dux_core::attachments::Heard,
 }
 
+/// A peer that has sent nothing past [`PONG_DEADLINE`], not even a pong: say why the
+/// socket closes, send its closing frame, and end its loop. `close` is the frame's
+/// send, generic so the line and the end are testable without a live socket.
+async fn close_quiet_peer_now(
+    conn_id: u64,
+    close: impl std::future::Future<Output = ()>,
+) -> PtyLoopAction {
+    dux_core::logger::info(&crate::pty_log::describe_quiet_peer(conn_id));
+    close.await;
+    PtyLoopAction::Break
+}
+
 impl AttachedPtySocket<'_> {
     async fn run(
         &self,
@@ -2353,9 +2365,7 @@ impl AttachedPtySocket<'_> {
     /// The peer has sent nothing past [`PONG_DEADLINE`]: close the half-open socket so its
     /// connection slot and the session's lease are freed.
     async fn close_quiet_peer(&self) -> PtyLoopAction {
-        dux_core::logger::info(&crate::pty_log::describe_quiet_peer(self.conn_id));
-        send_close(self.sink, Message::Close(None)).await;
-        PtyLoopAction::Break
+        close_quiet_peer_now(self.conn_id, send_close(self.sink, Message::Close(None))).await
     }
 
     /// Close with the code that tells the client whether to reconnect: the server
@@ -9371,6 +9381,40 @@ mod tests {
         assert!(
             !lines.iter().any(|line| line.contains("unknown session")),
             "an unanswered question is not a missing session: {lines:?}"
+        );
+    }
+
+    /// A terminal socket closed because nothing was heard from the browser is
+    /// logged as that, not as a failed or late liveness ping send.
+    #[test]
+    fn a_quiet_peer_is_closed_and_logged_for_saying_nothing_not_for_a_failed_send() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut closed = false;
+        let (action, lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                close_quiet_peer_now(9, async {
+                    closed = true;
+                })
+                .await
+            })
+        });
+        assert!(closed, "the quiet socket is sent its closing frame");
+        assert!(
+            matches!(action, PtyLoopAction::Break),
+            "and its loop ends"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("INFO ") && line.contains("connection 9")),
+            "the line names the connection: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("liveness ping")),
+            "nothing was sent, so no ping send failed: {lines:?}"
         );
     }
 
