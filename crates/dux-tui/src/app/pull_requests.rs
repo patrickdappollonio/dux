@@ -1172,6 +1172,61 @@ mod tests {
         assert_eq!(hint(&app).message(), list_hint);
     }
 
+    /// The attach field's status-line instruction names the repository form a
+    /// standalone agent needs, and the field opened from the Branches view
+    /// cancels back to the branches instruction.
+    #[test]
+    fn the_attach_field_hint_covers_a_standalone_agent_and_the_branches_view() {
+        let hint = |app: &App| {
+            app.status
+                .most_recent_tui_status()
+                .expect("a hint on the line")
+                .2
+                .message()
+                .to_string()
+        };
+        let list_hint = "Choose a pull request to open in your browser. A hidden one stays off \
+                         the band and the row until you show it again.";
+
+        // 1. A standalone agent has no repository of its own, so the field asks
+        // for a repository-qualified pull request.
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen("/tmp/notes".to_string()),
+        );
+        app.engine.gh_status = crate::model::GhStatus::Available;
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert!(matches!(
+            app.prompt,
+            PromptState::AttachPullRequestInput { .. }
+        ));
+        assert_eq!(hint(&app), "Enter a PR URL or owner/repo#123:");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(hint(&app), list_hint);
+
+        // 2. Opened from the Branches view, the field returns to that view's
+        // instruction rather than the list's.
+        let mut app = test_app(default_bindings());
+        three_prs(&mut app);
+        app.engine.gh_status = crate::model::GhStatus::Available;
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        let branches_hint = format!(
+            "Every branch \"{}\" has had checked out, with the pull requests dux found for each.",
+            app.pull_requests_agent_name("session-1")
+        );
+        assert_eq!(hint(&app), branches_hint);
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert!(matches!(
+            app.prompt,
+            PromptState::AttachPullRequestInput { .. }
+        ));
+        assert_eq!(hint(&app), "Enter a PR URL, owner/repo#123, #123, or 123:");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(hint(&app), branches_hint);
+    }
+
     #[test]
     fn the_modal_lists_open_ones_then_merged_ones_and_marks_the_band() {
         let mut app = test_app(default_bindings());
