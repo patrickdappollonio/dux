@@ -10304,14 +10304,18 @@ impl App {
         match kind {
             dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
                 // A file's discard is a delete of an untracked file or a
-                // restore of a tracked one, so the dialog names both, since
-                // the status is re-derived at confirm time.
-                notes.push(
-                    " A file git does not track will be permanently DELETED from disk.".to_string(),
-                );
-                notes.push(
-                    " A tracked file will be restored to its last committed state.".to_string(),
-                );
+                // restore of a tracked one, so the dialog names the one that
+                // will happen to this file.
+                if self.discard_file_untracked {
+                    notes.push(
+                        " A file git does not track will be permanently DELETED from disk."
+                            .to_string(),
+                    );
+                } else {
+                    notes.push(
+                        " A tracked file will be restored to its last committed state.".to_string(),
+                    );
+                }
             }
             dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
@@ -26969,37 +26973,64 @@ mod tests {
         assert!(rows.contains("OK"), "the OK button must survive:\n{rows}");
     }
 
-    /// Discarding one file says what happens to it, as the browser says it: a
-    /// file git does not track is deleted from disk and a tracked one is
-    /// restored to its last committed state, so the dialog does not read as an
-    /// ordinary discard that might hide an unrecoverable delete.
+    /// Discarding one file says what happens to that file, as the browser says
+    /// it: a file git does not track is deleted from disk and a tracked one is
+    /// restored to its last committed state, so the dialog never reads as an
+    /// ordinary discard that might hide an unrecoverable delete, and never says
+    /// both at once.
     #[test]
     fn the_discard_of_one_file_says_what_will_happen_to_it() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDiscardFile {
-            file_path: "src/main.rs".to_string(),
-            kind: dux_core::model::ChangedFileKind::File,
-            plain_folder: false,
-            focus: ConfirmFocus::Cancel,
+        let words = |app: &mut App, status: &str| {
+            app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+                status: status.to_string(),
+                path: "notes.md".to_string(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                diff_excluded: false,
+                renamed_from: None,
+                kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
+            }];
+            app.right_section = RightSection::Unstaged;
+            app.files_index = 0;
+            app.confirm_discard_selected_file();
+            assert!(
+                matches!(app.prompt, PromptState::ConfirmDiscardFile { .. }),
+                "the discard asks first"
+            );
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            // The words inside the border ring: the prose wraps, so they are
+            // joined across rows before a sentence is looked for.
+            modal_words(app, buf)
         };
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-        let buf = terminal.backend().buffer();
-        // The words inside the border ring: the prose wraps, so they are joined
-        // across rows before a sentence is looked for.
-        let text = modal_words(&app, buf);
+        for status in ["??", "?"] {
+            let untracked = words(&mut app, status);
+            assert!(
+                untracked.contains("will be permanently DELETED from disk"),
+                "an untracked file's delete must be named ({status:?}):\n{untracked}"
+            );
+            assert!(
+                !untracked.contains("restored to its last committed state"),
+                "an untracked file is never restored ({status:?}):\n{untracked}"
+            );
+        }
+        let tracked = words(&mut app, " M");
         assert!(
-            text.contains("will be permanently DELETED from disk"),
-            "an untracked file's delete must be named:\n{text}"
+            tracked.contains("will be restored to its last committed state"),
+            "a tracked file's restore must be named:\n{tracked}"
         );
         assert!(
-            text.contains("will be restored to its last committed state"),
-            "a tracked file's restore must be named:\n{text}"
+            !tracked.contains("DELETED from disk"),
+            "a tracked file is never deleted:\n{tracked}"
         );
     }
 

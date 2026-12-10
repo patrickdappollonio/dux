@@ -3151,8 +3151,11 @@ impl App {
         }
         let plain_folder = self.selected_session_is_plain_folder();
         let (file_path, kind) = (file.path.clone(), file.kind.clone());
-        // Capture only the path; the tracked/untracked branch is re-derived from
-        // live git status at confirm time.
+        // An untracked file is deleted from disk, a tracked one restored; the
+        // dialog says which, from the row's status ("??" for an untracked
+        // file, "?" for one inside an untracked folder). The status is read
+        // again when the discard runs.
+        self.discard_file_untracked = matches!(file.status.trim(), "?" | "??");
         self.prompt = PromptState::ConfirmDiscardFile {
             file_path,
             kind,
