@@ -657,6 +657,11 @@ impl App {
 
     fn resolve_pr_lookup_completion(&mut self, completion: (String, bool)) {
         let (id, succeeded) = completion;
+        // The lookup that answered is no longer the one this screen awaits,
+        // whether the answer opened a prompt or reported a failure.
+        if self.pending_pr_lookup_op.as_deref() == Some(id.as_str()) {
+            self.pending_pr_lookup_op = None;
+        }
         if let Some(op) = self.pending_pr_lookup_ops.remove(&id) {
             let outcome = if succeeded {
                 PrLookupFinalOutcome::HandedOff
@@ -764,14 +769,21 @@ impl App {
 
             EventReaction::OpenNewAgentPromptForPr { pr, status_op_id } => {
                 // The prompt belongs to the lookup this screen dispatched last;
-                // an answer to one it has replaced since, or one that arrives
-                // over a dialog the user opened, opens nothing.
+                // an answer to one it has replaced since, or to one a lookup
+                // the user started by pasting a link has superseded, opens
+                // nothing, and neither does one that arrives over a dialog or
+                // an overlay they opened.
                 let replaced = status_op_id.as_deref().is_some_and(|id| {
                     self.pending_pr_lookup_op
                         .as_deref()
                         .is_some_and(|dispatched| dispatched != id)
                 });
-                if !replaced && matches!(self.prompt, PromptState::None) {
+                let wanted = !replaced && !self.pr_lookup_superseded;
+                let blocked = !matches!(self.prompt, PromptState::None)
+                    || self.help_scroll.is_some()
+                    || self.macro_bar.is_some()
+                    || self.fullscreen_overlay != FullscreenOverlay::None;
+                if wanted && !blocked {
                     self.apply_open_new_agent_prompt_for_pr(&pr);
                 }
             }

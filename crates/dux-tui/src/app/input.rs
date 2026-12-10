@@ -26743,6 +26743,106 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// A lookup that answers after the user started another one by pasting a
+    /// link opens nothing: they stopped waiting for the first when they pasted.
+    #[test]
+    fn a_lookup_that_answers_after_a_link_lookup_started_opens_nothing() {
+        let mut app = test_app(default_bindings());
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+
+        // The user pastes a link while that lookup is still out, which starts a
+        // lookup of its own.
+        app.open_new_agent_from_pr_prompt();
+        reference_first_modal(&mut app, "acme/widget#1");
+        app.confirm_pull_request_input();
+        assert!(
+            app.pending_pr_reference_op.is_some(),
+            "test premise: the paste started a lookup"
+        );
+        assert!(matches!(app.prompt, PromptState::None), "the paste closed the modal");
+
+        // The older lookup's answer lands, carrying its own key.
+        app.apply_reaction(dux_core::engine::EventReaction::OpenNewAgentPromptForPr {
+            pr: Box::new(resolved_pull_request(&project, 42, "feature/second")),
+            status_op_id: Some(op_id),
+        });
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the lookup the user walked away from must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// A lookup that answers over the help overlay, the macro bar or a
+    /// full-screen view leaves it alone: the prompt is not theirs to open.
+    #[test]
+    fn a_lookup_that_answers_over_an_overlay_leaves_it_alone() {
+        type OpenOverlay = fn(&mut App);
+        let overlays: [(&str, OpenOverlay); 3] = [
+            ("the help overlay", |app| app.help_scroll = Some(0)),
+            ("the macro bar", |app| {
+                app.macro_bar = Some(crate::app::MacroBarState {
+                    input: TextInput::new(),
+                    selected: 0,
+                    previous_input_target: InputTarget::None,
+                });
+            }),
+            ("a full-screen view", |app| {
+                app.fullscreen_overlay = crate::app::FullscreenOverlay::Terminal;
+            }),
+        ];
+        for (what, open) in overlays {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            let op_id = register_pr_lookup_op(&mut app, &project.name);
+            open(&mut app);
+
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: Ok(resolved_pull_request(&project, 42, "feature/second")),
+                    status_op_id: Some(op_id),
+                })
+                .expect("send the resolution");
+            app.drain_events();
+
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "the answer must not open its prompt over {what}, got {:?}",
+                app.prompt
+            );
+        }
+    }
+
+    /// The record of the lookup this screen started last is spent once its own
+    /// answer has been handled, so it never outlives what it describes.
+    #[test]
+    fn the_lookup_an_answer_belongs_to_is_forgotten_once_handled() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+        assert_eq!(app.pending_pr_lookup_op.as_deref(), Some(op_id.as_str()));
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Err("gh pr view failed".into()),
+                status_op_id: Some(op_id),
+            })
+            .expect("send the failure");
+        app.drain_events();
+
+        assert!(
+            app.pending_pr_lookup_op.is_none(),
+            "the lookup that answered must not stay the one awaited: {:?}",
+            app.pending_pr_lookup_op
+        );
+    }
+
     /// Registers a PR-lookup op the way `dispatch_pull_request_lookup` does,
     /// without spawning the real `gh` worker.
     fn register_pr_lookup_op(app: &mut App, project_name: &str) -> String {

@@ -824,6 +824,9 @@ pub(crate) struct App {
     /// The id of the pull-request lookup this screen dispatched last: an answer
     /// carrying another id belongs to a question the user has replaced.
     pub(crate) pending_pr_lookup_op: Option<String>,
+    /// Whether a lookup the user started by pasting a link has superseded the
+    /// one this screen awaits, so an answer to the older one opens nothing.
+    pub(crate) pr_lookup_superseded: bool,
     /// The pull-request reference the user typed, held across a trip through the
     /// project chooser so the chosen project can be handed to the lookup.
     pub(crate) pending_pr_reference: Option<String>,
@@ -5228,6 +5231,7 @@ impl App {
             pending_worktree_ops: HashMap::new(),
             pending_pr_lookup_ops: HashMap::new(),
             pending_pr_lookup_op: None,
+            pr_lookup_superseded: false,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             #[cfg(test)]

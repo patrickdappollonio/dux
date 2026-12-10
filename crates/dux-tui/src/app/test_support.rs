@@ -528,6 +528,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pending_worktree_ops: std::collections::HashMap::new(),
         pending_pr_lookup_ops: std::collections::HashMap::new(),
         pending_pr_lookup_op: None,
+        pr_lookup_superseded: false,
         pending_pr_reference: None,
         pending_pr_reference_op: None,
         dispatched_pr_lookups: Vec::new(),

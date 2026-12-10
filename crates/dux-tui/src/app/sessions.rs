@@ -1189,6 +1189,9 @@ impl App {
         // The op id is the generation stamp: a reply carrying another id belongs
         // to a screen the user has left.
         self.pending_pr_reference_op = Some(op_id.clone());
+        // A lookup by link is the one the user wants now, so the lookup this
+        // screen was still awaiting answers into nothing.
+        self.pr_lookup_superseded = true;
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
 
         let worker_tx = self.engine.worker_tx.clone();
@@ -1346,6 +1349,7 @@ impl App {
         // The stamp for the one lookup this screen waits for; an earlier lookup
         // that answers later finds its id replaced and opens nothing.
         self.pending_pr_lookup_op = Some(op_id.clone());
+        self.pr_lookup_superseded = false;
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         let worker_tx = self.engine.worker_tx.clone();
         let policy = self.engine.github_host_policy();
@@ -6388,6 +6392,7 @@ mod tests {
             pending_worktree_ops: std::collections::HashMap::new(),
             pending_pr_lookup_ops: std::collections::HashMap::new(),
             pending_pr_lookup_op: None,
+            pr_lookup_superseded: false,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             dispatched_pr_lookups: Vec::new(),
