@@ -88,6 +88,17 @@ pub(crate) fn fail_next_quiet_spawn() {
     FAIL_NEXT_QUIET_SPAWN.with(|fail| fail.set(true));
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_UI_JOB_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next job started on this thread end as one whose work panicked.
+#[cfg(test)]
+pub(crate) fn fail_next_ui_job_worker() {
+    FAIL_NEXT_UI_JOB_WORKER.with(|fail| fail.set(true));
+}
+
 /// A job's two sentences: the busy shown while it runs, and what is said if
 /// the worker stops before answering.
 pub(crate) struct UiJob {
@@ -130,10 +141,19 @@ impl App {
         let then: Then<C> = Arc::new(Mutex::new(Some(then)));
         let worker_then = Arc::clone(&then);
         let tx = self.ui_jobs.tx.clone();
+        #[cfg(test)]
+        let injected_panic = FAIL_NEXT_UI_JOB_WORKER.with(|fail| fail.replace(false));
+        #[cfg(not(test))]
+        let injected_panic = false;
         let spawned = thread::Builder::new()
             .name("dux-ui-job".into())
             .spawn(move || {
-                let answer = std::panic::catch_unwind(AssertUnwindSafe(work));
+                let answer = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    if injected_panic {
+                        panic!("injected test panic");
+                    }
+                    work()
+                }));
                 let continuation: Continuation = Box::new(move |app: &mut App| {
                     let answer = match answer {
                         Ok(answer) => {

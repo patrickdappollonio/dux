@@ -1122,9 +1122,14 @@ impl App {
             ]);
             return;
         }
+        // A job that stopped before answering already said so on the line; nothing
+        // here knows whether it saved the branch, so nothing here says more.
+        let Some(saved) = saved else {
+            return;
+        };
         let mut failure: Option<dux_core::status_text::StatusText> = None;
         match saved {
-            Some(Ok(BaseSaved::Saved)) => {
+            Ok(BaseSaved::Saved) => {
                 let mut candidate = self.engine.config.clone();
                 candidate.projects = self.rebuilt_config_projects();
                 let subject = dux_core::status_text!["the branch of project ", q(project_name)];
@@ -1151,7 +1156,7 @@ impl App {
                     }
                 }
             }
-            Some(Err(error)) => {
+            Err(error) => {
                 failure = Some(
                     format!(
                         "Project branch was detected, but the session database could not be \
@@ -1160,7 +1165,7 @@ impl App {
                     .into(),
                 );
             }
-            Some(Ok(BaseSaved::ProjectGone)) | None => {}
+            Ok(BaseSaved::ProjectGone) => {}
         }
         if let Some(blocker) = self.job_dialog_blocker() {
             self.set_info(dux_core::status_text![
@@ -5220,6 +5225,47 @@ mod tests {
             status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
             "the write in the way names its project as a chip: {}",
             app.status.text()
+        );
+    }
+
+    /// A branch save whose worker stops without answering says so on the line,
+    /// naming the project as a chip, and nothing that would follow it takes that
+    /// away.
+    #[test]
+    fn a_branch_save_that_stops_keeps_its_sentence_on_the_line() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        let project_name = project.name.clone();
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.apply_continue_create_agent_after_inspection(
+            project,
+            dux_core::worker::CreateAgentBranchInspection {
+                current_branch: "main".to_string(),
+                leading_branch: "main".to_string(),
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.ui_jobs.is_idle() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch save never answered"
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.drain_ui_jobs();
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), StatusTone::Error, "{text}");
+        assert!(
+            text.contains("could not finish saving the branch it found for project "),
+            "{text}"
+        );
+        assert!(!text.contains("Branch check complete"), "{text}");
+        assert!(!text.contains("was not opened"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "the project the save stopped for is a chip: {text}"
         );
     }
 }
