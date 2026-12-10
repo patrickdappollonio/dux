@@ -11725,28 +11725,32 @@ impl App {
                 let folder_path = PathBuf::from(folder);
                 let default_name = dux_core::git::standalone_agent_title("", &folder_path);
                 let folder_label = dux_core::home_path::shorten_home(&folder_path);
+                let input_label = Prose::new()
+                    .text("Name this agent (optional, defaults to ")
+                    .name(default_name)
+                    .text("):");
+                let runs_in = Prose::new().text("It runs in ").name(folder_label);
+                let kept = Prose::new().text("dux never creates, moves or removes that folder.");
+                let mut below = self.hanging_prose_lines(
+                    &runs_in,
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    " ",
+                    inner_width,
+                );
+                below.extend(self.hanging_prose_lines(
+                    &kept,
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    " ",
+                    inner_width,
+                ));
                 (
-                    vec![
-                        Line::from(vec![
-                            Span::styled(
-                                " Name this agent (optional, defaults to ",
-                                Style::default().fg(self.theme.input_label_fg),
-                            ),
-                            name_chip(&default_name, &self.theme),
-                            Span::styled("):", Style::default().fg(self.theme.input_label_fg)),
-                        ]),
-                        labelled_name(
-                            " It runs in ",
-                            &folder_label,
-                            Style::default().fg(self.theme.hint_desc_fg),
-                            &self.theme,
-                        ),
-                        Line::from(Span::styled(
-                            " dux never creates, moves or removes that folder.",
-                            Style::default().fg(self.theme.hint_desc_fg),
-                        )),
-                    ],
-                    Vec::new(),
+                    self.hanging_prose_lines(
+                        &input_label,
+                        Style::default().fg(self.theme.input_label_fg),
+                        " ",
+                        inner_width,
+                    ),
+                    below,
                 )
             }
         }
@@ -11764,8 +11768,10 @@ impl App {
             return;
         };
         let new_folder = *folder == crate::app::StandaloneFolder::New;
-        // The modal is 64 wide; its border takes one column each side.
-        let inner_width = 62;
+        // The modal asks for 64 columns, and is clamped to the screen when that
+        // is narrower; its border takes one column each side.
+        let dialog_width = 64.min(frame.area().width.max(1));
+        let inner_width = dialog_width.saturating_sub(2);
         let (above, below) = self.standalone_name_lines(folder, input.text.trim(), inner_width);
         let button_focused = *focus == crate::app::NameStandaloneAgentFocus::UseExistingFolder;
         let checkbox_state = CheckboxState::of(
@@ -11791,7 +11797,7 @@ impl App {
             .saturating_add(action_height)
             .saturating_add(3);
         self.render_dim_overlay(frame);
-        let area = self.centered_modal_exact(64, height, frame.area());
+        let area = self.centered_modal_exact(dialog_width, height, frame.area());
         self.clear_overlay_area(frame, area);
 
         let outer = self.themed_overlay_block(if new_folder {
@@ -29523,6 +29529,39 @@ mod tests {
         assert!(
             screen.contains(&app.bindings.label_for(Action::CloseOverlay)),
             "the hint must name the bound cancel key:\n{screen}"
+        );
+    }
+
+    /// The standalone name modal wraps its prose to the width it is drawn at, so
+    /// on a terminal narrower than 64 columns nothing is cut at the right border
+    /// with its tail lost.
+    #[test]
+    fn the_standalone_name_modal_wraps_to_the_width_it_is_drawn_at() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::Picked("/dux-tests/ada/notes".to_string()),
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(50, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        assert_eq!(modal.width, 50, "the dialog is clamped to the screen");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("dux never creates, moves or removes that folder."),
+            "the last sentence must be whole on a 50-column screen:\n{text}"
+        );
+        assert!(
+            text.contains("It runs in /dux-tests/ada/notes"),
+            "the folder's prose must be whole too:\n{text}"
         );
     }
 
