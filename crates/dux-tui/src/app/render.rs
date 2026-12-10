@@ -354,9 +354,10 @@ impl PrCloneLayout {
         self.rows.iter().sum::<u16>().saturating_add(2)
     }
 
-    /// Drop the offer's opening prose and, if that is still not enough, the
-    /// title-and-branch line: on a terminal too short for the whole form the
-    /// fields, the buttons and the folder check's answer keep their rows.
+    /// Drop the offer's opening prose, then the title-and-branch line, then the
+    /// blank gaps between the controls: on a terminal too short for the whole
+    /// form the fields, the buttons and the folder check's answer keep their
+    /// rows.
     fn fit(&mut self, available: u16) {
         if self.height() <= available {
             return;
@@ -369,6 +370,12 @@ impl PrCloneLayout {
         }
         self.facts_lines.clear();
         self.rows[2] = 0;
+        if self.height() <= available {
+            return;
+        }
+        for row in [4, 9, 11, 15] {
+            self.rows[row] = 0;
+        }
     }
 }
 
@@ -27315,57 +27322,105 @@ mod tests {
              {confirm_key} to check the folder again.",
             "github.com/acme/widget"
         );
-        let mut destination = TextInput::new();
-        destination.set_text("/srv/mine".to_string());
-        app.prompt = PromptState::CloneProject {
-            address: TextInput::new(),
-            destination,
-            destination_edited: true,
-            start_folder: std::path::PathBuf::from("/srv/mine"),
-            agent_name: TextInput::new(),
-            randomize_name: false,
-            randomized_name: None,
-            focus: CloneProjectFocus::Destination,
-            pull_request: Some(Box::new(crate::app::PullRequestClone {
-                offer: dux_core::pr_reference::PullRequestCloneFacts {
-                    address: "github.com/acme/widget.git".to_string(),
-                    host: "github.com".to_string(),
-                    owner_repo: "acme/widget".to_string(),
-                    number: 3,
-                    title: "Add the auth check".to_string(),
-                    state: "OPEN".to_string(),
-                    head_branch: "fix-auth".to_string(),
-                    head_oid: None,
-                    review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+        use dux_core::prose::ProseSegment;
+        use dux_core::status_text::ReviewCopyOutlook;
+
+        let outlooks = [
+            (
+                "not needed",
+                ReviewCopyOutlook::NotNeeded,
+                TextInput::new(),
+            ),
+            (
+                "needed",
+                ReviewCopyOutlook::Needed {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    copy_branch: "fix-auth-review".to_string(),
+                    warning: vec![
+                        ProseSegment::Text(
+                            "The branch fix-auth is busy elsewhere, so the review copy would \
+                             be made on a new branch. The copy is a full checkout, so dux \
+                             needs your agreement before it starts one, and it keeps the \
+                             original branch untouched either way."
+                                .to_string(),
+                        ),
+                        ProseSegment::Name {
+                            name: "fix-auth-review".to_string(),
+                            quoted: true,
+                        },
+                    ],
                 },
-                reference: "acme/widget#3".to_string(),
-                incomplete_summary: None,
-                has_projects: true,
-                folder: crate::app::PrFolder::Free,
-                review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
-                review_copy_agreed: false,
-                checked_review: None,
-                edits: 0,
-                checking: false,
-                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
-                error: Some(refusal.into()),
-            })),
-        };
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-        let text = modal_words(&app, terminal.backend().buffer());
-        assert!(
-            text.contains(&format!("Press {confirm_key} to check the folder again.")),
-            "the closing instruction must be readable on 80 by 24:\n{text}"
-        );
-        // The prose gives way to the controls: the folder field must still
-        // draw the path it holds, not shrink to its border.
-        assert!(
-            text.contains("/srv/mine"),
-            "the folder field must keep its input row:\n{text}"
-        );
+                TextInput::with_text("fix-auth".to_string()),
+            ),
+            (
+                "no free name",
+                ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    message: vec![ProseSegment::Text(
+                        "Every name a review copy could take for the branch fix-auth is \
+                         already used by another agent in this project, so type another \
+                         name for the agent before dux can copy the branch and start it."
+                            .to_string(),
+                    )],
+                },
+                TextInput::with_text("fix-auth".to_string()),
+            ),
+        ];
+        for (state, outlook, agent_name) in outlooks {
+            let mut destination = TextInput::new();
+            destination.set_text("/srv/mine".to_string());
+            app.prompt = PromptState::CloneProject {
+                address: TextInput::new(),
+                destination,
+                destination_edited: true,
+                start_folder: std::path::PathBuf::from("/srv/mine"),
+                agent_name,
+                randomize_name: false,
+                randomized_name: None,
+                focus: CloneProjectFocus::Destination,
+                pull_request: Some(Box::new(crate::app::PullRequestClone {
+                    offer: dux_core::pr_reference::PullRequestCloneFacts {
+                        address: "github.com/acme/widget.git".to_string(),
+                        host: "github.com".to_string(),
+                        owner_repo: "acme/widget".to_string(),
+                        number: 3,
+                        title: "Add the auth check".to_string(),
+                        state: "OPEN".to_string(),
+                        head_branch: "fix-auth".to_string(),
+                        head_oid: None,
+                        review_copy: outlook.clone(),
+                    },
+                    reference: "acme/widget#3".to_string(),
+                    incomplete_summary: None,
+                    has_projects: true,
+                    folder: crate::app::PrFolder::Free,
+                    review_copy: outlook,
+                    review_copy_agreed: false,
+                    checked_review: None,
+                    edits: 0,
+                    checking: false,
+                    check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                    error: Some(refusal.clone().into()),
+                })),
+            };
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let text = modal_words(&app, terminal.backend().buffer());
+            assert!(
+                text.contains(&format!("Press {confirm_key} to check the folder again.")),
+                "the closing instruction must be readable on 80 by 24 ({state}):\n{text}"
+            );
+            // The prose gives way to the controls: the folder field must still
+            // draw the path it holds, not shrink to its border.
+            assert!(
+                text.contains("/srv/mine"),
+                "the folder field must keep its input row ({state}):\n{text}"
+            );
+        }
     }
 
     /// The Recover button is unavailable until the box is ticked, and it stays a
