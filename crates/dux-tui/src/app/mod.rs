@@ -7327,9 +7327,7 @@ impl App {
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
         }
-        if rebuild
-            && self.reload_for_the_project_list()
-        {
+        if rebuild && self.reload_for_the_project_list() {
             // Asked once a worker could not build the list; a follow-up that never
             // starts leaves the next reload to ask again.
             self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
@@ -12410,7 +12408,10 @@ leading_branch = "main"
         app.engine.config_writer = writer;
 
         apply_a_reload_without_a_worker_list(&mut app);
-        assert!(app.engine.reloading, "a later reload asks for its own follow-up");
+        assert!(
+            app.engine.reloading,
+            "a later reload asks for its own follow-up"
+        );
 
         // The follow-up finds no config file, so it ends before it applies.
         let answer = loop {

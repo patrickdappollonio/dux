@@ -1793,12 +1793,12 @@ impl App {
         // change again defers it until the reload lands, so it removes the
         // record and writes the list without the project.
         if self.engine.reloading {
-            if let Err(error) =
-                self.engine
-                    .apply(dux_core::engine::Command::PersistProject {
-                        action: Box::new(action.clone()),
-                        status_op_id: status_op_id.map(str::to_string),
-                    })
+            if let Err(error) = self
+                .engine
+                .apply(dux_core::engine::Command::PersistProject {
+                    action: Box::new(action.clone()),
+                    status_op_id: status_op_id.map(str::to_string),
+                })
             {
                 let error = format!("{error:#}");
                 self.apply_project_persistence_failure(action, &error, status_op_id);
