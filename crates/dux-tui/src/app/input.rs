@@ -1082,7 +1082,14 @@ impl App {
     /// The one quit path, the first-load modal's `Ctrl-c` included: confirm while anything
     /// runs or anybody else is attached here, else quit. Returns whether the loop exits.
     pub(crate) fn begin_quit(&mut self) -> bool {
-        let agent_count = self.engine.providers.len();
+        // A tab is a provider session inside its agent, so three live tabs of
+        // one agent are one running agent to quit.
+        let agent_count = self
+            .engine
+            .sessions
+            .iter()
+            .filter(|session| self.engine.live_tab_count(&session.id) > 0)
+            .count();
         let terminal_count = self.running_companion_terminal_count();
         let attached = self.engine.attached_elsewhere();
         if agent_count + terminal_count > 0 || !attached.is_empty() {
@@ -27945,6 +27952,42 @@ cyan = "#00ffff"
                 "Shift-Tab should move focus to Quit"
             ),
             other => panic!("expected quit confirmation, got {other:?}"),
+        }
+    }
+
+    /// The quit confirmation counts running agents, not their tabs: one agent
+    /// with three live tabs is one agent.
+    #[test]
+    fn the_quit_prompt_counts_one_agent_however_many_tabs_it_lives_in() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::PathBuf::from(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        let (command, args) = ("/bin/sh", vec!["-c".to_string(), "sleep 5".to_string()]);
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        for tab_id in ["tab-1", "tab-2"] {
+            insert_extra_tab(&mut app, &session_id, tab_id);
+        }
+        for tab_id in [slot_tab, "tab-1".to_string(), "tab-2".to_string()] {
+            let provider = PtyClient::spawn(command, &args, &worktree, 24, 80, 1_000)
+                .expect("spawn test agent");
+            app.engine.providers.insert(TabId::new(tab_id), provider);
+        }
+
+        let should_quit = app
+            .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .expect("handle quit");
+
+        assert!(!should_quit);
+        match &app.prompt {
+            PromptState::ConfirmQuit { agent_count, .. } => assert_eq!(
+                *agent_count, 1,
+                "three live tabs of one agent are one running agent"
+            ),
+            other => panic!("the quit confirmation did not open: {other:?}"),
         }
     }
 
