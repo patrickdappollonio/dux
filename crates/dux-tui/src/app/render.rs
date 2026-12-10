@@ -11809,9 +11809,12 @@ impl App {
         // The pet name box with its hint and a blank row above it, as in the
         // project's name dialog.
         let checkbox_height = if new_folder {
+            let hint_rows =
+                u16::try_from(self.pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX);
             Checkbox::new(PET_NAME_LABEL)
                 .height_at(inner_width)
-                .saturating_add(2)
+                .saturating_add(hint_rows)
+                .saturating_add(1)
         } else {
             0
         };
@@ -13413,7 +13416,9 @@ impl App {
                 *focus,
                 NameNewAgentFocus::RandomizedNameCheckbox,
             ));
-        let randomize_checkbox_height = randomize_checkbox.height_at(inner_width).saturating_add(1);
+        let randomize_checkbox_height = randomize_checkbox.height_at(inner_width).saturating_add(
+            u16::try_from(self.pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX),
+        );
         // Only fresh project agents expose the copy checkbox: forks
         // always copy and the other flows never do.
         let show_copy_checkbox = matches!(request, CreateAgentRequest::NewProject { .. });
@@ -13454,21 +13459,28 @@ impl App {
         mark: CheckMark,
         state: CheckboxState,
     ) -> Rect {
-        let (rect, _) = self.render_overlay_checkbox(
-            frame,
-            area,
-            PET_NAME_LABEL,
-            mark,
-            state,
-            Some(Line::from(Span::styled(
-                format!(
-                    "{}Fills this prompt with a fresh pet-tool name",
-                    Checkbox::indent()
-                ),
-                Style::default().fg(self.theme.hint_desc_fg),
-            ))),
-        );
+        let (rect, box_height) =
+            self.render_overlay_checkbox(frame, area, PET_NAME_LABEL, mark, state, None);
+        // The hint wraps rather than ending at the dialog's edge, where a
+        // narrow terminal would cut it with no mark.
+        let hint = self.pet_name_hint_lines(area.width);
+        let hint_area = Rect {
+            y: area.y.saturating_add(box_height),
+            height: u16::try_from(hint.len()).unwrap_or(u16::MAX),
+            ..area
+        };
+        Paragraph::new(hint).render(hint_area, frame.buffer_mut());
         rect
+    }
+
+    /// The pet-name box's hint, wrapped to `width` and indented under its label.
+    fn pet_name_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Fills this prompt with a fresh pet-tool name"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
     }
 
     /// The name-new-agent dialog's boxes: the random name box, the copy box for a
@@ -29789,6 +29801,42 @@ mod tests {
         );
         assert!(
             text.contains("It runs in /dux-tests/ada/notes"),
+            "the folder's prose must be whole too:\n{text}"
+        );
+    }
+
+    /// The new-folder step wraps the same way: its prose is drawn to the width
+    /// the dialog gets on a 50-column screen, with nothing cut at the border.
+    #[test]
+    fn the_new_folder_standalone_name_modal_wraps_to_the_width_it_is_drawn_at() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::New,
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(50, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        assert_eq!(modal.width, 50, "the dialog is clamped to the screen");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("dux creates the folder."),
+            "the last sentence must be whole on a 50-column screen:\n{text}"
+        );
+        assert!(
+            text.contains("Fills this prompt with a fresh pet-tool name"),
+            "the pet-name hint must not be cut at the dialog's edge:\n{text}"
+        );
+        assert!(
+            text.contains("The agent runs in "),
             "the folder's prose must be whole too:\n{text}"
         );
     }

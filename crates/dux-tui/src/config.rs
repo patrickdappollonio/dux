@@ -3949,7 +3949,7 @@ name = "test"
     fn canonical_template_names_the_keys_it_is_written_with() {
         let mut config = Config::default();
         for (action, key) in [
-            ("open_palette", "ctrl-k"),
+            ("open_palette", "alt-p"),
             ("focus_next", "alt-j"),
             ("focus_prev", "alt-k"),
         ] {
@@ -3961,7 +3961,7 @@ name = "test"
         let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
         let rendered = render_config_with(&config, &bindings);
         assert!(
-            rendered.contains("palette (Ctrl-k)"),
+            rendered.contains("palette (Alt-p)"),
             "the theme comment must name the bound palette key: {rendered}"
         );
         assert!(
