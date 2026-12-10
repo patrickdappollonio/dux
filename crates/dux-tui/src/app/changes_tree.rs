@@ -3413,6 +3413,39 @@ mod tests {
         drop(plain_claim);
     }
 
+    /// A plain folder's Changes pane names the path it deletes as a chip on the
+    /// busy it shows while the delete runs.
+    #[test]
+    fn a_plain_folder_delete_busy_draws_the_path_as_a_chip() {
+        let (mut app, worktree) = repo_app();
+        let created = dux_core::agent_folders::create_agent_folder(
+            &worktree.parent().expect("parent").join("plain-agents-busy"),
+            "plain-agent-busy",
+        )
+        .expect("create plain folder");
+        let plain_root = created.path.clone();
+        std::fs::write(plain_root.join("notes.txt"), "hello\n").expect("write notes");
+        let mut plain_session = app.engine.sessions[0].clone();
+        plain_session.id = "s-plain-busy".to_string();
+        plain_session.slot_tab_id = "s-plain-busy-slot".to_string();
+        plain_session.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: plain_root.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            });
+        app.engine.sessions.push(plain_session);
+        let _ = app
+            .engine
+            .record_folder_repo_status("s-plain-busy", dux_core::git::FolderRepoStatus::NoRepo);
+        app.rebuild_left_items();
+        app.reselect_left_session("s-plain-busy");
+
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_plain_folder_discard("notes.txt", &ChangedFileKind::File);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        assert_status_has_prose_chips(&app, &["notes.txt"], "plain folder delete busy");
+    }
+
     #[test]
     fn folder_op_drain_shows_engine_refusals_through_shared_helper_and_keeps_plain_prefix() {
         use dux_core::operations::{InTheWay, OperationKind};
