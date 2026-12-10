@@ -12274,7 +12274,11 @@ leading_branch = "main"
         app.apply_reloaded_config(config);
 
         let ids: Vec<&str> = app.engine.projects.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["from-config"], "the list is the reloaded config's own");
+        assert_eq!(
+            ids,
+            ["from-config"],
+            "the list is the reloaded config's own"
+        );
     }
 
     /// The same fallback writes no file either: the store is brought in line by the

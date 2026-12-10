@@ -742,7 +742,10 @@ mod tests {
             took < Duration::from_millis(500),
             "the start kept the drawing thread for {took:?}"
         );
-        assert!(companion.is_serving(), "the serve the start asked for is up");
+        assert!(
+            companion.is_serving(),
+            "the serve the start asked for is up"
+        );
 
         let answer = serviced_until_answered(&mut companion, &mut engine, workspace);
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");

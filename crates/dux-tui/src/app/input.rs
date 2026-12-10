@@ -13370,14 +13370,20 @@ impl App {
             OverlayMouseLayout::StartupCommandLogs { body, .. },
         ) = (&self.prompt, self.overlay_layout.active)
         {
-            return Some((body, u16::try_from(prompt.scroll_offset).unwrap_or(u16::MAX)));
+            return Some((
+                body,
+                u16::try_from(prompt.scroll_offset).unwrap_or(u16::MAX),
+            ));
         }
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return None;
         }
         let body = self.mouse_layout.focused_term?;
         let viewer = self.startup_log_viewer.as_ref()?;
-        Some((body, u16::try_from(viewer.scroll_offset).unwrap_or(u16::MAX)))
+        Some((
+            body,
+            u16::try_from(viewer.scroll_offset).unwrap_or(u16::MAX),
+        ))
     }
 
     fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
