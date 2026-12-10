@@ -9154,7 +9154,7 @@ impl App {
         let prefix_lower = prefix.to_lowercase();
         let mut candidates: Vec<String> = read
             .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+            .filter(|entry| entry.path().is_dir())
             .filter(|entry| {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 !name.starts_with('.') && name.starts_with(&prefix_lower)
@@ -30096,6 +30096,29 @@ cyan = "#00ffff"
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("the confirm key must be handled");
         crate::app::test_support::finish_ui_jobs(app);
+    }
+
+    /// Completion offers the folders the browser's own list shows, so a folder
+    /// reached through a symbolic link can be completed as well as browsed to.
+    #[test]
+    fn path_completion_offers_a_symlinked_folder_the_browser_lists() {
+        let root = tempfile::tempdir().expect("root");
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink to a directory");
+        let typed = format!("{}/", root.path().display());
+
+        let candidates = App::path_editor_completion_candidates(&typed);
+
+        assert!(
+            candidates.contains(&format!("{}/", link.display())),
+            "the symlinked folder must be offered like the real one, got {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&format!("{}/", target.display())),
+            "the real folder beside it must still be offered, got {candidates:?}"
+        );
     }
 
     /// A typed path is the same choice as a navigated one: in a browser opened
