@@ -497,6 +497,14 @@ pub(crate) struct OneShotNotes {
     pub(crate) create_agent_started_here: bool,
 }
 
+/// Whether an apply asked for a reload to build the project list its reload's
+/// worker could not build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectListReload {
+    NotAsked,
+    AskedAfterAFailedWorker,
+}
+
 pub(crate) struct App {
     pub(crate) engine: Engine,
     pub(crate) bindings: RuntimeBindings,
@@ -869,7 +877,7 @@ pub(crate) struct App {
         Option<dux_core::engine::HandlerStatusOp<TuiConfigReloadOutcome>>,
     /// Whether the reload running now was asked for by an apply whose reload worker
     /// could not build the project list, so a second failure asks for no third.
-    pub(crate) project_list_reload_asked: bool,
+    pub(crate) project_list_reload: ProjectListReload,
     /// The Change base branch picker's in-flight branch listing, if any.
     pub(crate) pending_branch_listing: Option<PendingBranchListing>,
     /// The live agent-list filter: `Some` while filter mode is active. This is a
@@ -5264,7 +5272,7 @@ impl App {
             pending_changed_files_refresh: None,
             pending_server_flip_op: None,
             pending_config_reload_op: None,
-            project_list_reload_asked: false,
+            project_list_reload: ProjectListReload::NotAsked,
             pending_branch_listing: None,
             agent_filter: None,
             #[cfg(test)]
@@ -7292,25 +7300,25 @@ impl App {
         // until a reload's worker builds one.
         let rebuild = if let Some(projects) = self.engine.take_reloaded_projects() {
             self.engine.projects = projects;
-            self.project_list_reload_asked = false;
+            self.project_list_reload = ProjectListReload::NotAsked;
             false
         } else {
-            match worker_built {
+            match (worker_built, self.project_list_reload) {
                 // Not a reload's apply: no worker was asked for a list.
-                None => false,
+                (None, _) => false,
                 // The projects changed while the worker read them.
-                Some(true) => true,
+                (Some(true), _) => true,
                 // The worker could not read or save the list: asked again once.
-                Some(false) if self.project_list_reload_asked => {
-                    self.project_list_reload_asked = false;
+                (Some(false), ProjectListReload::AskedAfterAFailedWorker) => {
+                    self.project_list_reload = ProjectListReload::NotAsked;
                     dux_core::logger::warn(
                         "the config reload asked for to rebuild the project list could not \
                          build it either; the list stays as it is until the next reload",
                     );
                     false
                 }
-                Some(false) => {
-                    self.project_list_reload_asked = true;
+                (Some(false), ProjectListReload::NotAsked) => {
+                    self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
                     true
                 }
             }
@@ -7340,7 +7348,10 @@ impl App {
         {
             Ok(reaction) => self.apply_reaction(reaction),
             Err(err) => {
-                self.report_runtime_error("config reload for the project list failed", err.as_ref())
+                self.report_runtime_error(
+                    "config reload for the project list failed",
+                    err.as_ref(),
+                );
             }
         }
     }
