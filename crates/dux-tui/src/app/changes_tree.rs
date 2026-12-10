@@ -2351,6 +2351,20 @@ mod tests {
         );
     }
 
+    /// A folder listing that failed names the folder as a chip in the sentence
+    /// saying it could not be listed.
+    #[test]
+    fn a_failed_folder_listing_draws_the_folder_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+        app.handle_key(enter()).unwrap();
+        assert_eq!(app.changes_tree.pending_listings.len(), 1);
+        let pending = app.changes_tree.pending_listings.remove(0);
+        let label = format!("{}/", pending.dir);
+        app.apply_folder_listing(&pending, Err("git could not read it".to_string()));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert_status_has_prose_chips(&app, &[label.as_str()], "failed folder listing");
+    }
+
     /// A listing superseded by a newer one for the same folder answers late:
     /// its answer is dropped, and it must not take the newer listing's spinner
     /// with it, since both share the folder's status key.
