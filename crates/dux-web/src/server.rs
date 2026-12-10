@@ -8906,6 +8906,101 @@ mod tests {
         );
     }
 
+    /// The per-agent tab sub-quota's slot is held for as long as the socket the
+    /// route opened is open, and freed once it closes.
+    #[tokio::test]
+    async fn the_per_agent_tab_quota_holds_a_slot_for_an_open_socket_and_frees_it_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let (tab, _) = handle
+            .create_agent_tab("s1".to_string(), None, None)
+            .await
+            .expect("an extra tab");
+        let params = crate::server::RouterParams::plain_http()
+            .with_max_websocket_connections(8, 8, 8, 8, 1);
+        let (addr, state) = serve_with_state(handle, params).await;
+        let count = || {
+            state
+                .tab_ws_counts
+                .lock()
+                .expect("not poisoned")
+                .get("s1")
+                .copied()
+        };
+        let url = format!("ws://{addr}/ws/sessions/s1/tabs/{tab}/pty");
+        let socket = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("the socket opens")
+            .0;
+        wait_for_tab_count(&count, Some(1)).await;
+
+        // A second socket over the one-slot limit is refused, and the open one
+        // keeps its slot.
+        assert!(
+            tokio_tungstenite::connect_async(&url).await.is_err(),
+            "a second socket over the cap is refused"
+        );
+        assert_eq!(count(), Some(1), "a refused socket leaves the count alone");
+
+        drop(socket);
+        wait_for_tab_count(&count, None).await;
+    }
+
+    /// Serve `handle` and hand back the state the app serves, through a probe route.
+    async fn serve_with_state(
+        handle: crate::engine_actor::EngineHandle,
+        params: crate::server::RouterParams,
+    ) -> (SocketAddr, AppState) {
+        let slot: Arc<std::sync::Mutex<Option<AppState>>> = Arc::default();
+        let captured = Arc::clone(&slot);
+        let probe = Router::new().route(
+            "/test/state",
+            axum::routing::get(
+                move |axum::extract::State(state): axum::extract::State<AppState>| {
+                    let captured = Arc::clone(&captured);
+                    async move {
+                        *captured.lock().unwrap() = Some(state);
+                        "ok"
+                    }
+                },
+            ),
+        );
+        let app = build_app(handle, probe, params);
+        let probe_app = app.clone();
+        let addr = serve_on_tcp(app).await;
+        let response = probe_app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/test/state")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let state = slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the probe captured the state");
+        (addr, state)
+    }
+
+    /// Poll `count` until it reads `want`, so the socket's own task has had time
+    /// to take or free its slot.
+    async fn wait_for_tab_count(count: &impl Fn() -> Option<usize>, want: Option<usize>) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while count() != want {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the per-agent tab count stayed {:?} instead of {want:?}",
+                count()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn ws_upgrade_refusals_carry_their_reason_subject_and_retry_after() {
         use crate::engine_actor::{Pass, passing_through};
