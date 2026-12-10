@@ -532,11 +532,9 @@ impl App {
         return_to: Option<Box<ProjectActionsPrompt>>,
     ) {
         if project.path_missing {
-            self.set_warning(
-                dux_core::engine::change_base_branch_path_missing_message(&project.name)
-                    .message()
-                    .to_string(),
-            );
+            self.set_warning(dux_core::engine::change_base_branch_path_missing_message(
+                &project.name,
+            ));
             return;
         }
         // One listing at a time; an earlier one's answer would be about a picker
@@ -1283,5 +1281,49 @@ mod tests {
                 "{expected:?} is a chip in {names:?}"
             );
         }
+    }
+
+    /// The names the status on the line carries as chips.
+    fn status_chip_names(app: &App) -> Vec<String> {
+        let (_, _, status) = app
+            .status
+            .most_recent_tui_status()
+            .expect("a status on the line");
+        status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// Asking to change the base branch of a project whose folder is gone is
+    /// refused, and the refusal names the project as a chip.
+    #[test]
+    fn the_missing_folder_refusal_chips_the_project() {
+        use crate::statusline::StatusTone;
+
+        let mut app = test_app(default_bindings());
+        let mut project = app.engine.projects[0].clone();
+        project.path_missing = true;
+        app.open_change_base_branch(&project, None);
+
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        assert_eq!(
+            app.status.text(),
+            format!(
+                "Cannot change base branch: path not found for \"{}\"",
+                project.name
+            )
+        );
+        assert!(
+            status_chip_names(&app).contains(&project.name),
+            "the project is a chip: {}",
+            app.status.text()
+        );
     }
 }
