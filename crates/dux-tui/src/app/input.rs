@@ -24186,11 +24186,7 @@ not_a_real_action = ["x"]
         app.mouse_layout.other_term = Some(Rect::new(21, 10, 55, 9));
         let over = app.mouse_layout.other_term.expect("the agent's grid");
         assert!(
-            app.scroll_part_under(
-                over.x + 1,
-                over.y + 1,
-                crate::app::ScrollDirection::Up
-            ),
+            app.scroll_part_under(over.x + 1, over.y + 1, crate::app::ScrollDirection::Up),
             "the wheel lands on the part without focus"
         );
         app.refresh_part_snapshot(crate::app::CenterPart::Main);
@@ -26762,7 +26758,10 @@ not_a_real_action = ["x"]
             app.pending_pr_reference_op.is_some(),
             "test premise: the paste started a lookup"
         );
-        assert!(matches!(app.prompt, PromptState::None), "the paste closed the modal");
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the paste closed the modal"
+        );
 
         // The older lookup's answer lands, carrying its own key.
         app.apply_reaction(dux_core::engine::EventReaction::OpenNewAgentPromptForPr {
@@ -26825,7 +26824,10 @@ not_a_real_action = ["x"]
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         let op_id = register_pr_lookup_op(&mut app, &project.name);
-        assert_eq!(app.pending_pr_lookup_op.as_deref(), Some(op_id.as_str()));
+        assert_eq!(
+            app.pending_pr_lookup_op,
+            crate::app::PrLookupWait::ThisScreen(op_id.clone())
+        );
 
         app.engine
             .worker_tx
@@ -26836,8 +26838,9 @@ not_a_real_action = ["x"]
             .expect("send the failure");
         app.drain_events();
 
-        assert!(
-            app.pending_pr_lookup_op.is_none(),
+        assert_eq!(
+            app.pending_pr_lookup_op,
+            crate::app::PrLookupWait::Nothing,
             "the lookup that answered must not stay the one awaited: {:?}",
             app.pending_pr_lookup_op
         );
@@ -26855,7 +26858,7 @@ not_a_real_action = ["x"]
         let pending = op.pending_status();
         let op_id = op.id().to_string();
         app.pending_pr_lookup_ops.insert(op_id.clone(), op);
-        app.pending_pr_lookup_op = Some(op_id.clone());
+        app.pending_pr_lookup_op = crate::app::PrLookupWait::ThisScreen(op_id.clone());
         app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         op_id
     }

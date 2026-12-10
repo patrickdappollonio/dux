@@ -14,7 +14,7 @@ use super::text_input::TextInput;
 use super::{
     App, CenterMode, ChangedFilesAnswer, CpuWindow, DeleteReport, DrainedEventMetadata, FocusPane,
     FullscreenOverlay, InputTarget, LaunchView, LeftItem, PersistFinalOutcome,
-    PrLookupFinalOutcome, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
+    PrLookupFinalOutcome, PrLookupWait, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
     StartupCommandLogFocus, StartupCommandLogPrompt, TuiCheckoutInspectOutcome,
     TuiConfigReloadOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     build_visual_rows, manager_selectable_rows, project_display_name,
@@ -659,8 +659,8 @@ impl App {
         let (id, succeeded) = completion;
         // The lookup that answered is no longer the one this screen awaits,
         // whether the answer opened a prompt or reported a failure.
-        if self.pending_pr_lookup_op.as_deref() == Some(id.as_str()) {
-            self.pending_pr_lookup_op = None;
+        if self.pending_pr_lookup_op == PrLookupWait::ThisScreen(id.clone()) {
+            self.pending_pr_lookup_op = PrLookupWait::Nothing;
         }
         if let Some(op) = self.pending_pr_lookup_ops.remove(&id) {
             let outcome = if succeeded {
@@ -773,12 +773,12 @@ impl App {
                 // the user started by pasting a link has superseded, opens
                 // nothing, and neither does one that arrives over a dialog or
                 // an overlay they opened.
-                let replaced = status_op_id.as_deref().is_some_and(|id| {
-                    self.pending_pr_lookup_op
-                        .as_deref()
-                        .is_some_and(|dispatched| dispatched != id)
-                });
-                let wanted = !replaced && !self.pr_lookup_superseded;
+                let replaced = match (&self.pending_pr_lookup_op, status_op_id.as_deref()) {
+                    (PrLookupWait::ThisScreen(dispatched), Some(id)) => dispatched != id,
+                    _ => false,
+                };
+                let superseded = self.pending_pr_lookup_op == PrLookupWait::Superseded;
+                let wanted = !replaced && !superseded;
                 let blocked = !matches!(self.prompt, PromptState::None)
                     || self.help_scroll.is_some()
                     || self.macro_bar.is_some()

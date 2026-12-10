@@ -8,10 +8,10 @@ use super::{
     DIFF_STATUS_KEY, DeleteAgentFocus, DeleteReport, DockLayout, FocusPane, FullscreenOverlay,
     InputTarget, KillRunningAction, KillRunningFocus, KillRunningPrompt, KillableRuntime,
     KillableRuntimeKind, LaunchView, LeftItem, NameNewAgentFocus, PendingDiff, PersistFinalOutcome,
-    PickProjectWorktreePrompt, PrLookupFinalOutcome, ProjectAction, ProjectActionsPrompt,
-    ProjectActionsTarget, ProjectChooserEntry, ProjectChooserIntent, PromptState,
-    PullRequestInputFocus, RecreateWorkingCopyFocus, ReviewCopyQuestion, RuntimeTargetId,
-    SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
+    PickProjectWorktreePrompt, PrLookupFinalOutcome, PrLookupWait, ProjectAction,
+    ProjectActionsPrompt, ProjectActionsTarget, ProjectChooserEntry, ProjectChooserIntent,
+    PromptState, PullRequestInputFocus, RecreateWorkingCopyFocus, ReviewCopyQuestion,
+    RuntimeTargetId, SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
     TuiCheckoutInspectOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     diff_read_busy, kill_running_matches, pick_project_matches, preflight_server_listeners,
     project_display_name,
@@ -1191,7 +1191,7 @@ impl App {
         self.pending_pr_reference_op = Some(op_id.clone());
         // A lookup by link is the one the user wants now, so the lookup this
         // screen was still awaiting answers into nothing.
-        self.pr_lookup_superseded = true;
+        self.pending_pr_lookup_op = PrLookupWait::Superseded;
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
 
         let worker_tx = self.engine.worker_tx.clone();
@@ -1348,8 +1348,7 @@ impl App {
         self.pending_pr_lookup_ops.insert(op_id.clone(), op);
         // The stamp for the one lookup this screen waits for; an earlier lookup
         // that answers later finds its id replaced and opens nothing.
-        self.pending_pr_lookup_op = Some(op_id.clone());
-        self.pr_lookup_superseded = false;
+        self.pending_pr_lookup_op = PrLookupWait::ThisScreen(op_id.clone());
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         let worker_tx = self.engine.worker_tx.clone();
         let policy = self.engine.github_host_policy();
@@ -6391,8 +6390,7 @@ mod tests {
             pending_persist_ops: std::collections::HashMap::new(),
             pending_worktree_ops: std::collections::HashMap::new(),
             pending_pr_lookup_ops: std::collections::HashMap::new(),
-            pending_pr_lookup_op: None,
-            pr_lookup_superseded: false,
+            pending_pr_lookup_op: PrLookupWait::Nothing,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             dispatched_pr_lookups: Vec::new(),

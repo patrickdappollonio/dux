@@ -789,7 +789,7 @@ impl App {
 
         let op = notes_status_op(purpose, Arc::clone(&explicit_waiting));
         let pending = self.engine.begin_status_op(&op);
-        self.notes_fetch_key = pending.key.clone();
+        self.notes_fetch_key.clone_from(&pending.key);
 
         thread::spawn(move || {
             let result = dux_core::release_notes::load_release_notes(&root, &version);
@@ -2118,7 +2118,9 @@ mod tests {
         // The real start puts the fetch's keyed busy on the line.
         app.spawn_release_notes_fetch(NotesFetchPurpose::Explicit);
         assert!(
-            app.status.message().contains("Fetching the dux release notes"),
+            app.status
+                .message()
+                .contains("Fetching the dux release notes"),
             "the fetch is on the line before the worker dies, got {:?}",
             app.status.message()
         );
@@ -2159,7 +2161,9 @@ mod tests {
             dux_core::statusline::BUSY_TIMEOUT,
         );
         assert!(
-            !app.status.message().contains("Fetching the dux release notes"),
+            !app.status
+                .message()
+                .contains("Fetching the dux release notes"),
             "the spinner never comes back after the sentence, got {:?}",
             app.status.message()
         );

@@ -821,12 +821,10 @@ pub(crate) struct App {
     /// the keyed busy, and the visible final comes from the downstream path.
     pub(crate) pending_pr_lookup_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PrLookupFinalOutcome>>,
-    /// The id of the pull-request lookup this screen dispatched last: an answer
-    /// carrying another id belongs to a question the user has replaced.
-    pub(crate) pending_pr_lookup_op: Option<String>,
-    /// Whether a lookup the user started by pasting a link has superseded the
-    /// one this screen awaits, so an answer to the older one opens nothing.
-    pub(crate) pr_lookup_superseded: bool,
+    /// The lookup this screen started last, and whether a lookup by link has
+    /// superseded it: an answer carrying another id, or one its link replaced,
+    /// belongs to a question the user is no longer asking.
+    pub(crate) pending_pr_lookup_op: PrLookupWait,
     /// The pull-request reference the user typed, held across a trip through the
     /// project chooser so the chosen project can be handed to the lookup.
     pub(crate) pending_pr_reference: Option<String>,
@@ -1162,6 +1160,20 @@ pub(crate) enum PrLookupFinalOutcome {
     HandedOff,
     /// The lookup failed; the engine already emitted the error.
     Failed,
+}
+
+/// Which lookup this screen is waiting on, so an answer can tell whether it is
+/// still the one the user wants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrLookupWait {
+    /// This screen awaits no lookup of its own, so an answer's id says nothing
+    /// against it: a lookup another surface started still opens its prompt.
+    Nothing,
+    /// The lookup with this op id is the one this screen started last.
+    ThisScreen(String),
+    /// A lookup the user started by pasting a link superseded the one this
+    /// screen awaited, so that lookup's answer opens nothing.
+    Superseded,
 }
 
 /// Handler-computed outcome for a worktree-picker load op: the final depends on
@@ -5230,8 +5242,7 @@ impl App {
             pending_persist_ops: HashMap::new(),
             pending_worktree_ops: HashMap::new(),
             pending_pr_lookup_ops: HashMap::new(),
-            pending_pr_lookup_op: None,
-            pr_lookup_superseded: false,
+            pending_pr_lookup_op: PrLookupWait::Nothing,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             #[cfg(test)]
