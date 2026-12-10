@@ -1736,6 +1736,11 @@ pub(crate) fn agent_search_location(
     }
 }
 
+/// A branch the record holds, or the browser's word for one it never held.
+fn recorded_branch(branch: &str) -> &str {
+    if branch.is_empty() { "Unknown" } else { branch }
+}
+
 /// Build the body lines of the Agent Info modal from a session, each with its
 /// semantic tone so the renderer never substring-matches prose.
 pub(crate) fn agent_info_lines(
@@ -1768,22 +1773,12 @@ pub(crate) fn agent_info_lines(
             ));
             // A legacy row that was never backfilled has no branch, and the
             // browser's panel says "Unknown" for it.
-            let unknown_if_empty = |branch: &str| {
-                if branch.is_empty() {
-                    "Unknown".to_string()
-                } else {
-                    branch.to_string()
-                }
-            };
             lines.push((
-                format!(
-                    "Original:     {}",
-                    unknown_if_empty(&managed.initial_branch)
-                ),
+                format!("Original:     {}", recorded_branch(&managed.initial_branch)),
                 AgentInfoTone::Neutral,
             ));
             lines.push((
-                format!("Forked from:  {}", unknown_if_empty(&managed.source_branch)),
+                format!("Forked from:  {}", recorded_branch(&managed.source_branch)),
                 AgentInfoTone::Neutral,
             ));
             if branch_drifted(&managed.branch_name, &managed.initial_branch) {
