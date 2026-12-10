@@ -786,6 +786,9 @@ pub(crate) struct App {
     pub(crate) url_opener: UrlOpener,
     /// Active text selection in the startup command log output pane, if any.
     pub(crate) startup_log_selection: Option<TerminalSelection>,
+    /// The wrapped log row that row 0 of `startup_log_selection` names: a
+    /// selection's rows are `u16`, and a log can run past that many rows.
+    pub(crate) startup_log_selection_base: u32,
     /// When set, the run loop exits with [`RunExit::FlipToServer`], handing the
     /// pre-bound listeners and their URLs to the web server in the same process.
     pub(crate) pending_server_flip: Option<PendingServerFlip>,
@@ -5236,6 +5239,7 @@ impl App {
             last_link_open: None,
             url_opener: default_url_opener(),
             startup_log_selection: None,
+            startup_log_selection_base: 0,
             pending_server_flip: None,
             drawn_ptys: Vec::new(),
             published_ptys: None,

@@ -6379,6 +6379,7 @@ mod tests {
             last_link_open: None,
             url_opener: default_url_opener(),
             startup_log_selection: None,
+            startup_log_selection_base: 0,
             pending_server_flip: None,
             drawn_ptys: Vec::new(),
             published_ptys: None,

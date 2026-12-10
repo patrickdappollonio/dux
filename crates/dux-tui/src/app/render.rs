@@ -462,14 +462,15 @@ fn render_macro_body_lines(frame: &mut Frame<'_>, text_inner: Rect, input: &Text
 }
 
 /// Paint the fullscreen startup log's visible rows from `scroll` down, in the search
-/// style where the row matches `query` and inside a live selection.
+/// style where the row matches `query` and inside a live selection, whose row 0
+/// is log row `base`.
 fn paint_startup_log_rows(
     frame: &mut Frame<'_>,
     term_area: Rect,
     (lines, scroll): (&[String], u32),
     query: &str,
     theme: &Theme,
-    selection: Option<&crate::app::TerminalSelection>,
+    (selection, base): (Option<&crate::app::TerminalSelection>, u32),
 ) {
     for (row, line) in lines
         .iter()
@@ -487,12 +488,11 @@ fn paint_startup_log_rows(
             if col >= term_area.width {
                 break;
             }
+            let log_row = scroll.saturating_add(u32::from(usize_to_u16_wrapping(row)));
             let selected = selection.is_some_and(|selection| {
                 selection.anchor != selection.end
-                    && selection.contains(
-                        u16::try_from(u32_to_usize(scroll) + row).unwrap_or(u16::MAX),
-                        col,
-                    )
+                    && crate::app::input::startup_log_selection_row(base, log_row)
+                        .is_some_and(|row| selection.contains(row, col))
             });
             let style = if selected {
                 theme.selection_style()
@@ -12546,15 +12546,15 @@ impl App {
                     break;
                 }
                 let x = body_inner.x + display_col;
+                let log_row =
+                    scroll_offset.saturating_add(u32::from(usize_to_u16_wrapping(display_row)));
                 let selected = selection.is_some_and(|selection| {
                     selection.anchor != selection.end
-                        && selection.contains(
-                            u16::try_from(
-                                scroll_offset + u32::from(usize_to_u16_wrapping(display_row)),
-                            )
-                            .unwrap_or(u16::MAX),
-                            display_col,
+                        && crate::app::input::startup_log_selection_row(
+                            self.startup_log_selection_base,
+                            log_row,
                         )
+                        .is_some_and(|row| selection.contains(row, display_col))
                 });
                 let style = if selected {
                     self.theme.selection_style()
@@ -14632,7 +14632,7 @@ impl App {
             (lines.as_ref(), viewer.scroll_offset),
             &query,
             &self.theme,
-            selection,
+            (selection, self.startup_log_selection_base),
         );
 
         // The marker sits in the right border column: the log paints cell by cell, so

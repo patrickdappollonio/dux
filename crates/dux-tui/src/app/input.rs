@@ -1015,6 +1015,14 @@ pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec
     lines
 }
 
+/// The selection row that names wrapped log row `log_row`, for a startup-log
+/// selection whose row 0 is `base`; `None` for a row it cannot name.
+pub(crate) fn startup_log_selection_row(base: u32, log_row: u32) -> Option<u16> {
+    log_row
+        .checked_sub(base)
+        .and_then(|row| u16::try_from(row).ok())
+}
+
 /// The glyphs of one wrapped startup-log row with their start columns. This is
 /// the one place the log's columns are decided, for drawing and selection copy.
 pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
@@ -13360,41 +13368,34 @@ impl App {
         assemble_selection_text(&selected, start.row, start.col, end.row)
     }
 
-    /// Where the startup log's body was drawn and how far it is scrolled: the
-    /// promoted picker's body, or the fullscreen viewer's while it is up. A
-    /// point in the grid is a `u16` row, so an offset past its last row names
-    /// that row.
-    fn startup_log_geometry(&self) -> Option<(Rect, u16)> {
+    /// Where the startup log's body was drawn and how far it is scrolled, in
+    /// wrapped rows: the promoted picker's body, or the fullscreen viewer's
+    /// while it is up.
+    fn startup_log_geometry(&self) -> Option<(Rect, u32)> {
         if let (
             PromptState::StartupCommandLogs(prompt),
             OverlayMouseLayout::StartupCommandLogs { body, .. },
         ) = (&self.prompt, self.overlay_layout.active)
         {
-            return Some((
-                body,
-                u16::try_from(prompt.scroll_offset).unwrap_or(u16::MAX),
-            ));
+            return Some((body, prompt.scroll_offset));
         }
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return None;
         }
         let body = self.mouse_layout.focused_term?;
         let viewer = self.startup_log_viewer.as_ref()?;
-        Some((
-            body,
-            u16::try_from(viewer.scroll_offset).unwrap_or(u16::MAX),
-        ))
+        Some((body, viewer.scroll_offset))
     }
 
-    fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
+    /// The wrapped log row and column under a screen point inside the body.
+    fn screen_to_startup_log_row(&self, screen_col: u16, screen_row: u16) -> Option<(u32, u16)> {
         let (body, scroll_offset) = self.startup_log_geometry()?;
         let (col, row) = relative_point(body, screen_col, screen_row)?;
-        Some(TermGridPos {
-            row: scroll_offset.saturating_add(row),
-            col,
-        })
+        Some((scroll_offset.saturating_add(u32::from(row)), col))
     }
 
+    /// The selection point under a screen point, clamped into the body, counted
+    /// from `startup_log_selection_base`.
     fn screen_to_startup_log_grid_clamped(
         &self,
         screen_col: u16,
@@ -13402,8 +13403,11 @@ impl App {
     ) -> Option<TermGridPos> {
         let (body, scroll_offset) = self.startup_log_geometry()?;
         let (col, row) = relative_point_clamped(body, screen_col, screen_row);
+        let log_row = scroll_offset
+            .saturating_add(u32::from(row))
+            .saturating_sub(self.startup_log_selection_base);
         Some(TermGridPos {
-            row: scroll_offset.saturating_add(row),
+            row: u16::try_from(log_row).unwrap_or(u16::MAX),
             col,
         })
     }
@@ -13411,7 +13415,18 @@ impl App {
     fn handle_startup_log_selection_mouse(&mut self, mouse_ev: MouseEvent) -> bool {
         match mouse_ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(pos) = self.screen_to_startup_log_grid(mouse_ev.column, mouse_ev.row) {
+                if let Some((log_row, col)) =
+                    self.screen_to_startup_log_row(mouse_ev.column, mouse_ev.row)
+                {
+                    // The anchor sits mid-range, so a drag can reach as far
+                    // above it as below.
+                    self.startup_log_selection_base =
+                        log_row.saturating_sub(u32::from(u16::MAX / 2));
+                    let pos = TermGridPos {
+                        row: startup_log_selection_row(self.startup_log_selection_base, log_row)
+                            .unwrap_or(u16::MAX),
+                        col,
+                    };
                     self.startup_log_selection = Some(TerminalSelection {
                         anchor: pos,
                         end: pos,
@@ -13497,8 +13512,9 @@ impl App {
         let lines = crate::app::startup_log_rows(content, kept, wrap_width, width);
         let (start, end) = sel.ordered();
         let mut selected = Vec::new();
+        let base = crate::numeric::u32_to_usize(self.startup_log_selection_base);
         for row in start.row..=end.row {
-            let Some(line) = lines.get(usize::from(row)) else {
+            let Some(line) = lines.get(base + usize::from(row)) else {
                 continue;
             };
             let start_col = if row == start.row { start.col } else { 0 };
@@ -33261,6 +33277,184 @@ cyan = "#00ffff"
             COPIED.lock().expect("the test's clipboard lock").as_str(),
             "line 10\nline 11\nline 12",
             "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Lines past the 65,535th wrapped row of a long startup log, the first
+    /// drawn at `scroll`.
+    const PAST_THE_U16_ROWS: (usize, u32) = (70_000, 69_000);
+
+    fn long_startup_log(prefix: &str) -> String {
+        (0..PAST_THE_U16_ROWS.0)
+            .map(|i| format!("{prefix} {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Drag over the first three rows drawn in `body`, checking that exactly
+    /// those rows are highlighted, then release, which copies them.
+    fn drag_over_the_first_three_drawn_rows(app: &mut App, body: Rect) {
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        let highlighted = render_at(app, 120, 40);
+        for row in 0..body.height {
+            assert_eq!(
+                highlighted[(body.x, body.y + row)].bg == app.theme.selection_bg,
+                row <= 2,
+                "drawn row {row} is highlighted only inside the drag"
+            );
+        }
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(app, "startup command log clipboard copy status", |app| {
+            app.status.text() == "Startup command log text copied to clipboard."
+        });
+    }
+
+    /// In the fullscreen startup log scrolled past its 65,535th row, a drag
+    /// highlights and copies the lines drawn under it.
+    #[test]
+    fn a_drag_in_the_fullscreen_log_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "log line 69000\nlog line 69001\nlog line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// The same drag in the startup-log dialog's output body.
+    #[test]
+    fn a_drag_in_the_log_dialog_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: long_startup_log("output line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        render_at(&mut app, 120, 40);
+        let OverlayMouseLayout::StartupCommandLogs { body, .. } = app.overlay_layout.active else {
+            panic!("expected the startup command logs layout");
+        };
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "output line 69000\noutput line 69001\noutput line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Paging down the fullscreen startup log a page at a time reaches the last
+    /// line of a log longer than 65,535 wrapped rows.
+    #[test]
+    fn paging_the_fullscreen_log_past_the_u16_rows_reaches_its_last_line() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+
+        // Paging until the view stops moving: the loop ends on its own either way.
+        for _ in 0..=PAST_THE_U16_ROWS.0 {
+            let before = app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset;
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .expect("the page key");
+            if app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset
+                == before
+            {
+                break;
+            }
+        }
+
+        let drawn = render_at(&mut app, 120, 40);
+        let shown = (0..drawn.area.height)
+            .map(|y| {
+                (0..drawn.area.width)
+                    .map(|x| drawn[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shown.contains(&format!("log line {}", PAST_THE_U16_ROWS.0 - 1)),
+            "paging must reach the log's last line: {shown}"
         );
     }
 
