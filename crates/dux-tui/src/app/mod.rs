@@ -6244,7 +6244,7 @@ impl App {
 
     /// Put a UI hint on the status line, keyed under one key so a newer hint replaces the older in
     /// place rather than queueing behind it.
-    pub(crate) fn set_ui_hint(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_ui_hint(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status.set(
             Instant::now(),
             Some(UI_HINT_KEY.to_string()),
@@ -6276,7 +6276,10 @@ impl App {
 
     /// The same slot, for a hint that has to warn: the toggle worked but left
     /// the user somewhere they need to know about.
-    pub(crate) fn set_ui_hint_warning(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_ui_hint_warning(
+        &mut self,
+        message: impl Into<dux_core::status_text::StatusText>,
+    ) {
         self.status.set(
             Instant::now(),
             Some(UI_HINT_KEY.to_string()),
@@ -6335,12 +6338,12 @@ impl App {
     /// Set an anonymous (unkeyed) `Busy` status; production busy states ride a keyed status op,
     /// so this remains only as a test helper that simulates an unrelated busy on screen.
     #[cfg(test)]
-    pub(crate) fn set_busy(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_busy(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status
             .set(Instant::now(), None, StatusTone::Busy, message);
     }
 
-    pub(crate) fn set_warning(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_warning(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status
             .set(Instant::now(), None, StatusTone::Warning, message);
     }
@@ -6349,7 +6352,7 @@ impl App {
     /// generation it wrote, so the producer can retire its own message later.
     pub(crate) fn set_pinned_warning(
         &mut self,
-        message: impl Into<String>,
+        message: impl Into<dux_core::status_text::StatusText>,
     ) -> dux_core::statusline::Generation {
         let generation = self
             .status
@@ -12535,6 +12538,13 @@ mod pinned_warning_tests {
                 dux_core::prose::ProseSegment::Text(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_warning_keeps_the_chips_of_the_sentence_it_is_handed() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "warning"), ["demo"]);
     }
 
     /// A changed-files read names its agent, and the palette's unknown command

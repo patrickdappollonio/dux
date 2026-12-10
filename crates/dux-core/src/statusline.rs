@@ -537,13 +537,13 @@ impl KeyedStatusController {
         now: Instant,
         key: Option<String>,
         tone: StatusTone,
-        message: impl Into<String>,
+        message: impl Into<StatusText>,
     ) -> Generation {
         self.set_scoped(
             now,
             key,
             tone,
-            StatusText::plain(message),
+            message,
             StatusScope::All,
             Stickiness::Dismisses,
         )
@@ -2394,6 +2394,26 @@ mod tests {
         assert_eq!(
             anon.segments, None,
             "a plain sentence has no parts to carry"
+        );
+    }
+
+    #[test]
+    fn the_keyed_setter_keeps_a_named_sentence_s_segments() {
+        let t0 = Instant::now();
+        let mut c = KeyedStatusController::emitting_finals();
+        c.set(t0, Some("checkout".into()), StatusTone::Info, named());
+        let (_, _, keyed) = c.most_recent_tui_status().expect("keyed status");
+        assert_eq!(
+            keyed.segments(),
+            named().segments(),
+            "a keyed set flattened the sentence it was handed"
+        );
+        c.set(t0, None, StatusTone::Warning, named());
+        let (_, _, unkeyed) = c.most_recent_tui_status().expect("unkeyed status");
+        assert_eq!(
+            unkeyed.segments(),
+            named().segments(),
+            "an unkeyed set flattened the sentence it was handed"
         );
     }
 
