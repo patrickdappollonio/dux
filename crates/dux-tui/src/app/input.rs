@@ -16318,6 +16318,23 @@ not_a_real_action = ["x"]
         assert!(app.status.text().contains("No agent session selected"));
     }
 
+    /// A rename with nothing selected says what to do next, in the words the
+    /// agent info refusal uses.
+    #[test]
+    fn open_rename_session_without_selection_says_what_to_select() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+
+        app.open_rename_session();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            app.status.text(),
+            "No agent session selected. Select an agent to rename it."
+        );
+    }
+
     #[test]
     fn agent_info_prompt_esc_enter_space_dismiss() {
         // Esc (CloseOverlay), Enter (Confirm), and Space (focused Close button)

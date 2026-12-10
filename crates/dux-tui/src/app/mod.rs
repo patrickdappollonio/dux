@@ -8327,7 +8327,7 @@ impl App {
                 self.spawn_rename_pushed_probe(&session.id);
             }
         } else {
-            self.set_error("No agent session selected.");
+            self.set_error("No agent session selected. Select an agent to rename it.");
         }
     }
 
