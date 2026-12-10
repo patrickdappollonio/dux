@@ -27545,12 +27545,32 @@ mod tests {
         }
     }
 
-    /// The drawn pull-request form's fields each keep an input row, and its
-    /// review-copy box (when its outlook asks for one) and choose-existing
-    /// button are drawn whole inside `inner`.
-    fn assert_pr_form_controls_inside(app: &App, inner: Rect, context: &str) {
+    /// The text drawn inside `rect`, one space between rows so a word the
+    /// renderer wrapped across them still reads whole.
+    fn rect_text(buf: &ratatui::buffer::Buffer, rect: Rect) -> String {
+        (rect.y..rect.bottom())
+            .map(|y| {
+                (rect.x..rect.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The drawn pull-request form's controls sit whole inside `inner`: each
+    /// field's own row shows what it holds, the review-copy box shows its own
+    /// label when the form asks that question, and no rectangle reaches outside.
+    fn assert_pr_form_controls_inside(
+        app: &App,
+        buf: &ratatui::buffer::Buffer,
+        inner: Rect,
+        context: &str,
+    ) {
         let PromptState::CloneProject {
             pull_request: Some(form),
+            agent_name,
+            destination,
             ..
         } = &app.prompt
         else {
@@ -27561,8 +27581,8 @@ mod tests {
             dux_core::status_text::ReviewCopyOutlook::Needed { .. }
         );
         let OverlayMouseLayout::CloneProject {
-            destination,
-            agent_name,
+            destination: destination_rect,
+            agent_name: agent_name_rect,
             review_copy_checkbox,
             choose_existing,
             ..
@@ -27570,10 +27590,19 @@ mod tests {
         else {
             panic!("the pull-request form publishes its layout");
         };
-        for (field, rect) in [("folder", destination), ("name", agent_name)] {
+        // A control is drawn whole inside the form, not just at its top-left.
+        let inside = |rect: Rect| rect.height > 0 && inner.intersection(rect) == rect;
+        for (field, rect, held) in [
+            ("folder", *destination_rect, destination.text.as_str()),
+            ("name", *agent_name_rect, agent_name.text.as_str()),
+        ] {
             assert!(
-                rect.height == 1 && inner.contains(rect.as_position()),
+                rect.height == 1 && inside(rect),
                 "the {field} field keeps its input row {context}"
+            );
+            assert!(
+                rect_text(buf, rect).contains(held),
+                "the {field} field's own row must show {held:?} {context}"
             );
         }
         assert_eq!(
@@ -27583,13 +27612,17 @@ mod tests {
         );
         if let Some(checkbox) = review_copy_checkbox {
             assert!(
-                inner.intersection(checkbox.rect) == checkbox.rect && checkbox.rect.height > 0,
+                inside(checkbox.rect),
                 "the review-copy box is drawn whole {context}"
+            );
+            assert!(
+                rect_text(buf, checkbox.rect).contains(PR_REVIEW_COPY_LABEL),
+                "the review-copy box's own label must be on screen {context}"
             );
         }
         let button = choose_existing.expect("the choose-existing button is drawn");
         assert!(
-            inner.intersection(button) == button && button.height == BUTTON_HEIGHT,
+            inside(button) && button.height == BUTTON_HEIGHT,
             "the choose-existing button is drawn whole inside the form {context}"
         );
     }
@@ -27651,11 +27684,7 @@ mod tests {
                 "the fixture's error wraps to four rows ({state}):\n{screen}"
             );
             let context = format!("({state}):\n{screen}");
-            assert_pr_form_controls_inside(&app, inner, &context);
-            assert!(
-                text.contains("/srv/mine") && text.contains("fix-auth"),
-                "both fields show what they hold {context}"
-            );
+            assert_pr_form_controls_inside(&app, buf, inner, &context);
             assert!(
                 text.contains(PR_CHOOSE_EXISTING_LABEL),
                 "the choose-existing button shows its label {context}"
