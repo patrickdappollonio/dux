@@ -26711,6 +26711,65 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// An earlier lookup that answers after the later one already answered
+    /// still opens nothing, whether the later one failed or its prompt was
+    /// opened and closed.
+    #[test]
+    fn an_earlier_lookup_answering_after_the_later_one_opens_nothing() {
+        let endings: [(&str, bool); 2] = [
+            ("the later lookup failed", false),
+            ("the later lookup's prompt was closed", true),
+        ];
+        for (what, later_succeeds) in endings {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            let earlier = register_pr_lookup_op(&mut app, &project.name);
+            let later = register_pr_lookup_op(&mut app, &project.name);
+
+            let later_result = if later_succeeds {
+                Ok(resolved_pull_request(&project, 43, "feature/later"))
+            } else {
+                Err("gh pr view failed".into())
+            };
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: later_result,
+                    status_op_id: Some(later),
+                })
+                .expect("send the later answer");
+            app.drain_events();
+            if later_succeeds {
+                assert!(
+                    matches!(app.prompt, PromptState::NameNewAgent { .. }),
+                    "test premise: the later lookup opened its prompt, got {:?}",
+                    app.prompt
+                );
+                app.handle_key(key(KeyCode::Esc)).expect("close the prompt");
+            }
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "test premise: nothing is open when {what}, got {:?}",
+                app.prompt
+            );
+
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: Ok(resolved_pull_request(&project, 41, "feature/earlier")),
+                    status_op_id: Some(earlier),
+                })
+                .expect("send the earlier answer");
+            app.drain_events();
+
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "the earlier lookup must not open its prompt after {what}, got {:?}",
+                app.prompt
+            );
+        }
+    }
+
     /// A lookup that answers after the user opened another dialog leaves that
     /// dialog alone: the prompt is not theirs to open over any more.
     #[test]

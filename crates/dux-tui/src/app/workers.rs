@@ -775,6 +775,9 @@ impl App {
                 // an overlay they opened.
                 let replaced = match (&self.pending_pr_lookup_op, status_op_id.as_deref()) {
                     (PrLookupWait::ThisScreen(dispatched), Some(id)) => dispatched != id,
+                    // Still held here, so this screen started it and has
+                    // stopped awaiting it since.
+                    (_, Some(id)) => self.pending_pr_lookup_ops.contains_key(id),
                     _ => false,
                 };
                 let superseded = self.pending_pr_lookup_op == PrLookupWait::Superseded;
