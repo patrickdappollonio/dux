@@ -10961,7 +10961,9 @@ impl App {
         let checkbox = Checkbox::new(checkbox_label)
             .checked(CheckMark::from(*randomize_name))
             .state(checkbox_state);
-        let checkbox_height = checkbox.height_at(inner_width).saturating_add(1);
+        let hint_rows = u16::try_from(self.clone_pet_name_hint_lines(inner_width).len())
+            .unwrap_or(u16::MAX);
+        let checkbox_height = checkbox.height_at(inner_width).saturating_add(hint_rows);
         let area = self.centered_modal_exact(dialog_width, 17 + checkbox_height, frame.area());
         let inner = self
             .open_modal_frame(frame, "Clone a Repository", area)
@@ -11008,19 +11010,13 @@ impl App {
             *focus,
         );
 
-        let (checkbox_rect, _) = self.render_overlay_checkbox(
+        let checkbox_rect = self.render_wrapped_checkbox_hint(
             frame,
             checkbox_area,
             checkbox_label,
             CheckMark::from(*randomize_name),
             checkbox_state,
-            Some(Line::from(Span::styled(
-                format!(
-                    "{}Fills the name with a fresh pet-tool name",
-                    Checkbox::indent()
-                ),
-                Style::default().fg(self.theme.hint_desc_fg),
-            ))),
+            self.clone_pet_name_hint_lines(checkbox_area.width),
         );
 
         Paragraph::new(self.clone_project_hints(*focus, hint_area.width))
@@ -13411,8 +13407,11 @@ impl App {
         // always copy and the other flows never do.
         let show_copy_checkbox = matches!(request, CreateAgentRequest::NewProject { .. });
         let copy_checkbox_height = if show_copy_checkbox {
-            let copy_checkbox = Checkbox::new(NAME_NEW_AGENT_COPY_LABEL);
-            copy_checkbox.height_at(inner_width).saturating_add(1)
+            let hint = self.copy_changes_hint_lines(inner_width);
+            let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
+            Checkbox::new(NAME_NEW_AGENT_COPY_LABEL)
+                .height_at(inner_width)
+                .saturating_add(hint_rows)
         } else {
             0
         };
@@ -13447,13 +13446,30 @@ impl App {
         mark: CheckMark,
         state: CheckboxState,
     ) -> Rect {
-        let (_, box_height) =
-            self.render_overlay_checkbox(frame, area, PET_NAME_LABEL, mark, state, None);
-        // The hint wraps rather than ending at the dialog's edge, where a
-        // narrow terminal would cut it with no mark. It is clipped to the rows
-        // the box was given, so a short dialog never paints over the control
-        // below it, and its rows stay part of the box's click target.
-        let hint = self.pet_name_hint_lines(area.width);
+        self.render_wrapped_checkbox_hint(
+            frame,
+            area,
+            PET_NAME_LABEL,
+            mark,
+            state,
+            self.pet_name_hint_lines(area.width),
+        )
+    }
+
+    /// A checkbox whose hint wraps rather than ending at the dialog's edge,
+    /// where a narrow terminal would cut it with no mark. The hint is clipped
+    /// to the rows the box was given, so a short dialog never paints over the
+    /// control below it, and its rows stay part of the box's click target.
+    fn render_wrapped_checkbox_hint(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        label: &str,
+        mark: CheckMark,
+        state: CheckboxState,
+        hint: Vec<Line<'static>>,
+    ) -> Rect {
+        let (_, box_height) = self.render_overlay_checkbox(frame, area, label, mark, state, None);
         let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
         let bounds = area.intersection(frame.area());
         let hint_area = Rect {
@@ -13485,6 +13501,28 @@ impl App {
     fn pet_name_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
         self.hanging_prose_lines(
             &Prose::new().text("Fills this prompt with a fresh pet-tool name"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
+    }
+
+    /// The copy-changes box's hint, wrapped to `width` and indented under its
+    /// label.
+    fn copy_changes_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Requires the checkout to be on the same commit"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
+    }
+
+    /// The clone form's pet-name hint, wrapped to `width` and indented under
+    /// its label.
+    fn clone_pet_name_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Fills the name with a fresh pet-tool name"),
             Style::default().fg(self.theme.hint_desc_fg),
             Checkbox::indent(),
             width,
@@ -13524,21 +13562,14 @@ impl App {
         );
 
         let copy_checkbox_rect = if show_copy_checkbox {
-            let (rect, _) = self.render_overlay_checkbox(
+            Some(self.render_wrapped_checkbox_hint(
                 frame,
                 copy_checkbox_area,
                 NAME_NEW_AGENT_COPY_LABEL,
                 CheckMark::from(*copy_changes),
                 CheckboxState::of(*focus, NameNewAgentFocus::CopyChangesCheckbox),
-                Some(Line::from(Span::styled(
-                    format!(
-                        "{}Requires the checkout to be on the same commit",
-                        Checkbox::indent()
-                    ),
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ))),
-            );
-            Some(rect)
+                self.copy_changes_hint_lines(copy_checkbox_area.width),
+            ))
         } else {
             None
         };
@@ -29846,6 +29877,56 @@ mod tests {
         assert!(
             text.contains("The agent runs in "),
             "the folder's prose must be whole too:\n{text}"
+        );
+    }
+
+    /// The copy-changes box's hint wraps to the dialog's width and stays in
+    /// the rows the box was given, instead of ending at its border.
+    #[test]
+    fn the_copy_changes_hint_wraps_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = name_new_agent_prompt(&app);
+        let mut terminal = Terminal::new(TestBackend::new(44, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("on the same commit"),
+            "the copy-changes hint must be whole at 44 columns:\n{text}"
+        );
+    }
+
+    /// The clone form's pet-name hint wraps to the form's width and stays in
+    /// the rows the box was given, instead of ending at its border.
+    #[test]
+    fn the_clone_form_pet_name_hint_wraps_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::CloneProject {
+            address: TextInput::new(),
+            destination: TextInput::with_text("/srv/mine".to_string()),
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv"),
+            agent_name: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Address,
+            pull_request: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(40, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("fresh pet-tool name"),
+            "the pet-name hint must be whole at 40 columns:\n{text}"
         );
     }
 
