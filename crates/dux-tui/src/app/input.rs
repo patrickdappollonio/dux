@@ -10335,10 +10335,13 @@ impl App {
         let msg = match &request {
             CreateAgentRequest::NewProject { project, .. }
             | CreateAgentRequest::PullRequest { project, .. } => {
-                format!(
-                    "Attaching to existing branch \"{branch_name}\" for project \"{}\" and launching a fresh session...",
-                    project.name
-                )
+                dux_core::status_text![
+                    "Attaching to existing branch ",
+                    q(&branch_name),
+                    " for project ",
+                    q(&project.name),
+                    " and launching a fresh session..."
+                ]
             }
             // Unreachable: only the two arms above raise the existing-branch
             // confirmation, and a standalone create makes no branch.
@@ -44681,5 +44684,41 @@ cyan = "#00ffff"
                 "the agent must be a chip in {segments:?}"
             );
         }
+    }
+
+    /// Confirming a create onto a branch that already exists names that branch
+    /// and the project as chips.
+    #[test]
+    fn the_existing_branch_create_busy_draws_the_branch_and_project_as_chips() {
+        let mut app = test_app(default_bindings());
+        let request = CreateAgentRequest::NewProject {
+            project: app.engine.projects[0].clone(),
+            custom_name: None,
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        };
+        app.prompt = PromptState::ConfirmUseExistingBranch {
+            request,
+            branch_name: "feature".to_string(),
+            location: crate::git::BranchLocation::Local,
+            focus: ConfirmFocus::Confirm,
+        };
+        app.resolve_confirm_use_existing_branch(ConfirmAnswer::Confirm);
+        drain_until(&mut app, "existing-branch create busy", |app| {
+            app.status.text().contains("Attaching to existing branch")
+        });
+        let names = status_chip_names(&app, "existing-branch create busy");
+        assert!(
+            names.contains(&"feature".to_string()),
+            "the branch must be a chip: {}",
+            app.status.text()
+        );
+        assert!(
+            names.contains(&"demo".to_string()),
+            "the project must be a chip: {}",
+            app.status.text()
+        );
     }
 }
