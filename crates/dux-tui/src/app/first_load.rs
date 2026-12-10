@@ -1036,7 +1036,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::OverlayMouseLayout;
-    use crate::app::components::scroll_marker_rect;
+    use crate::app::components::{MARKER_GLYPHS, scroll_marker_rect};
     use crate::app::test_support::{default_bindings, test_app};
     use crate::app::text_input::TextInput;
     use crate::keybindings::Action;
@@ -2161,10 +2161,9 @@ mod tests {
     #[test]
     fn the_scroll_marker_never_occupies_a_cell_content_could_use() {
         // The marker sits in the modal's right BORDER column, which is chrome by
-        // construction, so no content cell can ever collide with it. (The prose
-        // column's own last column is NOT safe: `wrap` emits an over-long
-        // unbreakable word as a line wider than the wrap width, and the
-        // `Paragraph` then fills the pane's full width including that column.)
+        // construction, so no content cell can ever collide with it: the prose is
+        // wrapped to the content width, which `wrap` keeps by breaking an
+        // over-long word at grapheme boundaries.
         for (aw, ah) in [(90u16, 21u16), (68, 21), (60, 21), (30, 12), (8, 6)] {
             let area = Rect::new(3, 2, aw, ah);
             // The two shapes the renderer actually produces: the prose column to
@@ -2196,6 +2195,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A notes screen with more prose than fits draws its marker in the modal's
+    /// right border column: never inside the prose, and never left out.
+    #[test]
+    fn the_overflowing_notes_screen_draws_its_marker_in_the_right_border_column() {
+        let mut app = test_app(default_bindings());
+        let notes = ReleaseNotes {
+            version: "v0.7.0".to_string(),
+            headline: "Quieter plumbing, louder failures".to_string(),
+            paragraphs: (0..40)
+                .map(|n| format!("Paragraph {n} is ordinary prose that wraps inside the column."))
+                .collect(),
+            sections: vec!["A section title".to_string()],
+            html_url: "https://github.com/patrickdappollonio/dux/releases/tag/v0.7.0".to_string(),
+        };
+        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Skip));
+
+        let mut terminal = Terminal::new(TestBackend::new(OVERFLOW_TERM.0, OVERFLOW_TERM.1))
+            .expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+
+        let marks: Vec<(u16, u16)> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|(x, y)| MARKER_GLYPHS.contains(&buf[(*x, *y)].symbol()))
+            .collect();
+        assert_eq!(
+            marks.len(),
+            1,
+            "an overflowing notes screen draws exactly one marker: {marks:?}"
+        );
+        let (x, y) = marks[0];
+
+        // The modal's right border column runs through the marker's own row: the
+        // border cell above and below it is where the marker must sit.
+        assert!(
+            y > 0 && y + 1 < buf.area.height,
+            "the marker's row {y} has no border cell beside it"
+        );
+        assert_eq!(
+            buf[(x, y - 1)].symbol(),
+            "│",
+            "the marker at ({x},{y}) is not in the modal's right border column"
+        );
+        assert_eq!(
+            buf[(x, y + 1)].symbol(),
+            "│",
+            "the marker at ({x},{y}) is not in the modal's right border column"
+        );
     }
 
     // ── keys and mouse ───────────────────────────────────────────────────
