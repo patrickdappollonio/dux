@@ -1112,6 +1112,7 @@ impl App {
             ]);
             return;
         }
+        let mut failure: Option<dux_core::status_text::StatusText> = None;
         match saved {
             Some(Ok(BaseSaved::Saved)) => {
                 let mut candidate = self.engine.config.clone();
@@ -1121,24 +1122,37 @@ impl App {
                     WaitedSave::Saved => self.engine.config.projects = candidate.projects,
                     WaitedSave::NotSaved(error) => {
                         self.engine.config.projects = candidate.projects;
-                        self.set_error(format!(
-                            "Project branch was detected, but config.toml could not be \
-                             updated: {error}"
-                        ));
+                        failure = Some(
+                            format!(
+                                "Project branch was detected, but config.toml could not be \
+                                 updated: {error}"
+                            )
+                            .into(),
+                        );
                     }
-                    WaitedSave::InTheWay(refusal) => self.set_error(format!(
-                        "Project branch was detected, but config.toml was not updated. {}",
-                        self.engine.terminal_refusal(&refusal)
-                    )),
+                    WaitedSave::InTheWay(refusal) => {
+                        failure = Some(
+                            format!(
+                                "Project branch was detected, but config.toml was not updated. {}",
+                                self.engine.terminal_refusal(&refusal)
+                            )
+                            .into(),
+                        );
+                    }
                     WaitedSave::StillWriting(busy) => {
                         self.apply_reaction(EventReaction::Status(busy));
                     }
                 }
             }
-            Some(Err(error)) => self.set_error(format!(
-                "Project branch was detected, but the session database could not be updated: \
-                 {error}"
-            )),
+            Some(Err(error)) => {
+                failure = Some(
+                    format!(
+                        "Project branch was detected, but the session database could not be \
+                         updated: {error}"
+                    )
+                    .into(),
+                );
+            }
             Some(Ok(BaseSaved::ProjectGone)) | None => {}
         }
         if let Some(blocker) = self.job_dialog_blocker() {
@@ -1149,14 +1163,19 @@ impl App {
                     " was not opened because {blocker}. Start the agent again when you are ready."
                 )
             ]);
-            return;
+        } else {
+            self.continue_create_agent_after_branch_inspection(project, inspection);
+            self.set_info(dux_core::status_text![
+                "Branch check complete for ",
+                q(&project_name),
+                ". Confirm or edit the agent name to continue."
+            ]);
         }
-        self.continue_create_agent_after_branch_inspection(project, inspection);
-        self.set_info(dux_core::status_text![
-            "Branch check complete for ",
-            q(&project_name),
-            ". Confirm or edit the agent name to continue."
-        ]);
+        // A failure is said last: any sentence arriving after one already on the
+        // line retires it, and this one is what the user has to act on.
+        if let Some(failure) = failure {
+            self.set_error(failure);
+        }
     }
 
     fn apply_dispatch_project_default_branch_checkout(
@@ -5071,6 +5090,68 @@ mod tests {
         });
         assert!(
             status_chip_names(&app).contains(&"feat-login".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A branch dux found but could not keep is what the user has to act on, so
+    /// the sentence that follows the failure must not take it off the line.
+    #[test]
+    fn a_refused_config_update_after_a_saved_branch_stays_on_the_line() {
+        let inspection = || dux_core::worker::CreateAgentBranchInspection {
+            current_branch: "main".to_string(),
+            leading_branch: "main".to_string(),
+        };
+
+        // 1. The write fails, as it does on a full disk or a read-only folder.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        // config.toml is a folder, so writing the file over it fails.
+        std::fs::create_dir(app.engine.paths.config_path.clone()).expect("block config.toml");
+        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        assert!(
+            app.status
+                .text()
+                .contains("config.toml could not be updated"),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. The session database cannot take the branch.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.continue_after_base_saved(
+            project,
+            inspection(),
+            Some(Err("the database is locked".to_string())),
+        );
+        assert!(
+            app.status
+                .text()
+                .contains("the session database could not be updated"),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. An earlier write to config.toml is still running, so this one is
+        // refused with the sentence that names what it was writing.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::ZERO);
+        let project = app.engine.projects[0].clone();
+        app.continue_after_base_saved(
+            project.clone(),
+            inspection(),
+            Some(Ok(BaseSaved::Saved)),
+        );
+        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        assert!(
+            app.status.text().contains("Another change is still running"),
             "{}",
             app.status.text()
         );
