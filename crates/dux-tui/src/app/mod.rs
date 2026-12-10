@@ -6315,20 +6315,26 @@ impl App {
     pub(crate) fn open_url_in_browser(
         &mut self,
         url: impl Into<String>,
-        success: impl Into<String>,
+        success: impl Into<dux_core::status_text::StatusText>,
     ) {
         let url = url.into();
         let success = success.into();
         let opener = Arc::clone(&self.url_opener);
         let failed_url = url.clone();
-        let op = dux_core::engine::status_op(format!("Opening {url} in your default browser..."))
-            .on_success(move |(): &()| dux_core::engine::Final::info(success))
-            .on_failure(move |error: &String| {
-                dux_core::engine::Final::error(format!(
-                    "Could not open {failed_url} in your default browser: {error}. Copy the \
-                     address and open it by hand."
-                ))
-            });
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Opening ",
+            n(&url),
+            " in your default browser..."
+        ])
+        .on_success(move |(): &()| dux_core::engine::Final::info(success))
+        .on_failure(move |error: &String| {
+            dux_core::engine::Final::error(dux_core::status_text![
+                "Could not open ",
+                n(&failed_url),
+                " in your default browser: ",
+                format!("{error}. Copy the address and open it by hand.")
+            ])
+        });
         let reaction = self
             .engine
             .spawn_status_op(op, move || opener(&url).map_err(|err| format!("{err:#}")));
@@ -6454,7 +6460,10 @@ impl App {
             });
         if let Some(path) = missing_path {
             self.missing_project_warning_gen =
-                Some(self.set_pinned_warning(format!("Project path not found: {path}")));
+                Some(self.set_pinned_warning(dux_core::status_text![
+                    "Project path not found: ",
+                    n(&path)
+                ]));
             return;
         }
         // Clear only the warning this helper wrote: a tone check would also match the pinned
@@ -9531,8 +9540,7 @@ mod tests {
             })
             .collect();
         assert!(
-            names.contains(&"set -s extended-keys-format csi-u")
-                && names.contains(&"force-redraw"),
+            names.contains(&"set -s extended-keys-format csi-u") && names.contains(&"force-redraw"),
             "{names:?}"
         );
     }
@@ -12370,6 +12378,20 @@ mod pinned_warning_tests {
         assert!(
             message.contains("Project path not found"),
             "the warning must be on the line: {message}"
+        );
+        let (_, _, warning) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the warning is on the line");
+        assert!(
+            warning.segments().is_some_and(|segments| segments.contains(
+                &dux_core::prose::ProseSegment::Name {
+                    name: app.engine.projects[0].path.clone(),
+                    quoted: false,
+                }
+            )),
+            "the folder that is missing is a chip: {:?}",
+            warning.segments()
         );
 
         let now = Instant::now();

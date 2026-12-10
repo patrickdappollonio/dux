@@ -935,7 +935,8 @@ impl App {
                 self.open_project_browser();
             }
             FirstLoadAction::OpenUrl(url) => {
-                let success = format!("Opened {url} in your default browser.");
+                let success =
+                    dux_core::status_text!["Opened ", n(&url), " in your default browser."];
                 self.open_url_in_browser(url, success);
             }
             FirstLoadAction::Dismiss => {

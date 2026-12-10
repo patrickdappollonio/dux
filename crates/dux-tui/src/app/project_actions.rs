@@ -710,16 +710,20 @@ impl App {
                 Some(BranchHolder {
                     agent: Some(agent),
                     path,
-                }) => format!("agent \"{agent}\" at {path}"),
-                Some(BranchHolder { agent: None, path }) => path.clone(),
-                None => holder.display().to_string(),
+                }) => dux_core::status_text!["agent ", q(agent), " at ", n(path)],
+                Some(BranchHolder { agent: None, path }) => dux_core::status_text![n(path)],
+                None => dux_core::status_text![holder.display().to_string()],
             };
-            let message = format!(
-                "Can't change the base branch of project \"{}\" to \"{}\": it is checked out \
-                 by {by}, and git checks a branch out in one place at a time. Pick another \
-                 branch, or remove that worktree first.",
-                prompt.project_name, branch.name,
-            );
+            let message = dux_core::status_text![
+                "Can't change the base branch of project ",
+                q(&prompt.project_name),
+                " to ",
+                q(&branch.name),
+                ": it is checked out by ",
+                by,
+                ", and git checks a branch out in one place at a time. Pick another branch, or \
+                 remove that worktree first."
+            ];
             self.set_warning(message);
             return;
         }
@@ -836,22 +840,28 @@ impl App {
                 .find(|p| p.id == prompt.previous.project_id)
             else {
                 self.prompt = PromptState::None;
-                self.set_info(format!(
-                    "Project \"{name}\" is gone, so there is no base branch to change."
-                ));
+                self.set_info(dux_core::status_text![
+                    "Project ",
+                    q(&name),
+                    " is gone, so there is no base branch to change."
+                ]);
                 return false;
             };
             let base = project.leading_branch.clone();
             self.prompt = PromptState::ChangeBaseBranch(Box::new(prompt.previous));
             self.set_info(match base {
-                Some(base) => format!(
-                    "Cancelled changing the base branch of project \"{name}\". Nothing was \
-                     checked out, and new worktrees still branch from \"{base}\"."
-                ),
-                None => format!(
-                    "Cancelled changing the base branch of project \"{name}\". Nothing was \
-                     checked out, and the project's base branch is unchanged."
-                ),
+                Some(base) => dux_core::status_text![
+                    "Cancelled changing the base branch of project ",
+                    q(&name),
+                    ". Nothing was checked out, and new worktrees still branch from ",
+                    q(&base),
+                    "."
+                ],
+                None => dux_core::status_text![
+                    "Cancelled changing the base branch of project ",
+                    q(&name),
+                    ". Nothing was checked out, and the project's base branch is unchanged."
+                ],
             });
             return false;
         }
@@ -1202,5 +1212,75 @@ mod tests {
         };
         assert!(chipped("Alpha"), "the agent is a chip");
         assert!(chipped("/srv/wt/agent-one"), "the folder is a chip");
+    }
+
+    /// A held pick is refused, and a cancelled change, with sentences that name
+    /// the project, the branch, the agent holding it and the base as chips.
+    #[test]
+    fn the_base_branch_refusal_and_cancellation_draw_their_names_as_chips() {
+        use crate::statusline::StatusTone;
+
+        fn chip_names(app: &crate::app::App) -> Vec<String> {
+            let (_, _, status) = app
+                .status
+                .most_recent_tui_status()
+                .expect("a status on the line");
+            status
+                .prose()
+                .unwrap_or_else(|| panic!("flattened status {:?}", status.message()))
+                .segments()
+                .iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect()
+        }
+
+        let mut app = test_app(default_bindings());
+        let mut held = branch("agent-one");
+        held.held_by = Some(PathBuf::from("/srv/wt/agent-one"));
+        app.prompt = picker(&app, Listing::Loaded, vec![branch("develop"), held]);
+        if let PromptState::ChangeBaseBranch(prompt) = &mut app.prompt {
+            prompt.list.selected = 1;
+            prompt.holders.insert(
+                "agent-one".to_string(),
+                BranchHolder {
+                    agent: Some("Alpha".to_string()),
+                    path: "/srv/wt/agent-one".to_string(),
+                },
+            );
+        }
+        app.pick_change_base_branch_row();
+        assert_eq!(app.status.tone(), StatusTone::Warning);
+        let names = chip_names(&app);
+        for expected in ["demo", "agent-one", "Alpha", "/srv/wt/agent-one"] {
+            assert!(
+                names.contains(&expected.to_string()),
+                "{expected:?} is a chip in {names:?}"
+            );
+        }
+
+        // Cancelling the confirmation says nothing moved, naming the project
+        // and the base it still branches from.
+        let mut app = test_app(default_bindings());
+        let previous = match picker(&app, Listing::Loaded, vec![branch("develop")]) {
+            PromptState::ChangeBaseBranch(prompt) => *prompt,
+            other => panic!("expected the branch picker, got {other:?}"),
+        };
+        app.prompt =
+            PromptState::ConfirmChangeBaseBranch(Box::new(ConfirmChangeBaseBranchPrompt {
+                previous,
+                branch: "develop".to_string(),
+                focus: ConfirmFocus::Cancel,
+            }));
+        app.resolve_confirm_change_base_branch(ConfirmAnswer::Cancel);
+        let names = chip_names(&app);
+        for expected in ["demo", "main"] {
+            assert!(
+                names.contains(&expected.to_string()),
+                "{expected:?} is a chip in {names:?}"
+            );
+        }
     }
 }

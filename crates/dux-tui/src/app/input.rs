@@ -6292,7 +6292,8 @@ impl App {
                     stopped: format!(
                         "dux could not check whether a branch named \"{name}\" already exists, \
                          so the agent was not created; dux.log has the details."
-                    ),
+                    )
+                    .into(),
                 },
                 move || git::create_agent_branch_preflight(&repo_path, &branch),
                 move |app: &mut App, plan: Option<git::CreateAgentBranchPlan>| {
@@ -12153,7 +12154,7 @@ impl App {
     /// so the tail of a multi-click gesture cannot open it again.
     fn open_link_from_grid(&mut self, uri: String, column: u16, row: u16) {
         self.last_link_open = Some((Instant::now(), column, row));
-        let success = format!("Opened {uri} in your default browser.");
+        let success = dux_core::status_text!["Opened ", n(&uri), " in your default browser."];
         self.open_url_in_browser(uri, success);
     }
 
@@ -22698,6 +22699,33 @@ not_a_real_action = ["x"]
                 && message.contains("no such file or directory")
                 && message.contains("open it by hand"),
             "the failure must name the address, the error and the way out; got {message:?}"
+        );
+        assert!(
+            status_chip_names(&app, "the failed open")
+                .contains(&"https://example.com/pr/1".to_string()),
+            "the address the user must copy by hand is a chip: {message:?}"
+        );
+    }
+
+    /// Opening a pull request in the browser names the address while it opens
+    /// and the pull request once it has opened, each as a chip.
+    #[test]
+    fn a_pull_request_opened_in_the_browser_draws_its_names_as_chips() {
+        let mut app = test_app(default_bindings());
+        let _opened = recording_opener(&mut app);
+        let url = install_pr_banner(&mut app);
+        app.open_current_pr_in_browser();
+        assert!(
+            status_chip_names(&app, "the opening busy").contains(&url),
+            "{}",
+            app.status.text()
+        );
+        let _ = wait_for_status(&mut app, "Opened PR");
+        assert!(
+            status_chip_names(&app, "the opened pull request")
+                .contains(&"owner/repo#42".to_string()),
+            "{}",
+            app.status.text()
         );
     }
 

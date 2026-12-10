@@ -612,7 +612,8 @@ impl App {
                 stopped: format!(
                     "dux could not finish checking \"{shown}\", so it was not added; dux.log has \
                      the details."
-                ),
+                )
+                .into(),
             },
             move || dux_core::project_browser::probe_add_path(&raw, &registered),
             then,
@@ -1660,7 +1661,8 @@ impl App {
                 stopped: format!(
                     "dux could not finish checking \"{path}\", so no initial commit was created; \
                      dux.log has the details."
-                ),
+                )
+                .into(),
             },
             move || {
                 let repo_path = Path::new(&repo);
@@ -4421,8 +4423,7 @@ impl App {
         self.spawn_ui_job(
             crate::app::ui_jobs::UiJob {
                 busy: "Reading the themes\u{2026}".into(),
-                stopped: "dux could not finish reading the themes; dux.log has the details."
-                    .to_string(),
+                stopped: "dux could not finish reading the themes; dux.log has the details.".into(),
             },
             move || {
                 let options = crate::theme::discover_available(&paths);
@@ -5429,10 +5430,11 @@ impl App {
     pub(crate) fn open_pr_in_browser(&mut self, pr: &crate::model::AgentPr) {
         self.open_url_in_browser(
             pr.url.clone(),
-            format!(
-                "Opened PR {}#{} in your default browser.",
-                pr.owner_repo, pr.number
-            ),
+            dux_core::status_text![
+                "Opened PR ",
+                n(format!("{}#{}", pr.owner_repo, pr.number)),
+                " in your default browser."
+            ],
         );
     }
 
@@ -5967,7 +5969,7 @@ fn editor_search_job() -> crate::app::ui_jobs::UiJob {
     crate::app::ui_jobs::UiJob {
         busy: "Looking for editor CLIs on PATH\u{2026}".into(),
         stopped: "dux could not finish looking for editor CLIs on PATH; dux.log has the details."
-            .to_string(),
+            .into(),
     }
 }
 

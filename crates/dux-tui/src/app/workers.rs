@@ -1083,10 +1083,11 @@ impl App {
                     q(project_name.clone()),
                     "\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish saving the branch it found for project \
-                     \"{project_name}\"; dux.log has the details."
-                ),
+                stopped: dux_core::status_text![
+                    "dux could not finish saving the branch it found for project ",
+                    q(&project_name),
+                    "; dux.log has the details."
+                ],
             },
             move || save_project_base(&db_path, &project_id, &base),
             move |app: &mut App, saved: Option<Result<BaseSaved, String>>| {
@@ -5146,14 +5147,12 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::ZERO);
         let project = app.engine.projects[0].clone();
-        app.continue_after_base_saved(
-            project.clone(),
-            inspection(),
-            Some(Ok(BaseSaved::Saved)),
-        );
+        app.continue_after_base_saved(project.clone(), inspection(), Some(Ok(BaseSaved::Saved)));
         app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
         assert!(
-            app.status.text().contains("Another change is still running"),
+            app.status
+                .text()
+                .contains("Another change is still running"),
             "{}",
             app.status.text()
         );
