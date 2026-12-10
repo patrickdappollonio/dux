@@ -896,6 +896,62 @@ mod tests {
         companion.release(&mut engine);
     }
 
+    /// A status a control-socket request makes on the serve a stop left behind
+    /// reaches the terminal UI on the turn that answered it, while that serve
+    /// is still there.
+    #[test]
+    fn a_status_a_stopped_serve_raises_reaches_the_turn_that_answered_it() {
+        let (mut engine, scratch) = engine_with_control_socket("stop-status", "");
+        let socket = scratch.path().join("dux.sock");
+        let mut companion = WebCompanion::new();
+        start_companion_on_loopback(&mut companion, &mut engine);
+        let slow_body = control_request_with_a_body_still_arriving(&socket);
+        let change = control_request_with_body(
+            &socket,
+            "PUT",
+            "/api/v1/ui/changes-pane",
+            r#"{"visible":false}"#,
+        );
+        std::thread::sleep(Duration::from_millis(100));
+
+        companion.stop(&mut engine);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut raised = Vec::new();
+        let mut retiring_when_raised = false;
+        while raised.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the change's status never reached the terminal UI"
+            );
+            let outcome = companion.service(&mut engine);
+            if !outcome.statuses.is_empty() {
+                retiring_when_raised = !companion.retiring.is_empty();
+                raised.extend(outcome.statuses);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            retiring_when_raised,
+            "the status must reach the terminal UI on the turn that raised it, while the \
+             stopped serve is still there"
+        );
+        assert!(
+            raised
+                .iter()
+                .any(|status| status.message.contains("Changes pane")),
+            "{raised:?}"
+        );
+        let answer = change
+            .join()
+            .expect("the request thread")
+            .expect("answered");
+        assert!(answer.starts_with("HTTP/1.1 2"), "{answer}");
+
+        drop(slow_body);
+        companion.release(&mut engine);
+    }
+
     /// A warning the stopped serve holds for the first browser, raised after the
     /// stop took the ones it held then, reaches the first browser of the serve
     /// that replaced it.
