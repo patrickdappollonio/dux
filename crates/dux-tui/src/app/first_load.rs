@@ -2217,6 +2217,53 @@ mod tests {
         assert!(matches!(app.prompt, PromptState::None));
     }
 
+    /// Activating the link says it opened the address, and the address is a chip.
+    #[test]
+    fn the_opened_link_draws_the_address_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let notes = sample_notes();
+        let url = dux_core::release_notes::notes_url(Some(&notes));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.url_opener = std::sync::Arc::new(move |url: &str| {
+            let _ = tx.send(url.to_string());
+            Ok(())
+        });
+        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Write));
+
+        app.handle_key(key(KeyCode::Char(' '))).expect("space");
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the opener is asked for the link"),
+            url
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.status.text().starts_with("Opened ") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the open never answered; status: {}",
+                app.status.text()
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (_, _, opened) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the opened sentence is on the line");
+        let names: Vec<String> = opened
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", opened.message()))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(names.contains(&url), "the address is a chip in {names:?}");
+    }
+
     #[test]
     fn enter_activates_the_focused_button_exactly_like_space() {
         let mut app = app_with_welcome();

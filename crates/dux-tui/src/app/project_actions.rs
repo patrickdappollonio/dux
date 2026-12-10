@@ -1388,4 +1388,60 @@ mod tests {
             );
         }
     }
+
+    /// Cancelling the base branch change names the project as a chip, whether
+    /// the project is gone or has no base branch to branch from.
+    #[test]
+    fn the_base_branch_cancellation_chips_the_project_when_it_is_gone_or_has_no_base() {
+        let cancel = |app: &mut App, project_id: &str| {
+            let PromptState::ChangeBaseBranch(previous) =
+                picker(app, Listing::Loaded, vec![branch("develop")])
+            else {
+                panic!("expected the branch picker");
+            };
+            let mut previous = *previous;
+            previous.project_id = project_id.to_string();
+            app.prompt =
+                PromptState::ConfirmChangeBaseBranch(Box::new(ConfirmChangeBaseBranchPrompt {
+                    previous,
+                    branch: "develop".to_string(),
+                    focus: ConfirmFocus::Cancel,
+                }));
+            app.resolve_confirm_change_base_branch(ConfirmAnswer::Cancel);
+        };
+
+        // The project left the workspace while the picker was open.
+        let mut app = test_app(default_bindings());
+        cancel(&mut app, "project-gone");
+        assert!(
+            app.status
+                .text()
+                .contains("is gone, so there is no base branch to change."),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app).contains(&"demo".to_string()),
+            "the project is a chip: {}",
+            app.status.text()
+        );
+
+        // The project has no base branch recorded yet.
+        let mut app = test_app(default_bindings());
+        app.engine.projects[0].leading_branch = None;
+        let project_id = app.engine.projects[0].id.clone();
+        cancel(&mut app, &project_id);
+        assert!(
+            app.status
+                .text()
+                .contains("the project's base branch is unchanged."),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app).contains(&"demo".to_string()),
+            "the project is a chip: {}",
+            app.status.text()
+        );
+    }
 }

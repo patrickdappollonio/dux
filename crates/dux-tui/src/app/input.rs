@@ -22081,6 +22081,13 @@ not_a_real_action = ["x"]
             app.pending_link_click.is_none(),
             "the release spends the record"
         );
+
+        let message = wait_for_status(&mut app, "Opened ");
+        assert!(
+            status_chip_names(&app, "the opened link")
+                .contains(&"https://example.com/pr/1".to_string()),
+            "the address is a chip: {message}"
+        );
     }
 
     /// A press on a link and a release somewhere else is a drag, not a click,
