@@ -6142,48 +6142,76 @@ impl App {
         Some(false)
     }
 
-    fn create_agent_request_message(request: &CreateAgentRequest, name: &str) -> String {
+    fn create_agent_request_message(
+        request: &CreateAgentRequest,
+        name: &str,
+    ) -> dux_core::status_text::StatusText {
         match request {
-            CreateAgentRequest::NewProject { project, .. } => format!(
-                "Creating a new agent worktree \"{name}\" for project \"{}\" and launching a fresh session...",
-                project.name
-            ),
+            CreateAgentRequest::NewProject { project, .. } => dux_core::status_text![
+                "Creating a new agent worktree ",
+                q(name),
+                " for project ",
+                q(&project.name),
+                " and launching a fresh session..."
+            ],
             CreateAgentRequest::PullRequest {
                 project, number, ..
-            } => format!(
-                "Creating a new agent worktree \"{name}\" from PR #{number} for project \"{}\" and launching a fresh session...",
-                project.name
-            ),
-            CreateAgentRequest::Standalone { folder, .. } => format!(
-                "Creating a standalone agent \"{name}\" in \"{}\"...",
-                dux_core::home_path::shorten_home(folder)
-            ),
-            CreateAgentRequest::StandaloneInNewFolder { root, .. } => format!(
-                "Creating the folder \"{}\" and a standalone agent \"{name}\" in it...",
-                dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
-                    root, name
-                ))
-            ),
-            CreateAgentRequest::ForkSession { source_label, .. } => format!(
-                "Forking agent \"{source_label}\" as \"{name}\" by cloning its current worktree contents into a fresh session...",
-            ),
+            } => dux_core::status_text![
+                "Creating a new agent worktree ",
+                q(name),
+                format!(" from PR #{number} for project "),
+                q(&project.name),
+                " and launching a fresh session..."
+            ],
+            CreateAgentRequest::Standalone { folder, .. } => dux_core::status_text![
+                "Creating a standalone agent ",
+                q(name),
+                " in ",
+                q(dux_core::home_path::shorten_home(folder)),
+                "..."
+            ],
+            CreateAgentRequest::StandaloneInNewFolder { root, .. } => dux_core::status_text![
+                "Creating the folder ",
+                q(dux_core::home_path::shorten_home(
+                    &dux_core::agent_folders::folder_path_for(root, name)
+                )),
+                " and a standalone agent ",
+                q(name),
+                " in it..."
+            ],
+            CreateAgentRequest::ForkSession { source_label, .. } => dux_core::status_text![
+                "Forking agent ",
+                q(source_label),
+                " as ",
+                q(name),
+                " by cloning its current worktree contents into a fresh session..."
+            ],
             CreateAgentRequest::ExistingManagedWorktree {
                 project,
                 worktree_path,
                 ..
-            } => format!(
-                "Starting agent \"{name}\" in existing worktree {} for project \"{}\"...",
-                worktree_path.display(),
-                project.name
-            ),
+            } => dux_core::status_text![
+                "Starting agent ",
+                q(name),
+                " in existing worktree ",
+                n(worktree_path.display()),
+                " for project ",
+                q(&project.name),
+                "..."
+            ],
             CreateAgentRequest::ForkExternalWorktree {
                 project,
                 source_label,
                 ..
-            } => format!(
-                "Copying external worktree \"{source_label}\" into a managed worktree \"{name}\" for project \"{}\"...",
-                project.name
-            ),
+            } => dux_core::status_text![
+                "Copying external worktree ",
+                q(source_label),
+                " into a managed worktree ",
+                q(name),
+                " for project ",
+                q(&project.name),
+                "..."
+            ],
         }
     }
 
@@ -6290,22 +6318,30 @@ impl App {
         // while git was asked, and the create follows what is in force.
         if let CreateAgentRequest::NewProject { project, .. } = &mut request {
             let Some(current) = self.engine.projects.iter().find(|p| p.id == project.id) else {
-                self.set_error(format!(
-                    "Agent \"{name}\" was not created: project \"{}\" is no longer in the \
-                     workspace.",
-                    project.name
-                ));
+                self.set_error(dux_core::status_text![
+                    "Agent ",
+                    q(&name),
+                    " was not created: project ",
+                    q(&project.name),
+                    " is no longer in the workspace."
+                ]);
                 return;
             };
             *project = current.clone();
         }
         if let git::CreateAgentBranchPlan::ExistingBranch { location } = plan {
             if let Some(blocker) = self.job_dialog_blocker() {
-                self.set_warning(format!(
-                    "Agent \"{name}\" was not created: a branch with that name already exists, \
-                     and attaching to it needs your confirmation, which was not asked because \
-                     {blocker}. Create the agent again to be asked."
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Agent ",
+                        q(&name),
+                        " was not created: a branch with that name already exists, \
+                         and attaching to it needs your confirmation, which was not asked because ",
+                        blocker,
+                        ". Create the agent again to be asked."
+                    ],
+                );
                 return;
             }
             set_create_agent_request_custom_name(&mut request, name.clone());
@@ -7237,10 +7273,14 @@ impl App {
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
         match saved {
-            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" saved.")),
-            WaitedSave::NotSaved(err) => self.set_error(format!(
-                "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            )),
+            WaitedSave::Saved => {
+                self.set_info(dux_core::status_text!["Macro ", q(&name), " saved."]);
+            }
+            WaitedSave::NotSaved(err) => self.set_error(dux_core::status_text![
+                "Macro ",
+                q(&name),
+                format!(" is active this session, but saving to config failed: {err}")
+            ]),
             WaitedSave::StillWriting(busy) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
             }
@@ -7338,10 +7378,14 @@ impl App {
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
         match saved {
-            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" deleted.")),
-            WaitedSave::NotSaved(err) => self.set_error(format!(
-                "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            )),
+            WaitedSave::Saved => {
+                self.set_info(dux_core::status_text!["Macro ", q(&name), " deleted."]);
+            }
+            WaitedSave::NotSaved(err) => self.set_error(dux_core::status_text![
+                "Macro ",
+                q(&name),
+                format!(" is active this session, but saving to config failed: {err}")
+            ]),
             WaitedSave::StillWriting(busy) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
             }
@@ -8900,11 +8944,17 @@ impl App {
         };
         if !entry.is_pickable() {
             let reason = entry.pick_refusal().unwrap_or("it is not available");
-            self.set_warning(format!(
-                "Project \"{}\" cannot be picked here: {reason}. Pick another project, or \
-                 browse to a folder below.",
-                entry.name
-            ));
+            self.set_status_text(
+                StatusTone::Warning,
+                dux_core::status_text![
+                    "Project ",
+                    q(&entry.name),
+                    format!(
+                        " cannot be picked here: {reason}. Pick another project, or browse to a \
+                         folder below."
+                    )
+                ],
+            );
             return;
         }
         let new_dir = PathBuf::from(&entry.path);
@@ -44298,5 +44348,264 @@ cyan = "#00ffff"
             "{}",
             app.status.text()
         );
+    }
+
+    /// The names the status on the line carries as chips, panicking when it
+    /// carries none because it was flattened into a plain string.
+    fn status_chip_names(app: &App, context: &str) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: no status on the line"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The macro editor, the project picker and the agent create name the macro,
+    /// project and agent they are about as chips.
+    #[test]
+    fn macro_and_create_statuses_draw_names_as_chips() {
+        // 1. Macro saved.
+        let mut app = app_with_two_macros();
+        open_macro_editor_on_body(&mut app);
+        type_chars(&mut app, " there");
+        app.handle_key(key(KeyCode::Esc)).expect("leave edit mode");
+        set_macro_focus(&mut app, MacroEditFocus::Save);
+        app.handle_key(key(KeyCode::Enter)).expect("activate Save");
+        assert!(
+            status_chip_names(&app, "macro saved").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. Macro deleted.
+        let mut app = app_with_two_macros();
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert!(
+            status_chip_names(&app, "macro deleted").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A save and a delete the config write refuses: the macro is still
+        // named, so the failure carries it too. The config file is a folder, so
+        // the write cannot land.
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        open_macro_editor_on_body(&mut app);
+        type_chars(&mut app, " again");
+        app.handle_key(key(KeyCode::Esc)).expect("leave edit mode");
+        set_macro_focus(&mut app, MacroEditFocus::Save);
+        app.handle_key(key(KeyCode::Enter)).expect("activate Save");
+        assert!(
+            status_chip_names(&app, "macro save failed").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert!(
+            status_chip_names(&app, "macro delete failed").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. A project the picker cannot use.
+        let mut app = test_app(default_bindings());
+        app.open_standalone_agent_browser();
+        if let PromptState::BrowseProjects {
+            project_chooser, ..
+        } = &mut app.prompt
+        {
+            project_chooser.entries = vec![crate::app::ProjectChooserEntry {
+                id: "project-1".to_string(),
+                name: "demo".to_string(),
+                path: "/tmp/demo".to_string(),
+                shown_folder: "/tmp/demo".to_string(),
+                agent_count: 0,
+                path_missing: true,
+                base_branch: None,
+                orphaned: false,
+                shortcut: Some(dux_core::standalone_shortcuts::ShortcutCheck::Failed),
+            }];
+            project_chooser.focused = true;
+        }
+        app.pick_standalone_chooser_entry();
+        assert!(
+            status_chip_names(&app, "picker refusal").contains(&"demo".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 5. The two refusals a create meets before it starts: the project
+        // it was for is gone, and a branch of the name is already there.
+        let mut app = test_app(default_bindings());
+        let mut gone = app.engine.projects[0].clone();
+        gone.id = "project-gone".to_string();
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: gone,
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::Fresh,
+        );
+        assert!(
+            status_chip_names(&app, "create for a gone project").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::MacroText;
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::ExistingBranch {
+                location: dux_core::git::BranchLocation::Local,
+            },
+        );
+        assert!(
+            status_chip_names(&app, "existing branch create").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 6. Every busy sentence a create shows names its agent, and the
+        // project or folder it goes in.
+        let app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let session = app.engine.sessions[0].clone();
+        let provider = ProviderKind::from_str("codex");
+        let folder = std::path::PathBuf::from("/tmp/demo");
+        let requests = [
+            CreateAgentRequest::NewProject {
+                project: project.clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            CreateAgentRequest::PullRequest {
+                project: project.clone(),
+                host: "github.com".to_string(),
+                owner_repo: "octo/hello".to_string(),
+                number: 42,
+                title: "Fix".to_string(),
+                state: "OPEN".to_string(),
+                head_branch: "pr-head".to_string(),
+                custom_name: None,
+                use_existing_branch: false,
+                review_copy: ReviewCopyConsent::default(),
+                ask_id: None,
+                agents: Vec::new(),
+                cloned: None,
+            },
+            CreateAgentRequest::Standalone {
+                folder: folder.clone(),
+                title: "feature".to_string(),
+                provider: provider.clone(),
+            },
+            CreateAgentRequest::StandaloneInNewFolder {
+                root: folder.clone(),
+                title: "feature".to_string(),
+                provider,
+            },
+            CreateAgentRequest::ForkSession {
+                project: project.clone(),
+                source_session: Box::new(session),
+                source_label: "source".to_string(),
+                custom_name: None,
+            },
+            CreateAgentRequest::ExistingManagedWorktree {
+                project: project.clone(),
+                worktree_path: folder.clone(),
+                branch_name: "source".to_string(),
+                custom_name: None,
+            },
+            CreateAgentRequest::ForkExternalWorktree {
+                project,
+                source_worktree_path: folder,
+                source_label: "source".to_string(),
+                source_branch: "source".to_string(),
+                custom_name: None,
+            },
+        ];
+        for request in requests {
+            let busy = App::create_agent_request_message(&request, "feature");
+            let segments = busy.segments().unwrap_or_else(|| {
+                panic!(
+                    "busy was built from a flattened string: {:?}",
+                    busy.message()
+                )
+            });
+            let names: Vec<&str> = segments
+                .iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect();
+            assert!(
+                names.contains(&"feature"),
+                "the agent must be a chip in {segments:?}"
+            );
+        }
     }
 }

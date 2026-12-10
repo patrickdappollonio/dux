@@ -393,7 +393,7 @@ impl App {
         let was_in_flight = self
             .engine
             .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
-        if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
+        if let Err(err) = self.dispatch_create_agent_request(request, busy_message) {
             self.reopen_standalone_name(folder, name, randomized_name);
             self.set_error(format!("Could not create the standalone agent: {err:#}"));
             return;
@@ -1937,7 +1937,7 @@ impl App {
     pub(crate) fn dispatch_create_agent_request(
         &mut self,
         request: CreateAgentRequest,
-        busy_message: String,
+        busy_message: impl Into<dux_core::status_text::StatusText>,
     ) -> Result<()> {
         let term_size = crossterm::terminal::size().unwrap_or((80, 24));
         let pull_request =
