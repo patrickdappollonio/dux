@@ -31,7 +31,7 @@ pub(crate) struct RowAsker {
     pages: Vec<PageId>,
     /// Whether the request said to go ahead over everybody.
     force: bool,
-    refused: Arc<Mutex<Option<String>>>,
+    refused: Arc<Mutex<Option<dux_core::prose::Prose>>>,
 }
 
 impl RowAsker {
@@ -64,26 +64,26 @@ impl RowAsker {
         self.force
     }
 
-    /// The engine refused this asker's change with `sentence`. The first
+    /// The engine refused this asker's change with `prose`. The first
     /// refusal of a request is the one it is answered with.
-    pub(crate) fn refuse(&self, sentence: String) {
-        self.refusal().get_or_insert(sentence);
+    pub(crate) fn refuse(&self, prose: dux_core::prose::Prose) {
+        self.refusal().get_or_insert(prose);
     }
 
     /// Reword the refusal this request will be answered with, for a route that
     /// applied part of the request before the refusal; answers whether there was one.
     pub(crate) fn amend_refusal(&self, reword: impl FnOnce(&str) -> String) -> bool {
         let mut refusal = self.refusal();
-        match refusal.as_deref().map(reword) {
+        match refusal.as_ref().map(|prose| reword(&prose.plain())) {
             Some(reworded) => {
-                *refusal = Some(reworded);
+                *refusal = Some(dux_core::prose::Prose::new().text(reworded));
                 true
             }
             None => false,
         }
     }
 
-    fn refusal(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+    fn refusal(&self) -> std::sync::MutexGuard<'_, Option<dux_core::prose::Prose>> {
         self.refused
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -95,8 +95,38 @@ pub(crate) fn driven_refusal(sentence: &str) -> RouteRejection {
     driven(sentence).into_response().into()
 }
 
+/// [`driven_refusal`] with the engine's prose, so the browser draws the driving
+/// device and the agent or terminal it drives as chips.
+pub(crate) fn driven_prose_refusal(prose: &dux_core::prose::Prose) -> RouteRejection {
+    with_json_body(driven_prose(prose), prose).into()
+}
+
 fn driven(sentence: &str) -> crate::answer::Answer {
     crate::answer::Answer::new(dux_core::answer::Reason::Driven, sentence)
+}
+
+fn driven_prose(prose: &dux_core::prose::Prose) -> crate::answer::Answer {
+    crate::answer::Answer::prose(dux_core::answer::Reason::Driven, prose.clone())
+}
+
+/// `answer` with `prose` also sent as JSON, which is the only body a browser
+/// draws the names in it as chips from.
+fn with_json_body(
+    answer: crate::answer::Answer,
+    prose: &dux_core::prose::Prose,
+) -> Response {
+    let mut response = answer.into_response();
+    let body = serde_json::json!({
+        "error": dux_core::answer::Reason::Driven.token(),
+        "message": prose.plain(),
+        "segments": prose.segments(),
+    });
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    *response.body_mut() = axum::body::Body::from(body.to_string());
+    response
 }
 
 /// The well-formed page ids in the request's [`PAGE_HEADER`], read from its raw
@@ -125,7 +155,7 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
     };
     let answered = asker.clone();
     let response = ASKING.scope(asker, next.run(request)).await;
-    let Some(sentence) = answered.refusal().clone() else {
+    let Some(refusal) = answered.refusal().clone() else {
         return response;
     };
     let list = |name: &str| -> Vec<String> {
@@ -152,13 +182,13 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
             ));
         }
     }
-    let mut refused = driven(&sentence)
+    let mut refused = driven_prose(&refusal)
         .done(done)
         .not_tried(list(NOT_TRIED_HEADER));
     if let Some(field) = list(FIELD_HEADER).into_iter().next() {
         refused = refused.field(field);
     }
-    refused.into_response()
+    with_json_body(refused, &refusal)
 }
 
 #[cfg(test)]
@@ -177,7 +207,8 @@ mod tests {
             .route(
                 "/test",
                 post(|| async {
-                    RowAsker::current().refuse("Another device drives this row.".into());
+                    RowAsker::current()
+                        .refuse(dux_core::prose::Prose::new().text("Another device drives this row."));
                     let mut resp = StatusCode::CONFLICT.into_response();
                     resp.headers_mut().insert(
                         DONE_HEADER,
@@ -217,6 +248,60 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
-        assert_eq!(body.as_ref(), b"Another device drives this row.");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("the JSON body");
+        assert_eq!(body["message"], "Another device drives this row.");
+        assert_eq!(body["error"], "driven");
+    }
+
+    /// The engine's sentence reaches the browser as JSON, whose `segments` are
+    /// the parts it draws the driving device and the agent as chips from.
+    #[tokio::test]
+    async fn a_refused_change_keeps_the_names_in_the_engines_sentence_as_parts() {
+        let app = Router::new()
+            .route(
+                "/test",
+                post(|| async {
+                    RowAsker::current().refuse(
+                        dux_core::prose::Prose::new()
+                            .text("The agent ")
+                            .name("feat")
+                            .text(" is driven from ")
+                            .name("Firefox on Linux")
+                            .text("."),
+                    );
+                    StatusCode::CONFLICT.into_response()
+                }),
+            )
+            .layer(from_fn(identify));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::LOCKED);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("the JSON body");
+        assert_eq!(
+            body["message"],
+            "The agent feat is driven from Firefox on Linux."
+        );
+        let segments: Vec<dux_core::prose::ProseSegment> =
+            serde_json::from_value(body["segments"].clone()).expect("the sentence's parts");
+        let names: Vec<String> = segments
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["feat", "Firefox on Linux"]);
     }
 }

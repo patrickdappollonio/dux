@@ -2046,7 +2046,7 @@ mod tests {
     fn a_request_stopped_partway_says_what_it_changed() {
         let asker = crate::row_asker::RowAsker::default();
         assert!(!asker.amend_refusal(|_| unreachable!("nothing was refused")));
-        asker.refuse("Another device drives it.".to_string());
+        asker.refuse(dux_core::prose::Prose::new().text("Another device drives it."));
         assert_eq!(
             super::partly_applied(&[], &["the name"], "Another device drives it."),
             "Another device drives it."

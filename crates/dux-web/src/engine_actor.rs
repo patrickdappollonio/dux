@@ -139,6 +139,15 @@ impl WireError {
             ..Self::from(message.into())
         }
     }
+
+    /// The refusal as prose, keeping the names it was built with so a surface
+    /// draws them as chips.
+    fn prose(&self) -> dux_core::prose::Prose {
+        match &self.segments {
+            Some(segments) => dux_core::prose::Prose::from_segments(segments.iter().cloned()),
+            None => dux_core::prose::Prose::new().text(&self.message),
+        }
+    }
 }
 
 impl From<String> for WireError {
@@ -291,7 +300,9 @@ pub(crate) enum EngineRequest {
     AdmitRowChange(
         RowChange,
         RowAsker,
-        oneshot::Sender<Result<dux_core::engine::DrivenFolders, String>>,
+        oneshot::Sender<
+            Result<dux_core::engine::DrivenFolders, dux_core::engine::RowDriven>,
+        >,
     ),
     /// Resolve the owning session id of an extra tab, or `None` when the tab is
     /// unknown or is a session's first tab, whose owner is the session pointer.
@@ -1646,7 +1657,7 @@ impl EngineHandle {
             .map_err(|_| rejection(crate::answer::not_sent()))?;
         rx.await
             .map_err(|_| rejection(crate::answer::no_answer_to_question()))?
-            .map_err(|sentence| crate::row_asker::driven_refusal(&sentence))
+            .map_err(|driven| crate::row_asker::driven_prose_refusal(&driven.prose()))
     }
 
     /// Who is attached to which agent tab and terminal.
@@ -4606,14 +4617,14 @@ fn admit_request(engine: &mut Engine, req: EngineRequest) -> Option<EngineReques
         return Some(req);
     };
     let sentence = driven.to_string();
-    asker.refuse(sentence.clone());
+    asker.refuse(driven.prose());
     let refused = || WireError::of(&anyhow::Error::new(driven.clone()));
     match req {
         EngineRequest::CreateTerminal(_, _, _, reply)
         | EngineRequest::CreateTerminalRowTab(_, _, _, reply)
         | EngineRequest::CreateAgentTab(_, _, _, _, reply) => answer(reply, Err(refused())),
         EngineRequest::StartAgentTab(_, _, _, reply) => answer(reply, Err(refused())),
-        EngineRequest::AdmitRowChange(_, _, reply) => answer(reply, Err(sentence)),
+        EngineRequest::AdmitRowChange(_, _, reply) => answer(reply, Err(driven)),
         EngineRequest::SubscribePty(_, _, _, reply) => answer(reply, Err(sentence)),
         // Only the requests `request_row_change` names a change for get here.
         _ => {}
@@ -4688,7 +4699,7 @@ fn handle_apply_wire_request(
     .map_err(|e| {
         let error = WireError::of(&e);
         if error.reason == dux_core::answer::Reason::Driven {
-            origin.asker.refuse(error.message.clone());
+            origin.asker.refuse(error.prose());
         }
         error
     });
@@ -5215,9 +5226,7 @@ fn handle_request(
         // Refused ones never get here: `admit_request` answers them.
         EngineRequest::AdmitRowChange(change, asker, reply) => {
             engine.dispatch_policy = Some(row_policy(&asker));
-            let folders = engine
-                .admit_write(&change)
-                .map_err(|driven| driven.to_string());
+            let folders = engine.admit_write(&change);
             engine.dispatch_policy = None;
             answer(reply, folders);
         }

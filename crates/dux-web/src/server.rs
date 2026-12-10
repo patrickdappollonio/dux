@@ -4929,9 +4929,9 @@ mod tests {
     }
 
     /// Another device taking the agent over after a PATCH changed its first
-    /// field has the engine refuse the next one: 423 with one plain sentence
-    /// saying what was changed, and the headers naming the field it stopped at
-    /// and the one done before it.
+    /// field has the engine refuse the next one: 423 whose JSON body says what
+    /// was changed, and the headers naming the field it stopped at and the one
+    /// done before it.
     #[tokio::test]
     async fn session_patch_taken_over_partway_says_what_was_done() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4980,13 +4980,15 @@ mod tests {
             reply.header(dux_core::client::stated::FIELD_HEADER),
             Some("provider")
         );
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).expect("the JSON body");
         assert_eq!(
-            String::from_utf8_lossy(&reply.body),
+            body["message"],
             "Only part of this request was applied. dux changed the name and that stays changed; \
              it did not change the provider. What stopped it: This agent is being driven from \
              Firefox on Linux right now, and only the device driving it can change it, so dux \
              did not make the change. Take it over on this device first, then try again."
         );
+        assert_eq!(body["error"], "driven");
     }
 
     /// A followed rename (a guarded dispatch) the engine never answered is 503
