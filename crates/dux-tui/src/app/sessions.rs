@@ -8467,7 +8467,7 @@ mod tests {
         assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s3"));
 
         let config = app.engine.config.clone();
-        app.apply_reloaded_config(config).expect("reload config");
+        app.apply_reloaded_config(config);
 
         assert_eq!(
             app.selected_left, 2,
@@ -8483,7 +8483,7 @@ mod tests {
         // the cursor goes with it.
         let mut config = app.engine.config.clone();
         config.ui.agent_sort = "name_desc".to_string();
-        app.apply_reloaded_config(config).expect("reload config");
+        app.apply_reloaded_config(config);
         assert_eq!(
             app.selected_session().map(|s| s.id.as_str()),
             Some("s3"),

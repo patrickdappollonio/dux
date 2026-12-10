@@ -7266,7 +7266,7 @@ impl App {
         theme_warning
     }
 
-    fn apply_reloaded_config(&mut self, config: Config) -> Result<()> {
+    fn apply_reloaded_config(&mut self, config: Config) {
         let theme_warning = self.take_reload_view_state(&config);
         let github_was_enabled = if self.engine.github_integration_enabled {
             dux_core::engine::GithubIntegration::Enabled
@@ -7292,7 +7292,6 @@ impl App {
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
         }
-        Ok(())
     }
 
     /// Everything a reload owes once `engine.config` holds the new config, compared with the
@@ -12089,8 +12088,7 @@ leading_branch = "main"
             .expect("palette toggle off");
         let mut config = app.engine.config.clone();
         config.ui.github_integration = true;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
         assert_eq!(
             (
                 app.engine.pr_sync.refresh_starts(),
@@ -12113,8 +12111,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.ui.github_integration = true;
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config.clone());
         assert_eq!(
             app.engine.gh_probe.generation, 1,
             "a reload that turns the integration on re-runs the probe",
@@ -12123,16 +12120,14 @@ leading_branch = "main"
         // A reload that leaves it on with a settled, working answer is not a
         // transition and must not re-run it.
         app.engine.gh_status = dux_core::model::GhStatus::Available;
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config again");
+        app.apply_reloaded_config(config.clone());
         assert_eq!(app.engine.gh_probe.generation, 1);
 
         // One that leaves it on while `gh` is not usable re-checks, the same
         // rule the engine follows for every surface: reloading is one of the
         // ways a user retries after fixing `gh`.
         app.engine.gh_status = dux_core::model::GhStatus::NotInstalled;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config a third time");
+        app.apply_reloaded_config(config);
         assert_eq!(app.engine.gh_probe.generation, 2);
     }
 
@@ -12176,8 +12171,7 @@ leading_branch = "main"
             .keys
             .bindings
             .insert("focus_prev".to_string(), vec!["shift-tab".to_string()]);
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config.clone());
 
         let message = app.status.message();
         assert_eq!(
@@ -12201,8 +12195,7 @@ leading_branch = "main"
         // asserted at all.
         app.set_info(String::new());
         app.set_info("nothing to report");
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config again");
+        app.apply_reloaded_config(config);
         assert_eq!(
             app.status.message(),
             "nothing to report",
@@ -12222,8 +12215,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.ui.status_clear_seconds = 1;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
 
         app.status.tick(t0 + Duration::from_secs(2), BUSY_TIMEOUT);
         assert!(
@@ -12241,8 +12233,7 @@ leading_branch = "main"
         let mut config = app.engine.config.clone();
         config.ui.branch_sync_interval = 45;
 
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
 
         assert_eq!(
             app.engine
@@ -12280,8 +12271,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.projects = vec![config_project_for_a_reload(&app, "from-config")];
-        app.apply_reloaded_config(config)
-            .expect("the reload lands without the store");
+        app.apply_reloaded_config(config);
 
         let ids: Vec<&str> = app.engine.projects.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["from-config"], "the list is the reloaded config's own");
@@ -12299,7 +12289,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.projects = vec![config_project_for_a_reload(&app, "from-config")];
-        app.apply_reloaded_config(config).expect("the reload lands");
+        app.apply_reloaded_config(config);
 
         assert!(
             !app.engine.paths.config_path.exists(),
@@ -12685,7 +12675,7 @@ mod pinned_warning_tests {
         app.status.set_clear_after(WINDOW);
         let mut config = app.engine.config.clone();
         config.ui.theme = "no-such-theme-exists".to_string();
-        app.apply_reloaded_config(config).expect("reload applies");
+        app.apply_reloaded_config(config);
 
         let message = app
             .status

@@ -36777,9 +36777,7 @@ cyan = "#00ffff"
         assert_eq!(started.extended_keys, crate::keybindings::ExtendedKeys::Off);
         let mut reloaded = started.engine.config.clone();
         reloaded.ui.extended_keys = "auto".to_string();
-        started
-            .apply_reloaded_config(reloaded)
-            .expect("reload applies");
+        started.apply_reloaded_config(reloaded);
         assert_eq!(started.extended_keys, crate::keybindings::ExtendedKeys::Off);
         assert_eq!(
             started.host_keys.mode,

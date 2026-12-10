@@ -1240,30 +1240,11 @@ impl App {
 
     pub(crate) fn apply_reloaded_config_reaction(&mut self, config: Config) {
         let before = self.engine.config.clone();
-        let github_was_enabled = if self.engine.github_integration_enabled {
-            dux_core::engine::GithubIntegration::Enabled
-        } else {
-            dux_core::engine::GithubIntegration::Disabled
-        };
-        let fallback = config.clone();
-        let mut apply_error = None;
-        let outcome = match self.apply_reloaded_config(config) {
-            Err(error) => {
-                // The view could not take the new config, but the engine still
-                // adopts it; a swap's effects run and the failure is said last.
-                self.engine.keep_reloaded_config(fallback);
-                self.run_config_swap_effects(&before, github_was_enabled);
-                self.note_config_adopted(&before);
-                let error = format!("{error:#}");
-                apply_error = Some(error.clone());
-                TuiConfigReloadOutcome::ApplyFailed(error)
-            }
-            Ok(()) => TuiConfigReloadOutcome::Applied,
-        };
+        self.apply_reloaded_config(config);
+        let outcome = TuiConfigReloadOutcome::Applied;
         // A reload dux asked for after writing the file itself is nobody's
         // news.
-        let quiet = matches!(outcome, TuiConfigReloadOutcome::Applied)
-            && self.engine.reload_origin.last_reload_was_own();
+        let quiet = self.engine.reload_origin.last_reload_was_own();
         if let Some(op) = self.pending_config_reload_op.take() {
             self.apply_reaction(op.resolve(&outcome).into_reaction());
         }
@@ -1272,11 +1253,8 @@ impl App {
         }
         // This surface owns the reload here, so a client that asked for it
         // hears how it ended.
-        let told = match apply_error {
-            Some(error) => ConfigReloadOutcome::ApplyFailed(error),
-            None => ConfigReloadOutcome::Applied {
-                notes: self.note_config_adopted(&before).into_iter().collect(),
-            },
+        let told = ConfigReloadOutcome::Applied {
+            notes: self.note_config_adopted(&before).into_iter().collect(),
         };
         self.engine.finish_config_reload_operations(&told);
     }

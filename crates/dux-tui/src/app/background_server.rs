@@ -3802,7 +3802,7 @@ pub(crate) mod tests {
 
         let mut reloaded = app.engine.config.clone();
         reloaded.server.tailscale = "no".to_string();
-        app.apply_reloaded_config(reloaded).expect("reload applies");
+        app.apply_reloaded_config(reloaded);
 
         assert_eq!(
             recorded.lock().unwrap().tailscale_modes,
@@ -3824,7 +3824,7 @@ pub(crate) mod tests {
         // The same mode, retyped. Stopping and starting the listener for this
         // would be churn the user did not ask for.
         reloaded.server.tailscale = "  AUTO ".to_string();
-        app.apply_reloaded_config(reloaded).expect("reload applies");
+        app.apply_reloaded_config(reloaded);
 
         assert!(
             recorded.lock().unwrap().tailscale_modes.is_empty(),

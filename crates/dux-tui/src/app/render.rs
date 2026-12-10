@@ -28100,13 +28100,12 @@ mod tests {
             "the jump must land on the log's last line: {shown}"
         );
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
-        let height = u32::try_from(
+        let height = u32::from(
             app.mouse_layout
                 .focused_term
                 .expect("the log body was laid out")
                 .height,
-        )
-        .expect("a height fits in a u32");
+        );
         assert_eq!(
             viewer.scroll_offset,
             u32::try_from(rows).expect("the log fits in a u32") - height,
