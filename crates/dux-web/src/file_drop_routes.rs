@@ -178,20 +178,28 @@ async fn drop_pty(state: &AppState, query: &DropQuery) -> Result<String, RouteRe
 /// who cannot paste before the file is written; a tree drop is skipped, since it pastes
 /// nothing. Asked before the body and again after it, because a takeover can happen mid-upload.
 fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Response> {
-    if query.dir.is_none()
-        && let Some(conn) = query.conn
-        && state.input_held_by_someone_else(pty, conn)
-    {
-        return Some(
-            Answer::new(
-                Reason::Driven,
-                "another device is driving this terminal, so the path could not be pasted. \
-                 Take over input and drop the file again.",
-            )
-            .into_response(),
-        );
+    if query.dir.is_some() {
+        return None;
     }
-    None
+    let holder = state.input_held_elsewhere(pty, query.conn?)?;
+    let answer = match holder {
+        Some(device) => Answer::prose(
+            Reason::Driven,
+            Prose::new()
+                .text("this terminal is being driven from ")
+                .name(device)
+                .text(
+                    " right now, so the path could not be pasted. Take over input and drop the \
+                     file again.",
+                ),
+        ),
+        None => Answer::new(
+            Reason::Driven,
+            "another device is driving this terminal, so the path could not be pasted. \
+             Take over input and drop the file again.",
+        ),
+    };
+    Some(answer.into_response())
 }
 
 /// Lowercase the opening character so a standalone refusal reads as a clause after
@@ -2070,7 +2078,7 @@ mod tests {
             // Somebody ELSE owns input on this agent's PTY.
             world.state.give_input_to("s1-slot", 7);
             assert!(
-                world.state.input_held_by_someone_else("s1-slot", 99),
+                world.state.input_held_elsewhere("s1-slot", 99).is_some(),
                 "the fixture must actually put input in another connection's hands"
             );
 
@@ -3234,6 +3242,58 @@ mod tests {
         assert!(msg.contains("Safari on macOS"), "got: {msg}");
         assert_drop_clause("device-driven drop", &msg);
         assert_eq!(drop_name_chips(&body), vec!["Safari on macOS"], "{body}");
+    }
+
+    /// A drop from a browser that names its connection, onto a terminal whose
+    /// input another device holds, is answered with the one driven body, naming
+    /// that device as a chip when it said which it is.
+    #[tokio::test]
+    async fn a_drop_onto_a_terminal_held_elsewhere_names_the_holder_in_the_driven_body() {
+        let world = drop_world().await;
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            42,
+            "Safari on macOS",
+        );
+        let resp = world
+            .app
+            .clone()
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&conn=99",
+                b"x".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("driven")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "driven", "{body}");
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert_drop_clause("held by a named device", &msg);
+        assert!(msg.contains("Take over input"), "got: {msg}");
+        assert_eq!(drop_name_chips(&body), vec!["Safari on macOS"], "{body}");
+
+        let world = drop_world().await;
+        world.state.give_input_to("s1-slot", 7);
+        let resp = world
+            .app
+            .clone()
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&conn=99",
+                b"x".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "driven", "{body}");
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert!(msg.starts_with("another device is driving"), "got: {msg}");
+        assert!(drop_name_chips(&body).is_empty(), "{body}");
     }
 
     /// A drop into a terminal standing in the folder of an agent another device

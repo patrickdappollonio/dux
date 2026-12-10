@@ -123,10 +123,16 @@ impl std::fmt::Debug for AppState {
 }
 
 impl AppState {
-    /// Whether some OTHER connection currently holds input on `pty_id`, a courtesy check
-    /// for the file-drop route; [`PtySizeOwners::may_write`] enforces input authority.
-    pub(crate) fn input_held_by_someone_else(&self, pty_id: &str, conn_id: u64) -> bool {
-        self.pty_size_owners.held_by_another(pty_id, conn_id)
+    /// When some OTHER connection currently holds input on `pty_id`, its device label if
+    /// it gave one: a courtesy check for the file-drop route; [`PtySizeOwners::may_write`]
+    /// enforces input authority.
+    pub(crate) fn input_held_elsewhere(
+        &self,
+        pty_id: &str,
+        conn_id: u64,
+    ) -> Option<Option<String>> {
+        let (holder, _, device) = self.pty_size_owners.current_owner(pty_id);
+        holder.filter(|holder| *holder != conn_id).map(|_| device)
     }
 
     /// Hand input ownership of `pty_id` to `conn_id` for tests, since only a live
