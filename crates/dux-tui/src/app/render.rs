@@ -344,6 +344,8 @@ struct PrCloneLayout {
     question_lines: Vec<Line<'static>>,
     /// Whether the review-copy box shows.
     has_box: bool,
+    /// The folder check's answer, wrapped to the form's width.
+    status_lines: Vec<Line<'static>>,
     /// Every row's height, top to bottom.
     rows: [u16; 17],
 }
@@ -11089,13 +11091,13 @@ impl App {
         };
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
-        let hint_style = Style::default().fg(self.theme.hint_desc_fg);
         let label_style = Style::default().fg(self.theme.input_label_fg);
         let PrCloneLayout {
             body,
             facts_lines,
             question_lines,
             has_box,
+            status_lines,
             rows,
         } = self.pr_clone_layout(form, &agent_name.text, inner_width);
         let review_label = PR_REVIEW_COPY_LABEL;
@@ -11161,9 +11163,7 @@ impl App {
             .has_projects
             .then(|| self.render_choose_existing_button(frame, areas[13], *focus));
 
-        if let Some(status) = self.pr_clone_status(form, hint_style) {
-            Paragraph::new(status).render(areas[14], frame.buffer_mut());
-        }
+        Paragraph::new(status_lines).render(areas[14], frame.buffer_mut());
 
         Paragraph::new(self.pr_clone_hints(form, *focus, areas[16].width))
             .render(areas[16], frame.buffer_mut());
@@ -11242,6 +11242,12 @@ impl App {
         };
         let body_height = u16::try_from(body.len()).unwrap_or(u16::MAX);
         let facts_height = u16::try_from(facts_lines.len()).unwrap_or(u16::MAX);
+        let status_lines = self.pr_clone_status_lines(form, hint_style, inner_width);
+        // The row keeps its height when there is nothing to say, so the form
+        // never moves under the pointer.
+        let status_height = u16::try_from(status_lines.len())
+            .unwrap_or(u16::MAX)
+            .max(1);
 
         let rows = [
             body_height,            // 0 body
@@ -11258,7 +11264,7 @@ impl App {
             box_gap,                // 11 gap
             review_checkbox_height, // 12 box
             choose_height,          // 13 gap and button
-            1,                      // 14 form error or checking
+            status_height,          // 14 form error or checking
             1,                      // 15 gap
             1,                      // 16 hints
         ];
@@ -11267,6 +11273,7 @@ impl App {
             facts_lines,
             question_lines,
             has_box,
+            status_lines,
             rows,
         }
     }
@@ -11300,21 +11307,32 @@ impl App {
         button
     }
 
-    fn pr_clone_status(&self, form: &PullRequestClone, hint_style: Style) -> Option<Line<'static>> {
+    /// The folder check's answer: its refusal, or that a check is out, wrapped
+    /// to the form's width so a long sentence keeps the clause at its end.
+    fn pr_clone_status_lines(
+        &self,
+        form: &PullRequestClone,
+        hint_style: Style,
+        inner_width: u16,
+    ) -> Vec<Line<'static>> {
         match (&form.error, form.checking) {
             (Some(error), _) => {
                 let fallback = dux_core::prose::Prose::new().text(error.message());
                 let prose = error.prose().unwrap_or(&fallback);
-                let text_style = Style::default().fg(self.theme.status_error_fg);
-                let mut spans = vec![Span::styled(" ", text_style)];
-                spans.extend(prose_spans(prose, text_style, &self.theme));
-                Some(Line::from(spans))
+                self.hanging_prose_lines(
+                    prose,
+                    Style::default().fg(self.theme.status_error_fg),
+                    " ",
+                    inner_width,
+                )
             }
-            (None, true) => Some(Line::from(Span::styled(
-                " Checking the folder\u{2026}",
+            (None, true) => self.hanging_prose_lines(
+                &Prose::new().text("Checking the folder\u{2026}"),
                 hint_style,
-            ))),
-            (None, false) => None,
+                " ",
+                inner_width,
+            ),
+            (None, false) => Vec::new(),
         }
     }
 
@@ -27110,6 +27128,68 @@ mod tests {
                 "{location:?}: the dialog must print dux's sentence:\n{text}\nexpected:\n{shared}"
             );
         }
+    }
+
+    /// The folder check's refusal is one sentence, longer than the form's row,
+    /// whose last clause says what to do next: it wraps onto more rows instead
+    /// of being cut off at the dialog's edge with no mark.
+    #[test]
+    fn a_long_folder_check_error_in_the_pull_request_form_is_shown_whole() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let confirm_key = app.bindings.label_for(Action::Confirm);
+        let refusal = format!(
+            "The folder you picked holds a checkout of a different repository, so dux cannot \
+             tell whether this pull request's copy is already there. Choose an empty folder, or \
+             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
+             {confirm_key} to check the folder again.",
+            "github.com/acme/widget"
+        );
+        app.prompt = PromptState::CloneProject {
+            address: TextInput::new(),
+            destination: TextInput::new(),
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv/mine"),
+            agent_name: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Destination,
+            pull_request: Some(Box::new(crate::app::PullRequestClone {
+                offer: dux_core::pr_reference::PullRequestCloneFacts {
+                    address: "github.com/acme/widget.git".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/widget".to_string(),
+                    number: 3,
+                    title: "Add the auth check".to_string(),
+                    state: "OPEN".to_string(),
+                    head_branch: "fix-auth".to_string(),
+                    head_oid: None,
+                    review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                },
+                reference: "acme/widget#3".to_string(),
+                incomplete_summary: None,
+                has_projects: false,
+                folder: crate::app::PrFolder::Free,
+                review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                review_copy_agreed: false,
+                checked_review: None,
+                edits: 0,
+                checking: false,
+                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                error: Some(refusal.into()),
+            })),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains(&format!("Press {confirm_key} to check the folder again.")),
+            "the closing instruction must be readable:\n{text}"
+        );
     }
 
     /// The Recover button is unavailable until the box is ticked, and it stays a
