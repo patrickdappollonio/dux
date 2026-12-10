@@ -348,6 +348,30 @@ struct PrCloneLayout {
     rows: [u16; 17],
 }
 
+impl PrCloneLayout {
+    /// The rows the form draws, its frame included.
+    fn height(&self) -> u16 {
+        self.rows.iter().sum::<u16>().saturating_add(2)
+    }
+
+    /// Drop the offer's opening prose and, if that is still not enough, the
+    /// title-and-branch line: on a terminal too short for the whole form the
+    /// fields, the buttons and the folder check's answer keep their rows.
+    fn fit(&mut self, available: u16) {
+        if self.height() <= available {
+            return;
+        }
+        self.body.clear();
+        self.rows[0] = 0;
+        self.rows[1] = 0;
+        if self.height() <= available {
+            return;
+        }
+        self.facts_lines.clear();
+        self.rows[2] = 0;
+    }
+}
+
 /// The plain clone form's rows inside its frame: the labelled fields, a
 /// gap, the checkbox `checkbox_height` rows tall, a gap, and the hints.
 fn clone_form_areas(inner: Rect, checkbox_height: u16) -> [Rect; 10] {
@@ -11093,6 +11117,10 @@ impl App {
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
         let label_style = Style::default().fg(self.theme.input_label_fg);
+        let mut layout = self.pr_clone_layout(form, &agent_name.text, inner_width);
+        // The form must fit above the key-hint bar and status line: the offer's
+        // prose yields so the controls and the folder check's answer stay whole.
+        layout.fit(self.dim_overlay_area(frame.area()).height);
         let PrCloneLayout {
             body,
             facts_lines,
@@ -11100,7 +11128,7 @@ impl App {
             has_box,
             status_lines,
             rows,
-        } = self.pr_clone_layout(form, &agent_name.text, inner_width);
+        } = layout;
         let review_label = PR_REVIEW_COPY_LABEL;
         let height = rows.iter().sum::<u16>().saturating_add(2);
         let area = self.centered_modal_exact(dialog_width, height, frame.area());
@@ -27216,6 +27244,76 @@ mod tests {
         assert!(
             text.contains(&format!("Press {confirm_key} to check the folder again.")),
             "the closing instruction must be readable:\n{text}"
+        );
+    }
+
+    /// The same refusal on an 80 by 24 terminal, with projects present so the
+    /// "choose an existing project" button takes rows too: the error still
+    /// wraps and stays readable to its end.
+    #[test]
+    fn a_long_folder_check_error_on_a_short_terminal_is_shown_whole() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let confirm_key = app.bindings.label_for(Action::Confirm);
+        let refusal = format!(
+            "The folder you picked holds a checkout of a different repository, so dux cannot \
+             tell whether this pull request's copy is already there. Choose an empty folder, or \
+             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
+             {confirm_key} to check the folder again.",
+            "github.com/acme/widget"
+        );
+        let mut destination = TextInput::new();
+        destination.set_text("/srv/mine".to_string());
+        app.prompt = PromptState::CloneProject {
+            address: TextInput::new(),
+            destination,
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv/mine"),
+            agent_name: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Destination,
+            pull_request: Some(Box::new(crate::app::PullRequestClone {
+                offer: dux_core::pr_reference::PullRequestCloneFacts {
+                    address: "github.com/acme/widget.git".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/widget".to_string(),
+                    number: 3,
+                    title: "Add the auth check".to_string(),
+                    state: "OPEN".to_string(),
+                    head_branch: "fix-auth".to_string(),
+                    head_oid: None,
+                    review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                },
+                reference: "acme/widget#3".to_string(),
+                incomplete_summary: None,
+                has_projects: true,
+                folder: crate::app::PrFolder::Free,
+                review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                review_copy_agreed: false,
+                checked_review: None,
+                edits: 0,
+                checking: false,
+                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                error: Some(refusal.into()),
+            })),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains(&format!("Press {confirm_key} to check the folder again.")),
+            "the closing instruction must be readable on 80 by 24:\n{text}"
+        );
+        // The prose gives way to the controls: the folder field must still
+        // draw the path it holds, not shrink to its border.
+        assert!(
+            text.contains("/srv/mine"),
+            "the folder field must keep its input row:\n{text}"
         );
     }
 
