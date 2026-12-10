@@ -1748,7 +1748,8 @@ mod tests {
     }
 
     /// Every key the viewer's footer names closes the log when it is pressed
-    /// there, with the default bindings and after one is rebound.
+    /// there, with the default bindings and after one is rebound, and a key the
+    /// rebinding took away no longer closes it.
     #[test]
     fn every_key_the_viewer_footer_names_closes_the_log() {
         let theme = Theme::default_dark();
@@ -1792,6 +1793,14 @@ mod tests {
             ServerLogKey::Close,
             "the rebound key must close the log"
         );
+        for combination in &default_keys {
+            let event: KeyEvent = (*combination).into();
+            assert_eq!(
+                viewer.handle_key(event, &rebound),
+                ServerLogKey::Handled,
+                "{event:?} closed the log after the return key was rebound away from it"
+            );
+        }
     }
 
     /// The viewer closes on the flip's own close keys and scrolls on the same
