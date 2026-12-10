@@ -9505,10 +9505,10 @@ mod tests {
         assert!(closed, "the quiet socket is sent its closing frame");
         assert!(matches!(action, PtyLoopAction::Break), "and its loop ends");
         assert!(
-            lines
-                .iter()
-                .any(|line| line.starts_with("INFO ") && line.contains("connection 9")),
-            "the line names the connection: {lines:?}"
+            lines.iter().any(|line| line.starts_with("INFO ")
+                && line.contains("connection 9")
+                && line.contains("its peer sent nothing")),
+            "the line names the connection and says its browser sent nothing: {lines:?}"
         );
         assert!(
             !lines.iter().any(|line| line.contains("liveness ping")),
