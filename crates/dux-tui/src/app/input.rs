@@ -15033,6 +15033,27 @@ mod tests {
         drain_until_with_timeout(app, what, std::time::Duration::from_secs(10), done);
     }
 
+    /// Drain worker events one at a time until `done` holds, or panic with
+    /// `what` after ten seconds. One at a time because a dispatched busy is
+    /// followed on the channel by its worker's final: draining both would read
+    /// the final and never see the busy this looks for.
+    fn drain_worker_events_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done(app) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}; status: {:?}",
+                app.status.text()
+            );
+            if !app.drain_one_worker_event() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
     #[test]
     #[should_panic(expected = "timed out waiting for a condition that never holds")]
     fn drain_until_panics_naming_what_it_waited_for_on_timeout() {
@@ -45046,7 +45067,9 @@ cyan = "#00ffff"
         let busy = App::create_agent_request_message(&request, "feature");
         app.dispatch_create_agent_request(request, busy.clone())
             .expect("dispatch the create");
-        app.drain_events();
+        drain_worker_events_until(&mut app, "the dispatched busy", |app| {
+            app.status.text().contains("Creating a new agent worktree")
+        });
         let (_, _, shown) = app
             .status
             .most_recent_tui_status()
@@ -45086,7 +45109,7 @@ cyan = "#00ffff"
             focus: ConfirmFocus::Confirm,
         };
         app.resolve_confirm_use_existing_branch(ConfirmAnswer::Confirm);
-        drain_until(&mut app, "existing-branch create busy", |app| {
+        drain_worker_events_until(&mut app, "existing-branch create busy", |app| {
             app.status.text().contains("Attaching to existing branch")
         });
         let names = status_chip_names(&app, "existing-branch create busy");

@@ -465,27 +465,36 @@ impl App {
     }
 
     pub(super) fn drain_worker_events(&mut self) {
-        while let Ok(event) = self.engine.worker_rx.try_recv() {
-            // A drained event is a redraw source whatever it turns out to be.
-            self.mark_frame_dirty();
-            let metadata = DrainedEventMetadata::capture(&event);
-            self.disarm_tui_launch_for_failed_event(&event);
-            let reaction = self.engine.process_worker_event(event);
-            self.note_changed_files_owner(&metadata);
-            let chains_forward = if matches!(
-                reaction,
-                EventReaction::DispatchProjectDefaultBranchCheckout { .. }
-            ) {
-                InspectFollowUp::ChainsCheckout
-            } else {
-                InspectFollowUp::Done
-            };
-            let routing = self.companion_routing();
-            self.notify_companion(&reaction);
-            self.apply_routed_reaction(reaction, &routing);
-            self.apply_drained_event_metadata(metadata, chains_forward);
-            self.note_held_standalone_refusals();
-        }
+        while self.drain_one_worker_event() {}
+    }
+
+    /// Apply the next worker event, if one is waiting, and say whether it did.
+    /// One at a time is what a test needs to read the line between a
+    /// dispatched busy and the worker's final.
+    pub(super) fn drain_one_worker_event(&mut self) -> bool {
+        let Ok(event) = self.engine.worker_rx.try_recv() else {
+            return false;
+        };
+        // A drained event is a redraw source whatever it turns out to be.
+        self.mark_frame_dirty();
+        let metadata = DrainedEventMetadata::capture(&event);
+        self.disarm_tui_launch_for_failed_event(&event);
+        let reaction = self.engine.process_worker_event(event);
+        self.note_changed_files_owner(&metadata);
+        let chains_forward = if matches!(
+            reaction,
+            EventReaction::DispatchProjectDefaultBranchCheckout { .. }
+        ) {
+            InspectFollowUp::ChainsCheckout
+        } else {
+            InspectFollowUp::Done
+        };
+        let routing = self.companion_routing();
+        self.notify_companion(&reaction);
+        self.apply_routed_reaction(reaction, &routing);
+        self.apply_drained_event_metadata(metadata, chains_forward);
+        self.note_held_standalone_refusals();
+        true
     }
 
     /// A changed-files read for the watched worktree is what the engine just
