@@ -343,7 +343,7 @@ pub fn reload_project_list(
         Err(error) => {
             crate::logger::warn(&format!(
                 "the config reload could not read the projects from the session database, so \
-                 the list is built when the reload applies: {error:#}"
+                 the list on screen stays until a reload builds one: {error:#}"
             ));
             None
         }

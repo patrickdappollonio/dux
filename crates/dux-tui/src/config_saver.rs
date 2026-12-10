@@ -44,9 +44,10 @@ impl ConfigSurface for TuiConfigSurface {
                                 &store,
                             )
                             .map_err(|err| format!("{err:#}"))?;
-                            // A list that cannot be read or saved is left to
-                            // the apply; the sync may already have written, so
-                            // the reload still stands.
+                            // A list that cannot be read or saved leaves the list
+                            // on screen as it is until a reload builds one; the
+                            // sync may already have written, so the reload still
+                            // stands.
                             let projects = dux_core::project_browser::reload_project_list(
                                 &store, &config,
                             )
@@ -62,8 +63,8 @@ impl ConfigSurface for TuiConfigSurface {
                                     Err(err) => {
                                         dux_core::logger::warn(&format!(
                                             "the config reload could not save the \
-                                                     project list, so it is built when the \
-                                                     reload applies: {err:#}"
+                                                     project list, so the list on screen \
+                                                     stays until a reload builds one: {err:#}"
                                         ));
                                         None
                                     }
