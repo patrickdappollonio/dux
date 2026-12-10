@@ -690,7 +690,8 @@ impl App {
         leading_branch: String,
     ) -> Result<()> {
         let display_name = project_display_name(name, path);
-        let status_message = format!("Added project \"{display_name}\" to workspace");
+        let status_message =
+            dux_core::status_text!["Added project ", q(&display_name), " to workspace"];
         self.finish_add_project_with_status(path, name, branch, leading_branch, status_message)
     }
 
@@ -5222,11 +5223,14 @@ impl App {
                     Instant::now(),
                     Some(DIFF_STATUS_KEY.to_string()),
                     StatusTone::Error,
-                    format!(
-                        "Could not diff \"{}\": {}. The diff view is closed; the file itself is untouched.",
-                        pending.label,
-                        error.trim().trim_end_matches('.')
-                    ),
+                    dux_core::status_text![
+                        "Could not diff ",
+                        q(&pending.label),
+                        format!(
+                            ": {}. The diff view is closed; the file itself is untouched.",
+                            error.trim().trim_end_matches('.')
+                        )
+                    ],
                 );
             }
         }
@@ -7000,6 +7004,77 @@ mod tests {
             app.status.message().contains("Added project \"Demo\""),
             "expected the success message to remain, got: {}",
             app.status.message()
+        );
+    }
+
+    /// A plain "added project" final and a failed diff read name the project
+    /// and the file as chips.
+    #[test]
+    fn an_added_project_and_a_failed_diff_read_draw_their_names_as_chips() {
+        let chip_names = |app: &App| -> Vec<String> {
+            let (_, _, status_text) = app
+                .status
+                .most_recent_tui_status()
+                .expect("a status on the line");
+            let prose = status_text
+                .prose()
+                .unwrap_or_else(|| panic!("flattened status {:?}", status_text.message()));
+            prose
+                .segments()
+                .iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect()
+        };
+
+        let repo = tempdir().expect("repo tempdir");
+        let path = repo.path().to_string_lossy().into_owned();
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        app.finish_add_project(&path, "Demo", "main".to_string(), "main".to_string())
+            .expect("finish add");
+        let names = chip_names(&app);
+        assert!(
+            names.contains(&crate::app::project_display_name("Demo", &path)),
+            "{names:?}"
+        );
+
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let key = crate::diff::DiffRequestKey {
+            worktree_path: "/tmp/wt".to_string(),
+            rel_path: "src/a.rs".to_string(),
+            source: crate::diff::DiffSource::Git,
+            show_line_numbers: false,
+            tab_width: 4,
+            seq: 1,
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(crate::diff::DiffAnswer {
+            key: key.clone(),
+            result: Err("git could not answer".to_string()),
+        })
+        .expect("send the failed answer");
+        app.pending_diff = Some(PendingDiff {
+            key: key.clone(),
+            rx,
+            label: "src/a.rs".to_string(),
+            scroll: 0,
+            announce_at: Some(Instant::now()),
+        });
+        app.center_mode = CenterMode::Diff {
+            lines: Arc::new(Vec::new()),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: key.worktree_path.clone(),
+            rel_path: key.rel_path.clone(),
+        };
+        app.drain_pending_diff();
+        let names = chip_names(&app);
+        assert!(
+            names.contains(&"src/a.rs".to_string()),
+            "{}",
+            app.status.text()
         );
     }
 

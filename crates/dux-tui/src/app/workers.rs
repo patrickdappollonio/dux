@@ -2322,23 +2322,35 @@ enum RepoSetup {
     InitializedWithGitignore,
 }
 
-fn initial_commit_project_status(display_name: &str, repo: RepoSetup) -> String {
+fn initial_commit_project_status(
+    display_name: &str,
+    repo: RepoSetup,
+) -> dux_core::status_text::StatusText {
     match repo {
-        RepoSetup::InitializedWithGitignore => format!(
-            "Initialized a git repository, seeded a starter .gitignore, created an initial commit, and added project \"{display_name}\" to workspace."
-        ),
-        RepoSetup::Initialized => format!(
-            "Initialized a git repository, created an initial commit, and added project \"{display_name}\" to workspace."
-        ),
-        RepoSetup::Existing => {
-            format!("Created an initial commit and added project \"{display_name}\" to workspace.")
-        }
+        RepoSetup::InitializedWithGitignore => dux_core::status_text![
+            "Initialized a git repository, seeded a starter .gitignore, created an initial commit, and added project ",
+            q(display_name),
+            " to workspace."
+        ],
+        RepoSetup::Initialized => dux_core::status_text![
+            "Initialized a git repository, created an initial commit, and added project ",
+            q(display_name),
+            " to workspace."
+        ],
+        RepoSetup::Existing => dux_core::status_text![
+            "Created an initial commit and added project ",
+            q(display_name),
+            " to workspace."
+        ],
     }
 }
 
 /// The status line for one pruned agent PTY. A refused resume is its own sentence
 /// from `dux_core`; the remedy adds a fresh start, since the relaunch key resumes.
-fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
+fn pruned_agent_exit_message(
+    pty: &PrunedPty,
+    reconnect_key: &str,
+) -> dux_core::status_text::StatusText {
     let remedy = format!(
         "Press \"{reconnect_key}\" to try again, or run force-reconnect-agent from the palette \
          to start a fresh session; the full output is in the agent's pane."
@@ -2346,7 +2358,7 @@ fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
     if let Some(warning) = pty.refused_resume_excerpt.as_deref().and_then(|excerpt| {
         dux_core::tab_verdict::refused_resume_warning(&pty.label, excerpt, &remedy)
     }) {
-        return warning.to_string();
+        return warning;
     }
     agent_exit_status_message(
         pty.exit_success,
@@ -2359,6 +2371,7 @@ fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
         pty.read_error.as_deref(),
         reconnect_key,
     )
+    .into()
 }
 
 /// How much an exited agent left on its screen.
@@ -4170,6 +4183,43 @@ mod tests {
              Your most recent conversation is running in the background. Use `claude agents` to \
              attach to it. Press \"Ctrl-r\" to try again, or run force-reconnect-agent from the \
              palette to start a fresh session; the full output is in the agent's pane."
+        );
+    }
+
+    /// The names a status text carries as chips.
+    fn status_text_chip_names(status: &dux_core::status_text::StatusText) -> Vec<String> {
+        let prose = status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The initial-commit project status and a refused resume name their
+    /// project and agent as chips.
+    #[test]
+    fn the_initial_commit_status_and_a_refused_resume_draw_their_names_as_chips() {
+        let status: dux_core::status_text::StatusText =
+            initial_commit_project_status("demo", RepoSetup::Initialized).into();
+        assert!(
+            status_text_chip_names(&status).contains(&"demo".to_string()),
+            "{status:?}"
+        );
+
+        let mut pty = pruned_agent("feat/x");
+        pty.refused_resume_excerpt =
+            Some(vec!["That session cannot be continued here.".to_string()]);
+        let status: dux_core::status_text::StatusText =
+            pruned_agent_exit_message(&pty, "Ctrl-r").into();
+        assert!(
+            status_text_chip_names(&status).contains(&"feat/x".to_string()),
+            "{status:?}"
         );
     }
 
