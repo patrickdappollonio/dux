@@ -23,8 +23,6 @@ use dux_core::pr_reference::{
 };
 use dux_core::prose::{Prose, ProseSegment};
 use dux_core::status_text::{ReviewCopyAsk, ReviewCopyOutlook};
-use dux_core::worker::CreateAgentRequest;
-use dux_core::worker::ReviewCopyConsent;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -755,60 +753,16 @@ impl App {
         None
     }
 
-    /// Reopen the prompt or form for the server's question about this surface's
-    /// clone, and return whether it did; another clone is left to the status line.
+    /// Reopen the form for the server's question about this surface's clone,
+    /// and return whether it did; another clone is left to the status line.
     pub(crate) fn reopen_pull_request_after_clone(&mut self, question: &ReviewCopyAsk) -> bool {
         let Some(asked) = &question.pull_request else {
             return false;
         };
-        let project = match &question.project_id {
-            Some(project_id) => {
-                let Some(project) = self
-                    .engine
-                    .projects
-                    .iter()
-                    .find(|project| &project.id == project_id)
-                    .cloned()
-                else {
-                    return false;
-                };
-                Some(project)
-            }
-            None => None,
-        };
         let Some(held) = self.awaiting_for(asked) else {
             return false;
         };
-        let facts = held.form.offer.clone();
-        let typed_name = held.draft.agent_name.trim().to_string();
-        let Some(project) = project else {
-            self.reopen_pull_request_form_with(held, question);
-            return true;
-        };
-        let request = CreateAgentRequest::PullRequest {
-            project,
-            host: facts.host,
-            owner_repo: facts.owner_repo,
-            number: facts.number,
-            title: facts.title,
-            state: facts.state,
-            head_branch: facts.head_branch.clone(),
-            custom_name: Some(if typed_name.is_empty() {
-                dux_core::bidi::strip_bidi_controls(&facts.head_branch)
-            } else {
-                typed_name
-            }),
-            use_existing_branch: false,
-            review_copy: ReviewCopyConsent::default(),
-            ask_id: None,
-            agents: Vec::new(),
-            cloned: None,
-        };
-        self.reopen_name_prompt_for_review_copy(
-            request,
-            question.warned.clone(),
-            question.warning.clone(),
-        );
+        self.reopen_pull_request_form_with(held, question);
         true
     }
 
