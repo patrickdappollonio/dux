@@ -3155,7 +3155,11 @@ impl App {
         // dialog says which, from the row's status ("??" for an untracked
         // file, "?" for one inside an untracked folder). The status is read
         // again when the discard runs.
-        self.discard_file_untracked = matches!(file.status.trim(), "?" | "??");
+        self.discard_file_fate = if matches!(file.status.trim(), "?" | "??") {
+            DiscardFileFate::Delete
+        } else {
+            DiscardFileFate::Restore
+        };
         self.prompt = PromptState::ConfirmDiscardFile {
             file_path,
             kind,

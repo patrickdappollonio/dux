@@ -32,7 +32,7 @@ use super::{
     BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode, CloneProjectFocus,
     ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmNonDefaultBranchFocus,
     CpuWindow, DeleteAgentFocus, DeleteAgentTarget, DeleteWorktreeFocus, DiffRowCache,
-    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
+    DiscardFileFate, FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
     KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind, LeftItem, Listing,
     MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus,
     OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget,
@@ -10279,6 +10279,18 @@ impl App {
         lines
     }
 
+    /// What a single file's discard does to it, in the dialog's words.
+    fn discard_file_note(&self) -> &'static str {
+        match self.discard_file_fate {
+            DiscardFileFate::Delete => {
+                " A file git does not track will be permanently DELETED from disk."
+            }
+            DiscardFileFate::Restore => {
+                " A tracked file will be restored to its last committed state."
+            }
+        }
+    }
+
     fn discard_file_body(
         &self,
         file_path: &str,
@@ -10330,16 +10342,7 @@ impl App {
                 // A file's discard is a delete of an untracked file or a
                 // restore of a tracked one, so the dialog names the one that
                 // will happen to this file.
-                if self.discard_file_untracked {
-                    notes.push(
-                        " A file git does not track will be permanently DELETED from disk."
-                            .to_string(),
-                    );
-                } else {
-                    notes.push(
-                        " A tracked file will be restored to its last committed state.".to_string(),
-                    );
-                }
+                notes.push(self.discard_file_note().to_string());
             }
             dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
@@ -11809,12 +11812,7 @@ impl App {
         // The pet name box with its hint and a blank row above it, as in the
         // project's name dialog.
         let checkbox_height = if new_folder {
-            let hint_rows =
-                u16::try_from(self.pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX);
-            Checkbox::new(PET_NAME_LABEL)
-                .height_at(inner_width)
-                .saturating_add(hint_rows)
-                .saturating_add(1)
+            self.pet_name_checkbox_height(inner_width).saturating_add(1)
         } else {
             0
         };
@@ -13402,23 +13400,13 @@ impl App {
     fn name_new_agent_heights(&self, inner_width: u16) -> NameNewAgentHeights {
         let PromptState::NameNewAgent {
             request,
-            randomize_name,
             review_copy,
-            focus,
             ..
         } = &self.prompt
         else {
             return NameNewAgentHeights::default();
         };
-        let randomize_checkbox = Checkbox::new(PET_NAME_LABEL)
-            .checked(CheckMark::from(*randomize_name))
-            .state(CheckboxState::of(
-                *focus,
-                NameNewAgentFocus::RandomizedNameCheckbox,
-            ));
-        let randomize_checkbox_height = randomize_checkbox.height_at(inner_width).saturating_add(
-            u16::try_from(self.pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX),
-        );
+        let randomize_checkbox_height = self.pet_name_checkbox_height(inner_width);
         // Only fresh project agents expose the copy checkbox: forks
         // always copy and the other flows never do.
         let show_copy_checkbox = matches!(request, CreateAgentRequest::NewProject { .. });
@@ -13471,6 +13459,15 @@ impl App {
         };
         Paragraph::new(hint).render(hint_area, frame.buffer_mut());
         rect
+    }
+
+    /// The pet-name box and its wrapped hint at `width`, without the blank row
+    /// a dialog may put above it.
+    fn pet_name_checkbox_height(&self, width: u16) -> u16 {
+        let hint = u16::try_from(self.pet_name_hint_lines(width).len()).unwrap_or(u16::MAX);
+        Checkbox::new(PET_NAME_LABEL)
+            .height_at(width)
+            .saturating_add(hint)
     }
 
     /// The pet-name box's hint, wrapped to `width` and indented under its label.

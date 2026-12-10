@@ -524,11 +524,11 @@ pub(crate) struct App {
     pub(crate) stopped_layout: Option<(String, DockLayout)>,
     pub(crate) right_section: RightSection,
     pub(crate) files_index: usize,
-    /// Whether the file the single-file discard dialog asks about is untracked:
-    /// a discard deletes it from disk instead of restoring it. Taken from the
-    /// row's status when the dialog opens, so the dialog and the discard's
-    /// worker judge the same row.
-    pub(crate) discard_file_untracked: bool,
+    /// What the single-file discard dialog's file is: one git does not track is
+    /// deleted from disk, a tracked one restored. Taken from the row's status
+    /// when the dialog opens, so the dialog and the discard's worker judge the
+    /// same row.
+    pub(crate) discard_file_fate: DiscardFileFate,
     /// The first row each changes list drew, carried across frames so a click or
     /// a key step moves the window only as far as the selection needs.
     pub(crate) unstaged_window_start: usize,
@@ -3818,6 +3818,18 @@ impl ConfigureFieldFocus {
     }
 }
 
+/// What a single file's discard will do to it, as the row that opened the
+/// dialog said: a file git does not track is deleted from disk, a tracked one
+/// restored to its last commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DiscardFileFate {
+    /// The file git tracks: the discard restores it to its last committed state.
+    #[default]
+    Restore,
+    /// The file git does not track: the discard permanently deletes it.
+    Delete,
+}
+
 /// Which control has focus in a two-button confirmation; a `bool` would read as a
 /// checkbox rather than as focus resting on Cancel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5072,7 +5084,7 @@ impl App {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
-            discard_file_untracked: false,
+            discard_file_fate: DiscardFileFate::Restore,
             unstaged_window_start: 0,
             staged_window_start: 0,
             files_search: TextInput::new(),

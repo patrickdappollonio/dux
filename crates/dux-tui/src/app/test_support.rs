@@ -7,10 +7,10 @@ use crate::app::background_server::ReloadListenerChanges;
 use crate::app::{
     App, CenterMode, ChangeAgentProviderMode, ChangeAgentProviderOption, ChangeAgentProviderPrompt,
     ChangeDefaultProviderOption, ChangeDefaultProviderPrompt, ChangeProjectDefaultProviderOption,
-    ChangeProjectDefaultProviderPrompt, FocusPane, FullscreenOverlay, InactiveTailState,
-    InputTarget, LeftRowsState, MouseLayoutState, OneShotNotes, OverlayMouseLayoutState, PaneFlags,
-    PromptState, RawPaste, RedrawGate, RightSection, ServingFlags, TextInput, ViewPrefs,
-    WelcomeLogo,
+    ChangeProjectDefaultProviderPrompt, DiscardFileFate, FocusPane, FullscreenOverlay,
+    InactiveTailState, InputTarget, LeftRowsState, MouseLayoutState, OneShotNotes,
+    OverlayMouseLayoutState, PaneFlags, PromptState, RawPaste, RedrawGate, RightSection,
+    ServingFlags, TextInput, ViewPrefs, WelcomeLogo,
 };
 use crate::clipboard::Clipboard;
 use crate::config::{DuxPaths, ProjectConfig};
@@ -378,7 +378,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         last_dock_strip: None,
         right_section: RightSection::Unstaged,
         files_index: 0,
-        discard_file_untracked: false,
+        discard_file_fate: DiscardFileFate::Restore,
         unstaged_window_start: 0,
         staged_window_start: 0,
         files_search: TextInput::new(),
