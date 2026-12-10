@@ -143,15 +143,12 @@ impl App {
         let tx = self.ui_jobs.tx.clone();
         #[cfg(test)]
         let injected_panic = FAIL_NEXT_UI_JOB_WORKER.with(|fail| fail.replace(false));
-        #[cfg(not(test))]
-        let injected_panic = false;
         let spawned = thread::Builder::new()
             .name("dux-ui-job".into())
             .spawn(move || {
                 let answer = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    if injected_panic {
-                        panic!("injected test panic");
-                    }
+                    #[cfg(test)]
+                    assert!(!injected_panic, "injected test panic");
                     work()
                 }));
                 let continuation: Continuation = Box::new(move |app: &mut App| {
