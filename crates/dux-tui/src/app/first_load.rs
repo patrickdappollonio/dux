@@ -823,8 +823,19 @@ impl App {
         let Some(rx) = self.notes_fetch_rx.as_ref() else {
             return;
         };
-        let Ok(fetched) = rx.try_recv() else {
-            return;
+        let fetched = match rx.try_recv() {
+            Ok(fetched) => fetched,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // The worker is the only sender, so a worker that died leaves
+                // the receiver disconnected with nothing to fold in.
+                self.notes_fetch_rx = None;
+                self.set_error(
+                    "The release notes fetch stopped before it answered. Run show-release-notes \
+                     to fetch them again.",
+                );
+                return;
+            }
         };
         self.notes_fetch_rx = None;
         self.mark_frame_dirty();
@@ -2093,6 +2104,33 @@ mod tests {
             "the running fetch must learn that someone is now waiting on it"
         );
         drop(tx);
+    }
+
+    #[test]
+    fn a_fetch_worker_that_dies_lets_the_command_fetch_again() {
+        // The worker owns the only sender, so a panic inside it drops the
+        // sender and leaves the receiver disconnected with nothing to read.
+        let mut app = test_app(default_bindings());
+        let (tx, rx) = mpsc::channel::<NotesFetched>();
+        app.notes_fetch_rx = Some(rx);
+        drop(tx);
+
+        app.drain_notes_fetch();
+        assert!(
+            app.notes_fetch_rx.is_none(),
+            "a fetch that can no longer answer must not stay in flight"
+        );
+        let message = app.status.message();
+        assert!(
+            message.contains("stopped") && message.contains("show-release-notes"),
+            "the line must say the fetch stopped and what to run, got {message:?}"
+        );
+
+        app.show_release_notes_command();
+        assert!(
+            app.notes_fetch_rx.is_some(),
+            "a later run must start a new fetch rather than answer 'Already loading...'"
+        );
     }
 
     #[test]
