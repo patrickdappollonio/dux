@@ -189,10 +189,7 @@ impl ServeShutdown {
         }
         let warning =
             best_effort_death_warning(addr, err, LegWatch::of_cell(&self.tailscale_watched));
-        dux_core::logger::warn(&format!(
-            "[server] {}",
-            lowercase_lead(warning.message())
-        ));
+        dux_core::logger::warn(&format!("[server] {}", lowercase_lead(warning.message())));
         Some(warning)
     }
 }

@@ -111,10 +111,7 @@ fn driven_prose(prose: &dux_core::prose::Prose) -> crate::answer::Answer {
 
 /// `answer` with `prose` also sent as JSON, which is the only body a browser
 /// draws the names in it as chips from.
-fn with_json_body(
-    answer: crate::answer::Answer,
-    prose: &dux_core::prose::Prose,
-) -> Response {
+fn with_json_body(answer: crate::answer::Answer, prose: &dux_core::prose::Prose) -> Response {
     let mut response = answer.into_response();
     let body = serde_json::json!({
         "error": dux_core::answer::Reason::Driven.token(),
@@ -207,8 +204,9 @@ mod tests {
             .route(
                 "/test",
                 post(|| async {
-                    RowAsker::current()
-                        .refuse(dux_core::prose::Prose::new().text("Another device drives this row."));
+                    RowAsker::current().refuse(
+                        dux_core::prose::Prose::new().text("Another device drives this row."),
+                    );
                     let mut resp = StatusCode::CONFLICT.into_response();
                     resp.headers_mut().insert(
                         DONE_HEADER,

@@ -410,7 +410,9 @@ mod tests {
             .iter()
             .filter_map(|segment| match segment {
                 dux_core::prose::ProseSegment::Name {
-                    name, quoted: false, ..
+                    name,
+                    quoted: false,
+                    ..
                 } => Some(name.clone()),
                 dux_core::prose::ProseSegment::Name { quoted: true, .. }
                 | dux_core::prose::ProseSegment::Text(_) => None,
@@ -506,10 +508,7 @@ mod tests {
         );
         let own = own_entry_sentence("192.0.2.0/24", "192.0.2.10".parse().unwrap());
         assert_eq!(names(&own), vec!["192.0.2.0/24", "192.0.2.10"], "{own}");
-        assert!(
-            !own.contains('"'),
-            "a blocked entry is never quoted: {own}"
-        );
+        assert!(!own.contains('"'), "a blocked entry is never quoted: {own}");
     }
 
     #[test]

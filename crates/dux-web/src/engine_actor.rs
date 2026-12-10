@@ -300,9 +300,7 @@ pub(crate) enum EngineRequest {
     AdmitRowChange(
         RowChange,
         RowAsker,
-        oneshot::Sender<
-            Result<dux_core::engine::DrivenFolders, dux_core::engine::RowDriven>,
-        >,
+        oneshot::Sender<Result<dux_core::engine::DrivenFolders, dux_core::engine::RowDriven>>,
     ),
     /// Resolve the owning session id of an extra tab, or `None` when the tab is
     /// unknown or is a session's first tab, whose owner is the session pointer.

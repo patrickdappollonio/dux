@@ -750,9 +750,7 @@ pub(crate) async fn acquire_target_holds(
 
 fn answered_landing_error(err: LandingError) -> RouteRejection {
     match err {
-        LandingError::Driven(driven) => {
-            crate::row_asker::driven_prose_refusal(&driven.prose())
-        }
+        LandingError::Driven(driven) => crate::row_asker::driven_prose_refusal(&driven.prose()),
         LandingError::TaskFailed(e) => {
             crate::answer::task_failed("check where the write lands", &e)
                 .into_response()
@@ -2045,8 +2043,8 @@ mod tests {
     #[tokio::test]
     async fn a_driven_refusal_keeps_the_driver_and_the_agent_as_chips() {
         use dux_core::engine::RowChange;
-        use dux_core::pty_owners::{ResizeIntent, RowKey};
         use dux_core::prose::ProseSegment;
+        use dux_core::pty_owners::{ResizeIntent, RowKey};
 
         const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
                               Chrome/140.0 Safari/537.36";

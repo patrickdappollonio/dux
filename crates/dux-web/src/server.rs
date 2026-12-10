@@ -9348,7 +9348,10 @@ mod tests {
             "a subscription the engine did not confirm is kept"
         );
         assert!(subscribed.contains(&topic), "the topic stays subscribed");
-        assert!(bus.has_interest(&topic), "and the poller keeps its interest");
+        assert!(
+            bus.has_interest(&topic),
+            "and the poller keeps its interest"
+        );
         assert!(
             lines
                 .iter()
