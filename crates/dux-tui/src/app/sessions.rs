@@ -5141,11 +5141,13 @@ impl App {
         pending.announce_at = None;
         let message = diff_read_busy(&pending.label);
         self.engine.register_status_key(DIFF_STATUS_KEY);
-        self.status.set(
+        self.status.set_scoped(
             now,
             Some(DIFF_STATUS_KEY.to_string()),
             StatusTone::Busy,
             message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
         );
     }
 

@@ -964,8 +964,8 @@ pub(crate) enum ChangedFilesReadVoice {
 
 /// The one busy wording for a changed-files read, shared by the command's
 /// immediate spinner and the selection's late one.
-fn changed_files_read_busy(label: &str) -> String {
-    format!("Reading changed files for \"{label}\"\u{2026}")
+fn changed_files_read_busy(label: &str) -> dux_core::status_text::StatusText {
+    dux_core::status_text!["Reading changed files for ", q(label), "\u{2026}"]
 }
 
 /// A project's display name: the trimmed name the user gave, or the folder's
@@ -1121,8 +1121,8 @@ pub(crate) struct FolderOpDone {
 pub(crate) const SLOW_DIFF_READ: Duration = Duration::from_millis(300);
 
 /// The one busy wording for a diff computation.
-fn diff_read_busy(label: &str) -> String {
-    format!("Computing the diff for \"{label}\"\u{2026}")
+fn diff_read_busy(label: &str) -> dux_core::status_text::StatusText {
+    dux_core::status_text!["Computing the diff for ", q(label), "\u{2026}"]
 }
 
 /// Handler-computed outcome for an async worktree-deletion op: the completion
@@ -8017,11 +8017,13 @@ impl App {
         };
         if announce_at.is_none() {
             self.engine.register_status_key(&key);
-            self.status.set(
+            self.status.set_scoped(
                 now,
                 Some(key.clone()),
                 StatusTone::Busy,
                 changed_files_read_busy(&label),
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         self.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
@@ -8050,7 +8052,14 @@ impl App {
         let key = pending.key.clone();
         let message = changed_files_read_busy(&pending.label);
         self.engine.register_status_key(&key);
-        self.status.set(now, Some(key), StatusTone::Busy, message);
+        self.status.set_scoped(
+            now,
+            Some(key),
+            StatusTone::Busy,
+            message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
+        );
     }
 
     /// Resolve the read's keyed busy from the worker's answer, ignoring an event for a different
@@ -12588,6 +12597,71 @@ mod pinned_warning_tests {
         app.execute_command("no-such-command").unwrap();
         assert!(
             status_chip_names(&app, "unknown command").contains(&"no-such-command".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A changed-files read and a diff computation name their agent or file
+    /// while they are still working, as a chip.
+    #[test]
+    fn changed_files_and_diff_read_busy_statuses_draw_names_as_chips() {
+        let worktree = tempfile::tempdir().unwrap().path().to_path_buf();
+
+        // 1. The changed-files read's immediate spinner.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.begin_changed_files_refresh(
+            "read-busy:chip".to_string(),
+            "feature".to_string(),
+            worktree.clone(),
+            ChangedFilesReadVoice::Spoken,
+        );
+        assert!(
+            status_chip_names(&app, "read busy").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+        app.pending_changed_files_refresh = None;
+
+        // 2. The spinner a slow read raises later.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.begin_changed_files_refresh(
+            "read-busy:chip".to_string(),
+            "feature".to_string(),
+            worktree,
+            ChangedFilesReadVoice::QuietUnlessSlow,
+        );
+        app.pending_changed_files_refresh
+            .as_mut()
+            .expect("the quiet read")
+            .announce_at = Some(Instant::now() - Duration::from_secs(1));
+        app.announce_slow_changed_files_read(Instant::now());
+        assert!(
+            status_chip_names(&app, "late read busy").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A diff computation's spinner.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let (_tx, rx) = mpsc::channel();
+        app.pending_diff = Some(PendingDiff {
+            key: crate::diff::DiffRequestKey {
+                worktree_path: "/tmp/wt".to_string(),
+                rel_path: "src/lib.rs".to_string(),
+                source: crate::diff::DiffSource::Git,
+                show_line_numbers: true,
+                tab_width: 4,
+                seq: 1,
+            },
+            rx,
+            label: "src/lib.rs".to_string(),
+            scroll: 0,
+            announce_at: Some(Instant::now() - Duration::from_secs(1)),
+        });
+        app.announce_slow_diff(Instant::now());
+        assert!(
+            status_chip_names(&app, "diff busy").contains(&"src/lib.rs".to_string()),
             "{}",
             app.status.text()
         );
