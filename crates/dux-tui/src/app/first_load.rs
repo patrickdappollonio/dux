@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
+use crate::app::components::wrap_lines::display_width;
 use crate::app::components::{Hint, modal_hint_line, render_scroll_view};
 use crate::app::render::centered_rect_exact;
 use dux_core::release_notes::ReleaseNotes;
@@ -65,7 +66,8 @@ pub(crate) fn shows_art(inner_width: u16) -> bool {
 }
 
 /// Char-safe greedy word wrap: multi-byte prose and paths would panic under byte
-/// slicing.
+/// slicing, and a word is measured in the columns it is drawn in, so a line of
+/// CJK or emoji never runs past `width`.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
@@ -74,7 +76,7 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut line = String::new();
     let mut len = 0usize;
     for word in text.split_whitespace() {
-        let wlen = word.chars().count();
+        let wlen = display_width(word);
         if len == 0 {
             line.push_str(word);
             len = wlen;
@@ -1115,6 +1117,24 @@ mod tests {
             "░██環境変数とても長い行🦆░██".chars().count()
         );
         assert!(wrap("anything", 0).is_empty(), "zero width yields nothing");
+    }
+
+    /// The prose is wrapped to the columns it is drawn in, so a line of wide
+    /// glyphs never runs past the prose column, where the modal clips it with no
+    /// mark and its tail is lost.
+    #[test]
+    fn wrap_measures_the_columns_a_line_is_drawn_in() {
+        use crate::app::components::wrap_lines::display_width;
+
+        let width = 20;
+        let lines = wrap("環境変数 とても長い行 🦆🦆🦆 環境変数", width);
+        for line in &lines {
+            assert!(
+                display_width(line) <= width,
+                "{line:?} is {} columns wide, past {width}",
+                display_width(line)
+            );
+        }
     }
 
     // ── buttons ──────────────────────────────────────────────────────────
