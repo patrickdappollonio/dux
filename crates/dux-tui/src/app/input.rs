@@ -2852,19 +2852,22 @@ impl App {
     fn warn_macro_not_sent_elsewhere(&mut self, name: &str, device: Option<String>) {
         let device =
             device.unwrap_or_else(|| crate::app::pty_ownership::UNNAMED_DEVICE.to_string());
-        self.set_warning(format!(
-            "Did not send macro \"{name}\": {device} is driving this terminal, so keystrokes \
-             from here are not reaching it. Press Take over on the card covering it first."
-        ));
+        self.set_warning(dux_core::status_text![
+            "Did not send macro ",
+            q(name),
+            format!(": {device} is driving this terminal, so keystrokes from here are not reaching it. Press Take over on the card covering it first.")
+        ]);
     }
 
     /// Say a macro was not sent because nobody drives this terminal yet, with
     /// the key that takes the row.
     fn warn_macro_not_sent_free(&mut self, name: &str) {
-        self.set_warning(format!(
-            "Did not send macro \"{name}\": nothing is driving this terminal yet, so keystrokes \
-             from here are not reaching it. Press Take over on the card covering it first."
-        ));
+        self.set_warning(dux_core::status_text![
+            "Did not send macro ",
+            q(name),
+            ": nothing is driving this terminal yet, so keystrokes from here are not \
+             reaching it. Press Take over on the card covering it first."
+        ]);
     }
 
     fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
@@ -2901,16 +2904,17 @@ impl App {
                         }
                         None => match self.write_into_focused_pty_as(&payload) {
                             PtyWrite::Queued => {
-                                self.set_info(format!("Sent macro \"{name}\"."));
+                                self.set_info(dux_core::status_text!["Sent macro ", q(&name), "."]);
                             }
                             // The write went nowhere, so claiming it was sent
                             // would be a lie; say which way it failed and what
                             // to do next.
-                            PtyWrite::Dropped => self.set_warning(format!(
-                                "Did not send macro \"{name}\": the terminal's write queue is \
-                                 full, so dux dropped it. Wait for the program to read what is \
-                                 queued, then send the macro again."
-                            )),
+                            PtyWrite::Dropped => self.set_warning(dux_core::status_text![
+                                "Did not send macro ",
+                                q(&name),
+                                ": the terminal's write queue is full, so dux dropped it. Wait \
+                                 for the program to read what is queued, then send the macro again."
+                            ]),
                             PtyWrite::Refused => {
                                 // A take-over can land between the card read
                                 // above and this write, and the card's pass-long
@@ -2927,11 +2931,12 @@ impl App {
                                         self.warn_macro_not_sent_elsewhere(&name, device);
                                     }
                                     Some(PtyDriver::Free) => self.warn_macro_not_sent_free(&name),
-                                    _ => self.set_warning(format!(
-                                        "Did not send macro \"{name}\": nothing is running in \
-                                         this terminal to receive it. Start it, then send the \
-                                         macro again."
-                                    )),
+                                    _ => self.set_warning(dux_core::status_text![
+                                        "Did not send macro ",
+                                        q(&name),
+                                        ": nothing is running in this terminal to receive it. \
+                                         Start it, then send the macro again."
+                                    ]),
                                 }
                             }
                         },
@@ -7190,9 +7195,11 @@ impl App {
             return;
         }
         if text.is_empty() {
-            self.set_warning(format!(
-                "Macro \"{name}\" has no text yet, so nothing was saved."
-            ));
+            self.set_warning(dux_core::status_text![
+                "Macro ",
+                q(&name),
+                " has no text yet, so nothing was saved."
+            ]);
             return;
         }
 
@@ -7203,9 +7210,11 @@ impl App {
             .iter()
             .any(|(n, _, _)| *n == name && old_id.as_deref() != Some(n.as_str()));
         if taken {
-            self.set_warning(format!(
-                "Name \"{name}\" is already in use. Choose another."
-            ));
+            self.set_warning(dux_core::status_text![
+                "Name ",
+                q(&name),
+                " is already in use. Choose another."
+            ]);
             return;
         }
         if self
@@ -44517,6 +44526,197 @@ cyan = "#00ffff"
         app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
         assert!(
             status_chip_names(&app, "macro delete failed").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// Put one macro in the config and open the macro bar on it.
+    fn macro_bar_on_one(app: &mut App, name: &str) {
+        app.engine.config.macros.entries.clear();
+        app.engine.config.macros.entries.insert(
+            name.to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+            },
+        );
+        app.input_target = InputTarget::Agent;
+        app.session_surface = SessionSurface::Agent;
+        app.macro_bar = Some(MacroBarState {
+            input: TextInput::new(),
+            selected: 0,
+            previous_input_target: InputTarget::Agent,
+        });
+    }
+
+    /// A macro picked from the macro bar names itself as a chip whether it was
+    /// sent or one of the four ways it was not.
+    #[test]
+    fn macro_bar_statuses_draw_the_macro_as_a_chip() {
+        // 1. Sent: a live program takes the write.
+        let mut app = test_app(default_bindings());
+        install_cat_pty(&mut app);
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert_eq!(app.status.message(), "Sent macro \"greet\".");
+        assert!(
+            status_chip_names(&app, "macro sent").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. Nothing is running in the terminal to receive it.
+        let mut app = test_app(default_bindings());
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("nothing is running in this terminal"),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app, "macro stopped").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. Nobody is driving the terminal yet.
+        let (mut app, _recorded, _seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("cat");
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("nothing is driving this terminal yet"),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app, "macro free").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. Another device drives the terminal.
+        let (mut app, _recorded, seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("cat");
+        let browser = seat.owners.next_conn_id();
+        seat.owners
+            .claim_for_resize(
+                "session-1-slot",
+                browser,
+                dux_core::pty_owners::ResizeIntent::TakeOver {
+                    expected_owner: None,
+                },
+                Some("Chrome"),
+                |_| {},
+            )
+            .epoch
+            .expect("the browser took the row");
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("Chrome is driving this terminal"),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app, "macro elsewhere").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 5. The terminal's write queue is full: a program that reads nothing
+        // fills it for good once a wait frees no room in it.
+        let mut app = test_app(default_bindings());
+        let client = PtyClient::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "stty raw -echo; printf '\\033[?2004hready'; while :; do sleep 1; done".to_string(),
+            ],
+            std::path::Path::new("."),
+            5,
+            80,
+            100,
+        )
+        .expect("spawn a program that reads nothing");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !client.has_bracketed_paste() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program never said ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program's write queue never stayed full"
+            );
+            while client.enqueue_bytes(b"q") {}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !client.enqueue_bytes(b"q") {
+                break;
+            }
+        }
+        app.engine.providers.insert(
+            TabId::new(app.engine.sessions[0].slot_tab_id().to_string()),
+            client,
+        );
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status.text().contains("write queue is full"),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app, "macro dropped").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// The macro editor's two refusals name the macro as a chip.
+    #[test]
+    fn macro_editor_refusals_draw_the_macro_as_a_chip() {
+        // 1. The macro has no text yet.
+        let mut app = app_with_two_macros();
+        open_macro_editor_on_body(&mut app);
+        if let PromptState::EditMacros {
+            editing: Some(state),
+            ..
+        } = &mut app.prompt
+        {
+            state.text_input.set_text(String::new());
+        }
+        app.save_macro_edit();
+        assert!(
+            status_chip_names(&app, "macro with no text").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. The name another macro already uses.
+        let mut app = app_with_two_macros();
+        open_macro_editor(&mut app);
+        if let PromptState::EditMacros {
+            editing: Some(state),
+            ..
+        } = &mut app.prompt
+        {
+            state.name_input.set_text("farewell".to_string());
+        }
+        app.save_macro_edit();
+        assert!(
+            status_chip_names(&app, "macro name in use").contains(&"farewell".to_string()),
             "{}",
             app.status.text()
         );
