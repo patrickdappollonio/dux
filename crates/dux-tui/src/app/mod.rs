@@ -6391,7 +6391,7 @@ impl App {
         #[cfg(test)]
         ENGINE_REFUSAL_STATUS_CALLS.set(ENGINE_REFUSAL_STATUS_CALLS.get() + 1);
         if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
-            Some(self.engine.terminal_refusal(in_the_way).into())
+            Some(self.engine.terminal_refusal(in_the_way))
         } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {
             Some(refusal.as_prose().clone().into())
         } else if let Some(classify) = error.downcast_ref::<dux_core::git::DiscardClassifyError>() {

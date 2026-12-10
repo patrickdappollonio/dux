@@ -1131,13 +1131,10 @@ impl App {
                         );
                     }
                     WaitedSave::InTheWay(refusal) => {
-                        failure = Some(
-                            format!(
-                                "Project branch was detected, but config.toml was not updated. {}",
-                                self.engine.terminal_refusal(&refusal)
-                            )
-                            .into(),
-                        );
+                        failure = Some(dux_core::status_text![
+                            "Project branch was detected, but config.toml was not updated. ",
+                            self.engine.terminal_refusal(&refusal)
+                        ]);
                     }
                     WaitedSave::StillWriting(busy) => {
                         self.apply_reaction(EventReaction::Status(busy));
@@ -5153,6 +5150,11 @@ mod tests {
         assert!(
             app.status.text().contains("Another change is still running"),
             "{}",
+            app.status.text()
+        );
+        assert!(
+            status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
+            "the write in the way names its project as a chip: {}",
             app.status.text()
         );
     }

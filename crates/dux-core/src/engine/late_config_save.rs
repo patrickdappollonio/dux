@@ -359,7 +359,7 @@ impl Engine {
 
     /// The sentence the terminal UI shows for `refusal`: an earlier write is
     /// named by what it saves, never by a record id it cannot look up.
-    pub fn terminal_refusal(&self, refusal: &InTheWay) -> String {
+    pub fn terminal_refusal(&self, refusal: &InTheWay) -> StatusText {
         if refusal.kind == OperationKind::ConfigWrite {
             if let Some(save) = self.late_config_saves.saves.get(&refusal.id) {
                 return crate::status_text![
@@ -367,19 +367,15 @@ impl Engine {
                     &save.subject,
                     " to config.toml, so dux did not make this one. Try again once the status \
                      line says that write has ended."
-                ]
-                .message()
-                .to_string();
+                ];
             }
             return crate::status_text![
                 "Another change is still running here: an earlier change to the same thing is \
                  still being written to config.toml, so dux did not make this one. Try again once \
                  the status line says that write has ended."
-            ]
-            .message()
-            .to_string();
+            ];
         }
-        refusal.to_string()
+        StatusText::plain(refusal.to_string())
     }
 
     /// Keep each project whose change is still being written in `projects` as
@@ -1658,6 +1654,43 @@ mod tests {
         assert!(text.contains("startup_command = \"first\""), "{text}");
         assert!(text.contains("startup_command = \"other\""), "{text}");
         assert!(!text.contains("\"second\""), "{text}");
+    }
+
+    /// The refusal for a change made during a followed write names what that
+    /// write saves as a chip, so the user knows what to wait for.
+    #[test]
+    fn the_refusal_for_a_write_in_the_way_names_it_as_a_chip() {
+        let (mut engine, _tmp) = engine_with_two_projects();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let first = startup_command("p1", "first");
+        assert!(matches!(
+            engine.persist_project_change(
+                crate::engine::ProjectChange::of(&first),
+                crate::status_text!["the startup command of project ", q("p1")]
+            ),
+            crate::engine::ProjectSave::StillWriting(_)
+        ));
+        let refused = engine
+            .apply(Command::PersistProject {
+                action: Box::new(startup_command("p1", "second")),
+                status_op_id: None,
+            })
+            .expect_err("refused");
+        let refusal = refused
+            .downcast_ref::<crate::operations::InTheWay>()
+            .expect("the refusal is an in-the-way write");
+        let sentence = engine.terminal_refusal(refusal);
+        let names: Vec<&str> = sentence
+            .segments()
+            .unwrap_or_else(|| panic!("flattened refusal {:?}", sentence.message()))
+            .iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(names.contains(&"p1"), "{names:?} in {sentence:?}");
+        drop(held);
     }
 
     /// A project setting whose late write fails is put back in the database and
