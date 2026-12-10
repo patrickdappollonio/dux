@@ -1935,8 +1935,9 @@ mod tests {
         q.save_lazy(envs(&[("A", "1")]));
         let (done, seen) = recording_write(&q, &path);
         q.save_lazy(envs(&[("A", "1"), ("C", "2")]));
-        // The older save's notice, then the quiet window runs out before the
-        // writer reads the write.
+        // The older save's notice is ignored while the write is queued, so the
+        // quiet window passes with no deadline armed and the writer's next input
+        // is the write itself.
         step(&q, &rx, &path, &mut state);
         thread::sleep(QUIET_WINDOW + Duration::from_millis(50));
         step(&q, &rx, &path, &mut state);
