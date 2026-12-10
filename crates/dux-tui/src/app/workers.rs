@@ -769,19 +769,19 @@ impl App {
 
             EventReaction::OpenNewAgentPromptForPr { pr, status_op_id } => {
                 // The prompt belongs to the lookup this screen dispatched last;
-                // an answer to one it has replaced since, or to one a lookup
-                // the user started by pasting a link has superseded, opens
-                // nothing, and neither does one that arrives over a dialog or
-                // an overlay they opened.
+                // an answer to one it has replaced since, by another lookup or
+                // by a lookup by link, opens nothing, and neither does one that
+                // arrives over a dialog or an overlay they opened.
                 let replaced = match (&self.pending_pr_lookup_op, status_op_id.as_deref()) {
                     (PrLookupWait::ThisScreen(dispatched), Some(id)) => dispatched != id,
                     // Still held here, so this screen started it and has
                     // stopped awaiting it since.
-                    (_, Some(id)) => self.pending_pr_lookup_ops.contains_key(id),
-                    _ => false,
+                    (PrLookupWait::Nothing, Some(id)) => {
+                        self.pending_pr_lookup_ops.contains_key(id)
+                    }
+                    (_, None) => false,
                 };
-                let superseded = self.pending_pr_lookup_op == PrLookupWait::Superseded;
-                let wanted = !replaced && !superseded;
+                let wanted = !replaced;
                 let blocked = !matches!(self.prompt, PromptState::None)
                     || self.help_scroll.is_some()
                     || self.macro_bar.is_some()

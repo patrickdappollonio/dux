@@ -1189,9 +1189,10 @@ impl App {
         // The op id is the generation stamp: a reply carrying another id belongs
         // to a screen the user has left.
         self.pending_pr_reference_op = Some(op_id.clone());
-        // A lookup by link is the one the user wants now, so the lookup this
-        // screen was still awaiting answers into nothing.
-        self.pending_pr_lookup_op = PrLookupWait::Superseded;
+        // A lookup by link is the one the user wants now: the lookup this
+        // screen was still awaiting stays in `pending_pr_lookup_ops` without
+        // being awaited, so its answer opens nothing.
+        self.pending_pr_lookup_op = PrLookupWait::Nothing;
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
 
         let worker_tx = self.engine.worker_tx.clone();

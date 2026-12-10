@@ -26835,6 +26835,80 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// A lookup by link that ends without starting a project lookup leaves
+    /// nothing behind: a later answer to a lookup this screen did not start
+    /// still opens its prompt.
+    #[test]
+    fn a_link_lookup_that_ends_leaves_a_later_foreign_answer_free_to_open() {
+        type EndLinkLookup = fn(&mut App);
+        let endings: [(&str, EndLinkLookup); 2] = [
+            ("was invalidated", |app| {
+                app.invalidate_pull_request_resolution();
+            }),
+            ("failed", |app| {
+                // Restamped so the real resolution worker's own reply is stale
+                // and cannot race this one.
+                app.pending_pr_reference_op = Some("generation-1".to_string());
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestReferenceResolved {
+                        raw_input: "acme/widget#1".to_string(),
+                        repository: "acme/widget".to_string(),
+                        result: Err("gh api failed".to_string()),
+                        offer: None,
+                        clone_unavailable: None,
+                        status_op_id: Some("generation-1".to_string()),
+                    })
+                    .expect("queue the failure");
+                app.drain_events();
+            }),
+        ];
+        let answers: [(&str, Option<&str>); 2] = [
+            ("an answer with no id", None),
+            ("an answer from the browser", Some("op-from-the-browser")),
+        ];
+        for (ending, end) in endings {
+            for (answer, status_op_id) in answers {
+                let mut app = test_app(default_bindings());
+                app.engine.github_integration_enabled = true;
+                app.engine.gh_status = dux_core::model::GhStatus::Available;
+                let project = app.engine.projects[0].clone();
+                app.open_new_agent_from_pr_prompt();
+                reference_first_modal(&mut app, "acme/widget#1");
+                app.confirm_pull_request_input();
+                assert!(
+                    app.pending_pr_reference_op.is_some(),
+                    "test premise: the paste started a lookup"
+                );
+                end(&mut app);
+                assert!(
+                    app.pending_pr_reference_op.is_none(),
+                    "test premise: the link lookup {ending}"
+                );
+                assert!(
+                    matches!(app.prompt, PromptState::None),
+                    "test premise: nothing is open once the link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestResolved {
+                        result: Ok(resolved_pull_request(&project, 42, "feature/later")),
+                        status_op_id: status_op_id.map(str::to_string),
+                    })
+                    .expect("send the later answer");
+                app.drain_events();
+
+                assert!(
+                    matches!(app.prompt, PromptState::NameNewAgent { .. }),
+                    "{answer} must open its prompt after a link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+            }
+        }
+    }
+
     /// A lookup that answers over the help overlay, the macro bar or a
     /// full-screen view leaves it alone: the prompt is not theirs to open.
     #[test]

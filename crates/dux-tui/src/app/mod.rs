@@ -821,8 +821,8 @@ pub(crate) struct App {
     /// the keyed busy, and the visible final comes from the downstream path.
     pub(crate) pending_pr_lookup_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PrLookupFinalOutcome>>,
-    /// The lookup this screen started last, and whether a lookup by link has
-    /// superseded it: an answer carrying another id, or one its link replaced,
+    /// The lookup this screen awaits, if a later lookup or a lookup by link has
+    /// not replaced it: an answer to any other lookup this screen started
     /// belongs to a question the user is no longer asking.
     pub(crate) pending_pr_lookup_op: PrLookupWait,
     /// The pull-request reference the user typed, held across a trip through the
@@ -1166,14 +1166,11 @@ pub(crate) enum PrLookupFinalOutcome {
 /// still the one the user wants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PrLookupWait {
-    /// This screen awaits no lookup of its own, so an answer's id says nothing
-    /// against it: a lookup another surface started still opens its prompt.
+    /// This screen awaits no lookup of its own: a lookup another surface
+    /// started still opens its prompt, and one this screen started does not.
     Nothing,
     /// The lookup with this op id is the one this screen started last.
     ThisScreen(String),
-    /// A lookup the user started by pasting a link superseded the one this
-    /// screen awaited, so that lookup's answer opens nothing.
-    Superseded,
 }
 
 /// Handler-computed outcome for a worktree-picker load op: the final depends on
