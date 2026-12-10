@@ -20443,6 +20443,35 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// A copy that outlasts the busy timeout keeps saying it is copying: its
+    /// operation is still running, so it must not be replaced by the warning
+    /// that says it timed out.
+    #[test]
+    fn a_copy_still_at_work_past_the_busy_timeout_keeps_saying_it_is_copying() {
+        let mut app = test_app(default_bindings());
+        // The answer is never drained, so the copy stays at work for the test.
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+        app.copy_to_clipboard("selected text", "Terminal text copied to clipboard.");
+        let copying = app.status.text();
+        assert!(
+            copying.contains("Copying to the clipboard"),
+            "the copy starts as a busy: {copying}"
+        );
+
+        app.status.tick(
+            std::time::Instant::now() + dux_core::statusline::BUSY_TIMEOUT * 2,
+            dux_core::statusline::BUSY_TIMEOUT,
+        );
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Busy,
+            "a copy at work must not read as a timeout: {}",
+            app.status.text()
+        );
+        assert_eq!(app.status.text(), copying);
+    }
+
     #[test]
     fn copy_path_failure_sets_error_status() {
         let mut app = test_app(default_bindings());

@@ -5273,7 +5273,14 @@ impl App {
             .clipboard
             .copy_text(text, label, &self.engine.worker_tx)
         {
-            Ok(pending) => self.apply_reaction(dux_core::engine::EventReaction::Status(pending)),
+            Ok(pending) => {
+                // The worker answers long after this returns, so its key is live
+                // until it does; without that the busy reads as a stranded one.
+                if let Some(key) = &pending.key {
+                    self.engine.register_status_key(key);
+                }
+                self.apply_reaction(dux_core::engine::EventReaction::Status(pending))
+            }
             Err(e) => self.set_error(format!("Clipboard copy failed: {e}.")),
         }
     }
