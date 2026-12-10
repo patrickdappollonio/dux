@@ -1766,12 +1766,21 @@ pub(crate) fn agent_info_lines(
                 format!("Current:      {}", managed.branch_name),
                 AgentInfoTone::Neutral,
             ));
+            // A legacy row that was never backfilled has no branch, and the
+            // browser's panel says "Unknown" for it.
+            let unknown_if_empty = |branch: &str| {
+                if branch.is_empty() {
+                    "Unknown".to_string()
+                } else {
+                    branch.to_string()
+                }
+            };
             lines.push((
-                format!("Original:     {}", managed.initial_branch),
+                format!("Original:     {}", unknown_if_empty(&managed.initial_branch)),
                 AgentInfoTone::Neutral,
             ));
             lines.push((
-                format!("Forked from:  {}", managed.source_branch),
+                format!("Forked from:  {}", unknown_if_empty(&managed.source_branch)),
                 AgentInfoTone::Neutral,
             ));
             if branch_drifted(&managed.branch_name, &managed.initial_branch) {
@@ -10040,6 +10049,34 @@ mod tests {
                 .iter()
                 .any(|(l, _)| l.to_lowercase().contains("changed since creation")),
             "an empty initial_branch must not produce a phantom drift line"
+        );
+    }
+
+    /// A branch the record does not hold reads "Unknown", as the browser's
+    /// panel says, rather than a label with nothing after it.
+    #[test]
+    fn agent_info_lines_say_unknown_for_a_branch_that_was_never_recorded() {
+        let mut s = test_session("s1", "p1", 0);
+        s.workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .initial_branch = String::new();
+        s.workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .source_branch = String::new();
+        let lines = agent_info_lines(&s, None, &[], WorkingCopy::Present);
+        assert!(
+            lines
+                .iter()
+                .any(|(l, _)| l == "Original:     Unknown"),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|(l, _)| l == "Forked from:  Unknown"),
+            "{lines:?}"
         );
     }
 
