@@ -2063,7 +2063,7 @@ impl App {
         if self.agent_filter.is_some() && self.focus == FocusPane::Left {
             if let Some(input) = self.agent_filter.as_mut() {
                 input.insert_str(text);
-                self.rebuild_left_items();
+                self.rebuild_left_items_for_filter();
             }
             return;
         }
@@ -30560,6 +30560,46 @@ cyan = "#00ffff"
         assert_eq!(app.left_rows, Vec::<LeftRow>::new());
         assert_eq!(app.selected_terminal_row(), None);
         assert!(app.selected_session().is_none());
+    }
+
+    /// A pasted query must land the cursor where typing it does: the row the
+    /// paste hides hands the cursor on, so the agent keys keep acting on an agent.
+    #[test]
+    fn paste_into_the_agent_filter_leaves_the_cursor_on_a_row() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        let project_id = app.engine.projects[0].id.clone();
+        app.engine.sessions.clear();
+        for branch in ["api", "web"] {
+            app.engine.sessions.push(filter_test_session(
+                &format!("session-{branch}"),
+                branch,
+                &project_id,
+                now,
+            ));
+        }
+        app.rebuild_left_items();
+        app.focus = FocusPane::Left;
+        app.open_agent_filter();
+        app.reselect_left_session("session-web");
+
+        app.handle_paste("api");
+
+        assert_eq!(
+            filtered_branches(&app),
+            vec!["api".to_string()],
+            "the query must hide the row the cursor was on"
+        );
+        assert!(
+            app.selected_left < app.left_rows.len(),
+            "the cursor must land on a row that still exists, got {} of {}",
+            app.selected_left,
+            app.left_rows.len()
+        );
+        assert!(
+            app.selected_session().is_some(),
+            "the agent keys must still have an agent to act on"
+        );
     }
 
     /// The journey, keyboard only: the user opens the sidebar filter and types a
