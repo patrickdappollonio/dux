@@ -1581,6 +1581,13 @@ mod tests {
             ),
             "Ctrl-c was rebound away from the quit key"
         );
+        // The footer names the keys this file binds, not the ones they replaced.
+        let lines = footer_lines(&Theme::default_dark(), &b, ShutdownPhase::Serving, 100);
+        assert_eq!(
+            line_text(&lines[1]),
+            "<Ctrl-r> stop the server and return to dux"
+        );
+        assert_eq!(line_text(&lines[2]), "<Ctrl-q> quit dux entirely");
     }
 
     #[test]
