@@ -6289,11 +6289,11 @@ impl App {
                         q(name.clone()),
                         " already exists\u{2026}"
                     ],
-                    stopped: format!(
-                        "dux could not check whether a branch named \"{name}\" already exists, \
-                         so the agent was not created; dux.log has the details."
-                    )
-                    .into(),
+                    stopped: dux_core::status_text![
+                        "dux could not check whether a branch named ",
+                        q(&name),
+                        " already exists, so the agent was not created; dux.log has the details."
+                    ],
                 },
                 move || git::create_agent_branch_preflight(&repo_path, &branch),
                 move |app: &mut App, plan: Option<git::CreateAgentBranchPlan>| {
@@ -45108,6 +45108,47 @@ cyan = "#00ffff"
         assert!(
             names.contains(&"demo".to_string()),
             "the project must be a chip: {}",
+            app.status.text()
+        );
+    }
+
+    /// The check whether a new agent's name is already a branch, when its worker
+    /// stops, says so and names the branch as a chip.
+    #[test]
+    fn a_stopped_branch_name_check_chips_the_branch() {
+        let mut app = test_app(default_bindings());
+        let mut input = crate::app::text_input::TextInput::new();
+        input.set_text("feature".to_string());
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            input,
+            randomize_name: false,
+            randomized_name: None,
+            copy_changes: false,
+            review_copy: None,
+            focus: NameNewAgentFocus::Input,
+        };
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.confirm_name_new_agent_prompt()
+            .expect("confirm the agent name");
+
+        drain_until(&mut app, "the stopped branch check", |app| {
+            app.status
+                .text()
+                .contains("could not check whether a branch named")
+        });
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let names = status_chip_names(&app, "the stopped branch check");
+        assert!(
+            names.contains(&"feature".to_string()),
+            "the branch must be a chip: {}",
             app.status.text()
         );
     }

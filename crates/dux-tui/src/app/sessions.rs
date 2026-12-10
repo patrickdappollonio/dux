@@ -609,11 +609,11 @@ impl App {
                     n(shown.clone()),
                     " before adding it as a project\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish checking \"{shown}\", so it was not added; dux.log has \
-                     the details."
-                )
-                .into(),
+                stopped: dux_core::status_text![
+                    "dux could not finish checking ",
+                    n(&shown),
+                    ", so it was not added; dux.log has the details."
+                ],
             },
             move || dux_core::project_browser::probe_add_path(&raw, &registered),
             then,
@@ -1658,11 +1658,11 @@ impl App {
                     n(path.to_string()),
                     " before creating an initial commit\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish checking \"{path}\", so no initial commit was created; \
-                     dux.log has the details."
-                )
-                .into(),
+                stopped: dux_core::status_text![
+                    "dux could not finish checking ",
+                    n(path),
+                    ", so no initial commit was created; dux.log has the details."
+                ],
             },
             move || {
                 let repo_path = Path::new(&repo);
@@ -7077,6 +7077,61 @@ mod tests {
             names.contains(&"src/a.rs".to_string()),
             "{}",
             app.status.text()
+        );
+    }
+
+    /// The names the status on the line carries as chips.
+    fn status_chip_names(app: &App) -> Vec<String> {
+        let (_, _, status) = app
+            .status
+            .most_recent_tui_status()
+            .expect("a status on the line");
+        status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The check of a folder before it is added as a project, when its worker
+    /// stops, says so and names the folder as a chip.
+    #[test]
+    fn a_stopped_add_project_check_chips_the_folder() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.add_project("/tmp/dux-check", "Demo".to_string());
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), dux_core::statusline::StatusTone::Error);
+        assert!(text.contains("could not finish checking"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&"/tmp/dux-check".to_string()),
+            "the folder must be a chip: {text}"
+        );
+    }
+
+    /// The check of a folder before its initial commit is created, when its
+    /// worker stops, says so and names the folder as a chip.
+    #[test]
+    fn a_stopped_initial_commit_check_chips_the_folder() {
+        let (_repo, path) = init_unborn_repo();
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.dispatch_create_initial_commit(&path, "Fresh".to_string());
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), dux_core::statusline::StatusTone::Error);
+        assert!(text.contains("could not finish checking"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&path),
+            "the folder must be a chip: {text}"
         );
     }
 
