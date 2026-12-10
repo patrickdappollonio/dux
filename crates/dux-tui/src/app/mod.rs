@@ -12380,10 +12380,10 @@ leading_branch = "main"
             !app.engine.paths.config_path.exists(),
             "the test starts with no config file"
         );
-
-        let mut config = app.engine.config.clone();
-        config.projects = vec![config_project_for_a_reload(&app, "from-config")];
-        app.apply_reloaded_config(config);
+        // A reload already running leaves the branch without a worker of its own,
+        // whose later write would be the list's, not this apply's.
+        app.engine.reloading = true;
+        apply_a_reload_without_a_worker_list(&mut app);
 
         assert!(
             !app.engine.paths.config_path.exists(),
