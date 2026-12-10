@@ -502,9 +502,25 @@ mod tests {
             named.iter().any(|name| name == "203.0.113.9"),
             "the address it refused to write is a chip: {unverified}"
         );
+        assert_eq!(
+            named
+                .iter()
+                .filter(|name| name.as_str() == "203.0.113.9")
+                .count(),
+            2,
+            "both mentions of the address are chips: {unverified}"
+        );
         assert!(
             named.iter().any(|name| name == config),
             "so is the config file's path: {unverified}"
+        );
+        // A single address, never a range, is a chip in a blocked warning too.
+        let single = "203.0.113.7";
+        let blocked = blocked_sentence(single, 3, config, &BanKept::InConfig);
+        assert_eq!(names(&blocked), vec![single, config], "{blocked}");
+        assert!(
+            !blocked.contains(&format!("\"{single}\"")),
+            "a blocked address is never quoted: {blocked}"
         );
         let own = own_entry_sentence("192.0.2.0/24", "192.0.2.10".parse().unwrap());
         assert_eq!(names(&own), vec!["192.0.2.0/24", "192.0.2.10"], "{own}");
