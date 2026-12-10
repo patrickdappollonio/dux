@@ -1405,10 +1405,7 @@ fn viewer_footer_lines(
             Hint::key(first(Action::ScrollToBottom), "latest"),
         ]),
         row(&[Hint::keys(
-            bindings
-                .labels_list_for(Action::CloseOverlay)
-                .into_iter()
-                .chain(bindings.labels_list_for(Action::Quit)),
+            bindings.labels_list_for(Action::ServerScreenReturn),
             "close the log",
         )
         .pinned()]),
@@ -1724,6 +1721,24 @@ mod tests {
     }
 
     // ── The incremental view ───────────────────────────────────────────────
+
+    /// The viewer's footer names the keys that close the log here, read from
+    /// the bindings: the screen's own return key, never the key that quits dux.
+    #[test]
+    fn the_viewer_footer_names_the_keys_that_close_it() {
+        let theme = Theme::default_dark();
+        let lines = viewer_footer_lines(&theme, &bindings(), 100);
+        assert_eq!(line_text(&lines[1]), "<q>/<Esc> close the log");
+
+        let mut keys = KeysConfig::default();
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
+        let rebound = RuntimeBindings::from_keys_config(&keys);
+        let lines = viewer_footer_lines(&theme, &rebound, 100);
+        assert_eq!(line_text(&lines[1]), "<Ctrl-r> close the log");
+    }
 
     /// The viewer closes on the flip's own close keys and scrolls on the same
     /// bindings, and no other key does anything.
