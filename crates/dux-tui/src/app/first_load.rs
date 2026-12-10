@@ -326,18 +326,32 @@ pub(crate) fn welcome_lines(
     }
 
     for (i, step) in screen.steps.iter().enumerate() {
-        lines.push(Line::from(vec![
-            // Carried by the core step rather than derived from the index, so
-            // both surfaces number the steps the same.
-            Span::styled(format!(" {} ", step.number), colors.filled()),
-            Span::raw(" "),
-            Span::styled(
-                step.title.to_string(),
-                Style::default()
-                    .fg(colors.heading)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
+        // Carried by the core step rather than derived from the index, so
+        // both surfaces number the steps the same.
+        let prefix = format!(" {} ", step.number);
+        let indent = prefix.chars().count() + 1;
+        let mut title_lines = wrap(step.title, w.saturating_sub(indent));
+        if title_lines.is_empty() {
+            title_lines.push(String::new());
+        }
+        for (row, title) in title_lines.into_iter().enumerate() {
+            let start = if row == 0 {
+                vec![Span::styled(prefix.clone(), colors.filled()), Span::raw(" ")]
+            } else {
+                vec![Span::raw(" ".repeat(indent))]
+            };
+            lines.push(Line::from(
+                start
+                    .into_iter()
+                    .chain(std::iter::once(Span::styled(
+                        title,
+                        Style::default()
+                            .fg(colors.heading)
+                            .add_modifier(Modifier::BOLD),
+                    )))
+                    .collect::<Vec<_>>(),
+            ));
+        }
         for l in wrap(step.detail, w.saturating_sub(5)) {
             lines.push(Line::from(vec![
                 Span::raw("     "),
@@ -380,10 +394,12 @@ pub(crate) fn whats_new_lines(
     // `has_renderable_body`, not an empty `lines`: a lone headline leaves the
     // pane blank, which is the shape an appended release section produces.
     if !notes.has_renderable_body() {
-        lines.push(Line::from(Span::styled(
-            dux_core::release_notes::NO_NOTES_EXPLANATION.to_string(),
-            Style::default().fg(colors.body),
-        )));
+        for l in wrap(dux_core::release_notes::NO_NOTES_EXPLANATION, w) {
+            lines.push(Line::from(Span::styled(
+                l,
+                Style::default().fg(colors.body),
+            )));
+        }
         return lines;
     }
 
@@ -1384,6 +1400,62 @@ mod tests {
         }
     }
 
+    /// The explanation a release with no readable notes shows wraps to the
+    /// prose column like every other paragraph there.
+    #[test]
+    fn the_no_notes_explanation_wraps_to_the_prose_column() {
+        let notes = ReleaseNotes {
+            version: "v0.7.1".to_string(),
+            ..Default::default()
+        };
+        let prose_cols = 50u16;
+        let lines = whats_new_lines(&notes, prose_cols, &colors());
+        let text = words(&lines);
+        assert!(
+            text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
+            "the whole explanation must be drawn: {text:?}"
+        );
+        for line in &lines {
+            let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+            assert!(
+                width <= usize::from(prose_cols),
+                "the explanation runs past its column: {line:?}"
+            );
+        }
+    }
+
+    /// A welcome step's title wraps like its detail, so it never runs past the
+    /// right edge of the prose column.
+    #[test]
+    fn a_welcome_step_title_wraps_to_the_prose_column() {
+        static STEPS: &[dux_core::welcome_screen::WelcomeStep] = &[
+            dux_core::welcome_screen::WelcomeStep {
+                number: 1,
+                title: "Point dux at the repository you want it to watch and work in today",
+                detail: "Any git repo works.",
+            },
+        ];
+        let welcome = WelcomeScreen {
+            tagline: "One worktree per agent.",
+            paragraphs: Vec::new(),
+            steps: STEPS,
+        };
+        let prose_cols = 50u16;
+        let lines = welcome_lines(&welcome, prose_cols, &colors());
+        let text = words(&lines);
+        assert!(
+            text.contains(STEPS[0].title),
+            "the whole title must be drawn: {text:?}"
+        );
+        for line in &lines {
+            let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+            assert!(
+                width <= usize::from(prose_cols),
+                "a step's title runs past its column: {line:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_release_with_no_body_still_says_something() {
         let notes = ReleaseNotes {
@@ -1396,7 +1468,7 @@ mod tests {
             "an empty pane is not an acceptable state"
         );
         assert!(
-            flatten(&lines).contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
+            words(&lines).contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{:?}",
             flatten(&lines)
         );
@@ -1419,7 +1491,7 @@ mod tests {
             !notes.has_renderable_body(),
             "the fixture must be the shape under test"
         );
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "a blank body with no explanation: {text:?}"
@@ -1441,7 +1513,7 @@ mod tests {
             html_url: "https://example.invalid/v0.7.0".to_string(),
             ..from_parsed(dux_core::release_notes::parse_release_body(body))
         };
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "the appended rule was rendered as if it were notes: {text:?}"
@@ -1474,7 +1546,7 @@ mod tests {
             sections: vec![String::new()],
             ..Default::default()
         };
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{text:?}"
@@ -1492,6 +1564,14 @@ mod tests {
             !text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{text:?}"
         );
+    }
+
+    /// The lines' words, joined across the rows they wrap onto.
+    fn words(lines: &[Line<'static>]) -> String {
+        flatten(lines)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn flatten(lines: &[Line<'static>]) -> String {
