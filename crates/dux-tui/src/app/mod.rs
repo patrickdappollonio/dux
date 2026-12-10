@@ -1923,7 +1923,7 @@ pub(crate) struct StartupCommandLogPrompt {
     pub(crate) filter: TextInput,
     pub(crate) searching: bool,
     pub(crate) content: String,
-    pub(crate) scroll_offset: u16,
+    pub(crate) scroll_offset: u32,
     /// The body width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once; every index is into text wrapped at that width.
     pub(crate) wrap_width: u16,
@@ -1943,7 +1943,7 @@ pub(crate) struct StartupLogViewer {
     pub(crate) path: Option<PathBuf>,
     pub(crate) display_name: String,
     pub(crate) content: String,
-    pub(crate) scroll_offset: u16,
+    pub(crate) scroll_offset: u32,
     /// The pane width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once.
     pub(crate) wrap_width: u16,

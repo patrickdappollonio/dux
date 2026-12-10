@@ -1031,9 +1031,9 @@ pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
         .collect()
 }
 
-fn startup_command_log_max_scroll(prompt: &StartupCommandLogPrompt, body: Option<Rect>) -> u16 {
+fn startup_command_log_max_scroll(prompt: &StartupCommandLogPrompt, body: Option<Rect>) -> u32 {
     let Some(body) = body else {
-        return u16::MAX;
+        return u32::MAX;
     };
     let lines = crate::app::startup_log_rows(
         &prompt.content,
@@ -1041,9 +1041,9 @@ fn startup_command_log_max_scroll(prompt: &StartupCommandLogPrompt, body: Option
         prompt.wrap_width,
         body.width,
     );
-    u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_sub(body.height)
+    u32::try_from(lines.len())
+        .unwrap_or(u32::MAX)
+        .saturating_sub(u32::from(body.height))
 }
 
 fn scroll_startup_command_log(
@@ -1054,10 +1054,12 @@ fn scroll_startup_command_log(
     if delta >= 0 {
         prompt.scroll_offset = prompt
             .scroll_offset
-            .saturating_add(delta.cast_unsigned())
+            .saturating_add(u32::from(delta.cast_unsigned()))
             .min(startup_command_log_max_scroll(prompt, body));
     } else {
-        prompt.scroll_offset = prompt.scroll_offset.saturating_sub(delta.unsigned_abs());
+        prompt.scroll_offset = prompt
+            .scroll_offset
+            .saturating_sub(u32::from(delta.unsigned_abs()));
     }
 }
 
@@ -2488,7 +2490,7 @@ impl App {
         }
     }
 
-    fn startup_log_viewer_max_scroll(&self) -> u16 {
+    fn startup_log_viewer_max_scroll(&self) -> u32 {
         let Some(viewer) = &self.startup_log_viewer else {
             return 0;
         };
@@ -2501,9 +2503,9 @@ impl App {
             viewer.wrap_width,
             area.width,
         );
-        u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(area.height)
+        u32::try_from(lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(area.height))
     }
 
     fn scroll_startup_log_viewer(&mut self, delta: i16) {
@@ -2514,10 +2516,12 @@ impl App {
         if delta >= 0 {
             viewer.scroll_offset = viewer
                 .scroll_offset
-                .saturating_add(delta.cast_unsigned())
+                .saturating_add(u32::from(delta.cast_unsigned()))
                 .min(max_scroll);
         } else {
-            viewer.scroll_offset = viewer.scroll_offset.saturating_sub(delta.unsigned_abs());
+            viewer.scroll_offset = viewer
+                .scroll_offset
+                .saturating_sub(u32::from(delta.unsigned_abs()));
         }
     }
 
@@ -2541,19 +2545,19 @@ impl App {
                 .wrapped
                 .iter()
                 .position(|line| line.to_lowercase().contains(&query))
-                .and_then(|index| u16::try_from(index).ok())
+                .and_then(|index| u32::try_from(index).ok())
                 .is_some_and(|old_index| old_index == viewer.scroll_offset);
         let lines = startup_command_log_visual_lines(&viewer.content, area.width);
-        let max_scroll = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(area.height);
+        let max_scroll = u32::try_from(lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(area.height));
         // Rebase only while the offset is still the search's: anywhere else
         // the user scrolled away, and a resize clamps rather than snapping back.
         let rebased = if offset_is_the_searchs {
             lines
                 .iter()
                 .position(|line| line.to_lowercase().contains(&query))
-                .and_then(|index| u16::try_from(index).ok())
+                .and_then(|index| u32::try_from(index).ok())
         } else {
             None
         };
@@ -2583,9 +2587,9 @@ impl App {
         }
         // The picker's filter searches RUNS, not the body text, so there is no
         // logical match to rebase onto here; clamping is all this half can do.
-        let max_scroll = u16::try_from(prompt.wrapped.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(body.height);
+        let max_scroll = u32::try_from(prompt.wrapped.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(body.height));
         prompt.scroll_offset = prompt.scroll_offset.min(max_scroll);
         self.startup_log_selection = None;
     }
@@ -2612,7 +2616,7 @@ impl App {
             .iter()
             .position(|line| line.to_lowercase().contains(&query))
         {
-            viewer.scroll_offset = u16::try_from(index).unwrap_or(u16::MAX);
+            viewer.scroll_offset = u32::try_from(index).unwrap_or(u32::MAX);
         } else {
             self.set_info("No startup command log search matches.");
         }
@@ -13357,21 +13361,23 @@ impl App {
     }
 
     /// Where the startup log's body was drawn and how far it is scrolled: the
-    /// promoted picker's body, or the fullscreen viewer's while it is up.
+    /// promoted picker's body, or the fullscreen viewer's while it is up. A
+    /// point in the grid is a `u16` row, so an offset past its last row names
+    /// that row.
     fn startup_log_geometry(&self) -> Option<(Rect, u16)> {
         if let (
             PromptState::StartupCommandLogs(prompt),
             OverlayMouseLayout::StartupCommandLogs { body, .. },
         ) = (&self.prompt, self.overlay_layout.active)
         {
-            return Some((body, prompt.scroll_offset));
+            return Some((body, u16::try_from(prompt.scroll_offset).unwrap_or(u16::MAX)));
         }
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return None;
         }
         let body = self.mouse_layout.focused_term?;
         let viewer = self.startup_log_viewer.as_ref()?;
-        Some((body, viewer.scroll_offset))
+        Some((body, u16::try_from(viewer.scroll_offset).unwrap_or(u16::MAX)))
     }
 
     fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
@@ -13720,7 +13726,7 @@ mod tests {
         startup_command_log_visual_lines,
     };
     use crate::app::{ConfirmAnswer, ConfirmFocus};
-    use crate::numeric::usize_to_u16_wrapping;
+    use crate::numeric::{u32_to_usize, usize_to_u16_wrapping};
     use dux_core::worker::ReviewCopyConsent;
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
@@ -32707,18 +32713,18 @@ cyan = "#00ffff"
             startup_command_log_visual_lines(
                 &app.startup_log_viewer.as_ref().expect("viewer").content,
                 20
-            )[usize::from(narrow_offset)],
+            )[u32_to_usize(narrow_offset)],
             "needle line",
             "test premise: the recorded offset names the match at this width"
         );
 
         app.startup_log_selection = Some(TerminalSelection {
             anchor: TermGridPos {
-                row: narrow_offset,
+                row: u16::try_from(narrow_offset).expect("a row of the grid"),
                 col: 0,
             },
             end: TermGridPos {
-                row: narrow_offset,
+                row: u16::try_from(narrow_offset).expect("a row of the grid"),
                 col: 5,
             },
             dragging: false,
@@ -32742,7 +32748,7 @@ cyan = "#00ffff"
         );
         assert_eq!(
             startup_command_log_visual_lines(&viewer.content, 80)
-                [usize::from(viewer.scroll_offset)],
+                [u32_to_usize(viewer.scroll_offset)],
             "needle line",
             "the search offset must still name the match, not the text that \
              rewrapped into its old row"
@@ -32794,7 +32800,7 @@ cyan = "#00ffff"
             startup_command_log_visual_lines(
                 &app.startup_log_viewer.as_ref().expect("viewer").content,
                 20
-            )[usize::from(search_offset)],
+            )[u32_to_usize(search_offset)],
             "needle line",
             "test premise: the search must have parked the view on the match"
         );
@@ -32812,8 +32818,8 @@ cyan = "#00ffff"
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         let wide_lines = startup_command_log_visual_lines(&viewer.content, 80);
-        let wide_max_scroll = u16::try_from(wide_lines.len())
-            .unwrap_or(u16::MAX)
+        let wide_max_scroll = u32::try_from(wide_lines.len())
+            .unwrap_or(u32::MAX)
             .saturating_sub(4);
         assert_eq!(
             viewer.scroll_offset, wide_max_scroll,
@@ -32824,7 +32830,7 @@ cyan = "#00ffff"
             .position(|line| line == "needle line")
             .expect("match at the wide width");
         assert_ne!(
-            usize::from(viewer.scroll_offset),
+            u32_to_usize(viewer.scroll_offset),
             wide_match,
             "test premise: the clamped offset must differ from the match's row \
              or this proves nothing"
@@ -43364,7 +43370,7 @@ cyan = "#00ffff"
         );
     }
 
-    fn viewer_state(app: &App) -> (bool, String, u16) {
+    fn viewer_state(app: &App) -> (bool, String, u32) {
         let viewer = app
             .startup_log_viewer
             .as_ref()

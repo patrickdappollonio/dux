@@ -46,7 +46,7 @@ use crate::config::MacroSurface;
 use crate::git;
 use crate::keybindings::{Action, HintContext};
 use crate::model::{AgentSession, ChangedFile, CompanionTerminalStatus, Project, SessionSurface};
-use crate::numeric::{u64_to_f64, u128_to_u64_wrapping, usize_to_u16_wrapping};
+use crate::numeric::{u32_to_usize, u64_to_f64, u128_to_u64_wrapping, usize_to_u16_wrapping};
 use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::theme::Theme;
@@ -466,14 +466,14 @@ fn render_macro_body_lines(frame: &mut Frame<'_>, text_inner: Rect, input: &Text
 fn paint_startup_log_rows(
     frame: &mut Frame<'_>,
     term_area: Rect,
-    (lines, scroll): (&[String], u16),
+    (lines, scroll): (&[String], u32),
     query: &str,
     theme: &Theme,
     selection: Option<&crate::app::TerminalSelection>,
 ) {
     for (row, line) in lines
         .iter()
-        .skip(usize::from(scroll))
+        .skip(u32_to_usize(scroll))
         .take(usize::from(term_area.height))
         .enumerate()
     {
@@ -489,7 +489,10 @@ fn paint_startup_log_rows(
             }
             let selected = selection.is_some_and(|selection| {
                 selection.anchor != selection.end
-                    && selection.contains(scroll + usize_to_u16_wrapping(row), col)
+                    && selection.contains(
+                        u16::try_from(u32_to_usize(scroll) + row).unwrap_or(u16::MAX),
+                        col,
+                    )
             });
             let style = if selected {
                 theme.selection_style()
@@ -12525,15 +12528,15 @@ impl App {
             prompt.wrap_width,
             body_inner.width,
         );
-        let max_scroll = u16::try_from(content_lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(body_inner.height);
+        let max_scroll = u32::try_from(content_lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(body_inner.height));
         let scroll_offset = prompt.scroll_offset.min(max_scroll);
         // The reconcile above dropped a selection stamped at another width.
         let selection = self.startup_log_selection.as_ref();
         for (display_row, line) in content_lines
             .iter()
-            .skip(usize::from(scroll_offset))
+            .skip(u32_to_usize(scroll_offset))
             .take(usize::from(body_inner.height))
             .enumerate()
         {
@@ -12546,7 +12549,10 @@ impl App {
                 let selected = selection.is_some_and(|selection| {
                     selection.anchor != selection.end
                         && selection.contains(
-                            scroll_offset + usize_to_u16_wrapping(display_row),
+                            u16::try_from(
+                                scroll_offset + u32::from(usize_to_u16_wrapping(display_row)),
+                            )
+                            .unwrap_or(u16::MAX),
                             display_col,
                         )
                 });
@@ -12565,7 +12571,7 @@ impl App {
             frame,
             body_area,
             body_inner,
-            usize::from(scroll_offset),
+            u32_to_usize(scroll_offset),
             usize::from(body_inner.height),
             content_lines.len(),
             &self.theme,
@@ -14605,9 +14611,9 @@ impl App {
                 viewer.wrap_width,
                 term_area.width,
             );
-            u16::try_from(lines.len())
-                .unwrap_or(u16::MAX)
-                .saturating_sub(term_area.height)
+            u32::try_from(lines.len())
+                .unwrap_or(u32::MAX)
+                .saturating_sub(u32::from(term_area.height))
         };
         viewer.scroll_offset = viewer.scroll_offset.min(max_scroll);
         let query = viewer.search.text.trim().to_lowercase();
@@ -14637,7 +14643,7 @@ impl App {
             frame,
             area,
             term_area,
-            usize::from(drawn_scroll),
+            u32_to_usize(drawn_scroll),
             usize::from(term_area.height),
             total_rows,
             self.theme.hint_key_fg,
@@ -27982,7 +27988,7 @@ mod tests {
     fn startup_log_frame(
         size: (u16, u16),
         rows: usize,
-        scroll: u16,
+        scroll: u32,
         width: LogLineWidth,
     ) -> (App, ratatui::buffer::Buffer) {
         use ratatui::Terminal;
@@ -28051,7 +28057,7 @@ mod tests {
         );
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↓"));
 
-        let max = usize_to_u16_wrapping(rows) - content.height;
+        let max = u32::try_from(rows).unwrap_or(u32::MAX) - u32::from(content.height);
         let (_, buf) = startup_log_frame((100, 30), rows, max / 2, LogLineWidth::Short);
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↕"));
 
@@ -28075,6 +28081,77 @@ mod tests {
         let (content, border_column) = startup_log_rects(&app, frame);
         assert!(content.height > 3, "fixture must fit");
         assert_eq!(marker_in(&buf, border_column), None);
+    }
+
+    /// A log longer than 65,535 wrapped rows reaches its last line: the jump to
+    /// the bottom lands on the log's last page, not on the last page of its
+    /// first 65,535 rows.
+    #[test]
+    fn a_log_past_the_u16_rows_jumps_to_its_last_line_in_the_fullscreen_view() {
+        let rows = 70_000;
+        let (mut app, _) = startup_log_frame((120, 40), rows, 0, LogLineWidth::Short);
+
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))
+            .expect("the jump to the bottom");
+
+        let shown = rendered_screen(&mut app);
+        assert!(
+            shown.contains(&format!("log line {}", rows - 1)),
+            "the jump must land on the log's last line: {shown}"
+        );
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        let height = u32::try_from(
+            app.mouse_layout
+                .focused_term
+                .expect("the log body was laid out")
+                .height,
+        )
+        .expect("a height fits in a u32");
+        assert_eq!(
+            viewer.scroll_offset,
+            u32::try_from(rows).expect("the log fits in a u32") - height,
+            "the jump lands on the last page of the whole log",
+        );
+    }
+
+    /// The same log in the dialog: paging down reaches the last line, so a page
+    /// key never stops at the last page of the log's first 65,535 rows.
+    #[test]
+    fn a_log_past_the_u16_rows_scrolls_to_its_last_line_in_the_dialog() {
+        let rows = 70_000;
+        let (mut app, _) = startup_command_logs_frame((120, 40), rows, 0);
+
+        // Paging until the body stops moving: a log this long takes many pages,
+        // and the loop must end on its own either way.
+        for _ in 0..=rows {
+            let PromptState::StartupCommandLogs(before) = &app.prompt else {
+                panic!("expected the startup-log picker");
+            };
+            let before = before.scroll_offset;
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .expect("the page key");
+            let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+                panic!("expected the startup-log picker");
+            };
+            if prompt.scroll_offset == before {
+                break;
+            }
+        }
+
+        let shown = rendered_screen(&mut app);
+        assert!(
+            shown.contains(&format!("output line {}", rows - 1)),
+            "paging must reach the log's last line: {shown}"
+        );
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        let (body, _) = startup_command_logs_rects(&app);
+        assert_eq!(
+            prompt.scroll_offset,
+            u32::try_from(rows).expect("the log fits in a u32") - u32::from(body.height),
+            "paging stops on the log's last page",
+        );
     }
 
     #[test]
@@ -28270,7 +28347,7 @@ mod tests {
             .scroll_offset;
         assert_eq!(
             crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width)
-                [usize::from(narrow_offset)],
+                [u32_to_usize(narrow_offset)],
             "needle line",
             "test premise: the search parked the view on the match at the narrow width"
         );
@@ -28284,11 +28361,11 @@ mod tests {
         let wide_match = wide_lines
             .iter()
             .position(|line| line == "needle line")
-            .and_then(|index| u16::try_from(index).ok())
+            .and_then(|index| u32::try_from(index).ok())
             .expect("the match at the wide width");
-        let wide_max_scroll = u16::try_from(wide_lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(wide_body.height);
+        let wide_max_scroll = u32::try_from(wide_lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(wide_body.height));
         assert!(
             narrow_offset > wide_max_scroll,
             "test premise: the new width must leave less room to scroll ({narrow_offset} > \
@@ -28425,7 +28502,8 @@ mod tests {
             panic!("expected the startup-log picker");
         };
         assert_eq!(
-            prompt.scroll_offset, body.height,
+            prompt.scroll_offset,
+            u32::from(body.height),
             "the scroll key moved a page of kept rows"
         );
         terminal
@@ -28675,7 +28753,7 @@ mod tests {
     fn startup_command_logs_frame(
         size: (u16, u16),
         rows: usize,
-        scroll: u16,
+        scroll: u32,
     ) -> (App, ratatui::buffer::Buffer) {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
@@ -28733,7 +28811,7 @@ mod tests {
         );
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↓"));
 
-        let max = usize_to_u16_wrapping(rows) - body.height;
+        let max = u32::try_from(rows).unwrap_or(u32::MAX) - u32::from(body.height);
         let (_, buf) = startup_command_logs_frame((120, 34), rows, max / 2);
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↕"));
 
