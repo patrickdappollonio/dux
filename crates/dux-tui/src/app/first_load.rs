@@ -67,8 +67,11 @@ pub(crate) fn shows_art(inner_width: u16) -> bool {
 
 /// Char-safe greedy word wrap: multi-byte prose and paths would panic under byte
 /// slicing, and a word is measured in the columns it is drawn in, so a line of
-/// CJK or emoji never runs past `width`.
+/// CJK or emoji never runs past `width`. A run with no space to break at is
+/// broken between graphemes instead of hanging past the column edge.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+
     if width == 0 {
         return Vec::new();
     }
@@ -77,17 +80,34 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut len = 0usize;
     for word in text.split_whitespace() {
         let wlen = display_width(word);
-        if len == 0 {
-            line.push_str(word);
-            len = wlen;
-        } else if len + 1 + wlen <= width {
+        // The word fits after the space that separates it from the one before.
+        if len > 0 && len + 1 + wlen <= width {
             line.push(' ');
             line.push_str(word);
             len += 1 + wlen;
-        } else {
+            continue;
+        }
+        if len > 0 {
             lines.push(std::mem::take(&mut line));
+            len = 0;
+        }
+        // On a fresh row a word that fits simply starts there.
+        if wlen <= width {
             line.push_str(word);
             len = wlen;
+            continue;
+        }
+        // A word wider than any row is broken at grapheme boundaries.
+        for grapheme in word.graphemes(true) {
+            let gwidth = display_width(grapheme);
+            // `len > 0` keeps one glyph wider than the row from looping
+            // forever; it overflows the row instead, as the renderer clips it.
+            if len + gwidth > width && len > 0 {
+                lines.push(std::mem::take(&mut line));
+                len = 0;
+            }
+            line.push_str(grapheme);
+            len += gwidth;
         }
     }
     if !line.is_empty() {
@@ -1135,6 +1155,38 @@ mod tests {
                 display_width(line)
             );
         }
+    }
+
+    /// A run of characters with no space to break at is broken across rows
+    /// instead of running past the prose column: CJK and a run of emoji are
+    /// each measured in the columns they are drawn in.
+    #[test]
+    fn a_run_wider_than_the_line_is_broken_across_rows() {
+        use crate::app::components::wrap_lines::display_width;
+
+        let width = 20;
+        let cjk = "環".repeat(31);
+        let lines = wrap(&cjk, width);
+        assert!(lines.len() > 1, "the run must be broken: {lines:?}");
+        for line in &lines {
+            assert!(
+                display_width(line) <= width,
+                "{line:?} is {} columns wide, past {width}",
+                display_width(line)
+            );
+        }
+        assert_eq!(lines.concat(), cjk, "no character is lost or added");
+
+        let ducks = "🦆".repeat(25);
+        let lines = wrap(&ducks, 10);
+        for line in &lines {
+            assert!(
+                display_width(line) <= 10,
+                "{line:?} is {} columns wide, past 10",
+                display_width(line)
+            );
+        }
+        assert_eq!(lines.concat(), ducks);
     }
 
     // ── buttons ──────────────────────────────────────────────────────────
