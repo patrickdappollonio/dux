@@ -463,18 +463,20 @@ impl App {
                 revision: self.engine.changed_files_revision,
             },
             ChangedFileKind::NestedRepository => {
-                self.set_info(format!(
-                    "\"{path}/\" is a repository of its own, so git does not look inside it and \
+                self.set_info(dux_core::status_text![
+                    q(format!("{path}/")),
+                    " is a repository of its own, so git does not look inside it and \
                      there is nothing of this worktree's in it to list. Its row stages, unstages \
                      and deletes it whole."
-                ));
+                ]);
                 return true;
             }
             ChangedFileKind::LinkedWorktree => {
-                self.set_info(format!(
-                    "\"{path}/\" is a worktree of this same repository, so its changes are its \
+                self.set_info(dux_core::status_text![
+                    q(format!("{path}/")),
+                    " is a worktree of this same repository, so its changes are its \
                      own and git does not list them here. Manage it from the worktree manager."
-                ));
+                ]);
                 return true;
             }
             ChangedFileKind::File | ChangedFileKind::Symlink => return false,
@@ -984,11 +986,13 @@ impl App {
         };
         let busy = folder_op_busy(op, &label, &count_words);
         self.engine.register_status_key(&status_key);
-        self.status.set(
+        self.status.set_scoped(
             Instant::now(),
             Some(status_key.clone()),
             StatusTone::Busy,
             busy,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
         );
 
         let (tx, rx) = mpsc::channel();
@@ -1278,11 +1282,27 @@ fn find_folder_row<'a>(
 }
 
 /// The spinner's sentence while `op` runs on the folder `label`.
-fn folder_op_busy(op: FolderOp, label: &str, count_words: &str) -> String {
+fn folder_op_busy(
+    op: FolderOp,
+    label: &str,
+    count_words: &str,
+) -> dux_core::status_text::StatusText {
     match op {
-        FolderOp::Stage => format!("Staging \"{label}\" ({count_words})\u{2026}"),
-        FolderOp::Unstage => format!("Unstaging \"{label}\" ({count_words})\u{2026}"),
-        FolderOp::Delete => format!("Deleting \"{label}\" ({count_words})\u{2026}"),
+        FolderOp::Stage => dux_core::status_text![
+            "Staging ",
+            q(label),
+            format!(" ({count_words})\u{2026}")
+        ],
+        FolderOp::Unstage => dux_core::status_text![
+            "Unstaging ",
+            q(label),
+            format!(" ({count_words})\u{2026}")
+        ],
+        FolderOp::Delete => dux_core::status_text![
+            "Deleting ",
+            q(label),
+            format!(" ({count_words})\u{2026}")
+        ],
     }
 }
 
@@ -2989,6 +3009,45 @@ mod tests {
         tx.send(Ok(())).unwrap();
         app.drain_plain_discards();
         assert_status_chip(&mut app, "notes.txt");
+    }
+
+    /// The busy and final sentences of a whole-folder stage, unstage and delete,
+    /// and the two hints about a folder git will not list inside, carry the
+    /// folder's path as a chip.
+    #[test]
+    fn folder_op_and_hint_statuses_draw_the_path_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+
+        for op in [FolderOp::Stage, FolderOp::Unstage, FolderOp::Delete] {
+            app.start_folder_op(op, &folder("node_modules", "?", 13));
+            assert_status_chip(&mut app, "node_modules/");
+            settle(&mut app, idle);
+            assert_status_chip(&mut app, "node_modules/");
+        }
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![ChangedFile {
+            kind: ChangedFileKind::NestedRepository,
+            ..file("vendor/lib", "?")
+        }];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "vendor/lib/");
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![ChangedFile {
+            kind: ChangedFileKind::LinkedWorktree,
+            ..file("inner-wt", "?")
+        }];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "inner-wt/");
     }
 
     fn app_with_driven_nested_agent() -> (App, PathBuf) {
