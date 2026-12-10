@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 
 import {
   closeExistingBranch,
@@ -76,6 +76,20 @@ describe("ConfirmUseExistingBranchDialog", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Attach to branch" }))
     await vi.waitFor(() => expect(closeExistingBranch).toHaveBeenCalled())
+  })
+
+  // The sentence's branch name is a chip, so it never reads as one of dux's
+  // own words: the reader can see where the name starts and ends.
+  it("draws the branch name as a name chip", () => {
+    mockState = {
+      existingBranchTarget: { projectId: "p1", name: "fix-auth", location: "local" },
+    } as unknown as DuxState
+    render(<ConfirmUseExistingBranchDialog />)
+    const sentence = screen.getByText(/already exists/)
+    const chips = within(sentence).getAllByText("fix-auth")
+    expect(chips).toHaveLength(1)
+    expect(chips[0].tagName).toBe("CODE")
+    expect(chips[0].getAttribute("data-slot")).toBe("inline-code")
   })
 
   // The sentence is dux's, not this dialog's: `attach_body_prose` in dux-core

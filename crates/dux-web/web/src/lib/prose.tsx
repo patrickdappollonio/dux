@@ -202,3 +202,14 @@ export function ownRepositoryMatchProse(repository: string): Prose {
 export function pullRequestRepositoryMatchProse(repository: string): Prose {
   return prose`Has a pull request from ${chip(repository)}`
 }
+
+// The "Use Existing Branch" dialog's body; mirrors
+// `dux_core::use_existing_branch_prose` (pinned by `prose_cross_language.json`).
+
+export function attachBodyProse(
+  branch: string,
+  location: "remote" | "local",
+): Prose {
+  const where = location === "remote" ? "on the remote (origin)" : "locally"
+  return prose`A branch named ${chip(branch)} already exists ${where}. Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name.`
+}

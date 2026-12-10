@@ -62,6 +62,7 @@ import {
   prose,
   wireProse,
   addExistingOfferProse,
+  attachBodyProse,
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
@@ -360,6 +361,11 @@ describe("the sentences both surfaces print", () => {
         return plainDiscardDone(plainDiscardTarget(args))
       case "plain_discard_refusal":
         return plainDiscardRefusal()
+      case "use_existing_branch_body":
+        return attachBodyProse(
+          args.branch as string,
+          args.location as "remote" | "local",
+        )
       default:
         throw new Error(`the fixture names a sentence this test cannot build: ${sentence}`)
     }

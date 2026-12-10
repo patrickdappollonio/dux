@@ -2,6 +2,7 @@ import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
+import { attachBodyProse, renderProse } from "@/lib/prose"
 import {
   closeExistingBranch,
   confirmCreateWithExistingBranch,
@@ -11,10 +12,8 @@ import {
 export function ConfirmUseExistingBranchDialog() {
   const { existingBranchTarget } = useDux()
   const name = existingBranchTarget?.name ?? ""
-  const where =
-    existingBranchTarget?.location === "remote"
-      ? "on the remote (origin)"
-      : "locally"
+  const location =
+    existingBranchTarget?.location === "remote" ? "remote" : "local"
   const { pending, refusal, confirm } = useConfirmWait(
     existingBranchTarget !== null,
     existingBranchTarget && `${existingBranchTarget.projectId}/${existingBranchTarget.name}`,
@@ -36,14 +35,7 @@ export function ConfirmUseExistingBranchDialog() {
           Attach to existing branch <InlineCode>{name}</InlineCode>?
         </>
       }
-      description={
-        <>
-          A branch named <InlineCode>{name}</InlineCode> already exists{" "}
-          {where}. Creating this agent
-          will attach to that branch and adopt its history, not start a fresh
-          branch. Continue, or cancel and pick a different name.
-        </>
-      }
+      description={renderProse(attachBodyProse(name, location))}
       cancelLabel="Cancel"
       // Primary rather than destructive: attaching adopts the branch without modifying it.
       confirm={{
