@@ -24,11 +24,11 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const LATE_SAVE_LIMIT: Duration = Duration::from_secs(30);
 
 /// A write queued for the writer thread, the lane its result goes back on, and
-/// the newest lazy save it was queued after.
+/// the lazy save that was waiting in the slot when it was queued.
 type QueuedWrite = (
     Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
     SyncSender<anyhow::Result<()>>,
-    u64,
+    Option<Box<(u64, Config)>>,
 );
 
 enum WriteMsg {
@@ -212,6 +212,9 @@ struct SlotState {
     /// The place of the newest save, eager ones included, counted from 1.
     seq: u64,
     latest: Option<(u64, Config)>,
+    /// Writes queued and not yet run. While any is, a save in the slot was made
+    /// after one of them, so the writer leaves it there until they have run.
+    queued_writes: usize,
 }
 
 impl LazySlot {
@@ -253,19 +256,43 @@ impl LazySlot {
         .is_ok()
     }
 
+    /// Queue `write` with the lazy save waiting now, which was asked for before
+    /// it; a save made later waits in the slot until the write has run. `false`
+    /// when the writer is gone.
+    fn send_run(
+        &self,
+        tx: &Sender<WriteMsg>,
+        write: Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
+        reply: SyncSender<anyhow::Result<()>>,
+    ) -> bool {
+        let mut state = self.lock();
+        let before = state.latest.take().map(Box::new);
+        let sent = tx.send(WriteMsg::Run((write, reply, before))).is_ok();
+        if sent {
+            state.queued_writes += 1;
+        }
+        sent
+    }
+
+    /// A queued write has run.
+    fn run_done(&self) {
+        let mut state = self.lock();
+        state.queued_writes = state.queued_writes.saturating_sub(1);
+    }
+
     /// The place of the newest save made so far.
     fn newest(&self) -> u64 {
         self.lock().seq
     }
 
-    /// Take the newest lazy save only when it was made at `through` or before,
-    /// leaving a later one in the slot for the writer's next look.
-    fn take_through(&self, through: u64) -> Option<(u64, Config)> {
+    /// Take the newest lazy save, unless a queued write it was made after has
+    /// not run yet.
+    fn take_when_no_write_queued(&self) -> Option<(u64, Config)> {
         let mut state = self.lock();
-        match state.latest {
-            Some((seq, _)) if seq <= through => state.latest.take(),
-            _ => None,
+        if state.queued_writes > 0 {
+            return None;
         }
+        state.latest.take()
     }
 
     fn take(&self) -> Option<(u64, Config)> {
@@ -474,14 +501,9 @@ impl ConfigWriteQueue {
         write: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) -> Option<Receiver<anyhow::Result<()>>> {
         let (reply, rx) = mpsc::sync_channel(1);
-        // The place of the newest save right now: a settings save asked for
-        // after this write is newer, so the writer writes it only once this
-        // write has run and the file's text still matches what its caller read.
-        let through = self.lazy.newest();
-        self.tx
-            .send(WriteMsg::Run((Box::new(write), reply, through)))
-            .ok()?;
-        Some(rx)
+        self.lazy
+            .send_run(&self.tx, Box::new(write), reply)
+            .then_some(rx)
     }
 
     /// Exit-time drain: write any pending lazy, bounded by a timeout.
@@ -808,31 +830,18 @@ struct WriterState {
 }
 
 impl WriterState {
-    /// Take the slot's lazy save only when it was made at `through` or before;
-    /// a newer one is wanted by the writer's next look, after the write now.
-    fn take_lazy_through(&mut self, lazy: &LazySlot, through: u64) {
-        let Some((seq, config)) = lazy.take_through(through) else {
-            return;
-        };
-        let newer = seq > self.written_seq
-            && self
-                .pending
-                .as_ref()
-                .is_none_or(|(pending, _)| seq > *pending);
-        if newer {
-            self.pending = Some((seq, config));
-            if self.deadline.is_none() {
-                self.deadline = Some(Instant::now() + QUIET_WINDOW);
-            }
+    /// Take the slot's lazy save as the pending one, unless something newer
+    /// is pending or already written, or a queued write it was made after has
+    /// not run yet.
+    fn take_lazy(&mut self, lazy: &LazySlot) {
+        if let Some((seq, config)) = lazy.take_when_no_write_queued() {
+            self.keep_pending(seq, config);
         }
     }
 
-    /// Take the slot's lazy save as the pending one, unless something newer
-    /// is pending or already written.
-    fn take_lazy(&mut self, lazy: &LazySlot) {
-        let Some((seq, config)) = lazy.take() else {
-            return;
-        };
+    /// Make a lazy save the pending one, unless something newer is pending or
+    /// already written.
+    fn keep_pending(&mut self, seq: u64, config: Config) {
         let newer = seq > self.written_seq
             && self
                 .pending
@@ -976,15 +985,7 @@ fn handle_writer_input(
         }
         Ok(Some(WriteMsg::Resume { .. })) => {}
         Ok(Some(WriteMsg::SetBase(config))) => adopt_base(path, &mut state.base, *config),
-        Ok(Some(WriteMsg::Run((write, reply, through)))) => {
-            // Every save made before this one lands first, exactly as a flush
-            // before the caller's own write would put it; a save asked for
-            // after it stays in the slot, or in the slot's taken save, for the
-            // writer's next look.
-            state.take_lazy_through(lazy, through);
-            flush_pending_through(path, state, status_lane, through);
-            let _ = reply.send(write());
-        }
+        Ok(Some(WriteMsg::Run(queued))) => run_queued(path, lazy, state, status_lane, queued, 0),
         Ok(Some(WriteMsg::Shutdown)) => {
             state.take_lazy(lazy);
             flush_pending(path, state, status_lane);
@@ -1016,8 +1017,29 @@ fn adopt_base(path: &std::path::Path, base: &mut Option<Base>, config: Config) {
     *base = Some(adopted);
 }
 
-/// End a barrier: run each write queued during it where its caller asked, with
-/// every save made before it written first and a newer one left for after it.
+/// Run a queued write once the lazy save that was waiting when it was queued is
+/// written, unless that save is no newer than `discard_through`; then take a
+/// save made after it.
+fn run_queued(
+    path: &std::path::Path,
+    lazy: &LazySlot,
+    state: &mut WriterState,
+    status_lane: Option<&Sender<WorkerEvent>>,
+    (write, reply, before): QueuedWrite,
+    discard_through: u64,
+) {
+    if let Some(before) = before.filter(|before| before.0 > discard_through) {
+        let (seq, config) = *before;
+        state.keep_pending(seq, config);
+    }
+    flush_pending(path, state, status_lane);
+    let _ = reply.send(write());
+    lazy.run_done();
+    state.take_lazy(lazy);
+}
+
+/// End a barrier: drop the saves made during it, then run each write queued
+/// during it.
 fn resume_after_barrier(
     rx: &Receiver<WriteMsg>,
     path: &std::path::Path,
@@ -1030,21 +1052,15 @@ fn resume_after_barrier(
     else {
         return WriterControl::Stop;
     };
-    if during_pause.is_empty() {
-        // A save made during the barrier is a stale snapshot of the config the
-        // reload replaced, so it is dropped here.
-        lazy.discard_through(discard_through);
-        state.take_lazy(lazy);
-        flush_pending(path, state, status_lane);
+    // A save made during the barrier is a stale snapshot of the config the
+    // reload replaced, so it is dropped here, as is one a write queued during
+    // the barrier carries.
+    lazy.discard_through(discard_through);
+    for queued in during_pause {
+        run_queued(path, lazy, state, status_lane, queued, discard_through);
     }
-    // A write queued during the reload was asked for after the reload's own
-    // write, so a save made during the reload keeps its place around that
-    // write rather than being dropped as stale.
-    for (write, reply, through) in during_pause {
-        state.take_lazy_through(lazy, through);
-        flush_pending_through(path, state, status_lane, through);
-        let _ = reply.send(write());
-    }
+    state.take_lazy(lazy);
+    flush_pending(path, state, status_lane);
     WriterControl::Continue
 }
 
@@ -1088,9 +1104,7 @@ fn run_paused_writer(
             }
             Ok(WriteMsg::SetBase(config)) => adopt_base(path, base, *config),
             // The reload holds the file; the write runs once it lets go.
-            Ok(WriteMsg::Run((write, reply, through))) => {
-                during_pause.push((write, reply, through));
-            }
+            Ok(WriteMsg::Run(queued)) => during_pause.push(queued),
         }
     }
 }
@@ -1154,24 +1168,6 @@ fn flush_pending(
             }
         }
     }
-}
-
-/// Write the pending save only when it was made at `through` or before, leaving a
-/// newer one pending with its deadline for the writer's next look.
-fn flush_pending_through(
-    path: &std::path::Path,
-    state: &mut WriterState,
-    status_lane: Option<&Sender<WorkerEvent>>,
-    through: u64,
-) {
-    if state
-        .pending
-        .as_ref()
-        .is_some_and(|(seq, _)| *seq > through)
-    {
-        return;
-    }
-    flush_pending(path, state, status_lane);
 }
 
 #[cfg(test)]
@@ -1803,11 +1799,51 @@ mod tests {
         );
     }
 
-    /// A settings save that replaced an older waiting one before the writer took
-    /// either is not written before a write queued behind the older one: it was
-    /// asked for after that write, so it lands after it.
+    fn envs(pairs: &[(&str, &str)]) -> Config {
+        let mut cfg = Config::default();
+        for (name, value) in pairs {
+            cfg.env.insert((*name).into(), (*value).into());
+        }
+        cfg
+    }
+
+    /// Whether `needle` reaches the file within a few quiet windows, with
+    /// nothing but the writer's own deadline to write it.
+    fn lands_by_itself(path: &std::path::Path, needle: &str) -> bool {
+        let until = Instant::now() + QUIET_WINDOW * 20;
+        loop {
+            if read(path).contains(needle) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A write queued for the writer that records the file as it found it.
+    fn recording_write(
+        q: &ConfigWriteQueue,
+        path: &std::path::Path,
+    ) -> (Receiver<anyhow::Result<()>>, Arc<Mutex<String>>) {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let written = Arc::clone(&seen);
+        let write_path = path.to_path_buf();
+        let done = q
+            .run_after_pending_saves(move || {
+                *written.lock().unwrap() = std::fs::read_to_string(&write_path)?;
+                Ok(())
+            })
+            .expect("the writer thread is running");
+        (done, seen)
+    }
+
+    /// A settings save waiting when a write is queued lands before that write,
+    /// and a newer one that replaces it before the writer took either lands
+    /// after it, by itself; neither loses a setting.
     #[test]
-    fn a_settings_save_that_replaces_a_waiting_one_lands_after_a_queued_write() {
+    fn a_waiting_settings_save_lands_before_a_queued_write_and_its_replacement_after() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[env]\n").unwrap();
@@ -1824,136 +1860,193 @@ mod tests {
             .expect("the writer thread is running");
         started.recv().expect("the first write started");
 
-        // One settings save waits in the slot with its notice still in the
-        // channel; the write below reads a place that includes it.
-        q.save_lazy(two_env("A", "1", "B", "1"));
-        let seen = Arc::new(std::sync::Mutex::new(String::new()));
-        let written = Arc::clone(&seen);
-        let write_path = path.clone();
-        let queued = q
-            .run_after_pending_saves(move || {
-                *written.lock().unwrap() = std::fs::read_to_string(&write_path)?;
-                Ok(())
-            })
-            .expect("the writer thread is running");
-        // A newer settings save replaces the waiting one in the slot, so the
-        // writer takes it without a notice of its own.
-        q.save_lazy(two_env("A", "1", "C", "2"));
+        q.save_lazy(envs(&[("A", "1"), ("B", "1")]));
+        let (queued, seen) = recording_write(&q, &path);
+        q.save_lazy(envs(&[("A", "1"), ("B", "1"), ("C", "2")]));
         drop(release_tx);
         ahead.recv().unwrap().unwrap();
         queued.recv().unwrap().unwrap();
+        let seen = seen.lock().unwrap().clone();
         assert!(
-            !seen.lock().unwrap().contains('A'),
-            "a settings save asked for after the write must not be written before it: {}",
-            seen.lock().unwrap()
+            seen.contains("A = \"1\"") && seen.contains("B = \"1\""),
+            "the settings save asked for before the write is on disk when it runs: {seen}"
+        );
+        assert!(
+            !seen.contains("C = \"2\""),
+            "the settings save asked for after the write is not written before it: {seen}"
         );
 
-        q.flush();
         assert!(
-            read(&path).contains("C = \"2\""),
-            "the newer settings save still lands, after the write: {}",
+            lands_by_itself(&path, "C = \"2\""),
+            "the newer settings save lands after the write: {}",
             read(&path)
+        );
+        let after = read(&path);
+        assert!(
+            after.contains("A = \"1\"") && after.contains("B = \"1\""),
+            "{after}"
         );
     }
 
-    /// A settings save whose notice reached the writer before a write, but whose
-    /// place is newer than that write's, is not written before it: the write
-    /// read its place in the order before the save was made.
-    #[test]
-    fn a_settings_save_made_as_a_write_read_its_place_lands_after_it() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[env]\n").unwrap();
-        let (tx, rx) = mpsc::channel::<WriteMsg>();
-        let lazy = LazySlot::default();
-        let mut state = WriterState {
+    /// A queue whose writer the test steps through its real receive path, one
+    /// input at a time, with the writer's state.
+    fn stepped_queue(
+        path: &std::path::Path,
+    ) -> (ConfigWriteQueue, Receiver<WriteMsg>, WriterState) {
+        std::fs::write(path, "[env]\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let q = ConfigWriteQueue {
+            tx,
+            writer: None,
+            lazy: Arc::default(),
+            last_written: Arc::default(),
+            eager_wait: EAGER_TIMEOUT,
+            late_limit: LATE_SAVE_LIMIT,
+        };
+        let state = WriterState {
             base: base_read_from("[env]\n"),
             pending: None,
             written_seq: 0,
             deadline: None,
             last_written: Arc::default(),
         };
-
-        // The save's notice is ahead of the write in the channel, yet its place
-        // is above the one the write read before it was made.
-        lazy.save_lazy(&tx, with_env("C", "2"));
-        handle_writer_input(
-            Ok(Some(WriteMsg::Lazy)),
-            &rx,
-            &path,
-            &lazy,
-            &mut state,
-            None,
-        );
-        let seen = Arc::new(std::sync::Mutex::new(String::new()));
-        let written = Arc::clone(&seen);
-        let write_path = path.clone();
-        let (reply, _done) = mpsc::sync_channel(1);
-        handle_writer_input(
-            Ok(Some(WriteMsg::Run((
-                Box::new(move || {
-                    *written.lock().unwrap() = std::fs::read_to_string(&write_path)?;
-                    Ok(())
-                }),
-                reply,
-                0,
-            )))),
-            &rx,
-            &path,
-            &lazy,
-            &mut state,
-            None,
-        );
-        assert!(
-            !seen.lock().unwrap().contains("C = \"2\""),
-            "a settings save made after the write read its place must not be written before it: {}",
-            seen.lock().unwrap()
-        );
-
-        handle_writer_input(Ok(None), &rx, &path, &lazy, &mut state, None);
-        assert!(
-            read(&path).contains("C = \"2\""),
-            "the settings save still lands, after the write: {}",
-            read(&path)
-        );
+        (q, rx, state)
     }
 
-    /// A settings save asked for during a reload, after a write queued behind it,
-    /// is not written during the reload in the write's place: it lands after the
-    /// write, and is not dropped as a stale snapshot.
+    fn step(
+        q: &ConfigWriteQueue,
+        rx: &Receiver<WriteMsg>,
+        path: &std::path::Path,
+        state: &mut WriterState,
+    ) {
+        let input = receive_writer_input(rx, state.deadline);
+        handle_writer_input(input, rx, path, &q.lazy, state, None);
+    }
+
+    /// A settings save asked for after `run_after_pending_saves` is never
+    /// written ahead of that write, even when the writer's quiet window runs
+    /// out before it reads the write.
     #[test]
-    fn a_settings_save_asked_for_after_a_write_queued_during_a_reload_lands_after_it() {
+    fn a_settings_save_after_a_queued_write_waits_for_it_past_the_quiet_window() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let (q, rx, mut state) = stepped_queue(&path);
+
+        q.save_lazy(envs(&[("A", "1")]));
+        let (done, seen) = recording_write(&q, &path);
+        q.save_lazy(envs(&[("A", "1"), ("C", "2")]));
+        // The older save's notice, then the quiet window runs out before the
+        // writer reads the write.
+        step(&q, &rx, &path, &mut state);
+        thread::sleep(QUIET_WINDOW + Duration::from_millis(50));
+        step(&q, &rx, &path, &mut state);
+        while done.try_recv().is_err() {
+            step(&q, &rx, &path, &mut state);
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.contains("A = \"1\""), "{seen}");
+        assert!(
+            !seen.contains("C = \"2\""),
+            "the settings save asked for after the write is not written before it: {seen}"
+        );
+
+        while !read(&path).contains("C = \"2\"") && state.deadline.is_some() {
+            step(&q, &rx, &path, &mut state);
+        }
+        assert!(read(&path).contains("C = \"2\""), "{}", read(&path));
+        drop(rx);
+    }
+
+    /// A settings save asked for after `run_after_pending_saves` does not
+    /// replace an older one already pending in the writer ahead of that write:
+    /// the newest save asked for before the write lands before it.
+    #[test]
+    fn a_settings_save_after_a_queued_write_never_displaces_one_pending_before_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let (q, rx, mut state) = stepped_queue(&path);
+
+        q.save_lazy(envs(&[("A", "0")]));
+        step(&q, &rx, &path, &mut state);
+        q.save_lazy(envs(&[("A", "1"), ("B", "1")]));
+        let (done, seen) = recording_write(&q, &path);
+        q.save_lazy(envs(&[("A", "1"), ("B", "1"), ("C", "2")]));
+        while done.try_recv().is_err() {
+            step(&q, &rx, &path, &mut state);
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.contains("A = \"1\"") && seen.contains("B = \"1\""),
+            "the newest settings save asked for before the write is on disk when it runs: {seen}"
+        );
+        assert!(
+            !seen.contains("C = \"2\""),
+            "the settings save asked for after the write is not written before it: {seen}"
+        );
+
+        while !read(&path).contains("C = \"2\"") && state.deadline.is_some() {
+            step(&q, &rx, &path, &mut state);
+        }
+        assert!(read(&path).contains("C = \"2\""), "{}", read(&path));
+        drop(rx);
+    }
+
+    /// A settings save made while a reload holds the writer is a stale snapshot
+    /// of the config the reload replaced, and is dropped whether it came before
+    /// or after a write queued during the same reload. The write runs once the
+    /// reload ends, and a settings save made after the reload is written by itself.
+    fn a_reload_drops_its_stale_settings_save_around_a_queued_write(stale_before_write: bool) {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[env]\n").unwrap();
         let q = ConfigWriteQueue::new(path.clone());
+
         let guard = q.quiesce();
         assert!(guard.is_acknowledged());
-
-        let seen = Arc::new(std::sync::Mutex::new(String::new()));
-        let written = Arc::clone(&seen);
-        let write_path = path.clone();
-        let queued = q
-            .run_after_pending_saves(move || {
-                *written.lock().unwrap() = std::fs::read_to_string(&write_path)?;
-                Ok(())
-            })
-            .expect("the writer thread is running");
-        q.save_lazy(with_env("C", "2"));
+        crate::config_write::save_config_with(
+            &path,
+            &with_env("KEEP", "recovered"),
+            crate::config_write::Durability::Fsync,
+        )
+        .unwrap();
+        if stale_before_write {
+            q.save_lazy(with_env("KEEP", "stale"));
+        }
+        let (queued, seen) = recording_write(&q, &path);
+        if !stale_before_write {
+            q.save_lazy(with_env("KEEP", "stale"));
+        }
         drop(guard);
         queued.recv().unwrap().unwrap();
+        let seen = seen.lock().unwrap().clone();
         assert!(
-            !seen.lock().unwrap().contains("C = \"2\""),
-            "a settings save asked for after the write must not be written before it: {}",
-            seen.lock().unwrap()
+            seen.contains("KEEP = \"recovered\""),
+            "the write runs on the reloaded file: {seen}"
         );
 
-        q.flush();
+        thread::sleep(QUIET_WINDOW * 2);
         assert!(
-            read(&path).contains("C = \"2\""),
-            "the settings save still lands, after the write: {}",
+            read(&path).contains("KEEP = \"recovered\""),
+            "a stale settings save overwrote the reloaded file: {}",
             read(&path)
         );
+
+        q.save_lazy(two_env("KEEP", "recovered", "LATER", "1"));
+        assert!(
+            lands_by_itself(&path, "LATER = \"1\""),
+            "a settings save after the reload is written by itself: {}",
+            read(&path)
+        );
+    }
+
+    #[test]
+    fn a_reload_drops_a_stale_settings_save_made_before_a_write_it_queued() {
+        a_reload_drops_its_stale_settings_save_around_a_queued_write(true);
+    }
+
+    #[test]
+    fn a_reload_drops_a_stale_settings_save_made_after_a_write_it_queued() {
+        a_reload_drops_its_stale_settings_save_around_a_queued_write(false);
     }
 
     /// A write queued while a reload holds the writer runs once the barrier
