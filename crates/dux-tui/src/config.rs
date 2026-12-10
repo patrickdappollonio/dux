@@ -320,6 +320,9 @@ enum FieldValue {
 
 enum CommentSource {
     Static(&'static str),
+    /// A comment whose words name keys, built from the bindings the file is
+    /// written with.
+    Keys(fn(&crate::keybindings::RuntimeBindings) -> String),
 }
 
 /// One entry in the config file layout.
@@ -843,9 +846,13 @@ fn config_schema() -> Vec<ConfigEntry> {
         },
         ConfigEntry::Field {
             key: "tab_reaches_agent",
-            comment: Some(CommentSource::Static(
-                "# Send Tab and Shift-Tab to the agent in the center pane instead of moving\n# between panes with them. Default false: Tab has cycled panes since dux's\n# first version. Turn it on for agents that use Tab to autocomplete and\n# Shift-Tab to cycle modes. In the terminal UI it also hands Tab to an agent's\n# docked terminal while you type into it. Panes still move either way, with the chords bound\n# under [keys] as focus_next and focus_prev (Ctrl-o and Ctrl-y by default).\n# Toggle at runtime from the TUI command palette, or the web UI's Preferences\n# dialog.",
-            )),
+            comment: Some(CommentSource::Keys(|bindings| {
+                format!(
+                    "# Send Tab and Shift-Tab to the agent in the center pane instead of moving\n# between panes with them. Default false: Tab has cycled panes since dux's\n# first version. Turn it on for agents that use Tab to autocomplete and\n# Shift-Tab to cycle modes. In the terminal UI it also hands Tab to an agent's\n# docked terminal while you type into it. Panes still move either way, with the chords bound\n# under [keys] as focus_next and focus_prev ({} and {}).\n# Toggle at runtime from the TUI command palette, or the web UI's Preferences\n# dialog.",
+                    focus_chord(bindings, keybindings::Action::FocusNext),
+                    focus_chord(bindings, keybindings::Action::FocusPrev),
+                )
+            })),
             value_fn: |c| FieldValue::Bool(c.ui.tab_reaches_agent),
         },
         ConfigEntry::Field {
@@ -906,9 +913,12 @@ fn config_schema() -> Vec<ConfigEntry> {
         },
         ConfigEntry::Field {
             key: "theme",
-            comment: Some(CommentSource::Static(
-                "# Visual theme for the dux interface.\n# Built-in options include \"dux_dark\" (the default), plus any theme\n# bundled with the opaline engine, for example: \"catppuccin_mocha\",\n# \"catppuccin_frappe\", \"nord\", \"dracula\", \"gruvbox_dark\",\n# \"tokyo_night\", \"solarized_dark\", \"one_dark\", \"rose_pine\", and others.\n# To use a custom theme, drop a TOML file into <config_dir>/themes/<name>.toml\n# (with the same token format as opaline themes) and reference it here\n# by file stem. Unknown names fall back to dux_dark with a warning.\n# Use the `change-theme` command in the palette (Ctrl-p) for an interactive picker.",
-            )),
+            comment: Some(CommentSource::Keys(|bindings| {
+                format!(
+                    "# Visual theme for the dux interface.\n# Built-in options include \"dux_dark\" (the default), plus any theme\n# bundled with the opaline engine, for example: \"catppuccin_mocha\",\n# \"catppuccin_frappe\", \"nord\", \"dracula\", \"gruvbox_dark\",\n# \"tokyo_night\", \"solarized_dark\", \"one_dark\", \"rose_pine\", and others.\n# To use a custom theme, drop a TOML file into <config_dir>/themes/<name>.toml\n# (with the same token format as opaline themes) and reference it here\n# by file stem. Unknown names fall back to dux_dark with a warning.\n# Use the `change-theme` command in the palette ({}) for an interactive picker.",
+                    bindings.label_for(keybindings::Action::OpenPalette)
+                )
+            })),
             value_fn: |c| FieldValue::Str(c.ui.theme.clone()),
         },
         ConfigEntry::Field {
@@ -1998,6 +2008,17 @@ fn config_schema() -> Vec<ConfigEntry> {
     ]
 }
 
+/// The chord that still moves panes while Tab goes to the agent: the first
+/// focus key the agent does not take, or the plain label when every key is taken.
+fn focus_chord(
+    bindings: &crate::keybindings::RuntimeBindings,
+    action: keybindings::Action,
+) -> String {
+    bindings
+        .label_for_typeable_center(action, keybindings::TabKey::ReachesAgent)
+        .unwrap_or_else(|| bindings.label_for(action))
+}
+
 /// The canonical, fully commented config written on first creation; later saves
 /// patch the file through `toml_edit` and keep the user's edits.
 fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings) -> String {
@@ -2020,6 +2041,7 @@ fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings
                 if let Some(c) = comment {
                     match c {
                         CommentSource::Static(s) => out.push_str(s),
+                        CommentSource::Keys(build) => out.push_str(&build(bindings)),
                     }
                     out.push('\n');
                 }
@@ -3917,6 +3939,42 @@ name = "test"
         assert!(
             rendered.contains("Ctrl-o") && rendered.contains("Ctrl-y"),
             "the comment must name the pane chords: {rendered}"
+        );
+    }
+
+    /// The comments that send the user to the palette and to the pane chords
+    /// name the keys bound in this file at the time it is written, so a user
+    /// who rebinds them is told the keys they press.
+    #[test]
+    fn canonical_template_names_the_keys_it_is_written_with() {
+        let mut config = Config::default();
+        for (action, key) in [
+            ("open_palette", "ctrl-k"),
+            ("focus_next", "alt-j"),
+            ("focus_prev", "alt-k"),
+        ] {
+            config
+                .keys
+                .bindings
+                .insert(action.to_string(), vec![key.to_string()]);
+        }
+        let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
+        let rendered = render_config_with(&config, &bindings);
+        assert!(
+            rendered.contains("palette (Ctrl-k)"),
+            "the theme comment must name the bound palette key: {rendered}"
+        );
+        assert!(
+            rendered.contains("(Alt-j and Alt-k)"),
+            "the Tab comment must name the bound focus keys: {rendered}"
+        );
+        assert!(
+            !rendered.contains("(Ctrl-p)"),
+            "the theme comment must not name a key this file does not bind: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Ctrl-o") && !rendered.contains("Ctrl-y"),
+            "the Tab comment must not name keys this file does not bind: {rendered}"
         );
     }
 
