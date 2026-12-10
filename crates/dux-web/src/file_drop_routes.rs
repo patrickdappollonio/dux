@@ -30,7 +30,7 @@ use crate::answer::{Answer, from_io_at, task_failed};
 use crate::rest_common::{
     DuxQuery, HoldPathsError, RouteRejection, acquire_path_holds, id_within_bound,
 };
-use crate::server::AppState;
+use crate::server::{AppState, InputHolder};
 
 /// Query parameters of a file-drop upload; the bytes are the raw request body, one file
 /// per request, which is what the paste rule wants (a path is one attachment only as one token).
@@ -183,7 +183,7 @@ fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Resp
     }
     let holder = state.input_held_elsewhere(pty, query.conn?)?;
     let answer = match holder {
-        Some(device) => Answer::prose(
+        InputHolder::Named(device) => Answer::prose(
             Reason::Driven,
             Prose::new()
                 .text("this terminal is being driven from ")
@@ -193,7 +193,7 @@ fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Resp
                      file again.",
                 ),
         ),
-        None => Answer::new(
+        InputHolder::Unnamed => Answer::new(
             Reason::Driven,
             "another device is driving this terminal, so the path could not be pasted. \
              Take over input and drop the file again.",

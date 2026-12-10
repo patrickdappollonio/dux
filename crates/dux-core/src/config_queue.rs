@@ -1995,7 +1995,7 @@ mod tests {
     /// of the config the reload replaced, and is dropped whether it came before
     /// or after a write queued during the same reload. The write runs once the
     /// reload ends, and a settings save made after the reload is written by itself.
-    fn a_reload_drops_its_stale_settings_save_around_a_queued_write(stale_before_write: bool) {
+    fn a_reload_drops_its_stale_settings_save_around_a_queued_write(stale: StaleSave) {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[env]\n").unwrap();
@@ -2009,11 +2009,11 @@ mod tests {
             crate::config_write::Durability::Fsync,
         )
         .unwrap();
-        if stale_before_write {
+        if stale == StaleSave::BeforeWrite {
             q.save_lazy(with_env("KEEP", "stale"));
         }
         let (queued, seen) = recording_write(&q, &path);
-        if !stale_before_write {
+        if stale == StaleSave::AfterWrite {
             q.save_lazy(with_env("KEEP", "stale"));
         }
         drop(guard);
@@ -2039,14 +2039,22 @@ mod tests {
         );
     }
 
+    /// When a reload's stale settings save is made, beside the write queued
+    /// during that reload.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StaleSave {
+        BeforeWrite,
+        AfterWrite,
+    }
+
     #[test]
     fn a_reload_drops_a_stale_settings_save_made_before_a_write_it_queued() {
-        a_reload_drops_its_stale_settings_save_around_a_queued_write(true);
+        a_reload_drops_its_stale_settings_save_around_a_queued_write(StaleSave::BeforeWrite);
     }
 
     #[test]
     fn a_reload_drops_a_stale_settings_save_made_after_a_write_it_queued() {
-        a_reload_drops_its_stale_settings_save_around_a_queued_write(false);
+        a_reload_drops_its_stale_settings_save_around_a_queued_write(StaleSave::AfterWrite);
     }
 
     /// A write queued while a reload holds the writer runs once the barrier

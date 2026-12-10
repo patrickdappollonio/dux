@@ -122,17 +122,22 @@ impl std::fmt::Debug for AppState {
     }
 }
 
+/// The device holding a terminal's input for another connection.
+pub(crate) enum InputHolder {
+    /// It said which device it is.
+    Named(String),
+    /// It said nothing usable about itself.
+    Unnamed,
+}
+
 impl AppState {
-    /// When some OTHER connection currently holds input on `pty_id`, its device label if
-    /// it gave one: a courtesy check for the file-drop route; [`PtySizeOwners::may_write`]
-    /// enforces input authority.
-    pub(crate) fn input_held_elsewhere(
-        &self,
-        pty_id: &str,
-        conn_id: u64,
-    ) -> Option<Option<String>> {
+    /// Who holds input on `pty_id` when some OTHER connection does: a courtesy check
+    /// for the file-drop route; [`PtySizeOwners::may_write`] enforces input authority.
+    pub(crate) fn input_held_elsewhere(&self, pty_id: &str, conn_id: u64) -> Option<InputHolder> {
         let (holder, _, device) = self.pty_size_owners.current_owner(pty_id);
-        holder.filter(|holder| *holder != conn_id).map(|_| device)
+        holder
+            .filter(|holder| *holder != conn_id)
+            .map(|_| device.map_or(InputHolder::Unnamed, InputHolder::Named))
     }
 
     /// Hand input ownership of `pty_id` to `conn_id` for tests, since only a live
