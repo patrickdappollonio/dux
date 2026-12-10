@@ -885,6 +885,7 @@ impl App {
         } else {
             self.scroll_mode.remove(&id);
         }
+        self.note_selection_survives_own_scroll(part);
         self.mark_frame_dirty();
         true
     }

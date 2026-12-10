@@ -2329,7 +2329,7 @@ impl App {
         if let Some(id) = self.part_pty_id(part) {
             self.scroll_mode.remove(&id);
         }
-        self.note_selection_survives_own_scroll();
+        self.note_selection_survives_own_scroll(part);
     }
 
     fn set_pty_scrollback_max(&mut self) {
@@ -2354,7 +2354,7 @@ impl App {
         } else {
             self.scroll_mode.remove(&id);
         }
-        self.note_selection_survives_own_scroll();
+        self.note_selection_survives_own_scroll(self.focused_part());
     }
 
     /// Whether the selected terminal surface is in scroll mode, which is what
@@ -2471,12 +2471,15 @@ impl App {
         }
     }
 
-    /// Re-stamp the selection against the grid dux's own scroll produced, so that
-    /// scroll does not read as drift. See [`Self::drop_drifted_selection`].
-    fn note_selection_survives_own_scroll(&mut self) {
-        let Some(part) = self.terminal_selection.as_ref().map(|sel| sel.part) else {
+    /// Re-stamp the selection against the grid dux's own scroll of `part`
+    /// produced, so that scroll does not read as drift. A selection in the
+    /// other part was not moved by this scroll, so it keeps the origin it was
+    /// stamped with and the drift check sees what the output did to it. See
+    /// [`Self::drop_drifted_selection`].
+    pub(crate) fn note_selection_survives_own_scroll(&mut self, part: CenterPart) {
+        if self.terminal_selection.as_ref().map(|sel| sel.part) != Some(part) {
             return;
-        };
+        }
         // Consume the rebuild this scroll caused, then adopt its generation.
         self.refresh_part_snapshot(part);
         let generation = self.part_snapshots.get(part).generation;
@@ -24109,6 +24112,97 @@ not_a_real_action = ["x"]
         assert_eq!(
             selection.origin.grid_generation, app.part_snapshots.main.generation,
             "the re-stamp must adopt the agent's counter, not the dock's"
+        );
+    }
+
+    /// A dock terminal holding the keyboard, so a scroll of the dock is a scroll
+    /// of a part a selection in the agent above it does not live in.
+    fn attach_dock_terminal(app: &mut App) -> String {
+        let dock_id = "dock-terminal".to_string();
+        app.engine.companion_terminals.insert(
+            dock_id.clone(),
+            dux_core::model::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Standalone,
+                label: "shell".to_string(),
+                foreground_cmd: None,
+                client: PtyClient::spawn(
+                    "sh",
+                    &["-c".to_string(), "sleep 5".to_string()],
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    5,
+                )
+                .expect("spawn dock pty"),
+                sort_order: 0,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        app.session_surface = SessionSurface::Terminal;
+        app.active_terminal_id = Some(dock_id.clone());
+        dock_id
+    }
+
+    /// The re-stamp is scoped to the part that scrolled: a selection in the
+    /// OTHER part whose text has moved under it is the drift check's to drop, so
+    /// a snap of one part must not keep it alive.
+    #[test]
+    fn a_snap_of_the_other_part_leaves_a_drifted_selection_to_be_dropped() {
+        let mut app = app_with_saturated_scrollback();
+        // The output moves the text under the agent's selection.
+        feed_until_row_present(&mut app, "M00\nM01\nM02\n", "M02");
+        let dock = attach_dock_terminal(&mut app);
+        assert_eq!(
+            app.focused_part(),
+            crate::app::CenterPart::Dock,
+            "test premise: the surface whose scroll follows holds the keyboard"
+        );
+
+        // dux snaps the dock to its live edge, not the part the selection is in.
+        app.reset_part_scrollback(crate::app::CenterPart::Dock);
+        app.refresh_part_snapshot(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        assert!(
+            app.terminal_selection.is_none(),
+            "the dock's own scroll must not keep a selection the agent's output \
+             moved under, and it still named {:?}",
+            app.terminal_selection_text()
+        );
+        assert!(app.engine.companion_terminals.contains_key(&dock));
+    }
+
+    /// A wheel over the part without focus scrolls that part, so its selection
+    /// has to be re-stamped against the frame the wheel produced, or the next
+    /// drift check retires a selection the user never disturbed.
+    #[test]
+    fn a_wheel_over_the_unfocused_part_keeps_its_own_selection() {
+        let mut app = app_with_saturated_scrollback();
+        attach_dock_terminal(&mut app);
+        assert_eq!(app.focused_part(), crate::app::CenterPart::Dock);
+        // The layout the render publishes while the dock holds the keyboard: the
+        // agent's grid is the part without it.
+        app.mouse_layout.focused_term = Some(Rect::new(21, 1, 55, 8));
+        app.mouse_layout.other_term = Some(Rect::new(21, 10, 55, 9));
+        let over = app.mouse_layout.other_term.expect("the agent's grid");
+        assert!(
+            app.scroll_part_under(
+                over.x + 1,
+                over.y + 1,
+                crate::app::ScrollDirection::Up
+            ),
+            "the wheel lands on the part without focus"
+        );
+        app.refresh_part_snapshot(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        let selection = app.terminal_selection.as_ref().unwrap_or_else(|| {
+            panic!("the agent's own wheel must keep the selection in the agent")
+        });
+        assert_eq!(selection.part, crate::app::CenterPart::Main);
+        assert_eq!(
+            selection.origin.grid_generation, app.part_snapshots.main.generation,
+            "the re-stamp must adopt the agent's counter"
         );
     }
 
