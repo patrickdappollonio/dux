@@ -2338,7 +2338,8 @@ fn session_owner_id(pty: &PrunedPty) -> Option<&str> {
 }
 
 /// Whether a pruned PTY is the agent-level exit of `session_id`: the tab holding
-/// the slot, or the tab that held it before this sweep and took the last process.
+/// the slot, or the tab that held it before this sweep or whose exit left the
+/// agent with no live tab at all, since a dormant slot lets an extra tab run.
 fn is_agent_exit_prune(
     engine: &Engine,
     pty: &PrunedPty,
@@ -2349,7 +2350,9 @@ fn is_agent_exit_prune(
         return false;
     }
     engine.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(&pty.id))
-        || (pty.agent_detached && slot_before_prune == Some(pty.id.as_str()))
+        || (pty.agent_detached
+            && (slot_before_prune == Some(pty.id.as_str())
+                || !engine.any_tab_active(session_id)))
 }
 
 /// What adding a project with an initial commit did to its folder first.
@@ -2938,13 +2941,13 @@ mod tests {
             "a tab exiting while a sibling runs is a tab exit, not the agent's"
         );
         assert!(
-            !is_agent_exit_prune(
+            is_agent_exit_prune(
                 &app.engine,
                 &exit("extra", true),
                 "session-1",
                 held_the_slot
             ),
-            "an extra tab keeps its own dormant surface even when it detaches the agent"
+            "an extra tab whose exit leaves no live tab takes the agent's last process"
         );
         assert!(
             is_agent_exit_prune(
@@ -2954,6 +2957,52 @@ mod tests {
                 held_the_slot
             ),
             "the tab still holding the slot is the agent's own pane"
+        );
+    }
+
+    /// The selected agent's last live tab may be an extra one, since its slot
+    /// tab stopped earlier: its exit is the agent's exit, so a crashed CLI
+    /// reads as an error and typing no longer aims at the dead pane.
+    #[test]
+    fn an_extra_tabs_exit_is_the_selected_agents_exit_when_the_slot_stopped() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let context = PruneViewContext::capture(&app);
+        app.input_target = InputTarget::Agent;
+        let pty = PrunedPty {
+            kind: PrunedPtyKind::Agent,
+            id: "extra".to_string(),
+            owner: Some(dux_core::model::TerminalOwner::Session(
+                "session-1".to_string(),
+            )),
+            agent_detached: true,
+            label: "agent".to_string(),
+            tab_closed: false,
+            exit_success: Some(false),
+            is_minimal: true,
+            output_excerpt: "boom".to_string(),
+            read_error: None,
+            refused_resume_excerpt: None,
+            closed_tab: None,
+        };
+
+        let reported = app.apply_selected_agent_exit(std::slice::from_ref(&pty), &context);
+
+        assert_eq!(
+            reported.as_deref(),
+            Some("extra"),
+            "the selected agent's exit is the one reported"
+        );
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "a crashed CLI must read as an error, got {:?}",
+            app.status.text()
+        );
+        assert_eq!(
+            app.input_target,
+            InputTarget::None,
+            "typing must no longer aim at the dead pane"
         );
     }
 
