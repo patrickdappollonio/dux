@@ -2472,12 +2472,12 @@ impl App {
     /// Re-stamp the selection against the grid dux's own scroll produced, so that
     /// scroll does not read as drift. See [`Self::drop_drifted_selection`].
     fn note_selection_survives_own_scroll(&mut self) {
-        if self.terminal_selection.is_none() {
+        let Some(part) = self.terminal_selection.as_ref().map(|sel| sel.part) else {
             return;
-        }
+        };
         // Consume the rebuild this scroll caused, then adopt its generation.
-        self.refresh_snapshot_buf();
-        let generation = self.part_snapshots.get(self.focused_part()).generation;
+        self.refresh_part_snapshot(part);
+        let generation = self.part_snapshots.get(part).generation;
         if let Some(sel) = &mut self.terminal_selection {
             sel.origin.grid_generation = generation;
         }
@@ -23944,6 +23944,56 @@ not_a_real_action = ["x"]
             app.terminal_selection_text(),
             "L30",
             "the user's own scroll must keep the selection on its text"
+        );
+    }
+
+    /// The selection names the part it lives in, so the re-stamp after dux's own
+    /// scroll has to read THAT part's counter, not the focused one's.
+    #[test]
+    fn an_own_scroll_restamps_the_selection_in_the_part_it_lives_in() {
+        let mut app = app_with_saturated_scrollback();
+        // A dock terminal holds the keyboard while the selection stays in the
+        // agent above it.
+        let dock_id = "dock-terminal".to_string();
+        app.engine.companion_terminals.insert(
+            dock_id.clone(),
+            dux_core::model::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Standalone,
+                label: "shell".to_string(),
+                foreground_cmd: None,
+                client: PtyClient::spawn(
+                    "sh",
+                    &["-c".to_string(), "sleep 5".to_string()],
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    5,
+                )
+                .expect("spawn dock pty"),
+                sort_order: 0,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        app.session_surface = SessionSurface::Terminal;
+        app.active_terminal_id = Some(dock_id);
+        app.refresh_snapshot_buf();
+        assert_ne!(
+            app.part_snapshots.main.generation, app.part_snapshots.dock.generation,
+            "test premise: the two parts must stand at different counters"
+        );
+
+        // dux resets the agent's scroll, which the selection lives in, while the
+        // keyboard is on the dock.
+        app.reset_part_scrollback(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        let selection = app.terminal_selection.as_ref().unwrap_or_else(|| {
+            panic!("the agent's own reset must keep the selection in the agent")
+        });
+        assert_eq!(selection.part, crate::app::CenterPart::Main);
+        assert_eq!(
+            selection.origin.grid_generation, app.part_snapshots.main.generation,
+            "the re-stamp must adopt the agent's counter, not the dock's"
         );
     }
 
