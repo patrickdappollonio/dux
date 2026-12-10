@@ -189,8 +189,21 @@ impl ServeShutdown {
         }
         let warning =
             best_effort_death_warning(addr, err, LegWatch::of_cell(&self.tailscale_watched));
-        dux_core::logger::warn(&format!("[server] {warning}"));
+        dux_core::logger::warn(&format!(
+            "[server] {}",
+            lowercase_lead(warning.message())
+        ));
         Some(warning)
+    }
+}
+
+/// `text` with its first character lowercased, so a status sentence built for a
+/// surface reads as the console's fragment after its `[server]` prefix.
+fn lowercase_lead(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -463,7 +476,7 @@ pub(crate) fn best_effort_death_warning(
             .to_string()
     };
     dux_core::status_text![
-        "the listener on the Tailscale address ",
+        "The listener on the Tailscale address ",
         n(addr),
         format!(
             " stopped serving: {err}. dux is still serving on its other address(es). {recovery}"
@@ -2778,6 +2791,35 @@ mod tests {
 
     // ── A best-effort leg's death ─────────────────────────────────────────
 
+    /// The status that says a Tailscale listener stopped serving is a sentence
+    /// of its own, starting with a capital letter; the console line after its
+    /// `[server]` prefix keeps its lowercase lead.
+    #[test]
+    fn a_best_effort_deaths_status_is_a_sentence_and_its_console_line_leads_lowercase() {
+        let ts = addr("100.64.0.5:8080");
+        let err = anyhow::anyhow!("connection reset by peer");
+        for watch in [LegWatch::Watched, LegWatch::Unwatched] {
+            let shutdown = ServeShutdown::for_watched(watch);
+            let (_leg, own) = shutdown.register_leg(ts);
+            let (warning, lines) = dux_core::logger::capture_for_test(|| {
+                shutdown.record_best_effort_failure(ts, &err, &own)
+            });
+            let warning = warning.expect("a registered leg's death is reported");
+            assert!(
+                warning
+                    .message()
+                    .starts_with("The listener on the Tailscale address 100.64.0.5:8080 stopped"),
+                "{watch:?}: {warning:?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.starts_with(
+                    "WARN [server] the listener on the Tailscale address 100.64.0.5:8080 stopped"
+                )),
+                "{watch:?}: the console line keeps its lowercase lead: {lines:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_watched_leg_promises_a_re_bind_and_an_unwatched_one_does_not() {
         // The message is the only thing the operator sees, so it must not promise a
@@ -3111,7 +3153,7 @@ mod tests {
             (
                 best_effort_death_warning(addr, &err, LegWatch::Watched),
                 format!(
-                    "the listener on the Tailscale address {addr} stopped serving: {err}. dux \
+                    "The listener on the Tailscale address {addr} stopped serving: {err}. dux \
                      is still serving on its other address(es). {watched_recovery}"
                 ),
                 vec!["100.64.0.1:3890"],
