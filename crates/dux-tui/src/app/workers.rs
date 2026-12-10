@@ -2946,7 +2946,8 @@ mod tests {
             app.drain_events();
             let busy = app.engine.reloading
                 || app.engine.reloaded_projects.is_some()
-                || !app.engine.deferred_commands.is_empty();
+                || !app.engine.deferred_commands.is_empty()
+                || app.engine.project_writes_in_flight > 0;
             if busy {
                 quiet_since = std::time::Instant::now();
             } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
