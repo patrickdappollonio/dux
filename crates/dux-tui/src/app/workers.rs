@@ -762,10 +762,7 @@ impl App {
                 );
             }
 
-            EventReaction::OpenNewAgentPromptForPr {
-                pr,
-                status_op_id,
-            } => {
+            EventReaction::OpenNewAgentPromptForPr { pr, status_op_id } => {
                 // The prompt belongs to the lookup this screen dispatched last;
                 // an answer to one it has replaced since, or one that arrives
                 // over a dialog the user opened, opens nothing.
@@ -2351,8 +2348,7 @@ fn is_agent_exit_prune(
     }
     engine.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(&pty.id))
         || (pty.agent_detached
-            && (slot_before_prune == Some(pty.id.as_str())
-                || !engine.any_tab_active(session_id)))
+            && (slot_before_prune == Some(pty.id.as_str()) || !engine.any_tab_active(session_id)))
 }
 
 /// What adding a project with an initial commit did to its folder first.

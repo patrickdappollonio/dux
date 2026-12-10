@@ -2213,8 +2213,8 @@ mod tests {
         };
         app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Skip));
 
-        let mut terminal = Terminal::new(TestBackend::new(OVERFLOW_TERM.0, OVERFLOW_TERM.1))
-            .expect("terminal");
+        let mut terminal =
+            Terminal::new(TestBackend::new(OVERFLOW_TERM.0, OVERFLOW_TERM.1)).expect("terminal");
         terminal
             .draw(|frame| app.render(frame))
             .expect("render frame");

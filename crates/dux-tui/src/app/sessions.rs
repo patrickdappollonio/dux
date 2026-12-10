@@ -5279,7 +5279,7 @@ impl App {
                 if let Some(key) = &pending.key {
                     self.engine.register_status_key(key);
                 }
-                self.apply_reaction(dux_core::engine::EventReaction::Status(pending))
+                self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
             }
             Err(e) => self.set_error(format!("Clipboard copy failed: {e}.")),
         }
