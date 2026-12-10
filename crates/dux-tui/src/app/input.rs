@@ -32843,7 +32843,7 @@ cyan = "#00ffff"
                 crate::app::PrFolder,
                 Option<dux_core::status_text::ReviewCopyOutlook>,
             ),
-            String,
+            dux_core::status_text::StatusText,
         >,
     ) {
         let (_, destination, name, _) = clone_prompt_fields(app);
@@ -33298,7 +33298,7 @@ cyan = "#00ffff"
         apply_pr_answer(
             &mut app,
             crate::app::pr_clone::PrFolderCheck::Submit,
-            Err("That folder is taken.".to_string()),
+            Err("That folder is taken.".into()),
         );
         assert_eq!(
             pr_form(&app).error.as_deref(),
@@ -33782,6 +33782,56 @@ cyan = "#00ffff"
             Ok((crate::app::PrFolder::Free, None)),
         );
         assert_eq!(app.status.text(), "Type a name for the agent, or cancel.");
+    }
+
+    #[test]
+    fn a_refused_pr_clone_destination_draws_the_path_as_a_chip() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+        if let PromptState::CloneProject { destination, .. } = &mut app.prompt {
+            destination.set_text("widget".to_string());
+        }
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Folder);
+        app.spawn_pr_clone_folder_check(crate::app::pr_clone::PrFolderCheck::Submit);
+        settle_pr_clone_check(&mut app);
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 50)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render app");
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..50)
+            .map(|y| (0..140).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("\"widget\""),
+            "the refusal must not quote the path:\n{joined}"
+        );
+
+        let theme = &app.theme;
+        let needle: Vec<char> = " widget ".chars().collect();
+        let len = u16::try_from(needle.len()).expect("needle fits");
+        let mut found = false;
+        for y in 0..50u16 {
+            for x in 0..140u16.saturating_sub(len) {
+                let matches_text = needle.iter().enumerate().all(|(i, c)| {
+                    buf[(x + u16::try_from(i).expect("index fits"), y)].symbol()
+                        == c.to_string()
+                });
+                if matches_text
+                    && (x..x + len).all(|cx| {
+                        let cell = &buf[(cx, y)];
+                        cell.fg == theme.overlay_bg && cell.bg == theme.text_fg
+                    })
+                {
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "the path must be drawn as a chip:\n{joined}");
     }
 
     #[test]

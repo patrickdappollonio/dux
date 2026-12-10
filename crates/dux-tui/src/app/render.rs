@@ -11171,7 +11171,7 @@ impl App {
             .then(|| self.render_choose_existing_button(frame, areas[13], *focus));
 
         if let Some(status) = self.pr_clone_status(form, hint_style) {
-            Paragraph::new(Line::from(status)).render(areas[14], frame.buffer_mut());
+            Paragraph::new(status).render(areas[14], frame.buffer_mut());
         }
 
         Paragraph::new(self.pr_clone_hints(form, *focus, areas[16].width))
@@ -11309,13 +11309,24 @@ impl App {
         button
     }
 
-    fn pr_clone_status(&self, form: &PullRequestClone, hint_style: Style) -> Option<Span<'static>> {
+    fn pr_clone_status(
+        &self,
+        form: &PullRequestClone,
+        hint_style: Style,
+    ) -> Option<Line<'static>> {
         match (&form.error, form.checking) {
-            (Some(error), _) => Some(Span::styled(
-                format!(" {error}"),
-                Style::default().fg(self.theme.status_error_fg),
-            )),
-            (None, true) => Some(Span::styled(" Checking the folder\u{2026}", hint_style)),
+            (Some(error), _) => {
+                let fallback = dux_core::prose::Prose::new().text(error.message());
+                let prose = error.prose().unwrap_or(&fallback);
+                let text_style = Style::default().fg(self.theme.status_error_fg);
+                let mut spans = vec![Span::styled(" ", text_style)];
+                spans.extend(prose_spans(prose, text_style, &self.theme));
+                Some(Line::from(spans))
+            }
+            (None, true) => Some(Line::from(Span::styled(
+                " Checking the folder\u{2026}",
+                hint_style,
+            ))),
             (None, false) => None,
         }
     }
