@@ -827,6 +827,29 @@ fn a_provider_change_against_a_remote_that_does_not_answer_stops_and_leaves_this
     }
 }
 
+/// `DUX_REMOTE` set to a value that is not text stops the command with a
+/// sentence naming the variable, rather than falling back to this machine.
+#[test]
+fn a_remote_variable_that_is_not_text_stops_the_command() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = home("remote-not-text");
+    let out = Command::new(env!("CARGO_BIN_EXE_dux"))
+        .args(["providers", "ls"])
+        .env("DUX_HOME", &dir)
+        .env_remove("DUX_REMOTE")
+        .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("the dux binary runs");
+    let code = out.status.code().expect("exited normally");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("DUX_REMOTE") && stderr.contains("not valid UTF-8"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn a_server_start_on_a_config_it_cannot_use_says_why_and_exits_one() {
     let dir = home("server-unloadable");
