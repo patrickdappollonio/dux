@@ -5701,14 +5701,19 @@ impl App {
         ));
     }
 
+    /// Kill the selected runtimes, reporting distinct agents, terminals, and
+    /// selected targets that were already gone. A tab is a provider session
+    /// inside its agent, so killing one costs that agent and the agent is
+    /// counted once however many of its tabs were picked.
     pub(crate) fn kill_runtime_targets(
         &mut self,
         target_ids: &[RuntimeTargetId],
-    ) -> (usize, usize) {
+    ) -> (usize, usize, usize) {
         let selected_session_id = self.selected_session().map(|session| session.id.clone());
         let active_terminal_id = self.active_terminal_id.clone();
-        let mut killed_agents = 0;
+        let mut killed_agents: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut killed_terminals = 0;
+        let mut already_gone = 0;
         let mut selected_agent_killed = false;
         let mut active_terminal_killed = false;
 
@@ -5724,15 +5729,23 @@ impl App {
                         .slot_tab_id_of(SessionIdRef::new(session_id))
                         .to_string();
                     if self.engine.kill_tab_runtime(&slot_tab_id).killed {
-                        killed_agents += 1;
+                        killed_agents.insert(session_id.clone());
                         if selected_session_id.as_deref() == Some(session_id.as_str()) {
                             selected_agent_killed = true;
                         }
+                    } else {
+                        already_gone += 1;
                     }
                 }
                 RuntimeTargetId::Tab(tab_id) => {
                     if self.engine.kill_tab_runtime(tab_id).killed {
-                        killed_agents += 1;
+                        killed_agents.insert(
+                            self.engine
+                                .owning_session_for_tab(tab_id)
+                                .unwrap_or_else(|| tab_id.clone()),
+                        );
+                    } else {
+                        already_gone += 1;
                     }
                 }
                 RuntimeTargetId::Terminal(terminal_id) => {
@@ -5747,6 +5760,8 @@ impl App {
                         if active_terminal_id.as_deref() == Some(terminal_id.as_str()) {
                             active_terminal_killed = true;
                         }
+                    } else {
+                        already_gone += 1;
                     }
                 }
             }
@@ -5774,7 +5789,7 @@ impl App {
         // away rather than waiting for the next tick.
         self.engine.sync_has_active_processes();
 
-        (killed_agents, killed_terminals)
+        (killed_agents.len(), killed_terminals, already_gone)
     }
 
     /// Palette action: tear down the TUI and serve the web UI in the same process,
@@ -10065,7 +10080,7 @@ mod tests {
                 "s1-slot",
             )));
 
-        let (killed_agents, _killed_terminals) =
+        let (killed_agents, _killed_terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Agent("s1".to_string())]);
 
         assert_eq!(killed_agents, 1);
@@ -10104,7 +10119,7 @@ mod tests {
                 "tab-1",
             )));
 
-        let (killed_agents, _killed_terminals) =
+        let (killed_agents, _killed_terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Tab("tab-1".to_string())]);
 
         assert_eq!(killed_agents, 1);
@@ -13647,7 +13662,7 @@ mod tests {
     fn killing_the_selected_agent_here_leaves_nothing_selected() {
         let mut app = three_running_agents_cursor_on_the_middle("project-1");
 
-        let (agents, _) = app.kill_runtime_targets(&[RuntimeTargetId::Agent("s2".to_string())]);
+        let (agents, _, _) = app.kill_runtime_targets(&[RuntimeTargetId::Agent("s2".to_string())]);
 
         assert_eq!(agents, 1);
         assert_eq!(app.engine.sessions[1].status, SessionStatus::Detached);

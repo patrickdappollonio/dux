@@ -10145,10 +10145,9 @@ impl App {
             }
         };
         self.prompt = PromptState::None;
-        let requested = confirm_prompt.target_ids.len();
-        let (agents, terminals) = self.kill_runtime_targets(&confirm_prompt.target_ids);
+        let (agents, terminals, already_gone) =
+            self.kill_runtime_targets(&confirm_prompt.target_ids);
         let killed = agents + terminals;
-        let already_gone = requested.saturating_sub(killed);
         if killed == 0 {
             self.set_warning(
                 "The selected agents or terminals were already gone, so there was nothing left to kill. Refresh Kill Running if you want to review the current runtime list.",
@@ -18503,6 +18502,52 @@ not_a_real_action = ["x"]
 
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Warning);
         assert!(app.status.text().contains("already gone"));
+    }
+
+    /// Two tabs of one agent are one agent to kill: the result sentence counts
+    /// the agent once, as the confirmation before it did.
+    #[test]
+    fn killing_two_tabs_of_one_agent_counts_the_agent_once() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        let worktree = std::path::PathBuf::from(
+            &app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        app.engine
+            .providers
+            .insert(TabId::new(slot_tab), spawn_test_provider(&worktree));
+        insert_extra_tab(&mut app, &session_id, "tab-1");
+        app.engine
+            .providers
+            .insert(TabId::new("tab-1"), spawn_test_provider(&worktree));
+
+        let targets = vec![
+            RuntimeTargetId::Agent(session_id.clone()),
+            RuntimeTargetId::Tab("tab-1".to_string()),
+        ];
+        app.prompt = PromptState::ConfirmKillRunning(ConfirmKillRunningPrompt {
+            attached: Vec::new(),
+            previous: KillRunningPrompt {
+                runtimes: Vec::new(),
+                list: SearchableList::new(),
+                selected_ids: targets.iter().cloned().collect(),
+                focus: KillRunningFocus::Footer(KillRunningFooterAction::Selected),
+            },
+            action: KillRunningAction::Selected,
+            target_ids: targets,
+            focus: ConfirmFocus::Confirm,
+        });
+
+        app.resolve_confirm_kill_running(ConfirmAnswer::Confirm);
+
+        assert_eq!(
+            app.status.text(),
+            "Killed 1 agent. In-progress CLI work was stopped, but the worktree files are \
+             still available for review or relaunch."
+        );
     }
 
     #[test]
@@ -40979,7 +41024,7 @@ cyan = "#00ffff"
             "a live extra tab should be a killable runtime"
         );
 
-        let (agents, _terminals) =
+        let (agents, _terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Tab(tab_id.clone())]);
         assert_eq!(agents, 1, "killing the extra tab counts as an agent kill");
         assert!(
