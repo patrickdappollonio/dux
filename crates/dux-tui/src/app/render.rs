@@ -11333,11 +11333,12 @@ impl App {
     ) -> Rect {
         let choose_label = PR_CHOOSE_EXISTING_LABEL;
         let width = button_width_for(choose_label).min(area.width);
+        let height = BUTTON_HEIGHT.min(area.height);
         let button = Rect {
             x: area.x + area.width.saturating_sub(width) / 2,
-            y: area.y + 1,
+            y: area.bottom() - height,
             width,
-            height: BUTTON_HEIGHT,
+            height,
         };
         Button::new(choose_label)
             .kind(ButtonKind::Confirm)
@@ -27632,6 +27633,44 @@ mod tests {
             assert!(
                 modal.bottom() <= app.dim_overlay_area(buf.area).bottom(),
                 "the form stays above the hint bar and status line ({state}):\n{screen}"
+            );
+        }
+    }
+
+    /// A terminal too short for the whole form squeezes the rows the "choose an
+    /// existing project" button gets: it draws inside them, never over the
+    /// rows below.
+    #[test]
+    fn the_choose_existing_button_stays_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let app = test_app(default_bindings());
+        for height in 0..=1 + BUTTON_HEIGHT {
+            let area = Rect::new(0, 1, 80, height);
+            let mut terminal = Terminal::new(TestBackend::new(80, 8)).expect("terminal");
+            let mut button = Rect::default();
+            terminal
+                .draw(|frame| {
+                    button = app.render_choose_existing_button(
+                        frame,
+                        area,
+                        CloneProjectFocus::Destination,
+                    );
+                })
+                .expect("render frame");
+            let rows = buffer_rows(terminal.backend().buffer());
+            let outside: Vec<&String> = rows
+                .iter()
+                .zip(0u16..)
+                .filter(|(_, y)| !(area.top()..area.bottom()).contains(y))
+                .map(|(row, _)| row)
+                .filter(|row| !row.trim().is_empty())
+                .collect();
+            assert!(
+                outside.is_empty() && area.intersection(button) == button,
+                "a button given {height} rows draws outside them at {button:?}:\n{}",
+                rows.join("\n")
             );
         }
     }
