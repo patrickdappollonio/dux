@@ -5268,7 +5268,6 @@ mod tests {
             app.drain_events();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        app.drain_ui_jobs();
         let text = app.status.text();
         assert_eq!(app.status.tone(), StatusTone::Error, "{text}");
         assert!(
