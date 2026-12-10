@@ -355,9 +355,9 @@ impl PrCloneLayout {
     }
 
     /// Drop the offer's opening prose, then the title-and-branch line, then the
-    /// blank gaps between the controls: on a terminal too short for the whole
-    /// form the fields, the buttons and the folder check's answer keep their
-    /// rows.
+    /// blank gaps between the controls, then the fields' top and bottom
+    /// borders: on a terminal too short for the whole form the fields' input
+    /// rows, the buttons and the folder check's answer keep their rows.
     fn fit(&mut self, available: u16) {
         if self.height() <= available {
             return;
@@ -376,6 +376,11 @@ impl PrCloneLayout {
         for row in [4, 9, 11, 15] {
             self.rows[row] = 0;
         }
+        if self.height() <= available {
+            return;
+        }
+        self.rows[6] = 1;
+        self.rows[8] = 1;
     }
 }
 
@@ -11052,8 +11057,15 @@ impl App {
         input: &TextInput,
         focused: FocusState,
     ) -> Rect {
+        // A field given fewer rows than its ring keeps its input row between
+        // the side edges.
+        let borders = if area.height < 3 {
+            Borders::LEFT | Borders::RIGHT
+        } else {
+            Borders::ALL
+        };
         let block = Block::default()
-            .borders(Borders::ALL)
+            .borders(borders)
             .border_set(border::ROUNDED)
             .border_style(self.theme.overlay_field_border_style(focused));
         let text_rect = block.inner(area);
@@ -27363,18 +27375,30 @@ mod tests {
         );
     }
 
-    /// The three states the review-copy part of the pull-request form can be
-    /// in, with the agent name that asks each one.
+    /// The states the review-copy part of the pull-request form can be in, with
+    /// the agent name that asks each one and the rows its question wraps to on
+    /// an 80-column form.
     fn review_copy_outlooks() -> [(
         &'static str,
         dux_core::status_text::ReviewCopyOutlook,
         TextInput,
-    ); 3] {
+        usize,
+    ); 4] {
         use dux_core::prose::ProseSegment;
         use dux_core::status_text::ReviewCopyOutlook;
 
+        let name = |name: &str, quoted: bool| ProseSegment::Name {
+            name: name.to_string(),
+            quoted,
+        };
+        let text = |text: &str| ProseSegment::Text(text.to_string());
         [
-            ("not needed", ReviewCopyOutlook::NotNeeded, TextInput::new()),
+            (
+                "not needed",
+                ReviewCopyOutlook::NotNeeded,
+                TextInput::with_text("fix-auth".to_string()),
+                0,
+            ),
             (
                 "needed",
                 ReviewCopyOutlook::Needed {
@@ -27396,6 +27420,30 @@ mod tests {
                     ],
                 },
                 TextInput::with_text("fix-auth".to_string()),
+                4,
+            ),
+            (
+                "needed, five rows",
+                ReviewCopyOutlook::Needed {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    copy_branch: "fix-auth-review".to_string(),
+                    warning: vec![
+                        text("Branch "),
+                        name("feature/add-the-auth-check-to-login", true),
+                        text(" is checked out in the project folder "),
+                        name("~/src/widget", true),
+                        text(". Creating this agent from PR "),
+                        name("#3", false),
+                        text(" needs a separate review copy on "),
+                        name("feature/add-the-auth-check-to-login-review", true),
+                        text(", and pushes from this agent would land on "),
+                        name("feature/add-the-auth-check-to-login-review", true),
+                        text(", not on the pull request."),
+                    ],
+                },
+                TextInput::with_text("fix-auth".to_string()),
+                5,
             ),
             (
                 "no free name",
@@ -27410,13 +27458,16 @@ mod tests {
                     )],
                 },
                 TextInput::with_text("fix-auth".to_string()),
+                3,
             ),
         ]
     }
 
     /// The same refusal on an 80 by 24 terminal, with projects present so the
-    /// "choose an existing project" button takes rows too: the error still
-    /// wraps and stays readable to its end.
+    /// "choose an existing project" button takes rows too: in every state of the
+    /// review-copy part each field keeps its input row, every control and the
+    /// key hints are drawn, and the question and the error are readable to
+    /// their ends, all above the app's hint bar and status line.
     #[test]
     fn a_long_folder_check_error_on_a_short_terminal_is_shown_whole() {
         use ratatui::Terminal;
@@ -27432,7 +27483,24 @@ mod tests {
             "github.com/acme/widget"
         );
         let outlooks = review_copy_outlooks();
-        for (state, outlook, agent_name) in outlooks {
+        for (state, outlook, agent_name, question_rows) in outlooks {
+            let question_words: Vec<String> = match &outlook {
+                dux_core::status_text::ReviewCopyOutlook::Needed { warning, .. }
+                | dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    message: warning, ..
+                } => warning
+                    .iter()
+                    .map(|segment| match segment {
+                        dux_core::prose::ProseSegment::Text(text) => text.clone(),
+                        dux_core::prose::ProseSegment::Name { name, .. } => name.clone(),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let needs_box = matches!(
+                outlook,
+                dux_core::status_text::ReviewCopyOutlook::Needed { .. }
+            );
             let mut destination = TextInput::new();
             destination.set_text("/srv/mine".to_string());
             app.prompt = PromptState::CloneProject {
@@ -27473,16 +27541,97 @@ mod tests {
             terminal
                 .draw(|frame| app.render(frame))
                 .expect("render frame");
-            let text = modal_words(&app, terminal.backend().buffer());
-            assert!(
-                text.contains(&format!("Press {confirm_key} to check the folder again.")),
-                "the closing instruction must be readable on 80 by 24 ({state}):\n{text}"
+            let buf = terminal.backend().buffer();
+            let screen = buffer_rows(buf).join("\n");
+            let text = modal_words(&app, buf);
+            let modal = app.overlay_layout.frame.get().expect("modal");
+            let inner = Rect {
+                x: modal.x + 1,
+                y: modal.y + 1,
+                width: modal.width.saturating_sub(2),
+                height: modal.height.saturating_sub(2),
+            };
+            let PromptState::CloneProject {
+                pull_request: Some(form),
+                agent_name,
+                ..
+            } = &app.prompt
+            else {
+                panic!("the pull-request form is open");
+            };
+            let layout = app.pr_clone_layout(form, &agent_name.text, 78);
+            assert_eq!(
+                layout.question_lines.len(),
+                question_rows,
+                "the fixture's question wraps to {question_rows} rows ({state}):\n{screen}"
             );
-            // The prose gives way to the controls: the folder field must still
-            // draw the path it holds, not shrink to its border.
+            assert_eq!(
+                layout.status_lines.len(),
+                4,
+                "the fixture's error wraps to four rows ({state}):\n{screen}"
+            );
+            let OverlayMouseLayout::CloneProject {
+                destination,
+                agent_name: name_rect,
+                review_copy_checkbox,
+                choose_existing,
+                ..
+            } = &app.overlay_layout.active
+            else {
+                panic!("the pull-request form publishes its layout");
+            };
+            for (field, rect) in [("folder", destination), ("name", name_rect)] {
+                assert!(
+                    rect.height == 1 && inner.contains(rect.as_position()),
+                    "the {field} field keeps its input row ({state}):\n{screen}"
+                );
+            }
             assert!(
-                text.contains("/srv/mine"),
-                "the folder field must keep its input row ({state}):\n{text}"
+                text.contains("/srv/mine") && text.contains("fix-auth"),
+                "both fields show what they hold ({state}):\n{screen}"
+            );
+            assert_eq!(
+                review_copy_checkbox.is_some(),
+                needs_box,
+                "the review-copy box is drawn exactly when it is asked ({state}):\n{screen}"
+            );
+            if let Some(checkbox) = review_copy_checkbox {
+                assert!(
+                    inner.intersection(checkbox.rect) == checkbox.rect && checkbox.rect.height > 0,
+                    "the review-copy box is drawn whole ({state}):\n{screen}"
+                );
+            }
+            let button = choose_existing.expect("the choose-existing button is drawn");
+            assert!(
+                inner.intersection(button) == button && button.height == BUTTON_HEIGHT,
+                "the choose-existing button is drawn whole inside the form ({state}):\n{screen}"
+            );
+            assert!(
+                text.contains(PR_CHOOSE_EXISTING_LABEL),
+                "the choose-existing button shows its label ({state}):\n{screen}"
+            );
+            let hint_row: String = (inner.x..inner.right())
+                .map(|x| buf[(x, inner.bottom() - 1)].symbol())
+                .collect();
+            assert!(
+                hint_row.contains("cancel"),
+                "the form's last row is its key hints ({state}):\n{screen}"
+            );
+            for words in &question_words {
+                let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    text.contains(&words),
+                    "the review-copy question is readable to its end ({state}), missing \
+                     {words:?}:\n{screen}"
+                );
+            }
+            assert!(
+                text.contains(&refusal.split_whitespace().collect::<Vec<_>>().join(" ")),
+                "the folder-check error is readable to its end on 80 by 24 ({state}):\n{screen}"
+            );
+            assert!(
+                modal.bottom() <= app.dim_overlay_area(buf.area).bottom(),
+                "the form stays above the hint bar and status line ({state}):\n{screen}"
             );
         }
     }
