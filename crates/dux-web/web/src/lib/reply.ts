@@ -371,7 +371,7 @@ function failure(
 }
 
 /** The sentence of an answer that names its reason: the envelope's or the auth
- * JSON's `message`, or a plain-text body (a 423's sentence). */
+ * JSON's `message`, or a plain-text body. */
 function statedSentence(common: Common, body: unknown): Pick<Common, "message" | "prose"> {
   if (isRecord(body) && typeof body.message === "string") {
     return { message: body.message, prose: wireProse(body.message, body.segments) }
@@ -412,7 +412,11 @@ function failedOutcome(reply: Reply, body: unknown, change: boolean): Outcome {
     const kind = done.length > 0 ? "partly-done" : REASON_KINDS[stated]
     return failure(said, kind, stated, change)
   }
-  const said: Common = { ...common, message: sentence, prose: sentence }
+  const prose =
+    isRecord(body) && typeof body.message === "string"
+      ? wireProse(body.message, body.segments)
+      : sentence
+  const said: Common = { ...common, message: sentence, prose }
   const done = said.stopped?.done ?? []
   if (done.length > 0) return failure(said, "partly-done", null, change)
   return failure(said, statusKind(reply.status), STATUS_REASONS[reply.status] ?? null, change)

@@ -174,7 +174,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       ok: false,
       status: 423,
       text: async () => drivenUrls.get(u),
-      headers: { get: () => null },
+      headers: { get: (name: string) => (name === "x-dux-reason" ? "driven" : null) },
     } as unknown as Response
   }
   if (u.endsWith("/kill")) {

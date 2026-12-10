@@ -166,6 +166,26 @@ describe("an answer with no reason", () => {
     expect((await readReply(reply(409, "Busy."), change)).kind).toBe("try-again")
   })
 
+  it("keeps the names of a 423's sentence with or without its reason header", async () => {
+    const body = {
+      error: "driven",
+      message: "This agent is being driven from Firefox on Linux right now.",
+      segments: [
+        "This agent is being driven from ",
+        { name: "Firefox on Linux", quoted: false },
+        " right now.",
+      ],
+    }
+    for (const headers of [{ "x-dux-reason": "driven" }, {}]) {
+      expect(await readReply(json(423, body, headers), change)).toMatchObject({
+        kind: "driven",
+        reason: "driven",
+        message: body.message,
+        prose: body.segments,
+      })
+    }
+  })
+
   it("reads a bare 423 as a row another device drives and a bare 429 as too many attempts", async () => {
     expect(await readReply(reply(423, ""), change)).toMatchObject({
       kind: "driven",
