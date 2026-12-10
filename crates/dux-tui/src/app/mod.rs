@@ -6986,7 +6986,7 @@ impl App {
             }
             "" => Ok(()),
             other => {
-                self.set_error(format!("Unknown command: \"{other}\""));
+                self.set_error(dux_core::status_text!["Unknown command: ", q(other)]);
                 Ok(())
             }
         }
@@ -7978,9 +7978,14 @@ impl App {
             // Reachable only for a standalone agent whose folder is not a working repository;
             // the reason comes from the one engine verdict every other refusal reads.
             let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
-            self.set_warning(format!(
-                "Could not refresh the changed files for \"{name}\": {reason}"
-            ));
+            self.set_status_text(
+                StatusTone::Warning,
+                dux_core::status_text![
+                    "Could not refresh the changed files for ",
+                    q(&name),
+                    format!(": {reason}")
+                ],
+            );
             return;
         };
         self.clamp_files_cursor();
@@ -8078,15 +8083,20 @@ impl App {
         }
         match error {
             Some(err) => {
-                self.status.set(
-                Instant::now(),
-                Some(pending.key),
-                StatusTone::Error,
-                format!(
-                    "Could not read the changed files for \"{}\": {}. The list stays empty until a read succeeds; dux retries every few seconds.",
-                    name,
-                    err.trim().trim_end_matches('.')
-                    ),
+                self.status.set_scoped(
+                    Instant::now(),
+                    Some(pending.key),
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        "Could not read the changed files for ",
+                        q(&name),
+                        format!(
+                            ": {}. The list stays empty until a read succeeds; dux retries every few seconds.",
+                            err.trim().trim_end_matches('.')
+                        )
+                    ],
+                    dux_core::statusline::StatusScope::All,
+                    dux_core::statusline::Stickiness::Dismisses,
                 );
             }
             None if matches!(pending.voice, ChangedFilesReadVoice::QuietUnlessSlow) => {
@@ -8110,13 +8120,20 @@ impl App {
                         )
                     ]
                 } else {
-                    format!(
-                            "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
-                        )
-                        .into()
+                    dux_core::status_text![
+                        "Changed files for ",
+                        q(&name),
+                        format!(" refreshed: {staged} staged, {unstaged} unstaged.")
+                    ]
                 };
-                self.status
-                    .set(Instant::now(), Some(pending.key), StatusTone::Info, message);
+                self.status.set_scoped(
+                    Instant::now(),
+                    Some(pending.key),
+                    StatusTone::Info,
+                    message,
+                    dux_core::statusline::StatusScope::All,
+                    dux_core::statusline::Stickiness::Dismisses,
+                );
             }
         }
     }
@@ -12481,6 +12498,98 @@ mod pinned_warning_tests {
             status.message().contains("without its control socket"),
             "{}",
             status.message()
+        );
+    }
+
+    /// The names the status on the line carries as chips, panicking when it
+    /// carries none because it was flattened into a plain string.
+    fn status_chip_names(app: &App, context: &str) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: no status on the line"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// A changed-files read names its agent, and the palette's unknown command
+    /// names what was typed, as chips.
+    #[test]
+    fn changed_files_and_unknown_command_statuses_draw_names_as_chips() {
+        // 1. A refresh refused: the agent's folder is not a repository.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen("/home/someone/notes".to_string()),
+        );
+        app.engine
+            .folder_repo_statuses
+            .insert(id, dux_core::git::FolderRepoStatus::NoRepo);
+        let name = app.engine.sessions[0].display_label();
+        app.refresh_changed_files_now();
+        assert!(
+            status_chip_names(&app, "refresh refusal").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. A read that failed: the same agent is named.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let name = app.engine.sessions[0].display_label();
+        let worktree = PathBuf::from("/tmp/changed-files-chip");
+        *app.engine.watched_worktree.lock().unwrap() = Some(worktree.clone());
+        app.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
+            key: "changed-files-read:chip".to_string(),
+            label: name.clone(),
+            worktree: worktree.clone(),
+            voice: ChangedFilesReadVoice::Spoken,
+            announce_at: None,
+        });
+        app.apply_changed_files_refresh_outcome(&worktree, Some("boom".to_string()));
+        assert!(
+            status_chip_names(&app, "read failure").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A read that landed: the counts follow the same agent.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let name = app.engine.sessions[0].display_label();
+        let worktree = PathBuf::from("/tmp/changed-files-chip");
+        *app.engine.watched_worktree.lock().unwrap() = Some(worktree.clone());
+        app.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
+            key: "changed-files-read:chip".to_string(),
+            label: name.clone(),
+            worktree: worktree.clone(),
+            voice: ChangedFilesReadVoice::Spoken,
+            announce_at: None,
+        });
+        app.apply_changed_files_refresh_outcome(&worktree, None);
+        assert!(
+            status_chip_names(&app, "read landed").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. A name the palette does not know.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.execute_command("no-such-command").unwrap();
+        assert!(
+            status_chip_names(&app, "unknown command").contains(&"no-such-command".to_string()),
+            "{}",
+            app.status.text()
         );
     }
 }
