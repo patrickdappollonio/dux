@@ -789,6 +789,7 @@ impl App {
 
         let op = notes_status_op(purpose, Arc::clone(&explicit_waiting));
         let pending = self.engine.begin_status_op(&op);
+        self.notes_fetch_key = pending.key.clone();
 
         thread::spawn(move || {
             let result = dux_core::release_notes::load_release_notes(&root, &version);
@@ -828,8 +829,12 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 // The worker is the only sender, so a worker that died leaves
-                // the receiver disconnected with nothing to fold in.
+                // the receiver disconnected with nothing to fold in; its busy
+                // would wait for a final that can never come.
                 self.notes_fetch_rx = None;
+                if let Some(key) = self.notes_fetch_key.take() {
+                    self.status.clear(&key, None);
+                }
                 self.set_error(
                     "The release notes fetch stopped before it answered. Run show-release-notes \
                      to fetch them again.",
@@ -838,6 +843,7 @@ impl App {
             }
         };
         self.notes_fetch_rx = None;
+        self.notes_fetch_key = None;
         self.mark_frame_dirty();
         self.apply_notes_fetch(fetched);
     }
@@ -2107,10 +2113,22 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_worker_that_dies_lets_the_command_fetch_again() {
+    fn a_fetch_worker_that_dies_lets_the_command_fetch_again_at_once() {
+        let mut app = test_app(default_bindings());
+        // The real start puts the fetch's keyed busy on the line.
+        app.spawn_release_notes_fetch(NotesFetchPurpose::Explicit);
+        assert!(
+            app.status.message().contains("Fetching the dux release notes"),
+            "the fetch is on the line before the worker dies, got {:?}",
+            app.status.message()
+        );
+        assert_eq!(
+            app.engine.live_status_keys.len(),
+            1,
+            "the fetch's key is the one operation registered"
+        );
         // The worker owns the only sender, so a panic inside it drops the
         // sender and leaves the receiver disconnected with nothing to read.
-        let mut app = test_app(default_bindings());
         let (tx, rx) = mpsc::channel::<NotesFetched>();
         app.notes_fetch_rx = Some(rx);
         drop(tx);
@@ -2124,6 +2142,26 @@ mod tests {
         assert!(
             message.contains("stopped") && message.contains("show-release-notes"),
             "the line must say the fetch stopped and what to run, got {message:?}"
+        );
+        assert!(
+            !message.contains("Fetching the dux release notes"),
+            "the fetch's busy must leave the line with it, got {message:?}"
+        );
+        assert_eq!(
+            app.engine.live_status_keys.len(),
+            0,
+            "no keyed busy is left live to bring the spinner back"
+        );
+        // The sentence's own window passes, and the spinner must not be waiting
+        // behind it to take the line again.
+        let _ = app.status.tick(
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+            dux_core::statusline::BUSY_TIMEOUT,
+        );
+        assert!(
+            !app.status.message().contains("Fetching the dux release notes"),
+            "the spinner never comes back after the sentence, got {:?}",
+            app.status.message()
         );
 
         app.show_release_notes_command();

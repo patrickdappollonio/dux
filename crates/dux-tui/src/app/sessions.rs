@@ -6281,6 +6281,7 @@ mod tests {
             diff_wrap_ask: None,
             pr_clone_awaiting: None,
             notes_fetch_rx: None,
+            notes_fetch_key: None,
             deferred_first_load_notes: None,
             notes_fetch_explicit_request: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 false,
