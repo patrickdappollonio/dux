@@ -135,9 +135,12 @@ impl AppState {
     /// for the file-drop route; [`PtySizeOwners::may_write`] enforces input authority.
     pub(crate) fn input_held_elsewhere(&self, pty_id: &str, conn_id: u64) -> Option<InputHolder> {
         let (holder, _, device) = self.pty_size_owners.current_owner(pty_id);
-        holder
-            .filter(|holder| *holder != conn_id)
-            .map(|_| device.map_or(InputHolder::Unnamed, InputHolder::Named))
+        holder.filter(|holder| *holder != conn_id).map(|_| {
+            device
+                .as_deref()
+                .and_then(dux_core::device_label::short_device_label)
+                .map_or(InputHolder::Unnamed, InputHolder::Named)
+        })
     }
 
     /// Hand input ownership of `pty_id` to `conn_id` for tests, since only a live

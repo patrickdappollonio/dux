@@ -3254,7 +3254,8 @@ mod tests {
             "s1-slot",
             dux_core::pty_owners::RowKey::Agent("s1".to_string()),
             42,
-            "Safari on macOS",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+             (KHTML, like Gecko) Version/17.1 Safari/605.1.15",
         );
         let resp = world
             .app
@@ -3278,7 +3279,12 @@ mod tests {
         assert_eq!(drop_name_chips(&body), vec!["Safari on macOS"], "{body}");
 
         let world = drop_world().await;
-        world.state.give_input_to("s1-slot", 7);
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            7,
+            "   ",
+        );
         let resp = world
             .app
             .clone()
