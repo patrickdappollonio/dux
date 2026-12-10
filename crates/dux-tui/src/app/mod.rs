@@ -4061,6 +4061,9 @@ pub(crate) struct MouseLayoutState {
     pub(crate) staged_list: Option<Rect>,
     pub(crate) commit_area: Option<Rect>,
     pub(crate) commit_text_area: Option<Rect>,
+    /// The changes list's search row, published while it is drawn so a click
+    /// can put the caret in it.
+    pub(crate) files_search: Option<Rect>,
 }
 
 impl MouseLayoutState {
@@ -4085,6 +4088,7 @@ impl MouseLayoutState {
         self.staged_list = None;
         self.commit_area = None;
         self.commit_text_area = None;
+        self.files_search = None;
     }
 }
 

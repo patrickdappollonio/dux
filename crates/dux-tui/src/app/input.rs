@@ -278,6 +278,8 @@ enum MouseTarget {
     StagedFile(Option<usize>),
     CommitChrome,
     CommitText,
+    /// The changes list's search row: a click puts the caret in the field.
+    FilesSearch,
 }
 
 /// The two halves of the standalone picker that can hold the keys.
@@ -8315,6 +8317,11 @@ impl App {
     }
 
     fn files_mouse_target(&self, column: u16, row: u16) -> Option<MouseTarget> {
+        if let Some(area) = self.mouse_layout.files_search
+            && contains_point(area, column, row)
+        {
+            return Some(MouseTarget::FilesSearch);
+        }
         if let Some(area) = self.mouse_layout.unstaged_list
             && contains_point(area, column, row)
         {
@@ -11994,6 +12001,21 @@ impl App {
             .set_cursor_from_display_pos(display_row, display_col);
     }
 
+    /// Land the caret in the changes list's search row. The renderer pads it
+    /// with the two-cell `"/ "` prefix.
+    fn set_files_search_cursor_from_mouse(&mut self, column: u16) {
+        let Some(text_area) = self.mouse_layout.files_search else {
+            return;
+        };
+        self.files_search.cursor = cursor_from_single_line_click(
+            &self.files_search.text,
+            self.files_search.cursor,
+            text_area,
+            2,
+            column,
+        );
+    }
+
     fn scroll_commit_input(&mut self, direction: ScrollDirection) {
         let delta = if direction == ScrollDirection::Down {
             wheel_lines::<isize>()
@@ -12785,6 +12807,13 @@ impl App {
                         self.open_selected_file_diff_from_mouse();
                     }
                 }
+            }
+            MouseTarget::FilesSearch => {
+                self.focus = FocusPane::Files;
+                self.input_target = InputTarget::None;
+                self.fullscreen_overlay = FullscreenOverlay::None;
+                self.files_search_active = true;
+                self.set_files_search_cursor_from_mouse(mouse.column);
             }
             MouseTarget::CommitChrome => {
                 self.set_file_selection(RightSection::CommitInput, None);

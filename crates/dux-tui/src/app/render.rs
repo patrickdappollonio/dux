@@ -5666,15 +5666,31 @@ impl App {
     }
 
     /// The changes list's `/` search row, ruled off from the rows under it.
-    fn render_files_search_row(&self, frame: &mut Frame<'_>, area: Rect) {
-        let query = format!("/ {}", self.files_search.text);
-        Paragraph::new(query)
-            .block(
-                Block::default()
-                    .borders(Borders::BOTTOM)
-                    .border_style(Style::default().fg(self.theme.border_normal)),
-            )
-            .render(area, frame.buffer_mut());
+    fn render_files_search_row(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        // The field's own row inside the two-row area, whose second row is the
+        // frame's bottom border; the shared renderer pads it with the "/ " prefix.
+        let text_area = Rect { height: 1, ..area };
+        self.mouse_layout.files_search = Some(text_area);
+        let focused = if self.files_search_active {
+            FocusState::Focused
+        } else {
+            FocusState::Unfocused
+        };
+        Paragraph::new(render_single_line_field(
+            "/ ",
+            &self.files_search.text,
+            self.files_search.cursor,
+            self.theme.input_cursor_fg,
+            self.theme.input_cursor_bg,
+            focused,
+            text_area.width,
+        ))
+        .block(
+            Block::default()
+                .borders(Borders::BOTTOM)
+                .border_style(Style::default().fg(self.theme.border_normal)),
+        )
+        .render(area, frame.buffer_mut());
     }
 
     /// One file or folder row of the changes list: its status, its place in the
@@ -31973,6 +31989,102 @@ mod tests {
             buffer[(stats_end, row)].bg,
             app.theme.selection_bg,
             "the stats cells carry the selection background"
+        );
+    }
+
+    /// A focused changes list with `main` typed in its search row, the caret two
+    /// cells into the query.
+    fn files_search_app() -> App {
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+            path: "notes.md".to_string(),
+            status: "M".to_string(),
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }];
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.panes.right_hidden = false;
+        app.files_search_active = true;
+        app.files_search.set_text("main".to_string());
+        app.files_search.cursor = 2;
+        app
+    }
+
+    /// The changes list's search row is a field like the others: its caret is
+    /// painted where typing will land.
+    #[test]
+    fn the_files_search_row_shows_its_caret_where_typing_lands() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = files_search_app();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+
+        let row = (0..buffer.area.height)
+            .find(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, *y)].symbol())
+                    .collect();
+                line.contains("/ main")
+            })
+            .expect("the search row renders its query");
+        let text_start = (0..buffer.area.width)
+            .find(|x| buffer[(*x, row)].symbol() == "m")
+            .expect("the query starts on the row");
+        let caret: Vec<u16> = (0..buffer.area.width)
+            .filter(|x| buffer[(*x, row)].style().bg == Some(app.theme.input_cursor_bg))
+            .collect();
+        assert_eq!(caret.len(), 1, "the row draws exactly one caret: {caret:?}");
+        assert_eq!(
+            caret[0],
+            text_start + 2,
+            "the caret must sit after the two typed cells of \"main\""
+        );
+    }
+
+    /// A click in the search row puts the caret where the user aimed, and
+    /// engages the row so typing lands there.
+    #[test]
+    fn a_click_on_the_files_search_row_places_the_caret() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = files_search_app();
+        // The row keeps its query, but is no longer the one taking typing.
+        app.files_search_active = false;
+        app.files_search.cursor = 0;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let rect = app
+            .mouse_layout
+            .files_search
+            .expect("the search row publishes its rect");
+
+        // Four cells into the text, past "main", is the end of the query.
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 2 + 4,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert_eq!(app.files_search.cursor, 4, "the click put the caret there");
+        assert!(
+            app.files_search_active,
+            "a click in the field is a request to type in it"
         );
     }
 
