@@ -2198,7 +2198,7 @@ fn keys_start_problems(raw: &str) -> Vec<String> {
             .collect();
         for name in hidden {
             let shown = dux_core::config::shown_path(raw, &["keys".to_string(), name.clone()]);
-            problems.push(format!("[keys] {shown}: unknown action"));
+            problems.push(format!("{shown}: unknown action"));
             keys.remove(&name);
         }
         // A binding that is not a key is placed by its line and named by its
@@ -5872,6 +5872,24 @@ mod keys_names_tests {
                 .iter()
                 .any(|problem| problem.message.contains("the entry on line 2 of [keys]")),
             "{problems:?}"
+        );
+    }
+
+    /// The entry's line already names the table, so the refusal names it once.
+    #[test]
+    fn an_unknown_action_name_does_not_name_the_table_twice() {
+        install_canonical_renderer();
+        let raw = "[keys]\n\"Generate Commit Message\" = [\"ctrl-g\"]\n";
+        let problems = dux_core::config::start_problems_of(raw);
+        let message = problems
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .find(|message| message.contains("unknown action"))
+            .expect("the unknown action refusal");
+        assert_eq!(
+            message.matches("[keys]").count(),
+            1,
+            "the entry already names its table once: {message}"
         );
     }
 }
