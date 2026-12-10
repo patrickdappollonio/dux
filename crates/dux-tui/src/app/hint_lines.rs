@@ -914,11 +914,14 @@ fn clipped_badges(buf: &Buffer) -> Vec<(u16, u16)> {
     let whole: Vec<(u16, u16)> = badges(buf).iter().map(|b| (b.x, b.y)).collect();
     let mut cut = Vec::new();
     for y in 0..buf.area.height {
-        for x in 0..buf.area.width.saturating_sub(1) {
+        for x in 0..buf.area.width {
             let cell = &buf[(x, y)];
+            // With no cell after it, the edge has already cut the key off.
+            let key_follows =
+                x + 1 >= buf.area.width || buf[(x + 1, y)].modifier.contains(Modifier::BOLD);
             if cell.symbol() == "<"
                 && matches!(cell.fg, BRACKET | DIM_BRACKET)
-                && buf[(x + 1, y)].modifier.contains(Modifier::BOLD)
+                && key_follows
                 && !whole.contains(&(x, y))
             {
                 cut.push((x, y));
@@ -951,6 +954,23 @@ fn no_hint_line_runs_off_its_edge_through_a_badge() {
         }
     }
     assert!(offenders.is_empty(), "{}", offenders.join("\n"));
+}
+
+/// The scan reaches the last column: a badge whose opening `<` is the one cell
+/// there is still a badge the line's edge cut through.
+#[test]
+fn a_badge_opening_in_the_last_column_counts_as_cut() {
+    for (width, x) in [(10u16, 9u16), (1, 0)] {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        // The one-column screen is the other cut shape: nothing follows the `<`
+        // at all.
+        buf[(x, 0)].set_symbol("<").set_fg(BRACKET);
+        assert_eq!(
+            clipped_badges(&buf),
+            vec![(x, 0)],
+            "the `<` at column {x} of {width} must be reported as cut"
+        );
+    }
 }
 
 /// The row of `buf` holding `needle`, if any.
