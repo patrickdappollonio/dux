@@ -10289,8 +10289,18 @@ impl App {
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
             dux_core::model::ChangedFileKind::File
-            | dux_core::model::ChangedFileKind::Symlink
-            | dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
+            | dux_core::model::ChangedFileKind::Symlink => {
+                // A file's discard is a delete of an untracked file or a
+                // restore of a tracked one, so the dialog names both, since
+                // the status is re-derived at confirm time.
+                notes.push(
+                    " A file git does not track will be permanently DELETED from disk.".to_string(),
+                );
+                notes.push(
+                    " A tracked file will be restored to its last committed state.".to_string(),
+                );
+            }
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
                 if contents.nested_repositories > 0 {
                     notes.push(format!(
@@ -26925,6 +26935,51 @@ mod tests {
         let (_, buf) = error_dialog_frame(ErrorDialog::AddProject, (100, 20), message, 0);
         let rows = buffer_rows(&buf).join("\n");
         assert!(rows.contains("OK"), "the OK button must survive:\n{rows}");
+    }
+
+    /// Discarding one file says what happens to it, as the browser says it: a
+    /// file git does not track is deleted from disk and a tracked one is
+    /// restored to its last committed state, so the dialog does not read as an
+    /// ordinary discard that might hide an unrecoverable delete.
+    #[test]
+    fn the_discard_of_one_file_says_what_will_happen_to_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "src/main.rs".to_string(),
+            kind: dux_core::model::ChangedFileKind::File,
+            plain_folder: false,
+            focus: ConfirmFocus::Cancel,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        // The words inside the border ring: the prose wraps, so they are joined
+        // across rows before a sentence is looked for.
+        let words: Vec<String> = (modal.y + 1..modal.bottom().saturating_sub(1))
+            .flat_map(|y| {
+                let row: String = (modal.x + 1..modal.right().saturating_sub(1))
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                row.split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let text = words.join(" ");
+        assert!(
+            text.contains("will be permanently DELETED from disk"),
+            "an untracked file's delete must be named:\n{text}"
+        );
+        assert!(
+            text.contains("will be restored to its last committed state"),
+            "a tracked file's restore must be named:\n{text}"
+        );
     }
 
     /// The Recover button is unavailable until the box is ticked, and it stays a
