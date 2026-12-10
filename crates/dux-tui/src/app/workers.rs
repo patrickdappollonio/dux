@@ -764,9 +764,19 @@ impl App {
 
             EventReaction::OpenNewAgentPromptForPr {
                 pr,
-                status_op_id: _,
+                status_op_id,
             } => {
-                self.apply_open_new_agent_prompt_for_pr(&pr);
+                // The prompt belongs to the lookup this screen dispatched last;
+                // an answer to one it has replaced since, or one that arrives
+                // over a dialog the user opened, opens nothing.
+                let replaced = status_op_id.as_deref().is_some_and(|id| {
+                    self.pending_pr_lookup_op
+                        .as_deref()
+                        .is_some_and(|dispatched| dispatched != id)
+                });
+                if !replaced && matches!(self.prompt, PromptState::None) {
+                    self.apply_open_new_agent_prompt_for_pr(&pr);
+                }
             }
             EventReaction::WorktreeRemoveSucceeded {
                 session_id,

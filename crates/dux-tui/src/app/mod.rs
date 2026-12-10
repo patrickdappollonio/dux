@@ -818,6 +818,9 @@ pub(crate) struct App {
     /// the keyed busy, and the visible final comes from the downstream path.
     pub(crate) pending_pr_lookup_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PrLookupFinalOutcome>>,
+    /// The id of the pull-request lookup this screen dispatched last: an answer
+    /// carrying another id belongs to a question the user has replaced.
+    pub(crate) pending_pr_lookup_op: Option<String>,
     /// The pull-request reference the user typed, held across a trip through the
     /// project chooser so the chosen project can be handed to the lookup.
     pub(crate) pending_pr_reference: Option<String>,
@@ -5220,6 +5223,7 @@ impl App {
             pending_persist_ops: HashMap::new(),
             pending_worktree_ops: HashMap::new(),
             pending_pr_lookup_ops: HashMap::new(),
+            pending_pr_lookup_op: None,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             #[cfg(test)]

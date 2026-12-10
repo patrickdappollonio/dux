@@ -26546,6 +26546,80 @@ not_a_real_action = ["x"]
         assert_eq!(custom_name.as_deref(), Some("feattxt.exe"));
     }
 
+    /// A resolved pull request for `project`, as `gh` reports it.
+    fn resolved_pull_request(
+        project: &dux_core::model::Project,
+        number: u64,
+        head: &str,
+    ) -> ResolvedPullRequest {
+        ResolvedPullRequest {
+            project: project.clone(),
+            host: "github.com".to_string(),
+            owner_repo: "octocat/Hello-World".to_string(),
+            number,
+            title: "Fix issue".to_string(),
+            state: "OPEN".to_string(),
+            head_ref_name: head.to_string(),
+            custom_name: None,
+            review_copy: ReviewCopyConsent::default(),
+            ask_id: None,
+            project_remote: None,
+        }
+    }
+
+    /// A lookup that answers after the user asked for another one opens nothing:
+    /// only the answer to the lookup still awaited is theirs to act on.
+    #[test]
+    fn a_stale_pull_request_lookup_does_not_open_its_prompt() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let first = register_pr_lookup_op(&mut app, &project.name);
+        register_pr_lookup_op(&mut app, &project.name);
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(resolved_pull_request(&project, 41, "feature/first")),
+                status_op_id: Some(first),
+            })
+            .expect("send the stale resolution");
+        app.drain_events();
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the stale lookup must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// A lookup that answers after the user opened another dialog leaves that
+    /// dialog alone: the prompt is not theirs to open over any more.
+    #[test]
+    fn a_lookup_that_answers_over_a_dialog_leaves_it_alone() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+        app.prompt = PromptState::Command {
+            input: TextInput::with_text("help".to_string()),
+            selected: 0,
+        };
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(resolved_pull_request(&project, 42, "feature/second")),
+                status_op_id: Some(op_id),
+            })
+            .expect("send the resolution");
+        app.drain_events();
+
+        assert!(
+            matches!(app.prompt, PromptState::Command { .. }),
+            "the dialog the user opened must stay, got {:?}",
+            app.prompt
+        );
+    }
+
     /// Registers a PR-lookup op the way `dispatch_pull_request_lookup` does,
     /// without spawning the real `gh` worker.
     fn register_pr_lookup_op(app: &mut App, project_name: &str) -> String {
@@ -26558,6 +26632,7 @@ not_a_real_action = ["x"]
         let pending = op.pending_status();
         let op_id = op.id().to_string();
         app.pending_pr_lookup_ops.insert(op_id.clone(), op);
+        app.pending_pr_lookup_op = Some(op_id.clone());
         app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         op_id
     }

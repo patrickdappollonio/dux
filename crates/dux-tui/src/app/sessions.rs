@@ -1343,6 +1343,9 @@ impl App {
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
         self.pending_pr_lookup_ops.insert(op_id.clone(), op);
+        // The stamp for the one lookup this screen waits for; an earlier lookup
+        // that answers later finds its id replaced and opens nothing.
+        self.pending_pr_lookup_op = Some(op_id.clone());
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         let worker_tx = self.engine.worker_tx.clone();
         let policy = self.engine.github_host_policy();
@@ -6376,6 +6379,7 @@ mod tests {
             pending_persist_ops: std::collections::HashMap::new(),
             pending_worktree_ops: std::collections::HashMap::new(),
             pending_pr_lookup_ops: std::collections::HashMap::new(),
+            pending_pr_lookup_op: None,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             dispatched_pr_lookups: Vec::new(),
