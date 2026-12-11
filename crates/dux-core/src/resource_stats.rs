@@ -621,6 +621,28 @@ mod tests {
         (stop, handles)
     }
 
+    /// Spawn `sh -c script` as its own process-group leader, so a background
+    /// process the script leaves behind goes with it when [`kill_shell_tree`]
+    /// signals the group; killing the leader alone would reparent the
+    /// background process and leave it running.
+    fn spawn_shell_tree(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt as _;
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .process_group(0)
+            .spawn()
+            .expect("failed to spawn sh child")
+    }
+
+    fn kill_shell_tree(child: &mut std::process::Child) {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", "--", &format!("-{}", child.id())])
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     fn fresh_system() -> sysinfo::System {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         let mut sys = System::new();
@@ -827,11 +849,7 @@ mod tests {
         // `sleep 3 &` backgrounds sleep as a real forked child of the `sh`
         // process (not an exec-replace), guaranteeing a genuine grandchild of
         // the test process; `wait` keeps `sh` alive until sleep exits.
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 3 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 3 & wait");
 
         std::thread::sleep(Duration::from_millis(300));
         let sys = fresh_system();
@@ -850,8 +868,7 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         let (grandchild_pid, _) = grandchild.expect(
             "the sh process must have forked a real sleep grandchild; \
@@ -1103,11 +1120,7 @@ mod tests {
         // has thread entries available to wrongly inflate it.
         let (stop, handles) = spin_threads(4);
 
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 5 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 5 & wait");
         let root_pid = std::process::id();
 
         std::thread::sleep(Duration::from_millis(300));
@@ -1119,8 +1132,7 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         assert!(
             count <= 10,
@@ -1269,19 +1281,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 5 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 5 & wait");
         let root_pid = child.id();
 
         std::thread::sleep(Duration::from_millis(300));
         let sys = fresh_system();
         let (cpu, rss, count, children) = aggregate_tree(&sys, sysinfo::Pid::from_u32(root_pid));
 
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         let stats = ResourceStats {
             id: Some("s1".into()),
