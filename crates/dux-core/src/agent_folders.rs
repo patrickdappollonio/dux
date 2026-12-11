@@ -1256,7 +1256,7 @@ fn numbers_of(stat: &rustix::fs::Stat) -> DirectoryIdentity {
 
 // Matches `std`'s `MetadataExt` widening (`st_dev` is `i32` on macOS, `u64` on
 // Linux); signed values sign-extend so `MetadataExt` and `Stat` yield the same `u64`.
-trait StatNumber {
+pub(crate) trait StatNumber {
     fn number(self) -> u64;
 }
 

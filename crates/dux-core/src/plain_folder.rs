@@ -16,7 +16,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::agent_folders::MARKER_FILE_NAME;
+use crate::agent_folders::{MARKER_FILE_NAME, StatNumber as _};
 use crate::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES;
 use crate::destructive::Cleared;
 use crate::git::{DiffStat, UNTRACKED_STATS_MAX_FILES, untracked_regular_file_stat_within};
@@ -46,13 +46,13 @@ struct FileStamp {
 impl FileStamp {
     fn from_stat(stat: &Stat) -> Self {
         Self {
-            dev: stat.st_dev,
+            dev: stat.st_dev.number(),
             ino: stat.st_ino,
             size: u64::try_from(stat.st_size).unwrap_or_default(),
             mtime: stat.st_mtime,
-            mtime_nsec: stat.st_mtime_nsec,
+            mtime_nsec: stat.st_mtime_nsec.number(),
             ctime: stat.st_ctime,
-            ctime_nsec: stat.st_ctime_nsec,
+            ctime_nsec: stat.st_ctime_nsec.number(),
         }
     }
 }
@@ -390,7 +390,7 @@ pub fn list_level_cached(
     // or fingerprints from the descriptor, never from where the link points.
     let path_names_opened_dir = fs::metadata(&abs_dir).is_ok_and(|meta| {
         rustix::fs::fstat(&dir_fd)
-            .is_ok_and(|stat| stat.st_dev == meta.dev() && stat.st_ino == meta.ino())
+            .is_ok_and(|stat| stat.st_dev.number() == meta.dev() && stat.st_ino == meta.ino())
     });
 
     let mut stat_pass = LineStatPass {
@@ -728,12 +728,12 @@ fn open_list_dir(folder: &Path, rel_dir: &str) -> Result<OwnedFd, PlainFolderLis
 fn dir_stat_fingerprint(stat: &Stat) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for value in [
-        stat.st_dev,
+        stat.st_dev.number(),
         stat.st_ino,
         stat.st_mtime.cast_unsigned(),
-        stat.st_mtime_nsec,
+        stat.st_mtime_nsec.number(),
         stat.st_ctime.cast_unsigned(),
-        stat.st_ctime_nsec,
+        stat.st_ctime_nsec.number(),
     ] {
         for byte in value.to_le_bytes() {
             hash ^= u64::from(byte);
@@ -1051,7 +1051,7 @@ pub fn check_marker_write_in_folders(
             {
                 let (_, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
                 if let Some(marker) = marker_stat
-                    && meta.dev() == marker.st_dev
+                    && meta.dev() == marker.st_dev.number()
                     && meta.ino() == marker.st_ino
                 {
                     return Err(MarkerProtectionError::SameFileAsMarker);
