@@ -763,7 +763,7 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
             Reason::Refused,
             Prose::new()
                 .name(&refusal.path)
-                .text(" holds a path dux cannot judge against ")
+                .text(" is a path dux cannot judge against ")
                 .name(dux_core::agent_folders::MARKER_FILE_NAME)
                 .text(format!(
                     ", which marks this folder as one dux created, so dux will not {} it.",
@@ -2168,6 +2168,10 @@ mod tests {
             "the guard cannot judge this path, so it must not call it the mark's file: {message}"
         );
         assert!(message.contains("cannot judge against"), "{message}");
+        assert!(
+            !message.contains("holds a path"),
+            "a path cannot hold a path: {message}"
+        );
     }
 
     /// Symlink containment tests for the `read_raw` image proxy.
