@@ -2139,13 +2139,10 @@ impl Default for ServerConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            // These must stay equal to the `UiConfig` literal inside
-            // `Config::default()`. `[ui]` carries `#[serde(default)]`, so a config
-            // whose `[ui]` table omits a width fills it from here, while a fresh
-            // install writes the value the canonical template renders from
-            // `Config::default()`. When the two disagree the same setting has two
-            // defaults depending on how the user arrived, and `dux config diff`
-            // reports a width the user never wrote as changed.
+            // The one list of `[ui]` defaults. `[ui]` carries `#[serde(default)]`,
+            // so a config whose `[ui]` table omits a width fills it from here, and
+            // `Config::default()` takes the values a fresh install writes from the
+            // same place.
             left_width_pct: 20,
             right_width_pct: 23,
             terminal_dock_pct: 50,
@@ -2932,49 +2929,7 @@ impl Default for Config {
             startup_command_terminal: StartupCommandTerminalConfig::default(),
             logging: LoggingConfig::default(),
             projects: Vec::new(),
-            ui: UiConfig {
-                left_width_pct: 20,
-                right_width_pct: 23,
-                terminal_dock_pct: 50,
-                empty_project_separator_min_projects: 5,
-                staged_pane_height_pct: 50,
-                commit_pane_height_pct: 40,
-                agent_scrollback_lines: 10_000,
-                agent_tabs_max: DEFAULT_AGENT_TABS_MAX,
-                status_clear_seconds: 6,
-                branch_sync_interval: 30,
-                show_diff_line_numbers: false,
-                diff_tab_width: 4,
-                github_integration: true,
-                pr_poll_interval_seconds: DEFAULT_PR_POLL_INTERVAL_SECONDS,
-                pr_poll_inactive_interval_seconds: DEFAULT_PR_POLL_INACTIVE_INTERVAL_SECONDS,
-                pr_history_branches_per_cycle: DEFAULT_PR_HISTORY_BRANCHES_PER_CYCLE,
-                pr_settled_recheck_seconds: DEFAULT_PR_SETTLED_RECHECK_SECONDS,
-                github_probe_interval_secs: DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS,
-                copy_on_select: true,
-                terminal_font_family: String::new(),
-                terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
-                compose_bar: ComposeBarMode::Auto.as_str().to_string(),
-                mobile_accessory_bar: true,
-                upload_directory: DEFAULT_UPLOAD_DIRECTORY.to_string(),
-                upload_write_gitignore: true,
-                upload_pasted_text_chars: DEFAULT_UPLOAD_PASTED_TEXT_CHARS,
-                attention_grace_seconds: 3,
-                auto_reopen_agents: false,
-                show_changes_pane: true,
-                always_show_tab_strip: false,
-                tab_reaches_agent: false,
-                extended_keys: ExtendedKeysMode::Auto.as_str().to_string(),
-                attention_indicator: true,
-                attention_on_bell: true,
-                disable_automated_welcome_screen: false,
-                disable_release_notes: false,
-                pr_banner_position: "top".to_string(),
-                hide_finished_pull_requests: false,
-                agent_sort: "active".to_string(),
-                theme: crate::theme::DEFAULT_THEME_NAME.to_string(),
-                nerd_font_icons: false,
-            },
+            ui: UiConfig::default(),
             capabilities: CapabilitiesConfig::default(),
             editor: EditorConfig::default(),
             cli: CliConfig::default(),
@@ -9407,6 +9362,29 @@ mod agent_tabs_cap_tests {
             effective_pr_poll_inactive_interval_seconds(MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS),
             MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS,
             "the ceiling itself is allowed"
+        );
+    }
+
+    /// One list of `[ui]` defaults: a fresh install writes the values
+    /// `UiConfig::default()` holds, and a config whose `[ui]` omits a key reads
+    /// the same ones. A second `UiConfig` literal in `Config::default()` could
+    /// disagree with it, so the guard refuses one.
+    #[test]
+    fn a_ui_default_comes_from_ui_config_default_alone() {
+        let source = include_str!("config.rs");
+        let start = source
+            .find("impl Default for Config {")
+            .expect("Config's Default impl");
+        let body = &source[start..];
+        let end = body.find("\n}\n").expect("the impl's closing brace");
+        let body = &body[..end];
+        assert!(
+            body.contains("ui: UiConfig::default(),"),
+            "Config::default() must take [ui]'s defaults from UiConfig::default()"
+        );
+        assert!(
+            !body.contains("UiConfig {"),
+            "Config::default() builds a second [ui] default list"
         );
     }
 
