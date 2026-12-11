@@ -5500,10 +5500,16 @@ impl Engine {
                      {error:#}",
                     session.id
                 ));
-                return previous
-                    .iter()
-                    .find(|entry| entry.session_id == session.id)
-                    .cloned();
+                let known = previous.iter().find(|entry| entry.session_id == session.id);
+                return Some(BranchSyncEntry {
+                    session_id: session.id.clone(),
+                    worktree_path: managed.worktree_path.clone(),
+                    branch_name: managed.branch_name.clone(),
+                    created_at: session.created_at,
+                    unidentified_birth: known
+                        .and_then(|entry| entry.unidentified_birth.clone()),
+                    recorded_tips: known.map_or_default(|entry| entry.recorded_tips.clone()),
+                });
             }
         };
         let unidentified_birth = (managed.branch_provenance
@@ -8133,31 +8139,90 @@ mod tests {
             )
             .unwrap();
         engine.update_branch_sync_sessions();
-        let tips = || {
-            engine
-                .branch_sync_sessions
-                .lock()
-                .expect("the plan")
-                .first()
-                .expect("the agent")
-                .recorded_tips
-                .clone()
+        let entry = |engine: &Engine| {
+            let plan = engine.branch_sync_sessions.lock().expect("the plan");
+            let entry = plan.first().expect("the agent");
+            (
+                entry.branch_name.clone(),
+                entry.worktree_path.clone(),
+                entry.recorded_tips.clone(),
+            )
         };
-        assert_eq!(tips(), vec![("feat".to_string(), tip.clone())]);
+        assert_eq!(
+            entry(&engine),
+            (
+                "feat".to_string(),
+                worktree.to_string_lossy().to_string(),
+                vec![("feat".to_string(), tip.clone())]
+            )
+        );
+        let moved = tmp.path().join("s1-moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let session = engine.sessions.iter_mut().find(|s| s.id == "s1").unwrap();
+        let managed = session.workspace.as_managed_mut().unwrap();
+        managed.branch_name = "moved".to_string();
+        managed.worktree_path = moved.to_string_lossy().to_string();
         // A database that cannot answer the read at all, as a damaged one cannot.
         engine.session_store =
             crate::storage::SessionStore::open_live(&tmp.path().join("damaged.sqlite3"))
                 .expect("an empty database");
         let ((), logged) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
         assert_eq!(
-            tips(),
-            vec![("feat".to_string(), tip)],
-            "the earlier known history stays in the plan"
+            entry(&engine),
+            (
+                "moved".to_string(),
+                moved.to_string_lossy().to_string(),
+                vec![("feat".to_string(), tip)]
+            ),
+            "the branch and folder it has now stay with the history the plan knew"
         );
         assert!(
             logged
                 .iter()
                 .any(|line| line.contains("branch history") && line.contains("s1")),
+            "the failure is in dux.log: {logged:?}"
+        );
+    }
+
+    /// An agent the plan did not have yet is still enrolled, with no history,
+    /// when the database cannot answer the read for it.
+    #[test]
+    fn an_agent_the_plan_did_not_have_is_enrolled_without_history() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let first = tmp.path().join("s1-wt");
+        std::fs::create_dir_all(&first).unwrap();
+        let mut session = sample_session("s1", "p1", "feat");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            first.to_string_lossy().to_string();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.update_branch_sync_sessions();
+        let second = tmp.path().join("s2-wt");
+        std::fs::create_dir_all(&second).unwrap();
+        let mut session = sample_session("s2", "p1", "other");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            second.to_string_lossy().to_string();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        // A database that cannot answer the read at all, as a damaged one cannot.
+        engine.session_store =
+            crate::storage::SessionStore::open_live(&tmp.path().join("damaged.sqlite3"))
+                .expect("an empty database");
+        let ((), logged) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+        let plan = engine.branch_sync_sessions.lock().expect("the plan");
+        let entry = plan
+            .iter()
+            .find(|entry| entry.session_id == "s2")
+            .expect("the agent is enrolled");
+        assert_eq!(entry.branch_name, "other");
+        assert_eq!(entry.worktree_path, second.to_string_lossy().to_string());
+        assert!(entry.recorded_tips.is_empty());
+        assert_eq!(entry.unidentified_birth, None);
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("branch history") && line.contains("s2")),
             "the failure is in dux.log: {logged:?}"
         );
     }
