@@ -6502,6 +6502,19 @@ fn discard_untracked<'c>(
     // parent resolved, so a symlinked parent that escapes is caught) must lie in the
     // worktree; a link at the end is not followed, so deleting it removes the link.
     let inside = matches!((root, entry), (Some(root), Some(entry)) if entry.starts_with(root));
+    if root.is_some() && entry.is_none() {
+        // The parent could not be resolved, most often because the folder the
+        // file was in is gone: that is "no longer there", not an escape.
+        return Err(anyhow::Error::new(Refusal::changed(
+            crate::prose::Prose::new()
+                .text("File ")
+                .name(file_path)
+                .text(
+                    " is no longer there, or its folder is no longer in this working copy. \
+                     Nothing was deleted; refresh the changes and look again.",
+                ),
+        )));
+    }
     if !inside {
         return Err(anyhow::Error::new(Refusal::prose(
             crate::prose::Prose::new()
@@ -10082,6 +10095,39 @@ mod tests {
         assert!(
             elsewhere.path().join("keep.txt").exists(),
             "the link's target stays"
+        );
+    }
+
+    /// A file whose folder is gone is no longer there, and nothing was deleted:
+    /// the escape sentence is for a path that really resolves outside.
+    #[test]
+    fn discarding_a_file_whose_folder_is_gone_says_it_is_no_longer_there() {
+        let repo = init_test_repo();
+        let wt = repo.path();
+        fs::create_dir(wt.join("gone")).unwrap();
+        fs::write(wt.join("gone").join("scratch.txt"), "work\n").unwrap();
+        fs::remove_dir_all(wt.join("gone")).unwrap();
+
+        let refused = discard_file(wt, "gone/scratch.txt", crate::git::FileTracking::Untracked)
+            .expect_err("the folder is gone, so there is nothing to delete");
+        let refusal = refused
+            .downcast_ref::<Refusal>()
+            .expect("a refusal, not a failure");
+        assert_eq!(refusal.kind(), RefusalKind::Changed, "{refused}");
+        let message = refused.to_string();
+        assert!(message.contains("no longer there"), "{message}");
+        assert!(message.contains("Nothing was deleted"), "{message}");
+        assert!(
+            !message.contains("resolves outside"),
+            "the folder is gone, not outside the worktree: {message}"
+        );
+        assert!(
+            matches!(
+                refusal.as_prose().segments(),
+                [_, crate::prose::ProseSegment::Name { .. }, ..]
+            ),
+            "the file is named as a chip: {:?}",
+            refusal.as_prose().segments()
         );
     }
 
