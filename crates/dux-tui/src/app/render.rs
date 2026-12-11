@@ -1538,7 +1538,8 @@ pub(super) const DELETE_WORKTREE_DETACHED: &str = "This worktree is not on a bra
 
 /// A worktree dux could not check: removal is forced, so it is listed as
 /// possibly holding work, and git's reason follows this lead.
-pub(super) const DELETE_WORKTREE_UNCHECKED: &str = "dux could not check this worktree for uncommitted changes, so some may go with it: ";
+pub(super) const DELETE_WORKTREE_UNCHECKED: &str =
+    "dux could not check this worktree for uncommitted changes, so some may go with it: ";
 
 #[cfg(test)]
 pub(super) fn delete_worktree_branch_line(
@@ -31082,40 +31083,41 @@ mod tests {
         assert!(title.contains("Edit Macro:  greet "), "got {title:?}");
     }
 
+    /// A removal confirmation for a worktree in `state`, as the manager opens it.
+    fn removal_confirmation(
+        app: &App,
+        branch: Option<&str>,
+        state: crate::app::test_support::WorktreeState,
+        branch_removal: dux_core::worktree_manager::BranchRemoval,
+    ) -> PromptState {
+        let project = app.engine.projects[0].clone();
+        PromptState::ConfirmDeleteWorktree(Box::new(ConfirmDeleteWorktreePrompt {
+            previous: ManageWorktreesPrompt {
+                return_to: None,
+                project: project.clone(),
+                entries: Vec::new(),
+                leftovers: Vec::new(),
+                loading: false,
+                selected: None,
+                error: None,
+            },
+            project,
+            path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
+            label: branch.unwrap_or("detached 1a2b3c4").to_string(),
+            branch: branch.map(str::to_string),
+            dirty: state,
+            delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
+            focus: super::DeleteWorktreeFocus::Cancel,
+        }))
+    }
+
     /// The worktree manager's removal confirmation says what the web dialog
     /// says: forcible removal, the uncommitted-work sentence when dirty, and
     /// what happens to the branch, with the checkbox naming it.
     #[test]
     fn the_worktree_removal_dialog_warns_and_names_the_branch() {
-        fn confirm(
-            app: &App,
-            branch: Option<&str>,
-            state: crate::app::test_support::WorktreeState,
-            branch_removal: dux_core::worktree_manager::BranchRemoval,
-        ) -> PromptState {
-            let project = app.engine.projects[0].clone();
-            PromptState::ConfirmDeleteWorktree(Box::new(ConfirmDeleteWorktreePrompt {
-                previous: ManageWorktreesPrompt {
-                    return_to: None,
-                    project: project.clone(),
-                    entries: Vec::new(),
-                    leftovers: Vec::new(),
-                    loading: false,
-                    selected: None,
-                    error: None,
-                },
-                project,
-                path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
-                label: branch.unwrap_or("detached 1a2b3c4").to_string(),
-                branch: branch.map(str::to_string),
-                dirty: state,
-                delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
-                focus: super::DeleteWorktreeFocus::Cancel,
-            }))
-        }
-
         let mut app = test_app(default_bindings());
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             Some("free"),
             crate::app::test_support::WorktreeState::Clean,
@@ -31145,7 +31147,7 @@ mod tests {
             "a clean worktree gets no dirty sentence:\n{screen}"
         );
 
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             Some("free"),
             crate::app::test_support::WorktreeState::Dirty,
@@ -31165,30 +31167,7 @@ mod tests {
             "with the checkbox off the branch survives, and the copy says so:\n{screen}"
         );
 
-        app.prompt = confirm(
-            &app,
-            Some("free"),
-            crate::app::test_support::WorktreeState::Unchecked(
-                "git status failed for /tmp/worktrees/demo/free: fatal: not a git repository"
-                    .to_string(),
-            ),
-            dux_core::worktree_manager::BranchRemoval::Delete,
-        );
-        let screen = rendered_screen(&mut app);
-        assert!(
-            screen.contains("could not check this worktree"),
-            "an unchecked worktree says dux could not check it:\n{screen}"
-        );
-        assert!(
-            screen.contains("not a git repository"),
-            "and gives the reason it could not:\n{screen}"
-        );
-        assert!(
-            !screen.contains("This worktree has uncommitted changes"),
-            "it never claims to have checked:\n{screen}"
-        );
-
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             None,
             crate::app::test_support::WorktreeState::Clean,
@@ -31212,6 +31191,35 @@ mod tests {
         assert!(
             screen.contains("so there is no branch"),
             "spelling out that there is no choice to make (the sentence wraps):\n{screen}"
+        );
+    }
+
+    /// A worktree whose uncommitted state git could not read says dux could not
+    /// check it, with the reason, rather than claiming it has uncommitted work.
+    #[test]
+    fn the_worktree_removal_dialog_says_when_it_could_not_check() {
+        let mut app = test_app(default_bindings());
+        app.prompt = removal_confirmation(
+            &app,
+            Some("free"),
+            crate::app::test_support::WorktreeState::Unchecked(
+                "git status failed for /tmp/worktrees/demo/free: fatal: not a git repository"
+                    .to_string(),
+            ),
+            dux_core::worktree_manager::BranchRemoval::Delete,
+        );
+        let screen = rendered_screen(&mut app);
+        assert!(
+            screen.contains("could not check this worktree"),
+            "an unchecked worktree says dux could not check it:\n{screen}"
+        );
+        assert!(
+            screen.contains("not a git repository"),
+            "and gives the reason it could not:\n{screen}"
+        );
+        assert!(
+            !screen.contains("This worktree has uncommitted changes"),
+            "it never claims to have checked:\n{screen}"
         );
     }
 
