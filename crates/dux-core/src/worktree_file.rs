@@ -1002,10 +1002,12 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
             }
         }
         if !last {
+            // `O_NOFOLLOW` so a component swapped for a link after the
+            // containment check fails the create instead of being descended.
             fd = rustix::fs::openat(
                 &fd,
                 name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 Mode::empty(),
             )
             .map_err(|e| {
@@ -2164,6 +2166,29 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("escape")).unwrap();
         assert!(create_dir(dir.path(), "escape/nested/dir").is_err());
         assert!(!outside.path().join("nested").exists());
+    }
+
+    /// A parent swapped for an escaping link between the containment check and
+    /// the creation is refused, never followed out of the worktree.
+    #[test]
+    fn create_dir_refuses_an_ancestor_swapped_for_an_escaping_link() {
+        let dir = worktree();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let escaping = outside.path().to_path_buf();
+        let hooked = root.clone();
+        BEFORE_CREATE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(hooked.join("sub")).unwrap();
+                std::os::unix::fs::symlink(&escaping, hooked.join("sub")).unwrap();
+            }));
+        });
+        assert!(create_dir(&root, "sub/inner").is_err());
+        assert!(
+            !outside.path().join("inner").exists(),
+            "nothing may be created outside the worktree"
+        );
     }
 
     thread_local! {
