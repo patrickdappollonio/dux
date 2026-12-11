@@ -453,17 +453,9 @@ pub fn run_claimed_startup_command(
         crate::file_modes::restrict_to_owner_best_effort(folder, "startup command log folder");
     }
     let timestamp = Utc::now();
-    let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ");
+    let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
     let safe_branch = sanitize_file_component(&run.managed.branch_name);
-    // A command that exits at once can be run again inside the same second, so
-    // a name already taken gets a number of its own rather than replacing the
-    // log of the run before it.
-    let mut log_path = log_dir.join(format!("{file_stamp}-{safe_branch}.log"));
-    let mut attempt = 1;
-    while log_path.exists() {
-        log_path = log_dir.join(format!("{file_stamp}-{safe_branch}-{attempt}.log"));
-        attempt += 1;
-    }
+    let log_path = claim_log_path(&log_dir, &file_stamp, &safe_branch);
     let result = execute_startup_command(&run, &guard, created, &log_dir, &log_path);
 
     if guard.agent_deleted() {
@@ -499,6 +491,43 @@ pub fn run_claimed_startup_command(
         project_name: run.project.name,
         log_path,
         status,
+    }
+}
+
+/// The file a run's log goes in, claimed before the command starts: the file is
+/// created here by this run, and a name already taken gets a number of its own
+/// rather than replacing the log of the run before it.
+fn claim_log_path(log_dir: &Path, file_stamp: &str, safe_branch: &str) -> PathBuf {
+    // The creation is what takes the name, so the run owns the file from here,
+    // before it has written a line.
+    let mut attempt = 0;
+    loop {
+        let name = if attempt == 0 {
+            format!("{file_stamp}-{safe_branch}.log")
+        } else {
+            format!("{file_stamp}-{safe_branch}-{attempt}.log")
+        };
+        let path = log_dir.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(crate::file_modes::PRIVATE_FILE_MODE)
+            .open(&path)
+        {
+            Ok(_) => return path,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                attempt += 1;
+            }
+            Err(err) => {
+                // A folder dux cannot write to leaves the run without a log,
+                // which its result says once the command has run.
+                crate::logger::warn(&format!(
+                    "could not create a startup command log file at {} ({err})",
+                    path.display()
+                ));
+                return path;
+            }
+        }
     }
 }
 
@@ -1016,13 +1045,12 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
             }
         }
     }
+    // The run's own file, created when it claimed the name: written here and
+    // never created afresh, so a file gone by now is not put back and the result
+    // says the log was not kept.
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
         .truncate(true)
-        // Private from the first instant: the log holds the command text and
-        // everything it wrote.
-        .mode(crate::file_modes::PRIVATE_FILE_MODE)
         .open(path)
         .with_context(|| format!("failed to write {}", path.display()))?;
     file.write_all(body.as_bytes())
@@ -1716,6 +1744,24 @@ mod tests {
         .expect_err("no folder, no log");
         assert!(err.to_string().contains("no longer exists"), "{err:#}");
         assert!(!gone.exists(), "the folder was not put back");
+    }
+
+    /// Two runs of one agent in the same second each claim a log file of their
+    /// own: the claim creates the file, so the second run cannot take the first
+    /// run's name even before either has written anything.
+    #[test]
+    fn two_runs_of_one_agent_in_one_second_claim_two_log_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let first = claim_log_path(&dir, "20260101T000000Z", "main");
+        let second = claim_log_path(&dir, "20260101T000000Z", "main");
+        assert_ne!(first, second, "two runs share a log file");
+        assert!(first.is_file(), "the claim made {}", first.display());
+        assert!(second.is_file(), "the claim made {}", second.display());
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("20260101T000000Z-main-1.log")
+        );
     }
 
     #[test]
