@@ -996,7 +996,10 @@ mod tests {
             "the failure was not reported: {stderr}"
         );
         assert!(stderr.contains("not-a-folder"), "{stderr}");
-        assert!(stderr.contains("os error"), "the reason is missing: {stderr}");
+        assert!(
+            stderr.contains("os error"),
+            "the reason is missing: {stderr}"
+        );
         assert!(
             dir.path().join("after-init").exists(),
             "dux did not start without the log: {stderr}"

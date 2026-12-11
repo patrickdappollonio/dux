@@ -424,9 +424,9 @@ pub fn run_claimed_startup_command(
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     // Checked under the claim, before anything is created or started: an agent
     // deleted after its run was claimed gets neither command nor log folder.
-    let Some(created) = guard.unless_deleted(|| {
-        crate::file_modes::create_private_dir_all(&log_dir)
-    }) else {
+    let Some(created) =
+        guard.unless_deleted(|| crate::file_modes::create_private_dir_all(&log_dir))
+    else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
              started",
@@ -495,9 +495,9 @@ pub fn run_claimed_startup_command(
                 )
             });
             match (write_log(&log_path, &run, &outcome), run_failure) {
-                (Err(write_error), Some(failure)) => Err(format!(
-                    "{failure} (its log was not kept: {write_error:#})"
-                )),
+                (Err(write_error), Some(failure)) => {
+                    Err(format!("{failure} (its log was not kept: {write_error:#})"))
+                }
                 (Err(write_error), None) => Err(format!("{write_error:#}")),
                 (Ok(()), Some(failure)) => Err(failure),
                 (Ok(()), None) => Ok(()),
@@ -517,8 +517,7 @@ pub fn run_claimed_startup_command(
             };
             let unlogged = write_log(&log_path, &run, &fallback)
                 .err()
-                .map(|write_error| format!(" (its log was not kept: {write_error:#})"))
-                .unwrap_or_default();
+                .map_or_default(|write_error| format!(" (its log was not kept: {write_error:#})"));
             Err(format!("{err:#}{unlogged}"))
         }
     };
@@ -674,7 +673,7 @@ impl OutputDrain {
         #[cfg(test)]
         if FAIL_NEXT_READER.with(|fail| fail.replace(false)) {
             return Self::hand_over(
-                fd,
+                &fd,
                 &std::io::Error::other("a reader thread failed to start on purpose"),
             );
         }
@@ -682,7 +681,7 @@ impl OutputDrain {
         // hand on when the thread cannot start.
         let reading = match fd.try_clone() {
             Ok(reading) => reading,
-            Err(err) => return Self::hand_over(fd, &err),
+            Err(err) => return Self::hand_over(&fd, &err),
         };
         let spawned = std::thread::Builder::new()
             .name("startup-output".to_string())
@@ -696,15 +695,15 @@ impl OutputDrain {
                     wake: wake_write,
                 }
             }
-            Err(err) => Self::hand_over(fd, &err),
+            Err(err) => Self::hand_over(&fd, &err),
         }
     }
 
     /// The pipe no thread reads, handed to a drain process so a command writing
     /// past a full pipe is never stopped by SIGPIPE; what it writes is thrown
     /// away, which is said once. Nothing is kept, so `finish` returns at once.
-    fn hand_over(fd: std::os::fd::OwnedFd, err: &std::io::Error) -> Self {
-        let then = match spawn_output_drain(&fd) {
+    fn hand_over(fd: &std::os::fd::OwnedFd, err: &std::io::Error) -> Self {
+        let then = match spawn_output_drain(fd) {
             Ok(()) => "a drain process throws its output away".to_string(),
             Err(drain) => format!(
                 "and no drain process could take the pipe either ({drain}), so a write past a \
@@ -1108,7 +1107,8 @@ mod tests {
         let session = test_session(tmp.path());
         let dir = agent_log_dir(&paths, "project-1", "session-1");
         fs::create_dir_all(&dir).expect("log folder");
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("world-readable folder");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+            .expect("world-readable folder");
         let result = run_startup_command(
             &paths,
             StartupCommandRun {
@@ -1130,11 +1130,7 @@ mod tests {
         );
 
         assert!(result.status.is_ok(), "{:?}", result.status);
-        let mode = fs::metadata(&dir)
-            .expect("log folder")
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = fs::metadata(&dir).expect("log folder").permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "the log folder is not owner-only: {mode:o}");
         let mode = fs::metadata(&result.log_path)
             .expect("log")
@@ -1244,7 +1240,8 @@ mod tests {
         let registry = crate::process_sessions::AgentProcessRegistry::default();
 
         let first = run_startup_command(&paths, sleeper_run(tmp.path(), "printf first"), &registry);
-        let second = run_startup_command(&paths, sleeper_run(tmp.path(), "printf second"), &registry);
+        let second =
+            run_startup_command(&paths, sleeper_run(tmp.path(), "printf second"), &registry);
 
         assert_ne!(
             first.log_path, second.log_path,
