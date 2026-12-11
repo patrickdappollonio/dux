@@ -65,14 +65,15 @@ pub fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
 }
 
 /// Resolve the directory the add-project browser should open at, from config:
-/// `[defaults] start_directory` when set and a directory, then `$HOME`, then the
-/// process's working directory, then `.`.
+/// `[defaults] start_directory` when set and a directory (with a leading `~` read
+/// as the home directory), then `$HOME`, then the process's working directory,
+/// then `.`.
 pub fn resolve_start_dir(config: &Config) -> PathBuf {
     config
         .defaults
         .start_directory
-        .as_ref()
-        .map(PathBuf::from)
+        .as_deref()
+        .map(expand_home_prefix)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| {
             std::env::var("HOME").map_or_else(
@@ -80,6 +81,17 @@ pub fn resolve_start_dir(config: &Config) -> PathBuf {
                 PathBuf::from,
             )
         })
+}
+
+/// `raw` with a leading `~` read as the home directory, or `raw` itself when it
+/// starts with anything else.
+fn expand_home_prefix(raw: &str) -> PathBuf {
+    let home = || home::home_dir().filter(|home| home.is_absolute());
+    match raw.strip_prefix("~/") {
+        Some(rest) => home().map_or_else(|| PathBuf::from(raw), |home| home.join(rest)),
+        None if raw == "~" => home().unwrap_or_else(|| PathBuf::from(raw)),
+        None => PathBuf::from(raw),
+    }
 }
 
 /// `path` canonicalized, or `path` itself when it cannot be.
@@ -835,6 +847,24 @@ mod tests {
         let mut config = Config::default();
         config.defaults.start_directory = Some(dir.path().to_string_lossy().to_string());
         assert_eq!(resolve_start_dir(&config), dir.path());
+    }
+
+    #[test]
+    fn resolve_start_dir_expands_a_tilde_directory_under_home() {
+        let home = home::home_dir().expect("a home directory");
+        let dir = tempfile::tempdir_in(&home).expect("a tempdir under the home directory");
+        let name = dir
+            .path()
+            .file_name()
+            .expect("the tempdir's name")
+            .to_string_lossy()
+            .into_owned();
+        let mut config = Config::default();
+        config.defaults.start_directory = Some(format!("~/{name}"));
+        assert_eq!(resolve_start_dir(&config), dir.path());
+        // A bare `~` is the home directory itself.
+        config.defaults.start_directory = Some("~".to_string());
+        assert_eq!(resolve_start_dir(&config), home);
     }
 
     #[test]
