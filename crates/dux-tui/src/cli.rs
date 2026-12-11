@@ -13,7 +13,7 @@ use crate::keybindings::RuntimeBindings;
 use crate::logger;
 use crate::storage::SessionStore;
 use dux_core::project_browser::canonical_or_original;
-use dux_core::text::count_of;
+use dux_core::text::{count_of, count_of_with};
 
 // CLI dispatch
 
@@ -1301,7 +1301,11 @@ fn remove_created_folders(
     }
     report.say(format_args!(
         "removed {}",
-        count_of(removed, "standalone agent folder dux created")
+        count_of_with(
+            removed,
+            "standalone agent folder dux created",
+            "standalone agent folders dux created"
+        )
     ));
 }
 
@@ -3789,6 +3793,59 @@ mod tests {
             )),
             "{said}"
         );
+    }
+
+    /// The reset's count of the standalone agent folders it removed reads
+    /// correctly for none, one and two of them.
+    #[test]
+    fn a_factory_reset_counts_the_standalone_agent_folders_it_removed() {
+        let now = Utc::now();
+        for (folders, expected) in [
+            (0_usize, "removed 0 standalone agent folders dux created"),
+            (1, "removed 1 standalone agent folder dux created"),
+            (2, "removed 2 standalone agent folders dux created"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let paths = paths_under(tmp.path());
+            let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+            for index in 0..folders {
+                let created = dux_core::agent_folders::create_agent_folder(
+                    &tmp.path().join("agents"),
+                    &format!("otter-{index}"),
+                )
+                .expect("created");
+                fs::write(created.path.join("notes.txt"), "agent wrote this\n").expect("seed");
+                store
+                    .upsert_session(&AgentSession {
+                        id: format!("made-{index}"),
+                        slot_tab_id: format!("made-{index}-slot"),
+                        provider: ProviderKind::new("claude"),
+                        workspace: dux_core::model::AgentWorkspace::Folder(
+                            dux_core::model::FolderWorkspace {
+                                folder_path: created.path.to_string_lossy().into_owned(),
+                                origin: dux_core::model::FolderOrigin::CreatedByDux(
+                                    created.identity,
+                                ),
+                            },
+                        ),
+                        title: Some(format!("otter-{index}")),
+                        started_providers: Vec::new(),
+                        desired_running: false,
+                        auto_reopen_enabled: false,
+                        status: SessionStatus::Detached,
+                        created_at: now,
+                        updated_at: now,
+                        last_focused_tab: None,
+                    })
+                    .expect("upsert");
+            }
+            drop(store);
+
+            let (mut report, out, _err) = reading_report();
+            reset_agent_data(&paths, &mut report).expect("reset");
+            let said = out.text();
+            assert!(said.contains(expected), "{folders}: {said}");
+        }
     }
 
     #[test]
