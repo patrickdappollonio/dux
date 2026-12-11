@@ -1201,9 +1201,8 @@ mod tests {
         let worktree = tmp.path().join("worktree");
         std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
         std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
-        let kept =
-            remove_tree_without_crossing_mounts_with(&worktree, &mounted_at(&["deep/mnt"]))
-                .unwrap_err();
+        let kept = remove_tree_without_crossing_mounts_with(&worktree, &mounted_at(&["deep/mnt"]))
+            .unwrap_err();
         let text = kept.reason.message();
         assert!(text.contains("\"deep/mnt\""), "{text}");
         assert!(

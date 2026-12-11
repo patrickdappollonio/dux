@@ -1730,8 +1730,7 @@ fn remove_session_worktree(
 /// entering another filesystem mounted in it; the leftover when it cannot.
 fn remove_leftover_folder(worktree: &Path) -> Option<SessionWorktreeReset> {
     if worktree.exists()
-        && let Err(kept) =
-            dux_core::agent_folders::remove_tree_without_crossing_mounts(worktree)
+        && let Err(kept) = dux_core::agent_folders::remove_tree_without_crossing_mounts(worktree)
     {
         return Some(SessionWorktreeReset::Left(ResetLeftover {
             path: worktree.to_path_buf(),
@@ -3764,9 +3763,7 @@ mod tests {
                 slot_tab_id: "sa1-slot".to_string(),
                 provider: ProviderKind::new("claude"),
                 workspace: dux_core::model::AgentWorkspace::Folder(
-                    dux_core::model::FolderWorkspace::chosen(
-                        folder.to_string_lossy().to_string(),
-                    ),
+                    dux_core::model::FolderWorkspace::chosen(folder.to_string_lossy().to_string()),
                 ),
                 title: Some("notes".to_string()),
                 started_providers: Vec::new(),
