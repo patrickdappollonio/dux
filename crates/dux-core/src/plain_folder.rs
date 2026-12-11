@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -370,7 +370,13 @@ pub fn list_level_cached(
     cache: Option<&LineCountCache>,
 ) -> Result<Vec<ChangedFile>, PlainFolderListError> {
     let abs_dir = resolve_list_dir(folder, rel_dir)?;
-    let read_dir = fs::read_dir(&abs_dir).map_err(|err| match err.kind() {
+    #[cfg(test)]
+    tests::run_before_list_open_hook();
+    // The names come from a descriptor the walk opened component by component
+    // without following a link, so a subfolder swapped for a link after the
+    // checks is refused rather than read.
+    let dir_fd = open_list_dir(folder, rel_dir)?;
+    let names = dir_entry_names(&dir_fd).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
         std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
         _ => PlainFolderListError::Io(err),
@@ -383,7 +389,7 @@ pub fn list_level_cached(
         next: HashMap::new(),
         cache,
     };
-    let (pending, name_counts) = collect_pending_entries(read_dir, rel_dir);
+    let (pending, name_counts) = collect_pending_entries(&dir_fd, names, &abs_dir, rel_dir);
 
     let mut used_names: std::collections::HashSet<String> = pending
         .iter()
@@ -398,9 +404,9 @@ pub fn list_level_cached(
         } else {
             format!("{rel_dir}/{name}")
         };
-        let mut row = if entry.file_type.is_symlink() {
+        let mut row = if entry.file_type == FileType::Symlink {
             ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
-        } else if entry.file_type.is_dir() {
+        } else if entry.file_type == FileType::Directory {
             let fingerprint = dir_stat_fingerprint(&entry.path);
             ChangedFile::new(
                 "?".to_string(),
@@ -409,7 +415,7 @@ pub fn list_level_cached(
             )
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
-            if entry.file_type.is_file() {
+            if entry.file_type == FileType::RegularFile {
                 stat_pass.apply(&mut file, entry.raw_name, &entry.path);
             }
             file
@@ -432,25 +438,20 @@ struct PendingEntry {
     raw_name: OsString,
     lossy_name: String,
     non_utf8: bool,
-    file_type: fs::FileType,
+    file_type: FileType,
     path: PathBuf,
 }
 
 fn collect_pending_entries(
-    read_dir: fs::ReadDir,
+    dir_fd: &OwnedFd,
+    names: Vec<CString>,
+    dir_path: &Path,
     rel_dir: &str,
 ) -> (Vec<PendingEntry>, HashMap<String, usize>) {
     let mut pending = Vec::new();
     let mut name_counts: HashMap<String, usize> = HashMap::new();
-    for entry in read_dir {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                logger::warn(&format!("plain_folder::list_level: skipping entry: {e}"));
-                continue;
-            }
-        };
-        let raw_name = entry.file_name();
+    for name in names {
+        let raw_name = OsString::from_vec(name.clone().into_bytes());
         let (lossy_name, non_utf8) = match raw_name.clone().into_string() {
             Ok(valid) => (valid, false),
             Err(os) => (os.to_string_lossy().into_owned(), true),
@@ -458,22 +459,25 @@ fn collect_pending_entries(
         if rel_dir.is_empty() && !non_utf8 && lossy_name == MARKER_FILE_NAME {
             continue;
         }
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(e) => {
+        // The type comes from the directory this listing opened, so a name
+        // re-pointed at a link after the open cannot be reported as a folder.
+        let file_type = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+            Err(err) => {
                 logger::warn(&format!(
-                    "plain_folder::list_level: skipping entry {lossy_name}: {e}"
+                    "plain_folder::list_level: skipping entry {lossy_name}: {}",
+                    std::io::Error::from(err)
                 ));
                 continue;
             }
         };
         *name_counts.entry(lossy_name.clone()).or_insert(0) += 1;
         pending.push(PendingEntry {
+            path: dir_path.join(&raw_name),
             raw_name,
             lossy_name,
             non_utf8,
             file_type,
-            path: entry.path(),
         });
     }
     (pending, name_counts)
@@ -655,6 +659,45 @@ fn resolve_list_dir(folder: &Path, rel_dir: &str) -> Result<PathBuf, PlainFolder
         return Err(PlainFolderListError::EscapesFolder);
     }
     Ok(current)
+}
+
+/// Open the directory [`resolve_list_dir`] verified, one component at a time
+/// without following a link, so a subfolder swapped for a link after the checks
+/// fails the listing instead of being read.
+fn open_list_dir(folder: &Path, rel_dir: &str) -> Result<OwnedFd, PlainFolderListError> {
+    let mut fd: OwnedFd = open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| match err {
+        Errno::NOENT => PlainFolderListError::NotFound,
+        err => PlainFolderListError::Io(err.into()),
+    })?;
+    let segments: Vec<&str> = rel_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for (index, segment) in segments.iter().enumerate() {
+        let is_last = index + 1 == segments.len();
+        fd = openat(
+            &fd,
+            *segment,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|err| match err {
+            Errno::NOENT => PlainFolderListError::NotFound,
+            // With `O_DIRECTORY | O_NOFOLLOW`, a link reports ENOTDIR on Linux,
+            // ELOOP on macOS and EMLINK on some BSDs; they are the same refusal.
+            Errno::LOOP | Errno::MLINK | Errno::NOTDIR => {
+                if is_last {
+                    PlainFolderListError::Symlink
+                } else {
+                    PlainFolderListError::SymlinkTraversal
+                }
+            }
+            err => PlainFolderListError::Io(err.into()),
+        })?;
+    }
+    Ok(fd)
 }
 
 /// O(1) directory stat fingerprint (inode, mtime, ctime) without reading inside.
@@ -1267,6 +1310,44 @@ mod tests {
     use crate::agent_folders::{MARKER_FILE_NAME, create_agent_folder};
     use crate::model::ChangedFileKind;
     use std::os::unix::fs::PermissionsExt;
+
+    thread_local! {
+        static BEFORE_LIST_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs, once, the hook a test armed for the moment between the listing's
+    /// containment check and its read.
+    pub(super) fn run_before_list_open_hook() {
+        if let Some(hook) = BEFORE_LIST_OPEN.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A subfolder swapped for an escaping link between the containment check
+    /// and the read is refused, never listed from outside the folder.
+    #[test]
+    fn listing_subfolder_swapped_for_an_escaping_link_is_refused() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path().join("agent");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+        let folder = root.clone();
+        let elsewhere = outside.clone();
+        BEFORE_LIST_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(folder.join("data")).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, folder.join("data")).unwrap();
+            }));
+        });
+        let result = list_level(&root, "data");
+        assert!(
+            result.is_err(),
+            "a swapped link must be refused, not listed: {result:?}"
+        );
+    }
 
     #[test]
     fn empty_folder_holding_only_marker_lists_nothing() {
