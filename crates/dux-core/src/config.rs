@@ -4965,8 +4965,9 @@ pub fn start_check(config: &Config) -> Result<()> {
 }
 
 /// The problems with `config`'s log files at `paths`: `[logging] path` or `[server]
-/// log_path` naming a file dux keeps for itself, which the log would be written into.
-/// Both surfaces refuse to start, and to reload, with any of them.
+/// log_path` naming a file dux keeps for itself, or the other log's file, which the
+/// log would be written into. Both surfaces refuse to start, and to reload, with any
+/// of them.
 pub(crate) fn log_path_problems(config: &Config, paths: &DuxPaths) -> Vec<StartProblem> {
     use crate::config_auth::Problem;
     // A file as the system finds it: through every link when it exists, else
@@ -4997,22 +4998,31 @@ pub(crate) fn log_path_problems(config: &Config, paths: &DuxPaths) -> Vec<StartP
         crate::client::remotes::remotes_path(&paths.root),
         resolve_control_socket(&paths.root, &config.server.control_socket),
     ];
-    let dux_log = [
-        paths.root.join("dux.log"),
-        crate::logger::resolve_log_path(&config.logging, paths),
-    ];
+    let dux_log = paths.root.join("dux.log");
+    let logging = crate::logger::resolve_log_path(&config.logging, paths);
+    let server_log = crate::logger::resolve_server_log_path(&config.server, paths);
+    // The logging path may name the dux log's own file, so the server log's file
+    // counts as the other's only when it is not that, and it is then the logging
+    // path that is named: the server log's file is where a written logging path
+    // would move the dux log.
+    let mut logging_forbidden = own.to_vec();
+    if identity(&server_log) != identity(&dux_log) {
+        logging_forbidden.push(server_log.clone());
+    }
+    let mut server_forbidden = own.to_vec();
+    server_forbidden.push(dux_log);
     let logs = [
         (
             ["logging", "path"],
             "[logging] path",
-            crate::logger::resolve_log_path(&config.logging, paths),
-            &own[..],
+            logging,
+            logging_forbidden.as_slice(),
         ),
         (
             ["server", "log_path"],
             "[server] log_path",
-            crate::logger::resolve_server_log_path(&config.server, paths),
-            &[&own[..], &dux_log[..]].concat()[..],
+            server_log,
+            server_forbidden.as_slice(),
         ),
     ];
     let mut problems = Vec::new();
@@ -7185,6 +7195,12 @@ mod tests {
                 "server",
                 "ctl.sock".to_string(),
                 Some(("[server] log_path", "ctl.sock")),
+            ),
+            // The server log's own file, which the logging path would replace.
+            (
+                "logging",
+                "server.log".to_string(),
+                Some(("[logging] path", "server.log")),
             ),
             ("logging", "dux.log".to_string(), None),
             ("logging", String::new(), None),
