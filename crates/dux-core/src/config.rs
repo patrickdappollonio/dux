@@ -178,6 +178,7 @@ pub struct Defaults {
     /// The global fallback provider for new agents in projects with no override.
     pub provider: String,
     /// The directory the project browser opens in.
+    #[serde(default, deserialize_with = "deserialize_blank_as_none")]
     pub start_directory: Option<String>,
     /// The folder dux creates new standalone agents' folders in. Unset or
     /// empty means the `agents` folder inside dux's own folder.
