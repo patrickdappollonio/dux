@@ -2390,16 +2390,15 @@ fn plan_in_project(
     } = ask;
     // Rerunning with the folder the first run used is how a review copy is agreed to afterwards,
     // so the project's own folder is not a different folder.
-    let own_folder = path.is_some_and(|path| {
-        let Ok(typed) = output::path_for_target(path, client.remote_name(), cwd) else {
-            return false;
-        };
-        projects(client).is_ok_and(|all| {
-            all.iter().any(|p| {
+    let own_folder = match path {
+        Some(path) => {
+            let typed = output::path_for_target(path, client.remote_name(), cwd)?;
+            projects(client)?.iter().any(|p| {
                 p.id == project.id && crate::project_browser::same_directory(&p.path, &typed)
             })
-        })
-    });
+        }
+        None => false,
+    };
     if let Some(path) = path.filter(|_| !own_folder) {
         return Err(CliError::new(
             Exit::Refused,
@@ -5513,6 +5512,101 @@ mod pull_request_anywhere_tests {
         assert_eq!(
             refused.message,
             "Folder copy needed. To go ahead anyway, run the command again with --review-copy. Nothing was added."
+        );
+    }
+
+    /// A project list git cannot read, and a relative `--path` for another
+    /// machine, are said as what failed instead of as a folder that is already
+    /// a checkout.
+    #[test]
+    fn an_unread_project_list_or_relative_path_is_said_instead_of_already_a_checkout() {
+        let resolve = resolve_reply(r#"[{"id":"p1","name":"app"}]"#, None, None);
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let for_unix = resolve.clone();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/pull-requests/resolve" => Reply::json(200, &for_unix),
+            "/api/v1/projects" => {
+                Reply::json(500, r#"{"message":"The project list could not be read."}"#)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let add = |path: &str| {
+            agents_add(
+                &client,
+                NewAgent::PullRequestAnywhere {
+                    reference: "octo/other#5".to_string(),
+                    path: Some(path.to_string()),
+                    review_copy: ReviewCopy::NotAgreed,
+                },
+                None,
+                Path::new("/"),
+            )
+            .unwrap_err()
+        };
+        let refused = add("/x");
+        assert!(
+            refused.message.contains("The project list could not be read"),
+            "{}",
+            refused.message
+        );
+
+        let (fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":false,"required_here":false,"signed_in":true}"#,
+            ),
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/pull-requests/resolve" => Reply::json(200, &resolve),
+            "/api/v1/projects" => {
+                Reply::json(200, r#"[{"id":"p1","name":"app","path":"/src/app"}]"#)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let _fake = fake;
+        let remote = crate::client::remotes::Remote {
+            url: format!("http://{addr}"),
+            insecure: true,
+            token: None,
+            instance: None,
+        };
+        let remote_client = connect(
+            &Target::Remote {
+                name: "work".to_string(),
+                remote,
+            },
+            Path::new("/nonexistent/dux.lock"),
+        )
+        .unwrap();
+        let refused = agents_add(
+            &remote_client,
+            NewAgent::PullRequestAnywhere {
+                reference: "octo/other#5".to_string(),
+                path: Some("x".to_string()),
+                review_copy: ReviewCopy::NotAgreed,
+            },
+            None,
+            Path::new("/"),
+        )
+        .unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused.message.contains("x is a relative path"),
+            "{}",
+            refused.message
         );
     }
 
