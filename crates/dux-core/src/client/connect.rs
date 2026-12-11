@@ -748,6 +748,15 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
 /// Upper bound in characters for quoting another server's plain-text body.
 const MAX_QUOTED_BODY_CHARS: usize = 200;
 
+/// `text` as another server's sentence quotes it: bidi controls stripped, and
+/// `None` for anything that is not one short single line.
+fn quotable(text: &str) -> Option<String> {
+    let trimmed = crate::bidi::strip_bidi_controls(text.trim());
+    (trimmed.chars().count() <= MAX_QUOTED_BODY_CHARS
+        && !trimmed.chars().any(char::is_control))
+    .then_some(trimmed)
+}
+
 /// A short single-line plain sentence from a non-dux reply, when the other side
 /// sent one rather than HTML, raw JSON, or a multi-line dump.
 fn short_plain_quote(reply: &Response) -> Option<String> {
@@ -762,14 +771,7 @@ fn short_plain_quote(reply: &Response) -> Option<String> {
         }
         text
     };
-    let trimmed = crate::bidi::strip_bidi_controls(raw.trim());
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_control)
-        || trimmed.chars().count() > MAX_QUOTED_BODY_CHARS
-    {
-        return None;
-    }
-    Some(trimmed)
+    quotable(&raw).filter(|trimmed| !trimmed.is_empty())
 }
 
 pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
@@ -833,9 +835,10 @@ pub(crate) fn reply_sentence(reply: &Response) -> String {
         if let Some(text) = json
             .get("message")
             .and_then(|v| v.as_str())
+            .and_then(quotable)
             .filter(|s| !s.is_empty())
         {
-            return text.to_string();
+            return text;
         }
         if let Some(code) = json.get("error").and_then(|v| v.as_str()) {
             if let Some(sentence) = coded_sentence(code, &json) {
@@ -844,12 +847,8 @@ pub(crate) fn reply_sentence(reply: &Response) -> String {
             return code.to_string();
         }
     }
-    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
-    if text.is_empty() {
-        format!("dux answered with HTTP status {}", reply.status)
-    } else {
-        text
-    }
+    short_plain_quote(reply)
+        .unwrap_or_else(|| format!("dux answered with HTTP status {}", reply.status))
 }
 
 #[cfg(test)]
@@ -1382,6 +1381,30 @@ mod tests {
 
     fn envelope(reason: &str, message: &str) -> String {
         serde_json::json!({ "error": reason, "message": message }).to_string()
+    }
+
+    /// A sentence the command line prints from another dux's reply is one
+    /// short plain line: longer text, a control character or a multi-line
+    /// body falls back to the HTTP status, and bidi controls are stripped.
+    #[test]
+    fn a_replys_sentence_is_short_plain_and_never_carries_controls() {
+        let said = |body: &str| reply_sentence(&answered(418, &[], body));
+        for body in [
+            serde_json::json!({
+                "message": "a".repeat(MAX_QUOTED_BODY_CHARS + 1)
+            })
+            .to_string(),
+            r#"{"message":"a\u001b[31mb"}"#.to_string(),
+            "b".repeat(MAX_QUOTED_BODY_CHARS + 1),
+            "one\ntwo".to_string(),
+        ] {
+            assert_eq!(said(&body), "dux answered with HTTP status 418", "{body}");
+        }
+        assert_eq!(said(r#"{"message":"Said."}"#), "Said.");
+        assert_eq!(said("Said."), "Said.");
+        assert_eq!(said(""), "dux answered with HTTP status 418");
+        assert_eq!(said("a\u{202e}b"), "ab");
+        assert_eq!(said(r#"{"message":"a\u202eb"}"#), "ab");
     }
 
     /// Each reason, sent alone with its status and a sentence, exits as the
