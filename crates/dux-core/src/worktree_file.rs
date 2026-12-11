@@ -1004,19 +1004,83 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
         if !last {
             // `O_NOFOLLOW` so a component swapped for a link after the
             // containment check fails the create instead of being descended.
-            fd = rustix::fs::openat(
+            match rustix::fs::openat(
                 &fd,
                 name,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 Mode::empty(),
-            )
-            .map_err(|e| {
-                anyhow::Error::new(std::io::Error::from(e))
-                    .context(format!("cannot create directory {rel_path}"))
-            })?;
+            ) {
+                Ok(opened) => fd = opened,
+                // `O_DIRECTORY | O_NOFOLLOW` reports ENOTDIR for a link on Linux,
+                // ELOOP on macOS and EMLINK on some BSDs: the same refusal,
+                // which the second attempt resolves past.
+                Err(
+                    rustix::io::Errno::NOTDIR
+                    | rustix::io::Errno::LOOP
+                    | rustix::io::Errno::MLINK,
+                ) => {
+                    let prefix: PathBuf = components[..=index].iter().collect();
+                    fd = open_linked_dir(&fd, name, &worktree.join(&prefix), worktree, rel_path)?;
+                }
+                Err(e) => {
+                    return Err(anyhow::Error::new(std::io::Error::from(e))
+                        .context(format!("cannot create directory {rel_path}")));
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Open `name` inside `dir` as a directory when `O_NOFOLLOW` refused it as a link:
+/// the link is descended only when `resolved_as` resolves inside `worktree`, and the
+/// handle is checked to be the directory that resolution names, so a link swapped in
+/// between cannot move the create outside.
+fn open_linked_dir(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    resolved_as: &Path,
+    worktree: &Path,
+    rel_path: &str,
+) -> anyhow::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    let cannot = |e: rustix::io::Errno| {
+        anyhow::Error::new(std::io::Error::from(e))
+            .context(format!("cannot create directory {rel_path}"))
+    };
+    let real_worktree = std::fs::canonicalize(worktree)
+        .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    let real = std::fs::canonicalize(resolved_as)
+        .map_err(|e| anyhow::Error::new(e).context(format!("cannot create directory {rel_path}")))?;
+    let real_rel = real.strip_prefix(&real_worktree).ok();
+    match real_rel {
+        Some(rel) if !crate::git::has_git_component(rel) => {}
+        Some(_) => {
+            return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                path: rel_path.to_string(),
+            }));
+        }
+        None => {
+            return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                path: rel_path.to_string(),
+            }));
+        }
+    }
+    let fd = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(cannot)?;
+    let pinned = rustix::fs::fstat(&fd).map_err(cannot)?;
+    let named = rustix::fs::stat(&real).map_err(cannot)?;
+    if pinned.st_dev != named.st_dev || pinned.st_ino != named.st_ino {
+        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+            path: rel_path.to_string(),
+        }));
+    }
+    Ok(fd)
 }
 
 /// Identifies which end of [`rename_entry`] a failure belongs to while keeping the
@@ -2138,6 +2202,17 @@ mod tests {
         let dir = worktree();
         create_dir(dir.path(), "a/b/c").unwrap();
         assert!(dir.path().join("a/b/c").is_dir());
+    }
+
+    /// A link that stays inside the worktree is descended, as `create_file`
+    /// descends one; only a link out of it is refused.
+    #[test]
+    fn create_dir_through_a_link_that_stays_inside() {
+        let dir = worktree();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+        create_dir(dir.path(), "link/inner/deeper").unwrap();
+        assert!(dir.path().join("real/inner/deeper").is_dir());
     }
 
     #[test]
