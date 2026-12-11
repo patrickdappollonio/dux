@@ -724,10 +724,11 @@ mod tests {
     use crate::config::Config;
     use crate::model::{ProviderKind, SessionStatus};
 
-    /// A database the reload cannot read its projects from leaves the list
-    /// to the apply instead of failing the reload its sync already wrote.
+    /// A database the reload cannot read its projects from hands back no list:
+    /// the terminal UI keeps the list on screen and asks for another reload,
+    /// and `dux server` builds the list when the reload applies.
     #[test]
-    fn a_reload_list_that_cannot_be_read_is_left_to_the_apply() {
+    fn a_reload_list_that_cannot_be_read_leaves_the_list_on_screen_and_to_the_apply() {
         let dir = tempdir().unwrap();
         let db = dir.path().join("sessions.sqlite3");
         let store = crate::storage::SessionStore::open(&db).unwrap();
