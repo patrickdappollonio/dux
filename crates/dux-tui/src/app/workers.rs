@@ -2923,21 +2923,20 @@ mod tests {
             .collect()
     }
 
-    /// A project is removed while a reload is asked for, and the removal's
-    /// answer is landed before the reload's: once settled, and after one more
-    /// reload, the project is gone from the list on screen, the database and
-    /// the file, and it never came back onto the list on the way.
+    /// A reload is asked for while a project removal's record is being written:
+    /// the reload waits for that write, and once the reload it held has run, the
+    /// project is gone from the list on screen, the database and the file, and it
+    /// never came back onto the list on the way.
     #[test]
-    fn a_project_removed_around_a_reload_whose_own_answer_lands_first_stays_removed() {
+    fn a_project_removed_while_its_record_is_written_stays_removed_once_the_reload_it_holds_runs() {
         let (mut app, removed) = app_with_one_project();
         let mut check = p1_never_comes_back();
-        change_around_a_reload(
+        reload_while_the_record_is_written(
             &mut app,
             |app| {
                 app.run_remove_project(&removed)
                     .expect("the removal is asked for");
             },
-            FirstAnswer::TheChange,
             &mut check,
         );
         assert_p1_gone_everywhere(&app);
@@ -2946,12 +2945,25 @@ mod tests {
         assert_p1_gone_everywhere(&app);
     }
 
-    /// Which of two answers a test lands first: a project change's record
-    /// write, or a reload asked for while that record was being written.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum FirstAnswer {
-        TheChange,
-        TheReload,
+    /// A project removal is asked for while a reload runs: the removal waits
+    /// for the reload, and once it has landed, the project is gone from the list
+    /// on screen, the database and the file, and it never came back.
+    #[test]
+    fn a_project_removed_while_a_reload_runs_stays_removed_once_it_lands() {
+        let (mut app, removed) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.run_remove_project(&removed)
+                    .expect("the removal is asked for");
+            },
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
     }
 
     /// An app whose list holds the project `p1`, read from config.toml by a
@@ -3020,34 +3032,66 @@ mod tests {
         }
     }
 
-    /// Ask for a project change through `change`, ask for a reload while its
-    /// record is being written, land the change's answer and the reload's with
-    /// `first` first, and settle, running `check` after every event. A reload
-    /// that has not started when the change's record is written has no answer
-    /// to land first.
-    fn change_around_a_reload(
-        app: &mut App,
-        change: impl FnOnce(&mut App),
-        first: FirstAnswer,
-        check: &mut impl FnMut(&App),
-    ) {
-        change(app);
-        let written = loop {
+    /// The event that says a project change's record reached the session
+    /// database.
+    fn next_record_written(app: &App) -> WorkerEvent {
+        loop {
             let event = app
                 .engine
                 .worker_rx
                 .recv_timeout(std::time::Duration::from_secs(30))
                 .expect("the change writes its record");
             if matches!(event, WorkerEvent::ProjectPersistenceCompleted { .. }) {
-                break event;
+                return event;
             }
-        };
-        ask_for_a_reload(app);
-        if first == FirstAnswer::TheReload && app.engine.reloading {
-            let read = next_reload_read(app);
-            land_watching(app, read, check);
         }
+    }
+
+    /// Ask for a project change through `change`, ask for a reload while its
+    /// record is being written, land that write, and settle, running `check`
+    /// after every event. The reload waits for the write instead of running
+    /// while the old list could still be saved back.
+    fn reload_while_the_record_is_written(
+        app: &mut App,
+        change: impl FnOnce(&mut App),
+        check: &mut impl FnMut(&App),
+    ) {
+        change(app);
+        let written = next_record_written(app);
+        ask_for_a_reload(app);
+        assert!(
+            !app.engine.reloading,
+            "the reload waits for the record's write"
+        );
+        assert!(
+            app.engine.reload_origin.waits_for_project_writes(),
+            "the reload is held for the record's write"
+        );
         land_watching(app, written, check);
+        settle_watching(app, check);
+    }
+
+    /// Ask for a reload, ask for a project change through `change` while it
+    /// runs, and settle, running `check` after every event. The change waits
+    /// for the reload and runs once it has landed.
+    fn change_while_a_reload_runs(
+        app: &mut App,
+        change: impl FnOnce(&mut App),
+        check: &mut impl FnMut(&App),
+    ) {
+        ask_for_a_reload(app);
+        let read = next_reload_read(app);
+        assert!(app.engine.reloading, "the reload runs");
+        change(app);
+        assert!(
+            !app.engine.deferred_commands.is_empty(),
+            "the change waits for the reload"
+        );
+        land_watching(app, read, check);
+        assert!(
+            app.engine.deferred_commands.is_empty(),
+            "the change ran once the reload landed"
+        );
         settle_watching(app, check);
     }
 
@@ -3075,29 +3119,6 @@ mod tests {
             !in_file.contains(&"p1".to_string()),
             "config.toml: {in_file:?}"
         );
-    }
-
-    /// A project is removed while a reload is asked for, and the reload's
-    /// answer is landed before the removal's: once settled, and after one more
-    /// reload, the project is gone from the list on screen, the database and
-    /// the file, and it never came back onto the list on the way.
-    #[test]
-    fn a_project_removed_around_a_reload_whose_answer_lands_first_stays_removed() {
-        let (mut app, removed) = app_with_one_project();
-        let mut check = p1_never_comes_back();
-        change_around_a_reload(
-            &mut app,
-            |app| {
-                app.run_remove_project(&removed)
-                    .expect("the removal is asked for");
-            },
-            FirstAnswer::TheReload,
-            &mut check,
-        );
-        assert_p1_gone_everywhere(&app);
-        ask_for_a_reload(&mut app);
-        settle_watching(&mut app, &mut check);
-        assert_p1_gone_everywhere(&app);
     }
 
     /// The auto-reopen setting of `p1`, as the database and config.toml hold it.
@@ -3128,29 +3149,45 @@ mod tests {
         assert!(!status.contains("could not be updated"), "status: {status}");
     }
 
-    /// A project setting changed while a reload is asked for, landing each
-    /// answer first in turn: once settled, the database and config.toml hold
-    /// the setting, and the status line never said config.toml could not be
-    /// updated.
+    /// A project setting is changed while its record is being written, with a
+    /// reload asked for meanwhile: the reload waits for that write, and once it
+    /// has run, the database and config.toml hold the setting, and the status
+    /// line never said config.toml could not be updated.
     #[test]
-    fn a_project_setting_changed_around_a_reload_lands_in_the_database_and_the_file() {
-        for first in [FirstAnswer::TheChange, FirstAnswer::TheReload] {
-            let (mut app, project) = app_with_one_project();
-            change_around_a_reload(
-                &mut app,
-                |app| {
-                    app.toggle_project_auto_reopen_agents_for(&project)
-                        .expect("the change is asked for");
-                },
-                first,
-                &mut config_never_said_unwritten,
-            );
-            assert_eq!(
-                stored_and_filed_auto_reopen(&app),
-                (Some(false), Some(false)),
-                "{first:?} first"
-            );
-        }
+    fn a_project_setting_changed_while_its_record_is_written_lands_in_the_database_and_the_file() {
+        let (mut app, project) = app_with_one_project();
+        reload_while_the_record_is_written(
+            &mut app,
+            |app| {
+                app.toggle_project_auto_reopen_agents_for(&project)
+                    .expect("the change is asked for");
+            },
+            &mut config_never_said_unwritten,
+        );
+        assert_eq!(
+            stored_and_filed_auto_reopen(&app),
+            (Some(false), Some(false))
+        );
+    }
+
+    /// A project setting is changed while a reload runs: the change waits for
+    /// the reload, and once it has landed, the database and config.toml hold the
+    /// setting, and the status line never said config.toml could not be updated.
+    #[test]
+    fn a_project_setting_changed_while_a_reload_runs_lands_in_the_database_and_the_file() {
+        let (mut app, project) = app_with_one_project();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.toggle_project_auto_reopen_agents_for(&project)
+                    .expect("the change is asked for");
+            },
+            &mut config_never_said_unwritten,
+        );
+        assert_eq!(
+            stored_and_filed_auto_reopen(&app),
+            (Some(false), Some(false))
+        );
     }
 
     fn test_session(worktree: &Path) -> AgentSession {
