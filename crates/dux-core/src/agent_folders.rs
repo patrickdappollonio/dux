@@ -518,8 +518,9 @@ fn remove_created_folder_with(
 }
 
 /// Deletes the folder tree at `path` without following a symbolic link or
-/// entering another filesystem, for a tree dux did not create: a folder with
-/// another filesystem mounted in it is kept.
+/// entering another filesystem, for a tree dux did not create: at a mount it
+/// stops there, the error says where, and nothing on the other filesystem is
+/// deleted.
 ///
 /// # Errors
 ///
