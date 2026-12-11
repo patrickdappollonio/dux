@@ -2891,6 +2891,13 @@ impl Engine {
     /// Written lazily: the queue coalesces toggles and logs a disk failure, with no rollback.
     fn set_changes_pane_visible(&mut self, visibility: PaneVisibility) -> WireStatus {
         let visible = visibility == PaneVisibility::Shown;
+        // The engine decides what the pane's visibility means for its own work,
+        // such as the plain-folder watch, as the terminal UI's toggle does.
+        self.set_changes_pane_visibility(if visible {
+            crate::engine::ChangesPaneVisibility::Shown
+        } else {
+            crate::engine::ChangesPaneVisibility::Hidden
+        });
         // Idempotent: skip the disk write when nothing changes (also blunts a
         // client that spams the toggle).
         if self.config.ui.show_changes_pane == visible {
@@ -7702,6 +7709,46 @@ mod tests {
             repeat_status.message.contains("Preferences"),
             "already-hidden message must point at Preferences, got: {}",
             repeat_status.message
+        );
+    }
+
+    /// Hiding the Changes pane from the browser stops the plain-folder watch,
+    /// as the terminal UI's toggle does, and showing it again resumes it.
+    #[test]
+    fn a_web_changes_pane_toggle_stops_and_resumes_the_plain_folder_watch() {
+        let (mut engine, tmp) = test_engine();
+        let created = crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+            .expect("the folder");
+        let folder = created.path.to_string_lossy().into_owned();
+        let mut session = crate::engine::test_support::sample_standalone_session("otter", &folder);
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: folder,
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.folder_repo_statuses.insert(
+            "otter".to_string(),
+            crate::git::FolderRepoStatus::NoRepo,
+        );
+        let _ = engine.set_watched_session(Some("otter"));
+        let watched = |engine: &Engine| engine.watched_worktree_path();
+        assert_eq!(watched(&engine).as_deref(), Some(created.path.as_path()));
+        engine
+            .apply_wire(WireCommand::SetChangesPaneVisible { visible: false })
+            .expect("hide the pane");
+        assert_eq!(
+            watched(&engine),
+            None,
+            "hiding stops watching the dux-created plain folder"
+        );
+        engine
+            .apply_wire(WireCommand::SetChangesPaneVisible { visible: true })
+            .expect("show the pane");
+        assert_eq!(
+            watched(&engine).as_deref(),
+            Some(created.path.as_path()),
+            "showing watches it again"
         );
     }
 
