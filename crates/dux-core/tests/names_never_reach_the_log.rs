@@ -18,7 +18,7 @@ fn a_name_that_is_not_a_setting_name_never_reaches_the_log() {
         path: dir.path().join("dux.log").to_string_lossy().into_owned(),
         ..Default::default()
     };
-    dux_core::logger::init(&logging, &paths);
+    let _ = dux_core::logger::init(&logging, &paths);
     let tokens = name_tokens();
     for token in &tokens {
         let quoted = toml::Value::String(token.clone()).to_string();

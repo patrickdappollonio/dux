@@ -16,7 +16,7 @@ fn a_load_logs_its_recovery_once_whatever_read_the_file_before() {
         path: dir.path().join("dux.log").to_string_lossy().into_owned(),
         ..Default::default()
     };
-    dux_core::logger::init(&logging, &paths);
+    let _ = dux_core::logger::init(&logging, &paths);
     let body = "[ui]\nleft_width_pct = \"wide\"\n";
     std::fs::write(&paths.config_path, body).unwrap();
 

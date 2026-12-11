@@ -36,31 +36,34 @@ struct Logger {
 
 /// Opens the log file the config names and installs the process-wide logger, with its level,
 /// rotation and panic hook; a file that cannot be opened leaves logging off and is said
-/// on stderr, where dux's other startup problems are reported.
-pub fn init(config: &LoggingConfig, paths: &DuxPaths) {
+/// on stderr. Returns that sentence too, so the terminal UI's status line holds it.
+pub fn init(config: &LoggingConfig, paths: &DuxPaths) -> Option<String> {
     let path = resolve_log_path(config, paths);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     set_level(&config.level);
     set_rotation(config);
-    match RotatingLog::open(path.clone(), Arc::clone(&ROTATION)) {
+    let failure = match RotatingLog::open(path.clone(), Arc::clone(&ROTATION)) {
         Ok(log) => {
             let _ = LOGGER.set(Logger { log });
             info(&format!("logger initialized at {}", path.display()));
+            None
         }
         Err(err) => {
-            let _ = writeln!(
-                std::io::stderr(),
+            let message = format!(
                 "dux could not open its log at {}: {err}. It runs without logging; change \
                  [logging] path to somewhere dux can write, then start dux again.",
                 path.display()
             );
+            let _ = writeln!(std::io::stderr(), "{message}");
+            Some(message)
         }
-    }
+    };
     // Installed whatever the open did: a panic still reaches stderr through the
     // previous hook, with or without a log to write to.
     install_panic_hook();
+    failure
 }
 
 /// Route every panic through the log file before the default hook prints it to
@@ -966,7 +969,9 @@ mod tests {
             ..Default::default()
         };
 
-        init(&config, &paths);
+        // What the caller can say itself, like the TUI's status line.
+        let reported = init(&config, &paths).unwrap_or_default();
+        fs::write(root.join("reported"), reported).unwrap();
 
         // Reached only when a log dux cannot open still leaves it running.
         fs::write(root.join("after-init"), "yes").unwrap();
@@ -1004,6 +1009,9 @@ mod tests {
             dir.path().join("after-init").exists(),
             "dux did not start without the log: {stderr}"
         );
+        let reported = fs::read_to_string(dir.path().join("reported")).unwrap();
+        assert!(reported.contains("not-a-folder"), "{reported}");
+        assert!(reported.contains("os error"), "{reported}");
     }
 
     /// The rotation tests drive a [`RotatingLog`] directly rather than the

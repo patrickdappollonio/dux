@@ -4842,6 +4842,7 @@ fn boot_status(
     live: dux_core::statusline::LiveStatusKeys,
     orientation: impl Into<String>,
     trap_warning: Option<String>,
+    log_warning: Option<String>,
     theme_warning: Option<String>,
     socket_warning: Option<String>,
 ) -> KeyedStatusController {
@@ -4853,6 +4854,11 @@ fn boot_status(
     // The pane-chord trap expires like any warning; the theme warning outranks it.
     if let Some(message) = trap_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
+    }
+    // The log stays unopened until dux starts again, so it holds the line.
+    if let Some(message) = log_warning {
+        status.set(Instant::now(), None, StatusTone::Warning, message);
+        status.pin();
     }
     if let Some(message) = theme_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
@@ -4879,7 +4885,7 @@ impl App {
     ) -> Result<Self> {
         let mut config = ensure_config(&paths)?;
 
-        logger::init(&config.logging, &paths);
+        let log_warning = logger::init(&config.logging, &paths);
         logger::info("bootstrapping dux");
 
         if let Err(msg) = validate_keys(&config.keys) {
@@ -4937,6 +4943,7 @@ impl App {
             live_status_keys.clone(),
             initial_status,
             key_bindings_warning(&bindings, &config),
+            log_warning,
             theme_warning,
             socket_warning,
         );
@@ -5345,6 +5352,7 @@ impl App {
             engine.live_status_keys.clone(),
             "Web server stopped. Your agents kept running, so you can reconnect to any session to pick up where it left off.",
             key_bindings_warning(&bindings, &engine.config),
+            None,
             theme_warning,
             None,
         );
@@ -12986,6 +12994,7 @@ mod pinned_warning_tests {
             None,
             None,
             None,
+            None,
         );
         let _ = status.tick(t0 + WINDOW * 4, dux_core::statusline::BUSY_TIMEOUT);
         assert_eq!(
@@ -13003,6 +13012,7 @@ mod pinned_warning_tests {
             LiveStatusKeys::default(),
             "Press ? for help.",
             None,
+            None,
             Some("Theme 'nope' could not be loaded.".to_string()),
             None,
         );
@@ -13014,6 +13024,34 @@ mod pinned_warning_tests {
         );
     }
 
+    /// A log dux could not open says so on the line, with its path and the
+    /// reason, and keeps saying it: it stays true until dux starts again.
+    #[test]
+    fn the_boot_status_holds_an_unopenable_log_warning_past_every_window() {
+        let t0 = Instant::now();
+        let mut status = boot_status(
+            WINDOW,
+            LiveStatusKeys::default(),
+            "Press ? for help.",
+            None,
+            Some(
+                "dux could not open its log at /read-only/dux.log: os error 13. It runs without \
+                 logging; change [logging] path to somewhere dux can write, then start dux again."
+                    .to_string(),
+            ),
+            None,
+            None,
+        );
+        let _ = status.tick(t0 + WINDOW * 4, dux_core::statusline::BUSY_TIMEOUT);
+        assert!(
+            status.message().contains("could not open its log at"),
+            "a log that will not open is still true tomorrow: {}",
+            status.message()
+        );
+        assert!(status.message().contains("/read-only/dux.log"));
+        assert!(status.message().contains("os error 13"));
+    }
+
     /// A dux that started without its control socket says so on the line, and
     /// keeps saying it: it stays true until dux starts again.
     #[test]
@@ -13023,6 +13061,7 @@ mod pinned_warning_tests {
             WINDOW,
             LiveStatusKeys::default(),
             "Press ? for help.",
+            None,
             None,
             None,
             Some("dux is running without its control socket: the path is too long.".to_string()),
