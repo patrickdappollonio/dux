@@ -279,7 +279,7 @@ impl App {
             path: entry.path.clone(),
             label: entry.label.clone(),
             branch: entry.branch.clone(),
-            dirty: entry.dirty,
+            dirty: entry.dirty.clone(),
             // Default ON, matching the web dialog's checkbox: this surface
             // exists to delete a branch by hand, so the common case is default.
             delete_branch: true,
@@ -514,7 +514,7 @@ mod tests {
             path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
             label: format!("br-{name}"),
             branch: Some(format!("br-{name}")),
-            dirty: false,
+            dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: attached.map(str::to_string),
             being_removed: false,
             busy: busy.map(str::to_string),
@@ -618,7 +618,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: branch.unwrap_or("detached abc1234").to_string(),
             branch: branch.map(str::to_string),
-            dirty: state == crate::app::test_support::WorktreeState::Dirty,
+            dirty: state,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
             busy: None,

@@ -312,7 +312,7 @@ fn classify_managed_worktrees(
         worktree_path: entry.path.to_string_lossy().to_string(),
         branch_name: entry.label,
         branch: entry.branch,
-        dirty: entry.dirty,
+        dirty: entry.dirty.has_uncommitted_work(),
         agent_id: entry.attached_session_id,
     })
     .collect();

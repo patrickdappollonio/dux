@@ -198,7 +198,7 @@ fn managed(name: &str, branch: &str) -> dux_core::worktree_manager::ManagedWorkt
         path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
         label: branch.to_string(),
         branch: Some(branch.to_string()),
-        dirty: false,
+        dirty: dux_core::worktree_manager::DirtyState::Clean,
         attached_session_id: None,
         being_removed: false,
         busy: None,

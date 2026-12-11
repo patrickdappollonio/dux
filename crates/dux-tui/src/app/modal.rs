@@ -1004,7 +1004,7 @@ pub(super) mod tests {
                     path: PathBuf::from("/tmp/worktrees/demo/free"),
                     label: "free".to_string(),
                     branch: Some("free".to_string()),
-                    dirty: false,
+                    dirty: dux_core::worktree_manager::DirtyState::Clean,
                     delete_branch: true,
                     focus: DeleteWorktreeFocus::Cancel,
                 })),

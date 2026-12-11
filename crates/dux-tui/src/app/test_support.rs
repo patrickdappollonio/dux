@@ -42,12 +42,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tempfile::tempdir;
 
-/// Whether a worktree a test builds has uncommitted changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WorktreeState {
-    Dirty,
-    Clean,
-}
+/// Whether a worktree a test builds has uncommitted changes, or was never
+/// checked: the manager's own three answers.
+pub(crate) use dux_core::worktree_manager::DirtyState as WorktreeState;
 
 pub(crate) fn default_bindings() -> RuntimeBindings {
     RuntimeBindings::new(|action| {

@@ -1240,7 +1240,7 @@ fn the_delete_worktree_dialog_chips_the_worktree_its_path_and_its_branch() {
             path: std::path::PathBuf::from("/srv/wt/free-dw"),
             label: "br-dw".to_string(),
             branch: Some("br-dw".to_string()),
-            dirty: true,
+            dirty: dux_core::worktree_manager::DirtyState::Dirty,
             delete_branch: true,
             focus: DeleteWorktreeFocus::Cancel,
         })),

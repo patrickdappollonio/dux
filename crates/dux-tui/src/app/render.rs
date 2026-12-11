@@ -1536,6 +1536,10 @@ pub(super) const DELETE_WORKTREE_DIRTY: &str = "This worktree has uncommitted ch
 pub(super) const DELETE_WORKTREE_DETACHED: &str = "This worktree is not on a branch, so there is no branch to keep or delete. Only \
      the working directory is removed.";
 
+/// A worktree dux could not check: removal is forced, so it is listed as
+/// possibly holding work, and git's reason follows this lead.
+pub(super) const DELETE_WORKTREE_UNCHECKED: &str = "dux could not check this worktree for uncommitted changes, so some may go with it: ";
+
 #[cfg(test)]
 pub(super) fn delete_worktree_branch_line(
     branch: &str,
@@ -7788,7 +7792,7 @@ impl App {
         // Dirtiness and the holding agent appear here because the web's list
         // carries both; the two managers show the same facts.
         let mut suffix_spans = Vec::new();
-        if entry.dirty {
+        if entry.dirty.has_uncommitted_work() {
             suffix_spans.push(Span::styled(
                 "  uncommitted changes",
                 Style::default().fg(self.theme.warning_fg),
@@ -8193,7 +8197,15 @@ impl App {
                 Style::default().fg(self.theme.warning_fg),
             ),
         ]));
-        if prompt.dirty {
+        if let Some(reason) = prompt.dirty.unchecked_reason() {
+            body_lines.push(Line::from(Span::styled(
+                format!(
+                    " {DELETE_WORKTREE_UNCHECKED}{}.",
+                    reason.trim_end_matches('.')
+                ),
+                Style::default().fg(self.theme.warning_fg),
+            )));
+        } else if prompt.dirty.has_uncommitted_work() {
             body_lines.push(Line::from(Span::styled(
                 format!(" {DELETE_WORKTREE_DIRTY}"),
                 Style::default().fg(self.theme.warning_fg),
@@ -31096,7 +31108,7 @@ mod tests {
                 path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
                 label: branch.unwrap_or("detached 1a2b3c4").to_string(),
                 branch: branch.map(str::to_string),
-                dirty: state == crate::app::test_support::WorktreeState::Dirty,
+                dirty: state,
                 delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
                 focus: super::DeleteWorktreeFocus::Cancel,
             }))
@@ -31151,6 +31163,29 @@ mod tests {
         assert!(
             screen.contains("is kept"),
             "with the checkbox off the branch survives, and the copy says so:\n{screen}"
+        );
+
+        app.prompt = confirm(
+            &app,
+            Some("free"),
+            crate::app::test_support::WorktreeState::Unchecked(
+                "git status failed for /tmp/worktrees/demo/free: fatal: not a git repository"
+                    .to_string(),
+            ),
+            dux_core::worktree_manager::BranchRemoval::Delete,
+        );
+        let screen = rendered_screen(&mut app);
+        assert!(
+            screen.contains("could not check this worktree"),
+            "an unchecked worktree says dux could not check it:\n{screen}"
+        );
+        assert!(
+            screen.contains("not a git repository"),
+            "and gives the reason it could not:\n{screen}"
+        );
+        assert!(
+            !screen.contains("This worktree has uncommitted changes"),
+            "it never claims to have checked:\n{screen}"
         );
 
         app.prompt = confirm(

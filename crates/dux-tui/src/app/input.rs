@@ -28304,7 +28304,7 @@ cyan = "#00ffff"
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: name.to_string(),
             branch: Some(name.to_string()),
-            dirty: false,
+            dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
             busy: None,

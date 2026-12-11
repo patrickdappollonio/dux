@@ -2547,7 +2547,9 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
     /// The branch the worktree is on, `None` when detached; it decides whether
     /// the branch checkbox exists at all.
     pub(crate) branch: Option<String>,
-    pub(crate) dirty: bool,
+    /// Whether the worktree holds uncommitted work, or why dux could not check
+    /// it; the confirmation says which.
+    pub(crate) dirty: dux_core::worktree_manager::DirtyState,
     pub(crate) delete_branch: bool,
     pub(crate) focus: DeleteWorktreeFocus,
 }

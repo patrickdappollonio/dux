@@ -646,7 +646,7 @@ mod tests {
                     path: std::path::PathBuf::from("/tmp/worktrees/demo/some-long-branch"),
                     label: "some-long-branch".to_string(),
                     branch: Some("some-long-branch".to_string()),
-                    dirty: true,
+                    dirty: dux_core::worktree_manager::DirtyState::Dirty,
                     delete_branch: true,
                     focus: DeleteWorktreeFocus::Cancel,
                 })),
