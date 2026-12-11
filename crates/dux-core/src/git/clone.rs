@@ -444,7 +444,12 @@ impl StderrTail {
     fn push(&mut self, chunk: &[u8]) {
         self.0.extend_from_slice(chunk);
         if self.0.len() > Self::KEEP {
-            let excess = self.0.len() - Self::KEEP;
+            let mut excess = self.0.len() - Self::KEEP;
+            // A cut inside a character would start the tail with its
+            // continuation bytes, so the whole character goes.
+            while excess < self.0.len() && self.0[excess] & 0b1100_0000 == 0b1000_0000 {
+                excess += 1;
+            }
             self.0.drain(..excess);
         }
     }
@@ -1230,5 +1235,28 @@ mod tests {
             &[("GIT_SSH_COMMAND", &ssh)],
         );
         assert_eq!(late, Err(CloneError::Stopped));
+    }
+
+    /// The retained tail is the end of what git printed, cut to its bound: a cut
+    /// that falls inside a character drops the whole character rather than
+    /// starting the sentence the user reads with half of one.
+    #[test]
+    fn a_clone_failure_tail_never_starts_inside_a_character() {
+        let mut tail = StderrTail::default();
+        let mut said = String::from("é");
+        said.push_str(&"a".repeat(StderrTail::KEEP - 1));
+        tail.push(said.as_bytes());
+        // `é` is two bytes, so the byte the cut falls on is its second half.
+        let text = String::from_utf8(tail.0.clone()).expect("the tail is whole characters");
+        assert!(
+            text.starts_with('a'),
+            "the retained tail must drop the whole character, got {:?}",
+            &text[..text.len().min(4)]
+        );
+        let status = std::process::Command::new("true").status().unwrap();
+        assert!(
+            !tail.failure(status).contains('\u{FFFD}'),
+            "the failure must not open with a replacement character"
+        );
     }
 }
