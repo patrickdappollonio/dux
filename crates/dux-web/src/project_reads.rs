@@ -550,6 +550,7 @@ fn worktree_error_response(
 ) -> Response {
     use dux_core::worktree_manager::RemovalError;
     match error {
+        RemovalError::Mounted(prose) => Answer::prose(Reason::Refused, prose).into_response(),
         RemovalError::InTheWay(prose) => Answer::prose(Reason::InTheWay, prose).into_response(),
         RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
@@ -1714,6 +1715,7 @@ fn leftover_outcome_response(
         LeftoverRemovalOutcome::HoldsProjectCheckout
         | LeftoverRemovalOutcome::Symlink
         | LeftoverRemovalOutcome::Registered
+        | LeftoverRemovalOutcome::Mounted { .. }
         | LeftoverRemovalOutcome::HoldsCheckout { .. } => {
             Answer::status_text(Reason::Refused, report.message).into_response()
         }

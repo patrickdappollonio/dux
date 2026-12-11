@@ -243,6 +243,9 @@ The manager checks again at the moment you confirm, and a few rules keep it safe
   a new agent, a standalone agent, a relaunch, a terminal or a project added there is refused
   and says why.
 - A worktree that holds a dux project's repository is never removed.
+- A worktree with another filesystem mounted at or inside it is never removed, because git
+  would delete everything on it: dux names the mount and says to unmount it and try again.
+  Deleting an agent and removing a project refuse the same way.
 
 > [!TIP]
 > This is where you remove the branch of a worktree that has no agent. For a worktree that

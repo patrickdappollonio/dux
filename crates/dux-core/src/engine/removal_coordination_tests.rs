@@ -613,3 +613,60 @@ fn a_second_delete_of_an_agent_being_removed_is_refused_with_the_first_operation
         "the refused delete left no record"
     );
 }
+
+/// The worktree manager never hands a worktree with another filesystem mounted
+/// inside it to `git worktree remove --force`: the removal is refused with the
+/// sentence that names the mount, and nothing there is deleted.
+#[test]
+fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
+    use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalError};
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let worktree = tmp.path().join("worktrees").join("p1-name").join("mounted");
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "mounted",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+    std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+
+    let ticket = match engine
+        .admit_manager_removal("p1", &worktree, BranchRemoval::Keep)
+        .expect("known project")
+    {
+        RemovalAdmission::Admitted(ticket) => ticket,
+        RemovalAdmission::Refused(outcome) => panic!("a free worktree is admitted: {outcome:?}"),
+    };
+    let refused = {
+        let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+        ticket
+            .run()
+            .expect_err("a worktree with a mount inside it is kept")
+    };
+    let text = refused.to_string();
+    assert!(
+        text.contains(&worktree.join("deep/mnt").display().to_string()),
+        "{text}"
+    );
+    assert!(
+        text.contains("another filesystem is mounted inside it"),
+        "{text}"
+    );
+    assert!(text.contains("Unmount it and try again"), "{text}");
+    assert!(matches!(refused, RemovalError::Mounted(_)), "{refused:?}");
+    assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
+    assert!(
+        registered_worktrees(&repo).contains(&worktree),
+        "git still lists the worktree"
+    );
+}

@@ -3892,6 +3892,77 @@ mod tests {
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
 
+    /// A create that fails takes its worktree back through the same removal,
+    /// which refuses a worktree with another filesystem mounted inside it and
+    /// says what to do, rather than letting git delete into the mount.
+    #[test]
+    fn a_failed_create_keeps_a_worktree_with_a_mount_inside_it() {
+        let dir = init_test_repo();
+        let repo = dir.path().to_path_buf();
+        let worktree = repo.join("wt-mounted");
+        let out = crate::git::test_support::git_command()
+            .args([
+                "-C",
+                repo.to_string_lossy().as_ref(),
+                "worktree",
+                "add",
+                "-b",
+                "mounted",
+            ])
+            .arg(&worktree)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "worktree add failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let mut session = crate::engine::test_support::sample_session("s-1", "p1", "mounted");
+        let managed = match &mut session.workspace {
+            crate::model::AgentWorkspace::Managed(managed) => {
+                managed.worktree_path = worktree.to_string_lossy().into_owned();
+                managed.clone()
+            }
+            crate::model::AgentWorkspace::Folder(_) => panic!("a managed agent"),
+        };
+        let (tx, rx) = mpsc::channel();
+        let db_path = repo.join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let rollback = Rollback {
+            moved_forward: None,
+            registries: CreateJobRegistries {
+                processes: crate::process_sessions::AgentProcessRegistry::default(),
+                worktrees: crate::worktree_ops::WorktreeOps::default(),
+                moves: crate::checkout_move::CheckoutMoveGuard::default(),
+            },
+            create_key: "create-1".to_string(),
+            grace: std::time::Duration::ZERO,
+            wait: std::time::Duration::from_secs(1),
+            worker_tx: tx,
+            db_path,
+        };
+        let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+        rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
+        drop(mounted);
+
+        let event = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the kept worktree is reported");
+        let WorkerEvent::PollerStatus(status) = event else {
+            panic!("expected PollerStatus, got {event:?}");
+        };
+        let text = status.message.clone();
+        assert!(text.contains("its new worktree was kept"), "{text}");
+        assert!(
+            text.contains("another filesystem is mounted inside it"),
+            "{text}"
+        );
+        assert!(text.contains("Unmount it and try again"), "{text}");
+        assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
+    }
+
     /// The flag is named on the command line; a dialog names its box and the
     /// button to press again, which differs between a clone and an add.
     #[test]

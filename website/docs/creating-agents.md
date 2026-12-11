@@ -786,6 +786,10 @@ uncommitted work in it.
 > survives. If git refuses the deletion, dux reports the branch as still there with git's
 > own reason.
 
+A worktree with another filesystem mounted at or inside it is refused the same way, naming
+the mount, because git would delete everything on it: unmount it and try again. Deleting an
+agent with its worktree and removing a project refuse the same way.
+
 ![The terminal UI confirmation for deleting a worktree, naming the path, warning about the uncommitted changes, and offering a ticked checkbox that also deletes the branch.](/screens/tui-worktree-delete-confirm.png)
 
 Worktrees that cannot be removed are listed but unselectable, because removing one from

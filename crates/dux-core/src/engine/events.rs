@@ -802,6 +802,11 @@ fn join_existing_removal(
 }
 
 fn classify_removal_error(place: RemovalPlace, err: &anyhow::Error) -> KeptReason {
+    // A mounted filesystem is not something the user can wait out: the sentence
+    // already tells them to unmount it and try again.
+    if let Some(mounted) = err.downcast_ref::<crate::git::WorktreeMounted>() {
+        return KeptReason::AlreadyInstructs(mounted.prose());
+    }
     match (
         place,
         err.downcast_ref::<crate::git::LeftoverWorktreeFolder>(),
@@ -10010,6 +10015,55 @@ mod tests {
                 reaction_kind(&other)
             ),
         }
+    }
+
+    /// A project deletion's worktree kept because another filesystem is
+    /// mounted inside it carries the refusal's own sentence, which names the
+    /// mount and says to unmount it, and the final adds no "delete it
+    /// yourself" that would delete into the mount.
+    #[test]
+    fn a_project_deletion_final_carries_the_mount_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = crate::engine::test_support::repo(tmp.path());
+        let worktree = repo.join("wt-feat");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "feat", worktree.to_str().unwrap()],
+        );
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let err = {
+            let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+            crate::git::remove_worktree_keep_branch(&repo, &worktree)
+                .expect_err("a worktree with a mount inside it is kept")
+        };
+        let reason = classify_removal_error(RemovalPlace::CreatedFolder, &err);
+        let outcome = crate::engine::ProjectDeletionOutcome {
+            project_name: "demo".into(),
+            agents: 1,
+            failures: vec![(worktree.to_string_lossy().into_owned(), reason)],
+            persist_failure: None,
+        };
+        let crate::engine::Final::Message { text, sticky, .. } =
+            crate::engine::project_deletion_final(&outcome)
+        else {
+            panic!("a kept worktree is a message");
+        };
+        assert!(
+            text.contains(&worktree.join("deep/mnt").display().to_string()),
+            "{text}"
+        );
+        assert!(
+            text.contains("another filesystem is mounted inside it"),
+            "{text}"
+        );
+        assert!(text.contains("Unmount it and try again"), "{text}");
+        assert!(
+            !text.contains("Delete each folder yourself"),
+            "the folder must not be deleted into the mount: {text}"
+        );
+        assert!(sticky);
+        assert!(worktree.join("deep/mnt/theirs.txt").exists());
     }
 
     // ── CreateAgentFailed ────────────────────────────────────────────────

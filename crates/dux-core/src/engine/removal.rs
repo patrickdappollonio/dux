@@ -1189,6 +1189,51 @@ mod tests {
         assert!(!worktree.exists(), "the recreated copy is removed too");
     }
 
+    /// Deleting an agent whose worktree holds another filesystem mounted inside
+    /// it keeps the worktree: git's `--force` would delete what is on the other
+    /// filesystem, so the refusal names the mount and its folder.
+    #[test]
+    fn a_delete_keeps_a_worktree_with_a_mount_inside_it() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let claim = engine.removal_coordination.ops.announce_removal(&worktree);
+        let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+        let refused = crate::engine::perform_deferred_removal(
+            "s-agent",
+            &engine.projects[0].path,
+            &managed,
+            &crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            &crate::engine::RemovalProcesses::none(),
+            crate::engine::RemovalCoordinationInputs {
+                claim,
+                wait: Duration::from_secs(1),
+                waiting_tx: None,
+                registry: engine.process_registry.clone(),
+                live: engine.process_registry.clone(),
+                db_path: engine.paths.sessions_db_path.clone(),
+            },
+        )
+        .expect_err("a worktree with a mount inside it is kept");
+        drop(mounted);
+
+        let text = refused.message();
+        assert!(
+            text.contains(&worktree.join("deep/mnt").display().to_string()),
+            "{text}"
+        );
+        assert!(
+            text.contains("another filesystem is mounted inside it"),
+            "{text}"
+        );
+        assert!(text.contains("Unmount it and try again"), "{text}");
+        assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
+        assert!(branch_exists(&repo, "agent"), "its branch is kept too");
+    }
+
     /// The deferred removal's last-moment occupancy check counts an agent being
     /// created on the worktree, not only agents already listed.
     #[test]

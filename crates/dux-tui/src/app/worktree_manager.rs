@@ -374,7 +374,9 @@ fn worktree_removal_error_final(
 ) -> dux_core::engine::Final {
     use dux_core::worktree_manager::RemovalError;
     match error {
-        RemovalError::InTheWay(prose) => dux_core::engine::Final::error(prose.clone()),
+        RemovalError::Mounted(prose) | RemovalError::InTheWay(prose) => {
+            dux_core::engine::Final::error(prose.clone())
+        }
         RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
                 "worktree removal left folder behind at {failure_path}: {leftover} ({})",

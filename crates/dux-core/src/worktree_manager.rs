@@ -341,6 +341,9 @@ fn classify_requested_removal(
 /// Why an admitted managed-worktree removal did not finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemovalError {
+    /// Another filesystem is mounted at or inside the folder, or dux cannot
+    /// tell whether one is, so nothing was removed.
+    Mounted(crate::prose::Prose),
     /// Something is holding or running in the folder, so nothing was removed.
     InTheWay(crate::prose::Prose),
     /// Git unregistered the worktree, but its folder could not be removed and
@@ -354,7 +357,7 @@ pub enum RemovalError {
 impl std::fmt::Display for RemovalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InTheWay(prose) => f.write_str(&prose.plain()),
+            Self::Mounted(prose) | Self::InTheWay(prose) => f.write_str(&prose.plain()),
             Self::LeftoverFolder(leftover) => std::fmt::Display::fmt(leftover, f),
             Self::Failed(message) => f.write_str(message),
         }
@@ -706,7 +709,10 @@ impl AdmittedRemoval {
             },
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
-                Err(err) => RemovalError::Failed(format!("{err:#}")),
+                Err(err) => match err.downcast::<git::WorktreeMounted>() {
+                    Ok(mounted) => RemovalError::Mounted(mounted.prose()),
+                    Err(err) => RemovalError::Failed(format!("{err:#}")),
+                },
             },
         );
         lease.finish(lease_outcome(&outcome));
@@ -716,7 +722,9 @@ impl AdmittedRemoval {
 
 fn removal_error_status(error: &RemovalError) -> crate::status_text::StatusText {
     match error {
-        RemovalError::InTheWay(prose) => crate::status_text::StatusText::from(prose.clone()),
+        RemovalError::Mounted(prose) | RemovalError::InTheWay(prose) => {
+            crate::status_text::StatusText::from(prose.clone())
+        }
         _ => crate::status_text::StatusText::plain(error.to_string()),
     }
 }
@@ -736,7 +744,7 @@ fn lease_outcome(
         Ok(_) => Ok(crate::engine::RemovedBranches::Kept(
             crate::model::BranchKeptReason::UserDeclined,
         )),
-        Err(RemovalError::InTheWay(prose)) => {
+        Err(RemovalError::Mounted(prose) | RemovalError::InTheWay(prose)) => {
             Err(crate::status_text::StatusText::from(prose.clone()))
         }
         Err(error) => Err(crate::status_text::StatusText::plain(error.to_string())),

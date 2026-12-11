@@ -447,6 +447,12 @@ pub enum LeftoverRemovalOutcome {
         /// The filesystem's error.
         reason: String,
     },
+    /// Another filesystem is mounted at or inside the folder, or dux cannot
+    /// tell whether one is, so nothing was deleted.
+    Mounted {
+        /// The refusal, naming the mount.
+        prose: crate::prose::Prose,
+    },
     /// The path is reached through a symbolic link.
     Symlink,
     /// git could not say whether the path is, or holds, a worktree.
@@ -608,7 +614,21 @@ impl AdmittedLeftoverRemoval {
                 });
             }
         }
-        repository_inside(path)
+        // A subfolder dux cannot read is reported as such before anything
+        // else: the mount walk reaches the same folder and could only say it
+        // cannot tell.
+        if let Some(refused) = repository_inside(path) {
+            return Some(refused);
+        }
+        // Deleting the folder walks everything in it, so a mount at or inside
+        // it is found before anything there is deleted, the same way every
+        // worktree removal finds one.
+        if let Err(kept) = crate::agent_folders::mount_inside(path) {
+            return Some(LeftoverRemovalOutcome::Mounted {
+                prose: git::WorktreeMounted::from_kept(path, &kept).prose(),
+            });
+        }
+        None
     }
 
     /// The record for the requested path, `None` when there is none.
@@ -1006,6 +1026,9 @@ pub fn leftover_removal_report(
             n(path),
             " is reached through a symbolic link, and dux deletes only a real folder it made."
         ]),
+        LeftoverRemovalOutcome::Mounted { prose } => {
+            warning(crate::status_text::StatusText::from(prose.clone()))
+        }
         LeftoverRemovalOutcome::GitUnknown { reason } => logged_warning(
             &format!("left-over folder delete could not ask git about {path}: {reason}"),
             crate::status_text![
@@ -1420,6 +1443,36 @@ mod tests {
         );
         assert!(exists(&fx, "feat"));
         assert_eq!(listed(&fx).len(), 1);
+    }
+
+    /// A left-over folder with another filesystem mounted inside it is never
+    /// emptied, and the sentence names the mount and says to unmount it.
+    #[test]
+    fn a_leftover_folder_with_a_mount_inside_it_is_never_deleted() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.folder.join("deep/mnt")).unwrap();
+        std::fs::write(fx.folder.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let outcome = {
+            let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+            delete(&fx, &["feat"])
+        };
+        assert!(
+            matches!(outcome, LeftoverRemovalOutcome::Mounted { .. }),
+            "{outcome:?}"
+        );
+        let message = report(&fx, &outcome);
+        assert!(
+            message.contains(&fx.folder.join("deep/mnt").display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("another filesystem is mounted inside it"),
+            "{message}"
+        );
+        assert!(message.contains("Unmount it and try again"), "{message}");
+        assert!(fx.folder.join("deep/mnt/theirs.txt").exists(), "{message}");
+        assert!(exists(&fx, "feat"), "the branch is kept too");
+        assert_eq!(listed(&fx).len(), 1, "the record stays");
     }
 
     #[test]
