@@ -1794,11 +1794,9 @@ impl PtyClient {
     pub(crate) fn signal_targets(&self) -> SignalTargets {
         // A reaped child's group id is signalled only while a recorded member
         // still holds it; an empty group's id may name somebody else by now.
-        let child = self
-            .child_process_id()
-            .filter(|group| self.child_group_signallable(*group));
-        let foreground = self.foreground_pgid().filter(|fg| Some(*fg) != child);
-        SignalTargets { child, foreground }
+        let child_id = self.child_process_id();
+        let signallable = child_id.is_some_and(|group| self.child_group_signallable(group));
+        signal_group_targets(child_id, signallable, self.foreground_pgid())
     }
 
     /// The session this PTY's child leads, recorded at spawn.
@@ -2065,6 +2063,22 @@ impl SignalTargets {
     pub(crate) fn terminate(&self) {
         let _ = self.send(rustix::process::Signal::TERM);
         let _ = self.send(rustix::process::Signal::HUP);
+    }
+}
+
+/// The groups a teardown signals, from the child's group id, whether that group
+/// may be signalled, and the terminal's foreground group. The foreground slot is
+/// dropped whenever it names the child's group id, refused or not: one id is one
+/// group, so the refusal covers both slots.
+fn signal_group_targets(
+    child_id: Option<u32>,
+    signallable: bool,
+    foreground: Option<u32>,
+) -> SignalTargets {
+    let child = child_id.filter(|_| signallable);
+    SignalTargets {
+        child,
+        foreground: foreground.filter(|fg| Some(*fg) != child_id),
     }
 }
 
@@ -6041,6 +6055,47 @@ mod tests {
             thread::sleep(std::time::Duration::from_millis(5));
         }
         drop(client);
+    }
+
+    /// A group the record refuses is not signalled through the foreground slot,
+    /// even when the foreground slot names that same id.
+    #[test]
+    fn a_refused_group_is_not_signalled_through_the_foreground_slot() {
+        let group = 4321;
+        let refused = signal_group_targets(Some(group), false, Some(group));
+        assert_eq!(
+            refused.child, None,
+            "nothing recorded holds the group id, so it is not signalled"
+        );
+        assert_eq!(
+            refused.foreground, None,
+            "the foreground slot names the same id, which the record refused"
+        );
+    }
+
+    /// A job-controlled app in a group of its own is still signalled, whatever
+    /// the record says about the child's group.
+    #[test]
+    fn a_different_foreground_group_is_still_signalled() {
+        let targets = signal_group_targets(Some(4321), false, Some(8765));
+        assert_eq!(targets.child, None);
+        assert_eq!(
+            targets.foreground,
+            Some(8765),
+            "the foreground group is a different one, so it is signalled"
+        );
+    }
+
+    /// A group the record still holds is signalled in the child's slot, once.
+    #[test]
+    fn a_group_the_record_holds_is_signalled_in_the_childs_slot() {
+        let group = 4321;
+        let held = signal_group_targets(Some(group), true, Some(group));
+        assert_eq!(held.child, Some(group));
+        assert_eq!(
+            held.foreground, None,
+            "the foreground slot repeats the group the child's slot already signals"
+        );
     }
 
     /// The deferral decision: a record still in flight defers the group
