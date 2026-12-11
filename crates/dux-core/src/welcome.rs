@@ -404,7 +404,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     },
     WelcomeTip {
         web: Some(
-            "Need a plain shell before you've added a single project? The `+` on the `Terminals` divider opens one in your home directory, owned by nothing at all.",
+            "Need a plain shell before you've added a single project? `New standalone terminal in your home folder` in the launcher's `▾` menu opens one in your home directory, owned by nothing at all.",
         ),
         tui: Some(|_cx| {
             "Need a plain shell before you've added a single project? `new-standalone-terminal` in the palette opens one in your home directory, owned by nothing at all.".into()
@@ -614,6 +614,24 @@ mod tests {
     #[test]
     fn web_tips_is_non_empty() {
         assert_ne!(web_tips(), Vec::<String>::new());
+    }
+
+    /// The web's plain-shell tip names the launcher entry the browser really
+    /// draws; a `Terminals` divider does not exist before the first project.
+    #[test]
+    fn the_web_plain_shell_tip_names_the_launchers_standalone_terminal() {
+        let tip = web_tips()
+            .into_iter()
+            .find(|tip| tip.starts_with("Need a plain shell"))
+            .expect("the plain-shell tip");
+        assert!(
+            tip.contains("New standalone terminal in your home folder"),
+            "the tip names the launcher's entry: {tip}"
+        );
+        assert!(
+            !tip.contains("Terminals"),
+            "the web draws no `Terminals` divider before the first project: {tip}"
+        );
     }
 
     /// House style: em-dashes read as machine-written prose, so tip text uses
