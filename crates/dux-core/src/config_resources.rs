@@ -431,7 +431,14 @@ pub(crate) fn set_macro_in_file(
 /// Remove the macro `name` from the file.
 pub(crate) fn remove_macro_in_file(stopped: &StoppedDux<'_>, name: &str) -> anyhow::Result<()> {
     crate::config_write::mutate_config_file(&stopped.paths.config_path, |doc| {
-        let table = crate::config_write::ensure_table(doc, "macros");
+        // Only the entry goes, so a section stays a section and an inline
+        // `macros = { … }` stays inline.
+        let Some(table) = doc
+            .get_mut("macros")
+            .and_then(toml_edit::Item::as_table_like_mut)
+        else {
+            anyhow::bail!("{}", unknown_macro(name));
+        };
         if table.remove(name).is_none() {
             anyhow::bail!("{}", unknown_macro(name));
         }
@@ -460,7 +467,14 @@ pub(crate) fn set_env_in_file(
 /// Remove the global environment variable `name` from the file.
 pub(crate) fn remove_env_in_file(stopped: &StoppedDux<'_>, name: &str) -> anyhow::Result<()> {
     crate::config_write::mutate_config_file(&stopped.paths.config_path, |doc| {
-        let table = crate::config_write::ensure_table(doc, "env");
+        // Only the entry goes, so a section stays a section and an inline
+        // `env = { … }` stays inline.
+        let Some(table) = doc
+            .get_mut("env")
+            .and_then(toml_edit::Item::as_table_like_mut)
+        else {
+            anyhow::bail!("{}", unknown_env_var(name));
+        };
         if table.remove(name).is_none() {
             anyhow::bail!("{}", unknown_env_var(name));
         }
@@ -558,6 +572,27 @@ mod tests {
         let text = std::fs::read_to_string(&paths.config_path).unwrap();
         assert!(!text.contains("hey"), "{text}");
         assert!(text.contains("bye"), "{text}");
+    }
+
+    /// The entry goes and the line stays as the user wrote it: `macros = { … }`
+    /// and `env = { … }` keep their inline form, and removing the last entry
+    /// leaves no header behind.
+    #[test]
+    fn a_file_removal_keeps_the_inline_form_of_the_section() {
+        let (_tmp, paths) = paths_with(Some(
+            "macros = { hi = \"hello\", bye = \"bye\" }\nenv = { ONLY = \"x\" }\n",
+        ));
+        let stopped = StoppedDux::hold(&paths).unwrap();
+        remove_macro_in_file(&stopped, "hi").unwrap();
+        let text = std::fs::read_to_string(&paths.config_path).unwrap();
+        assert!(!text.contains("[macros"), "{text}");
+        assert!(!text.contains("hi ="), "{text}");
+        assert!(text.contains("bye = \"bye\""), "{text}");
+        remove_macro_in_file(&stopped, "bye").unwrap();
+        remove_env_in_file(&stopped, "ONLY").unwrap();
+        let text = std::fs::read_to_string(&paths.config_path).unwrap();
+        assert!(!text.contains("[macros"), "{text}");
+        assert!(!text.contains("[env"), "{text}");
     }
 
     #[test]
