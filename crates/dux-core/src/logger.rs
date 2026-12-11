@@ -283,9 +283,24 @@ struct RotatingLog {
 /// `path` with a symbolic link at it resolved, which is how a log's writer
 /// names the file it really opens.
 fn resolve_link(path: PathBuf) -> PathBuf {
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(&path).unwrap_or(path),
-        _ => path,
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return path;
+    };
+    if !meta.file_type().is_symlink() {
+        return path;
+    }
+    if let Ok(target) = fs::canonicalize(&path) {
+        return target;
+    }
+    // A link whose target does not exist yet has no canonical form: the file
+    // opening it creates is the target it names, beside the link.
+    match fs::read_link(&path) {
+        Ok(target) if target.is_absolute() => target,
+        Ok(target) => match path.parent() {
+            Some(parent) => parent.join(target),
+            None => path,
+        },
+        Err(_) => path,
     }
 }
 
@@ -1594,6 +1609,35 @@ mod tests {
                 server_log_file(&server, &paths),
                 fs::canonicalize(&target).unwrap()
             );
+        }
+
+        /// A symlinked `logging.path` whose target does not exist yet names the
+        /// file the open creates: without that, the first rotation moves the
+        /// LINK aside and dux writes somewhere else from then on.
+        #[test]
+        fn a_symlinked_path_whose_target_does_not_exist_yet_rotates_beside_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("logs");
+            fs::create_dir(&real).unwrap();
+            let target = real.join("dux.log");
+            let link = dir.path().join("dux.log");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            let log = RotatingLog::open(link.clone(), Arc::new(RotationCell::new(settings(8, 3))))
+                .unwrap();
+            log.write_line("line one\n");
+            log.write_line("line two\n");
+
+            assert!(
+                link.symlink_metadata().unwrap().file_type().is_symlink(),
+                "the link itself must still be a link"
+            );
+            assert_eq!(
+                fs::read_to_string(real.join("dux.log.1")).unwrap(),
+                "line one\n",
+                "the copy must land beside the target"
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "line two\n");
         }
 
         /// A panic in one writer must not stop the log: the state it left behind
