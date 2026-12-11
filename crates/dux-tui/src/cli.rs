@@ -1591,15 +1591,17 @@ fn sweep_worktrees_root(
             continue;
         }
         // A link is removed as a link, whatever it points at; a folder stops at
-        // another filesystem mounted in it, naming the folder it found.
+        // another filesystem mounted anywhere in it, found before anything there
+        // is deleted, and names the folder it found. A managed worktree is
+        // checked the same way before git is let loose on it.
         let gone = if !link && path.is_dir() {
-            dux_core::agent_folders::remove_tree_without_crossing_mounts(&path).map_err(|kept| {
-                ResetLeftover {
+            dux_core::agent_folders::mount_inside(&path)
+                .and_then(|()| dux_core::agent_folders::remove_tree_without_crossing_mounts(&path))
+                .map_err(|kept| ResetLeftover {
                     path: path.clone(),
                     reason: kept.reason.message().to_string(),
                     mounted: kept.mounted,
-                }
-            })
+                })
         } else {
             fs::remove_file(&path).map_err(|error| ResetLeftover {
                 path: path.clone(),
@@ -4122,6 +4124,10 @@ mod tests {
         assert!(
             entry.join("deep/mnt/theirs.txt").exists(),
             "the sweep deleted nothing inside the mount"
+        );
+        assert!(
+            entry.join("ours.txt").exists(),
+            "the file beside the mount stays too"
         );
         assert!(entry.exists(), "{message}");
         assert!(
