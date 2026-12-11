@@ -4298,6 +4298,87 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_merged_removal_registry_ends_only_the_sessions_that_are_not_standalone() {
+        use crate::process_sessions::{
+            ProcessIdentity, ProcessSession, RegistryEntry, RegistrySnapshot,
+        };
+
+        let store = test_store();
+        let agent = ProcessSession {
+            sid: 41,
+            started_at: 1_700_000_000,
+            boot: 7,
+        };
+        let standalone_agent = ProcessSession {
+            sid: 42,
+            started_at: 1_700_000_001,
+            boot: 7,
+        };
+        let row = PendingWorktreeRemoval {
+            session_id: "a1".to_string(),
+            label: "feat".to_string(),
+            project_path: "/repo".to_string(),
+            managed: crate::model::ManagedWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "feat".to_string(),
+                initial_branch: "feat-0".to_string(),
+                branch_provenance: crate::model::BranchProvenance::AttachedExisting,
+                worktree_path: "/wt/feat".to_string(),
+            },
+            branches: crate::branch_history::BranchPlan::default(),
+            process_sessions: vec![agent, standalone_agent],
+            process_snapshot: Vec::new(),
+            process_registry: RegistrySnapshot::default(),
+        };
+        store.insert_pending_worktree_removal(&row).expect("insert");
+        let agent_survivor = ProcessIdentity {
+            pid: 51,
+            start_time: 1_700_000_002,
+            boot: crate::process_sessions::current_boot(),
+        };
+        let standalone_survivor = ProcessIdentity {
+            pid: 52,
+            start_time: 1_700_000_003,
+            boot: crate::process_sessions::current_boot(),
+        };
+        let snapshot = RegistrySnapshot {
+            entries: vec![
+                RegistryEntry {
+                    session: agent,
+                    folder: std::path::PathBuf::from("/wt/feat"),
+                    standalone: false,
+                },
+                RegistryEntry {
+                    session: standalone_agent,
+                    folder: std::path::PathBuf::from("/home/ada/scratch"),
+                    standalone: true,
+                },
+            ],
+            survivors: vec![
+                (agent, vec![agent_survivor]),
+                (standalone_agent, vec![standalone_survivor]),
+            ],
+        };
+        store
+            .merge_pending_removal_registry("a1", &snapshot)
+            .expect("merge");
+        let loaded = store.load_pending_worktree_removals().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded[0].process_sessions,
+            vec![agent],
+            "a standalone agent's session is left out of the list a resumed removal ends"
+        );
+        assert_eq!(
+            loaded[0].process_snapshot,
+            vec![agent_survivor],
+            "a survivor's identities are added; a standalone one's are not"
+        );
+    }
+
     fn standalone_session(id: &str, folder: &str) -> AgentSession {
         let now = Utc::now();
         AgentSession {
