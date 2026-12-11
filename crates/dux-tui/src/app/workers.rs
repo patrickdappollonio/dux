@@ -2993,26 +2993,23 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut quiet_since = std::time::Instant::now();
         loop {
-            match app
+            if let Ok(event) = app
                 .engine
                 .worker_rx
                 .recv_timeout(std::time::Duration::from_millis(20))
             {
-                Ok(event) => {
-                    land_watching(app, event, check);
+                land_watching(app, event, check);
+                quiet_since = std::time::Instant::now();
+            } else {
+                let busy = app.engine.reloading
+                    || app.engine.reload_origin.waits_for_project_writes()
+                    || app.engine.reloaded_projects.is_some()
+                    || !app.engine.deferred_commands.is_empty()
+                    || app.engine.project_writes_in_flight > 0;
+                if busy {
                     quiet_since = std::time::Instant::now();
-                }
-                Err(_) => {
-                    let busy = app.engine.reloading
-                        || app.engine.reload_origin.waits_for_project_writes()
-                        || app.engine.reloaded_projects.is_some()
-                        || !app.engine.deferred_commands.is_empty()
-                        || app.engine.project_writes_in_flight > 0;
-                    if busy {
-                        quiet_since = std::time::Instant::now();
-                    } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
-                        return;
-                    }
+                } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
+                    return;
                 }
             }
             assert!(
