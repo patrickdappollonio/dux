@@ -1250,8 +1250,12 @@ pub fn delete_entry<'c>(
     let canon_worktree = worktree
         .canonicalize()
         .context("cannot canonicalize worktree")?;
-    if let Ok(canon_path) = path.canonicalize()
-        && canon_path == canon_worktree
+    // A link is judged at its own path, since removing it leaves its target
+    // where it is, so a link resolving to the root is still just a link.
+    if !meta.file_type().is_symlink()
+        && path
+            .canonicalize()
+            .is_ok_and(|canon_path| canon_path == canon_worktree)
     {
         return Err(anyhow::Error::new(WorktreePathError::WorktreeRoot));
     }
@@ -2308,6 +2312,17 @@ mod tests {
             "keep me\n",
             "symlink target must survive deleting the link"
         );
+    }
+
+    /// A link to the worktree root is still only a link: deleting it removes the
+    /// entry and never the root, as with any other link.
+    #[test]
+    fn delete_symlink_to_the_worktree_root_removes_only_the_link() {
+        let dir = worktree();
+        std::os::unix::fs::symlink(".", dir.path().join("self")).unwrap();
+        delete_entry(dir.path(), "self").unwrap();
+        assert!(!dir.path().join("self").exists());
+        assert!(dir.path().exists(), "the worktree root must survive");
     }
 
     #[test]
