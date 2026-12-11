@@ -51,8 +51,9 @@ pub struct ManagedWorktree {
     pub label: String,
     /// The real branch, `None` for a detached worktree.
     pub branch: Option<String>,
-    /// Whether the worktree holds uncommitted work; both surfaces say so in their
-    /// confirmation, because removal is forced and there is no trash.
+    /// What git said about the worktree's uncommitted work; both surfaces treat
+    /// anything but clean as work that goes with it, since removal is forced and
+    /// there is no trash.
     pub dirty: DirtyState,
     /// The agent holding this worktree, when one does; `Some` means not removable.
     pub attached_session_id: Option<String>,
