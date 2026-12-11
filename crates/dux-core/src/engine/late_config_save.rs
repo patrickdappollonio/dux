@@ -291,21 +291,22 @@ impl Engine {
         self.late_config_saves.left_writing = Some(key.clone());
         let tx = self.worker_tx.clone();
         let waiting_key = key.clone();
-        let spawned = super::spawn_worker::spawn_engine_thread("dux-config-save-follow", move || {
-            let result = match pending.wait_within_limit() {
-                Ok(result) => result,
-                Err(stalled) => {
-                    let _ = tx.send(WorkerEvent::ConfigSaveStalled {
-                        key: waiting_key.clone(),
-                    });
-                    stalled.wait()
-                }
-            };
-            let _ = tx.send(WorkerEvent::ConfigSaveEnded {
-                key: waiting_key,
-                result,
+        let spawned =
+            super::spawn_worker::spawn_engine_thread("dux-config-save-follow", move || {
+                let result = match pending.wait_within_limit() {
+                    Ok(result) => result,
+                    Err(stalled) => {
+                        let _ = tx.send(WorkerEvent::ConfigSaveStalled {
+                            key: waiting_key.clone(),
+                        });
+                        stalled.wait()
+                    }
+                };
+                let _ = tx.send(WorkerEvent::ConfigSaveEnded {
+                    key: waiting_key,
+                    result,
+                });
             });
-        });
         if let Err(error) = spawned {
             // The key is retired below, so nothing may adopt it as a running save.
             self.late_config_saves.left_writing = None;

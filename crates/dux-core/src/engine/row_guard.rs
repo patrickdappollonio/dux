@@ -1105,8 +1105,7 @@ mod tests {
             sort: sort(),
         }));
         for change in [terminal_order, sidebar_order] {
-            let refused =
-                asked_by(&mut engine, &[page("b")], &change).expect_err("not the driver");
+            let refused = asked_by(&mut engine, &[page("b")], &change).expect_err("not the driver");
             assert!(
                 refused.contains("would also change the agent \"s1-title\""),
                 "{change:?}: {refused}"

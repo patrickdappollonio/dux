@@ -8155,8 +8155,9 @@ mod tests {
             "the earlier known history stays in the plan"
         );
         assert!(
-            logged.iter().any(|line| line.contains("branch history")
-                && line.contains("s1")),
+            logged
+                .iter()
+                .any(|line| line.contains("branch history") && line.contains("s1")),
             "the failure is in dux.log: {logged:?}"
         );
     }

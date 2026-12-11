@@ -7717,8 +7717,9 @@ mod tests {
     #[test]
     fn a_web_changes_pane_toggle_stops_and_resumes_the_plain_folder_watch() {
         let (mut engine, tmp) = test_engine();
-        let created = crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
-            .expect("the folder");
+        let created =
+            crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("the folder");
         let folder = created.path.to_string_lossy().into_owned();
         let mut session = crate::engine::test_support::sample_standalone_session("otter", &folder);
         session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
@@ -7727,10 +7728,9 @@ mod tests {
         });
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        engine.folder_repo_statuses.insert(
-            "otter".to_string(),
-            crate::git::FolderRepoStatus::NoRepo,
-        );
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), crate::git::FolderRepoStatus::NoRepo);
         let _ = engine.set_watched_session(Some("otter"));
         let watched = |engine: &Engine| engine.watched_worktree_path();
         assert_eq!(watched(&engine).as_deref(), Some(created.path.as_path()));
