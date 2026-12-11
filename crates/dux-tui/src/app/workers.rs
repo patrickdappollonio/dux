@@ -1267,6 +1267,9 @@ impl App {
         github: dux_core::engine::GithubIntegration,
         error: String,
     ) {
+        // The reload's apply never ran, so a follow-up it was asked for to
+        // build the project list is owed again by the next reload.
+        self.project_list_reload = crate::app::ProjectListReload::NotAsked;
         let adopted = self.engine.config.clone();
         // The failure is the message, so the theme's own warning is left to
         // the next reload.

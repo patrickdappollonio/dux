@@ -7315,9 +7315,14 @@ impl App {
                     );
                     false
                 }
-                // The projects changed while the worker read them, or the worker
-                // could not read or save the list at all.
-                _ => true,
+                // The projects changed while the worker read them: it built a
+                // list, so a later failed worker is owed its retry again.
+                (Some(true), _) => {
+                    self.project_list_reload = ProjectListReload::NotAsked;
+                    true
+                }
+                // The worker could not read or save the list at all.
+                (Some(false), ProjectListReload::NotAsked) => true,
             }
         };
         let before = std::mem::replace(&mut self.engine.config, config);
@@ -7327,7 +7332,7 @@ impl App {
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
         }
-        if rebuild && self.reload_for_the_project_list() {
+        if rebuild && self.reload_for_the_project_list() && worker_built == Some(false) {
             // Asked once a worker could not build the list; a follow-up that never
             // starts leaves the next reload to ask again.
             self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
@@ -12438,6 +12443,110 @@ leading_branch = "main"
             app.engine.reloading,
             "a reload after the failed follow-up asks for its own"
         );
+    }
+
+    /// The running reload's answer, as its worker hands it over.
+    fn next_reload_answer(app: &App) -> WorkerEvent {
+        loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the reload ends");
+            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                return event;
+            }
+        }
+    }
+
+    /// `answer` as a worker that read the file but could not build the
+    /// project list hands it over.
+    fn without_a_worker_list(answer: WorkerEvent) -> WorkerEvent {
+        let WorkerEvent::ConfigReloadReady(result) = answer else {
+            panic!("not a reload's answer");
+        };
+        let reloaded = (*result).expect("the worker read the file");
+        WorkerEvent::ConfigReloadReady(Box::new(Ok(dux_core::worker::ReloadedConfig {
+            projects: None,
+            ..reloaded
+        })))
+    }
+
+    /// Land a reload's answer as the run loop does.
+    fn land_reload_answer(app: &mut App, answer: WorkerEvent) {
+        let reaction = app.engine.process_worker_event(answer);
+        app.apply_reaction(reaction);
+    }
+
+    /// A reload whose worker built a list that went stale asks for a follow-up;
+    /// when that follow-up's worker cannot build a list, it still gets the one
+    /// retry a failed worker is owed, and no more.
+    #[test]
+    fn a_follow_up_to_a_stale_list_whose_worker_builds_none_still_gets_its_retry() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        assert!(
+            !app.engine.projects.is_empty(),
+            "the test starts with projects"
+        );
+        // The worker built a list, but the projects changed while it ran.
+        app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
+            at_start: Vec::new(),
+            built: Some(app.engine.projects.clone()),
+        });
+        let config = app.engine.config.clone();
+        app.apply_reloaded_config(config);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        land_reload_answer(&mut app, answer);
+        assert!(
+            app.engine.reloading,
+            "the follow-up whose worker built none gets its retry"
+        );
+
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "no third reload is asked for");
+    }
+
+    /// A follow-up reload whose config the engine adopts while its own apply
+    /// fails does not use up the one asking: a later reload whose worker brings
+    /// no list still asks for its own follow-up.
+    #[test]
+    fn a_follow_up_reload_the_engine_adopts_lets_a_later_reload_ask_for_one() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+        // A change waiting for the follow-up makes the engine apply its config
+        // itself, and that apply cannot read the session database.
+        let mut env = BTreeMap::new();
+        env.insert("API".to_string(), "k".to_string());
+        app.engine
+            .apply(Command::PersistGlobalEnv { env })
+            .expect("the change waits for the reload");
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        app.engine
+            .session_store
+            .run_sql_for_tests("drop table projects");
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "the follow-up ended");
+        assert_eq!(
+            app.engine.config.ui.left_width_pct, 33,
+            "the engine adopted the follow-up's config"
+        );
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a later reload asks for its own follow-up"
+        );
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "its follow-up ended");
     }
 
     /// A reentrant config reload (one already in flight) is queued behind it with an Info status
