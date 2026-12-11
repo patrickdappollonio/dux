@@ -1,14 +1,3 @@
-[test-groups.pty]
-# macOS has one machine-wide PTY table, `kern.tty.ptmx_max`, and openpty fails
-# with "Device not configured" once it fills. This group collects the PTY tests,
-# among them ones that open a real pseudoterminal, so at most two run at once
-# and keep most of the table free for the tests beside them.
-max-threads = 2
-
-[[profile.default.overrides]]
-filter = 'test(/(^|_)pty($|_|::)/) | binary(pty_fanout) | test(/^serve_log::tests::(warnings_are_echoed_only_when_stdout_is_redirected_and_stderr_is_a_terminal|the_early_alarm_is_printed_only_when_stdout_is_elsewhere)$/)'
-test-group = 'pty'
-
 [profile.ci]
 # A CI run reports every failure, not just the first one.
 fail-fast = false
