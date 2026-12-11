@@ -1,8 +1,8 @@
 [test-groups.pty]
 # macOS has one machine-wide PTY table, `kern.tty.ptmx_max`, and openpty fails
-# with "Device not configured" once it fills. Each test selected below opens at
-# least one real pseudoterminal, so at most two run at once and keep most of the
-# table free for the tests beside them.
+# with "Device not configured" once it fills. This group collects the PTY tests,
+# among them ones that open a real pseudoterminal, so at most two run at once
+# and keep most of the table free for the tests beside them.
 max-threads = 2
 
 [[profile.default.overrides]]

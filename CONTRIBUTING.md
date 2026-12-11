@@ -168,12 +168,11 @@ cargo nextest run --workspace
 cargo test --doc --workspace
 ```
 
-`.config/nextest.toml` holds the runner's settings: the tests that open real
-pseudo-terminals run at most two at a time, because macOS has one machine-wide
-PTY table (`kern.tty.ptmx_max`) and `openpty` fails with "Device not configured"
-once it fills. CI runs the same tests with `--profile ci`. nextest runs each
-test in its own process and does not run documentation tests, so the last
-command is separate.
+`.config/nextest.toml` holds the runner's settings: the PTY tests run at most
+two at a time, because macOS has one machine-wide PTY table (`kern.tty.ptmx_max`)
+and `openpty` fails with "Device not configured" once it fills. CI runs the same
+tests with `--profile ci`. nextest runs each test in its own process and does
+not run documentation tests, so the last command is separate.
 
 From `crates/dux-web/web`:
 
