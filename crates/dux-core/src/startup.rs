@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -346,6 +348,8 @@ fn execute_startup_command(
     let ended = Utc::now();
     // What the command wrote before it exited. A job it left running may
     // still be writing; that is the job's output, not the command's.
+    let stdout_uncaptured = stdout.uncaptured().map(str::to_string);
+    let stderr_uncaptured = stderr.uncaptured().map(str::to_string);
     let stdout = stdout.finish();
     let stderr = stderr.finish();
     Ok(CommandOutcome {
@@ -358,6 +362,8 @@ fn execute_startup_command(
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).to_string(),
         stderr: String::from_utf8_lossy(&stderr).to_string(),
+        stdout_uncaptured,
+        stderr_uncaptured,
     })
 }
 
@@ -422,7 +428,9 @@ pub fn run_claimed_startup_command(
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     // Checked under the claim, before anything is created or started: an agent
     // deleted after its run was claimed gets neither command nor log folder.
-    let Some(created) = guard.unless_deleted(|| fs::create_dir_all(&log_dir)) else {
+    let Some(created) =
+        guard.unless_deleted(|| crate::file_modes::create_private_dir_all(&log_dir))
+    else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
              started",
@@ -439,10 +447,15 @@ pub fn run_claimed_startup_command(
             log_path: log_dir.join("not-run.log"),
         };
     };
+    // The folders above the run's own are dux's too: the project's folder and
+    // the root of these logs. The config root was tightened at startup.
+    for folder in log_dir.ancestors().skip(1).take(2) {
+        crate::file_modes::restrict_to_owner_best_effort(folder, "startup command log folder");
+    }
     let timestamp = Utc::now();
-    let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ");
+    let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
     let safe_branch = sanitize_file_component(&run.managed.branch_name);
-    let log_path = log_dir.join(format!("{file_stamp}-{safe_branch}.log"));
+    let log_path = claim_log_path(&log_dir, &file_stamp, &safe_branch);
     let result = execute_startup_command(&run, &guard, created, &log_dir, &log_path);
 
     if guard.agent_deleted() {
@@ -471,21 +484,81 @@ pub fn run_claimed_startup_command(
         };
     }
 
-    let status = match result {
+    let status = run_status(&log_path, &run, result, timestamp);
+
+    StartupCommandResult {
+        session_id: run.session.id,
+        project_name: run.project.name,
+        log_path,
+        status,
+    }
+}
+
+/// The file a run's log goes in, claimed before the command starts: the file is
+/// created here by this run, and a name already taken gets a number of its own
+/// rather than replacing the log of the run before it.
+fn claim_log_path(log_dir: &Path, file_stamp: &str, safe_branch: &str) -> PathBuf {
+    // The creation is what takes the name, so the run owns the file from here,
+    // before it has written a line.
+    let mut attempt = 0;
+    loop {
+        let name = if attempt == 0 {
+            format!("{file_stamp}-{safe_branch}.log")
+        } else {
+            format!("{file_stamp}-{safe_branch}-{attempt}.log")
+        };
+        let path = log_dir.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(crate::file_modes::PRIVATE_FILE_MODE)
+            .open(&path)
+        {
+            Ok(_) => return path,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                attempt += 1;
+            }
+            Err(err) => {
+                // A folder dux cannot write to leaves the run without a log,
+                // which its result says once the command has run.
+                crate::logger::warn(&format!(
+                    "could not create a startup command log file at {} ({err})",
+                    path.display()
+                ));
+                return path;
+            }
+        }
+    }
+}
+
+/// What the run's result says: the command's own failure first, with a log that
+/// could not be kept said beside it rather than in its place, and the write's
+/// failure alone when the command succeeded. `timestamp` is when the run started,
+/// for the log a run that could not be followed still keeps.
+fn run_status(
+    log_path: &Path,
+    run: &StartupCommandRun,
+    result: Result<CommandOutcome>,
+    timestamp: DateTime<Utc>,
+) -> std::result::Result<(), String> {
+    match result {
         Ok(outcome) => {
-            let write_result = write_log(&log_path, &run, &outcome);
-            if let Err(err) = write_result {
-                Err(format!("{err:#}"))
-            } else if outcome.success {
-                Ok(())
-            } else {
-                Err(format!(
+            let run_failure = (!outcome.success).then(|| {
+                format!(
                     "exit status {}",
                     outcome.code.map_or_else(
                         || "terminated by signal".to_string(),
-                        |code| code.to_string()
+                        |code| code.to_string(),
                     )
-                ))
+                )
+            });
+            match (write_log(log_path, run, &outcome), run_failure) {
+                (Err(write_error), Some(failure)) => {
+                    Err(format!("{failure} (its log was not kept: {write_error:#})"))
+                }
+                (Err(write_error), None) => Err(format!("{write_error:#}")),
+                (Ok(()), Some(failure)) => Err(failure),
+                (Ok(()), None) => Ok(()),
             }
         }
         Err(err) => {
@@ -499,17 +572,14 @@ pub fn run_claimed_startup_command(
                 success: false,
                 stdout: String::new(),
                 stderr: format!("{err:#}"),
+                stdout_uncaptured: None,
+                stderr_uncaptured: None,
             };
-            let _ = write_log(&log_path, &run, &fallback);
-            Err(format!("{err:#}"))
+            let unlogged = write_log(log_path, run, &fallback)
+                .err()
+                .map_or_default(|write_error| format!(" (its log was not kept: {write_error:#})"));
+            Err(format!("{err:#}{unlogged}"))
         }
-    };
-
-    StartupCommandResult {
-        session_id: run.session.id,
-        project_name: run.project.name,
-        log_path,
-        status,
     }
 }
 
@@ -612,6 +682,8 @@ struct OutputDrain {
     /// The write end of the reader's wake pipe: closing it tells the reader to
     /// stop and hand the pipe back.
     wake: Option<std::os::fd::OwnedFd>,
+    /// Why no thread read the pipe, when none could start.
+    uncaptured: Option<String>,
 }
 
 #[derive(Default)]
@@ -637,6 +709,7 @@ impl OutputDrain {
             shared: None,
             reader: None,
             wake: None,
+            uncaptured: None,
         };
         let Some(pipe) = pipe else {
             return none;
@@ -653,17 +726,63 @@ impl OutputDrain {
         };
         let shared = std::sync::Arc::new(DrainShared::default());
         let drain = std::sync::Arc::clone(&shared);
+        #[cfg(test)]
+        if FAIL_NEXT_READER.with(|fail| fail.replace(false)) {
+            return Self::hand_over(
+                &fd,
+                &std::io::Error::other("a reader thread failed to start on purpose"),
+            );
+        }
+        // The reader reads a copy of the read end, so this one is still here to
+        // hand on when the thread cannot start.
+        let reading = match fd.try_clone() {
+            Ok(reading) => reading,
+            Err(err) => return Self::hand_over(&fd, &err),
+        };
         let spawned = std::thread::Builder::new()
             .name("startup-output".to_string())
-            .spawn(move || Self::read_until_done(fd, wake_read.as_ref(), &drain));
+            .spawn(move || Self::read_until_done(reading, wake_read.as_ref(), &drain));
         match spawned {
-            Ok(reader) => Self {
-                shared: Some(shared),
-                reader: Some(reader),
-                wake: wake_write,
-            },
-            Err(_) => none,
+            Ok(reader) => {
+                drop(fd);
+                Self {
+                    shared: Some(shared),
+                    reader: Some(reader),
+                    wake: wake_write,
+                    uncaptured: None,
+                }
+            }
+            Err(err) => Self::hand_over(&fd, &err),
         }
+    }
+
+    /// The pipe no thread reads, handed to a drain process so a command writing
+    /// past a full pipe is never stopped by SIGPIPE; what it writes is thrown
+    /// away, which is said once in `dux.log` and in the run's own log. Nothing is
+    /// kept, so `finish` returns at once.
+    fn hand_over(fd: &std::os::fd::OwnedFd, err: &std::io::Error) -> Self {
+        let then = match spawn_output_drain(fd) {
+            Ok(()) => "a drain process throws its output away".to_string(),
+            Err(drain) => format!(
+                "and no drain process could take the pipe either ({drain}), so a write past a \
+                 full pipe stops the command"
+            ),
+        };
+        let reason =
+            format!("could not start a thread to read a startup command's output ({err}): {then}");
+        crate::logger::warn(&reason);
+        Self {
+            shared: None,
+            reader: None,
+            wake: None,
+            uncaptured: Some(reason),
+        }
+    }
+
+    /// Why no thread read this pipe, when one could not start: the run's log
+    /// says it rather than leaving an empty output section.
+    fn uncaptured(&self) -> Option<&str> {
+        self.uncaptured.as_deref()
     }
 
     /// Read `fd` until it ends or `wake` reports its write end closed, answering
@@ -825,6 +944,8 @@ thread_local! {
     static SPAWNED_DRAINS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Make the next drain spawn on this thread fail.
     static FAIL_NEXT_DRAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Make the next output reader on this thread fail to start.
+    static FAIL_NEXT_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The refusal for a second startup-command run of one agent while the first
@@ -862,6 +983,10 @@ struct CommandOutcome {
     success: bool,
     stdout: String,
     stderr: String,
+    /// Why no thread read the command's standard output, when one could not start.
+    stdout_uncaptured: Option<String>,
+    /// Why no thread read its standard error, when one could not start.
+    stderr_uncaptured: Option<String>,
 }
 
 fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> Result<()> {
@@ -895,16 +1020,37 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     let _ = writeln!(body, "exit_code = {}", format_exit_code(outcome.code));
     let _ = writeln!(body, "success = {}", outcome.success);
     body.push_str("\n--- stdout ---\n");
-    body.push_str(&outcome.stdout);
-    if !outcome.stdout.ends_with('\n') {
-        body.push('\n');
+    // An empty section would read as a command that said nothing.
+    if let Some(reason) = &outcome.stdout_uncaptured {
+        let _ = writeln!(body, "(the output was not captured: {reason})");
+    } else {
+        body.push_str(&outcome.stdout);
+        if !outcome.stdout.ends_with('\n') {
+            body.push('\n');
+        }
     }
     body.push_str("\n--- stderr ---\n");
-    body.push_str(&outcome.stderr);
-    if !outcome.stderr.ends_with('\n') {
-        body.push('\n');
+    if let Some(reason) = &outcome.stderr_uncaptured {
+        let _ = writeln!(body, "(the output was not captured: {reason})");
+    } else {
+        body.push_str(&outcome.stderr);
+        if !outcome.stderr.ends_with('\n') {
+            body.push('\n');
+        }
     }
-    fs::write(path, body).with_context(|| format!("failed to write {}", path.display()))
+    // The run's own file, created when it claimed the name: written here and
+    // never created afresh, so a file gone by now is not put back and the result
+    // says the log was not kept.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    file.write_all(body.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    // A log an older install left world-readable is tightened here.
+    crate::file_modes::restrict_to_owner_best_effort(path, "startup command log");
+    Ok(())
 }
 
 fn format_exit_code(code: Option<i32>) -> String {
@@ -933,6 +1079,7 @@ fn sanitize_file_component(value: &str) -> String {
 mod tests {
     use super::*;
     use chrono::Utc;
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     use crate::model::{ProjectBranchStatus, ProviderKind, SessionStatus};
@@ -1025,6 +1172,66 @@ mod tests {
         assert!(log.contains("--- stdout ---\nhello"));
     }
 
+    /// The log holds the command text and everything it wrote, which build tools
+    /// fill with tokens and environment dumps, so its folder and the log are
+    /// owner-only, like dux's own log files. The folder is built world-readable
+    /// here, the way an install whose config folder dux did not create has it.
+    #[test]
+    fn a_startup_command_log_and_its_folder_are_owner_only() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let project = test_project(tmp.path());
+        let session = test_session(tmp.path());
+        let dir = agent_log_dir(&paths, "project-1", "session-1");
+        fs::create_dir_all(&dir).expect("log folder");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+            .expect("world-readable folder");
+        let result = run_startup_command(
+            &paths,
+            StartupCommandRun {
+                project,
+                managed: session
+                    .workspace
+                    .as_managed()
+                    .expect("test_session builds a managed agent")
+                    .clone(),
+                session,
+                command: "printf hello".to_string(),
+                terminal: StartupCommandTerminalConfig {
+                    command: "/bin/sh".to_string(),
+                    args: vec!["-c".to_string()],
+                },
+                env: Vec::new(),
+            },
+            &crate::process_sessions::AgentProcessRegistry::default(),
+        );
+
+        assert!(result.status.is_ok(), "{:?}", result.status);
+        for folder in [
+            tmp.path().join(LOG_ROOT),
+            tmp.path().join(LOG_ROOT).join("project-1"),
+            dir.clone(),
+        ] {
+            let mode = fs::metadata(&folder)
+                .expect("log folder")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "{} is not owner-only: {mode:o}",
+                folder.display()
+            );
+        }
+        let mode = fs::metadata(&result.log_path)
+            .expect("log")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the log is not owner-only: {mode:o}");
+    }
+
     /// A shell outside the allowlist (the developer's own login shell, say) is
     /// refused before it runs, and the refusal is the recorded failure.
     #[test]
@@ -1113,6 +1320,75 @@ mod tests {
         assert!(log.contains("exit_code = 7"));
         assert!(log.contains("--- stderr ---"));
         assert!(log.contains("nope"));
+    }
+
+    /// Two runs of one agent inside one second each keep their own log, and the
+    /// list shows both. The claim refuses only a concurrent run, so a command
+    /// that exits at once can run again within the same second.
+    #[test]
+    fn two_runs_of_one_agent_in_one_second_each_keep_a_log() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+
+        let first = run_startup_command(&paths, sleeper_run(tmp.path(), "printf first"), &registry);
+        let second =
+            run_startup_command(&paths, sleeper_run(tmp.path(), "printf second"), &registry);
+
+        assert_ne!(
+            first.log_path, second.log_path,
+            "each run keeps a log of its own"
+        );
+        let first_log = read_log(&first.log_path).expect("the first run's log");
+        assert!(
+            first_log.contains("--- stdout ---\nfirst"),
+            "the first run's log was replaced: {first_log}"
+        );
+        let second_log = read_log(&second.log_path).expect("the second run's log");
+        assert!(
+            second_log.contains("--- stdout ---\nsecond"),
+            "{second_log}"
+        );
+        assert_eq!(
+            list_agent_logs(&paths, "project-1", "session-1")
+                .expect("listing")
+                .len(),
+            2,
+            "the list of logs shows both runs"
+        );
+    }
+
+    /// A run that failed and whose log could not be written still reports the
+    /// failure that ended it, with the missing log beside it rather than in its
+    /// place.
+    #[test]
+    fn a_failed_run_reports_its_exit_status_beside_a_log_it_could_not_write() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+        let run = sleeper_run(
+            tmp.path(),
+            &format!(
+                "echo $$ > '{}'; sleep 1; exit 7",
+                tmp.path().join("pid.txt").display()
+            ),
+        );
+        let thread_paths = paths.clone();
+        let thread_registry = registry.clone();
+        let handle =
+            std::thread::spawn(move || run_startup_command(&thread_paths, run, &thread_registry));
+        wait_for_pid(&tmp.path().join("pid.txt"));
+        // The folder goes while the command runs, as it does when the disk is
+        // gone from under the log.
+        let dir = agent_log_dir(&paths, "project-1", "session-1");
+        fs::remove_dir_all(&dir).expect("delete the log folder before the log is written");
+
+        let result = handle.join().expect("run thread");
+
+        let err = result.status.expect_err("the command failed");
+        assert!(err.contains("exit status 7"), "{err}");
+        assert!(err.contains("its log was not kept"), "{err}");
+        assert!(!dir.exists(), "the log folder was not put back");
     }
 
     #[test]
@@ -1450,6 +1726,8 @@ mod tests {
             success: true,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_uncaptured: None,
+            stderr_uncaptured: None,
         };
         let err = write_log(
             &gone.join("run.log"),
@@ -1459,6 +1737,24 @@ mod tests {
         .expect_err("no folder, no log");
         assert!(err.to_string().contains("no longer exists"), "{err:#}");
         assert!(!gone.exists(), "the folder was not put back");
+    }
+
+    /// Two runs of one agent in the same second each claim a log file of their
+    /// own: the claim creates the file, so the second run cannot take the first
+    /// run's name even before either has written anything.
+    #[test]
+    fn two_runs_of_one_agent_in_one_second_claim_two_log_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let first = claim_log_path(&dir, "20260101T000000Z", "main");
+        let second = claim_log_path(&dir, "20260101T000000Z", "main");
+        assert_ne!(first, second, "two runs share a log file");
+        assert!(first.is_file(), "the claim made {}", first.display());
+        assert!(second.is_file(), "the claim made {}", second.display());
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("20260101T000000Z-main-1.log")
+        );
     }
 
     #[test]
@@ -1719,6 +2015,54 @@ mod left_running_job_tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A reader thread that cannot start must not leave the pipe closed: a
+    /// command writing more than a pipe holds would die of SIGPIPE, and nothing
+    /// would say dux had closed its end. A drain process takes the pipe instead.
+    #[test]
+    fn a_command_whose_output_reader_cannot_start_keeps_a_reader_on_its_pipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = super::tests::test_paths(tmp.path());
+        let session = super::tests::test_session(tmp.path());
+        SPAWNED_DRAINS.with(|drains| drains.borrow_mut().clear());
+        FAIL_NEXT_READER.with(|fail| fail.set(true));
+        let result = run_startup_command(
+            &paths,
+            StartupCommandRun {
+                project: super::tests::test_project(tmp.path()),
+                managed: session.workspace.as_managed().unwrap().clone(),
+                session,
+                // Far more than a pipe holds: the first write past the buffer
+                // gets SIGPIPE unless something still reads the pipe.
+                command: "head -c 200000 /dev/zero".to_string(),
+                terminal: crate::config::StartupCommandTerminalConfig {
+                    command: "/bin/sh".to_string(),
+                    args: vec!["-c".to_string()],
+                },
+                env: Vec::new(),
+            },
+            &crate::process_sessions::AgentProcessRegistry::default(),
+        );
+        let status = format!("{:?}", result.status);
+        let log = read_log(&result.log_path).expect("log");
+        assert!(
+            result.status.is_ok(),
+            "the command was killed for writing to a pipe dux closed: {status}"
+        );
+        assert!(log.contains("success = true"), "{log}");
+        assert!(log.contains("exit_code = 0"), "{log}");
+        // An empty output section must not read as a silent command.
+        assert!(log.contains("the output was not captured"), "{log}");
+        assert!(
+            log.contains("could not start a thread to read a startup command's output"),
+            "{log}"
+        );
+        assert_eq!(
+            SPAWNED_DRAINS.with(|drains| drains.borrow().len()),
+            1,
+            "the pipe nothing read was handed to a drain process"
+        );
     }
 
     /// A drain process that cannot start leaves a reader of dux's draining

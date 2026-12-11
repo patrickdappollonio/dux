@@ -122,11 +122,25 @@ impl std::fmt::Debug for AppState {
     }
 }
 
+/// The device holding a terminal's input for another connection.
+pub(crate) enum InputHolder {
+    /// It said which device it is.
+    Named(String),
+    /// It said nothing usable about itself.
+    Unnamed,
+}
+
 impl AppState {
-    /// Whether some OTHER connection currently holds input on `pty_id`, a courtesy check
+    /// Who holds input on `pty_id` when some OTHER connection does: a courtesy check
     /// for the file-drop route; [`PtySizeOwners::may_write`] enforces input authority.
-    pub(crate) fn input_held_by_someone_else(&self, pty_id: &str, conn_id: u64) -> bool {
-        self.pty_size_owners.held_by_another(pty_id, conn_id)
+    pub(crate) fn input_held_elsewhere(&self, pty_id: &str, conn_id: u64) -> Option<InputHolder> {
+        let (holder, _, device) = self.pty_size_owners.current_owner(pty_id);
+        holder.filter(|holder| *holder != conn_id).map(|_| {
+            device
+                .as_deref()
+                .and_then(dux_core::device_label::short_device_label)
+                .map_or(InputHolder::Unnamed, InputHolder::Named)
+        })
     }
 
     /// Hand input ownership of `pty_id` to `conn_id` for tests, since only a live
@@ -2245,6 +2259,18 @@ struct AttachedPtySocket<'a> {
     heard: &'a dux_core::attachments::Heard,
 }
 
+/// A peer that has sent nothing past [`PONG_DEADLINE`], not even a pong: say why the
+/// socket closes, send its closing frame, and end its loop. `close` is the frame's
+/// send, generic so the line and the end are testable without a live socket.
+async fn close_quiet_peer_now(
+    conn_id: u64,
+    close: impl std::future::Future<Output = ()>,
+) -> PtyLoopAction {
+    dux_core::logger::info(&crate::pty_log::describe_quiet_peer(conn_id));
+    close.await;
+    PtyLoopAction::Break
+}
+
 impl AttachedPtySocket<'_> {
     async fn run(
         &self,
@@ -2353,12 +2379,7 @@ impl AttachedPtySocket<'_> {
     /// The peer has sent nothing past [`PONG_DEADLINE`]: close the half-open socket so its
     /// connection slot and the session's lease are freed.
     async fn close_quiet_peer(&self) -> PtyLoopAction {
-        dux_core::logger::info(&crate::pty_log::describe_connection_reaped(
-            self.conn_id,
-            crate::pty_log::FailedSend::LivenessPing,
-        ));
-        send_close(self.sink, Message::Close(None)).await;
-        PtyLoopAction::Break
+        close_quiet_peer_now(self.conn_id, send_close(self.sink, Message::Close(None))).await
     }
 
     /// Close with the code that tells the client whether to reconnect: the server
@@ -3472,18 +3493,25 @@ async fn subscribe_event_topic(
     }
 
     let session_id = event_bus::session_id_from_changes_topic(topic);
-    if let Some(session_id) = session_id
-        && engine
-            .session_worktree(session_id.to_string())
-            .await
-            .ok()
-            .flatten()
-            .is_none()
-    {
-        dux_core::logger::debug(&format!(
-            "/ws/events ignoring subscription to unknown session {session_id:?}"
-        ));
-        return None;
+    if let Some(session_id) = session_id {
+        match engine.session_worktree(session_id.to_string()).await {
+            // The engine answered: only a session it does not have is refused.
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                dux_core::logger::debug(&format!(
+                    "/ws/events ignoring subscription to unknown session {session_id:?}"
+                ));
+                return None;
+            }
+            // The engine did not answer, which says nothing about the session:
+            // the topic stays subscribed, so the interest is already held when
+            // the engine answers again and its changed-files poller pushes the
+            // first `session.changes`.
+            Err(unanswered) => dux_core::logger::warn(&format!(
+                "/ws/events kept the subscription to session {session_id:?}: the question of \
+                 its working copy was not answered ({unanswered})"
+            )),
+        }
     }
 
     subscribed.insert(topic.to_owned());
@@ -4925,9 +4953,9 @@ mod tests {
     }
 
     /// Another device taking the agent over after a PATCH changed its first
-    /// field has the engine refuse the next one: 423 with one plain sentence
-    /// saying what was changed, and the headers naming the field it stopped at
-    /// and the one done before it.
+    /// field has the engine refuse the next one: 423 whose JSON body says what
+    /// was changed, and the headers naming the field it stopped at and the one
+    /// done before it.
     #[tokio::test]
     async fn session_patch_taken_over_partway_says_what_was_done() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4976,13 +5004,25 @@ mod tests {
             reply.header(dux_core::client::stated::FIELD_HEADER),
             Some("provider")
         );
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).expect("the JSON body");
         assert_eq!(
-            String::from_utf8_lossy(&reply.body),
+            body["message"],
             "Only part of this request was applied. dux changed the name and that stays changed; \
              it did not change the provider. What stopped it: This agent is being driven from \
              Firefox on Linux right now, and only the device driving it can change it, so dux \
              did not make the change. Take it over on this device first, then try again."
         );
+        assert_eq!(body["error"], "driven");
+        let segments: Vec<dux_core::prose::ProseSegment> =
+            serde_json::from_value(body["segments"].clone()).expect("the sentence's parts");
+        let names: Vec<&str> = segments
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["Firefox on Linux"]);
     }
 
     /// A followed rename (a guarded dispatch) the engine never answered is 503
@@ -6090,42 +6130,6 @@ mod tests {
             )
             .await,
             StatusCode::OK,
-        );
-    }
-
-    /// The file-drop route's courtesy check. It is NOT the protection (the
-    /// socket's own write gate is), so its only job is turning "your file was
-    /// saved and then silently not pasted" into a refusal a viewer can act on.
-    /// It must therefore match `may_write`'s answer exactly, including the case
-    /// that is easy to get backwards: an UNOWNED pty is not denied, because the
-    /// first write claims it.
-    #[test]
-    fn the_file_drop_courtesy_check_matches_the_real_write_gate() {
-        let owners = PtySizeOwners::default();
-        let pty = "term-1";
-        let driver = owners.next_conn_id();
-        let viewer = owners.next_conn_id();
-
-        let denied = |conn: u64| owners.held_by_another(pty, conn);
-
-        assert!(
-            !denied(viewer),
-            "an unowned pty must not be denied: the first write claims it, which \
-             is exactly what may_write does"
-        );
-
-        owners.claim(pty, driver);
-        assert!(!denied(driver), "the owner is never denied");
-        assert!(
-            denied(viewer),
-            "a viewer whose device is not driving must be told before a file is \
-             written, not after"
-        );
-
-        let _ = owners.release(pty, driver);
-        assert!(
-            !denied(viewer),
-            "once the driver disconnects the pty is unowned again"
         );
     }
 
@@ -8840,6 +8844,141 @@ mod tests {
         headers
     }
 
+    /// The per-agent tab sub-quota counts each open socket, frees its slot when
+    /// one closes, and leaves the count unchanged when one is refused.
+    #[test]
+    fn the_per_agent_tab_quota_counts_releases_and_leaves_the_count_on_a_refusal() {
+        let counts = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let count = || counts.lock().expect("not poisoned").get("s1").copied();
+        let first = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("one socket under the cap");
+        let second = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("two sockets under the cap");
+        assert_eq!(count(), Some(2), "each open socket is counted");
+        assert!(
+            TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2).is_none(),
+            "a third socket over the cap is refused"
+        );
+        assert_eq!(count(), Some(2), "a refused socket leaves the count alone");
+
+        drop(first);
+        assert_eq!(count(), Some(1), "closing one socket frees its slot");
+        let third = TabWsGuard::acquire(Arc::clone(&counts), "s1".to_string(), 2)
+            .expect("the freed slot is taken");
+        assert_eq!(count(), Some(2));
+
+        drop(second);
+        drop(third);
+        assert!(
+            counts.lock().expect("not poisoned").is_empty(),
+            "a released slot leaves no zero entry behind"
+        );
+
+        assert!(
+            TabWsGuard::acquire(Arc::clone(&counts), "s2".to_string(), 0).is_none(),
+            "a quota of zero refuses every socket"
+        );
+        assert!(
+            !counts.lock().expect("not poisoned").contains_key("s2"),
+            "a refused first socket leaves no zero entry behind"
+        );
+    }
+
+    /// The per-agent tab sub-quota's slot is held for as long as the socket the
+    /// route opened is open, and freed once it closes.
+    #[tokio::test]
+    async fn the_per_agent_tab_quota_holds_a_slot_for_an_open_socket_and_frees_it_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let (tab, _) = handle
+            .create_agent_tab("s1".to_string(), None, None)
+            .await
+            .expect("an extra tab");
+        let params =
+            crate::server::RouterParams::plain_http().with_max_websocket_connections(8, 8, 8, 8, 1);
+        let (addr, state) = serve_with_state(handle, params).await;
+        let count = || {
+            state
+                .tab_ws_counts
+                .lock()
+                .expect("not poisoned")
+                .get("s1")
+                .copied()
+        };
+        let url = format!("ws://{addr}/ws/sessions/s1/tabs/{tab}/pty");
+        let socket = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("the socket opens")
+            .0;
+        wait_for_tab_count(&count, Some(1)).await;
+
+        // A second socket over the one-slot limit is refused, and the open one
+        // keeps its slot.
+        assert!(
+            tokio_tungstenite::connect_async(&url).await.is_err(),
+            "a second socket over the cap is refused"
+        );
+        assert_eq!(count(), Some(1), "a refused socket leaves the count alone");
+
+        drop(socket);
+        wait_for_tab_count(&count, None).await;
+    }
+
+    /// Serve `handle` and hand back the state the app serves, through a probe route.
+    async fn serve_with_state(
+        handle: crate::engine_actor::EngineHandle,
+        params: crate::server::RouterParams,
+    ) -> (SocketAddr, AppState) {
+        let slot: Arc<std::sync::Mutex<Option<AppState>>> = Arc::default();
+        let captured = Arc::clone(&slot);
+        let probe = Router::new().route(
+            "/test/state",
+            axum::routing::get(
+                move |axum::extract::State(state): axum::extract::State<AppState>| {
+                    let captured = Arc::clone(&captured);
+                    async move {
+                        *captured.lock().unwrap() = Some(state);
+                        "ok"
+                    }
+                },
+            ),
+        );
+        let app = build_app(handle, probe, params);
+        let probe_app = app.clone();
+        let addr = serve_on_tcp(app).await;
+        let response = probe_app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/test/state")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let state = slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the probe captured the state");
+        (addr, state)
+    }
+
+    /// Poll `count` until it reads `want`, so the socket's own task has had time
+    /// to take or free its slot.
+    async fn wait_for_tab_count(count: &impl Fn() -> Option<usize>, want: Option<usize>) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while count() != want {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the per-agent tab count stayed {:?} instead of {want:?}",
+                count()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn ws_upgrade_refusals_carry_their_reason_subject_and_retry_after() {
         use crate::engine_actor::{Pass, passing_through};
@@ -9266,6 +9405,86 @@ mod tests {
         assert!(
             !bus.has_interest(&valid),
             "one unsubscribe balances the hold"
+        );
+    }
+
+    /// An engine that does not answer says nothing about whether a session
+    /// exists, so the subscription is kept: the browser is subscribed once the
+    /// engine answers again, and `dux.log` names the failed question instead of
+    /// a session that was not there.
+    #[test]
+    fn a_subscription_the_engine_did_not_confirm_is_kept_and_logged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let bus = Arc::new(EventBus::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(handle.shutdown());
+        let topic = event_bus::changes_topic("s1");
+        let mut subscribed = std::collections::HashSet::new();
+        let frame = EventsClientFrame {
+            subscribe: vec![topic.clone()],
+            unsubscribe: vec![],
+        };
+
+        let (new, lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                apply_events_frame(&frame, &mut subscribed, &handle, &bus).await
+            })
+        });
+
+        assert_eq!(
+            new.fine,
+            vec![topic.clone()],
+            "a subscription the engine did not confirm is kept"
+        );
+        assert!(subscribed.contains(&topic), "the topic stays subscribed");
+        assert!(
+            bus.has_interest(&topic),
+            "and the poller keeps its interest"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("WARN ") && line.contains("was not answered")),
+            "dux.log names why the question went unanswered: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("unknown session")),
+            "an unanswered question is not a missing session: {lines:?}"
+        );
+    }
+
+    /// A terminal socket closed because nothing was heard from the browser is
+    /// logged as that, not as a failed or late liveness ping send.
+    #[test]
+    fn a_quiet_peer_is_closed_and_logged_for_saying_nothing_not_for_a_failed_send() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut closed = false;
+        let (action, lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                close_quiet_peer_now(9, async {
+                    closed = true;
+                })
+                .await
+            })
+        });
+        assert!(closed, "the quiet socket is sent its closing frame");
+        assert!(matches!(action, PtyLoopAction::Break), "and its loop ends");
+        assert!(
+            lines.iter().any(|line| line.starts_with("INFO ")
+                && line.contains("connection 9")
+                && line.contains("its peer sent nothing")),
+            "the line names the connection and says its browser sent nothing: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("liveness ping")),
+            "nothing was sent, so no ping send failed: {lines:?}"
         );
     }
 

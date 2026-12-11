@@ -12,6 +12,7 @@ import {
   worktreeBaseNoteProse,
 } from "./addProjectWarning"
 import { attachedEntryProse, attachedLeadProse } from "./attached"
+import { branchCheckboxLabel } from "./branchWarning"
 import { changeBaseBranchProse } from "./changeBaseBranch"
 import { checkoutDefaultBranchProse } from "./checkoutDefaultBranch"
 import {
@@ -61,6 +62,7 @@ import {
   prose,
   wireProse,
   addExistingOfferProse,
+  attachBodyProse,
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
@@ -329,6 +331,8 @@ describe("the sentences both surfaces print", () => {
           args.folder_present as boolean,
           args.left_by_agent as boolean,
         )
+      case "leftover_branch_checkbox_label":
+        return branchCheckboxLabel(args.branches as string[])
       case "leftover_branch_fate":
         return leftoverBranchFateProse(
           args.branches as string[],
@@ -357,6 +361,11 @@ describe("the sentences both surfaces print", () => {
         return plainDiscardDone(plainDiscardTarget(args))
       case "plain_discard_refusal":
         return plainDiscardRefusal()
+      case "use_existing_branch_body":
+        return attachBodyProse(
+          args.branch as string,
+          args.location as "remote" | "local",
+        )
       default:
         throw new Error(`the fixture names a sentence this test cannot build: ${sentence}`)
     }

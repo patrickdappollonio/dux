@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyEvent, KeyEventKind};
 use crossterm::{cursor, execute, terminal};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -22,7 +22,7 @@ use crate::app::components::wrap_lines::display_width;
 use crate::app::components::{
     Hint, HintTone, fitted_hint_spans, render_scroll_indicator, wrap_styled_lines,
 };
-use crate::keybindings::{Action, BindingScope, RuntimeBindings, server_screen_reaches};
+use crate::keybindings::{Action, BindingScope, RuntimeBindings};
 use crate::theme::Theme;
 use dux_core::activity::ActivityRing;
 use dux_core::config::{DuxPaths, KeysConfig};
@@ -34,9 +34,9 @@ use dux_core::serve_log::{LogLine, LogRole, LogTone};
 pub enum ServerScreenTick {
     /// No exit key pressed: keep serving.
     Continue,
-    /// `q`/`Q`/`Esc`: stop the server and flip back to the TUI.
+    /// The keys bound to close: stop the server and flip back to the TUI.
     ReturnToTui,
-    /// `Ctrl-c`: quit dux entirely.
+    /// The keys bound to quit: quit dux entirely.
     QuitProcess,
 }
 
@@ -515,8 +515,9 @@ impl ServerStatusScreen {
         let _ = self.draw(secs);
     }
 
-    /// One turn of the quit's wait for the children: read keys (Ctrl-c is a key
-    /// in raw mode, not a signal), scroll the log, redraw, and report a force quit.
+    /// One turn of the quit's wait for the children: read keys (the quit key
+    /// arrives in raw mode as a key, not a signal), scroll the log, redraw, and
+    /// report a force quit.
     pub fn shutdown_tick(&mut self) -> bool {
         let terminal = crate::terminal_input::terminal();
         let keys = &mut self.keys;
@@ -677,7 +678,7 @@ pub fn restore_terminal() {
 /// What one turn of the quit's shutdown wait made of the events it found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct ShutdownTurn {
-    /// A Ctrl-c key: stop waiting and quit now.
+    /// The quit key: stop waiting and quit now.
     force: bool,
     /// The terminal was resized: draw the viewer again.
     redraw: bool,
@@ -898,7 +899,9 @@ fn draw_log_panel(
         PinnedRows::Scrolling
     });
     let end_label = bindings
-        .labels_reaching(Action::ScrollToBottom, server_screen_reaches)
+        .labels_reaching(Action::ScrollToBottom, |key| {
+            bindings.server_screen_reaches(key)
+        })
         .into_iter()
         .next();
     let (start, note) = place_log(scroll, viewport, total, end_label.as_deref(), |end| {
@@ -964,10 +967,13 @@ fn wrapped_row_count(segments: &ScreenLine, inner_width: u16) -> u16 {
     usize_to_u16_wrapping(chars.div_ceil(width))
 }
 
-/// Map a key to what it does here: the return and quit keys are answered before
-/// the bindings, since the TUI keybinding system is not running in server mode.
+/// Map a key to what it does here. The exit keys come from the screen's own
+/// `ServerScreen` scope: the key bound to `ServerScreenReturn` goes back to the
+/// terminal UI and the key bound to `ServerScreenQuit` quits dux. They are
+/// answered before the scroll bindings in the same scope, so the way back is
+/// never taken by one of those.
 fn screen_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ScreenKey> {
-    if let Some(exit) = action_for_key(key) {
+    if let Some(exit) = action_for_key(key, bindings) {
         return Some(ScreenKey::Exit(exit));
     }
     if key.kind == KeyEventKind::Release {
@@ -986,17 +992,16 @@ fn screen_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ScreenKey> {
     }
 }
 
-/// The screen's own exit keys. Release events are ignored so one press is one
-/// action on terminals that report them (kitty protocol).
-fn action_for_key(key: KeyEvent) -> Option<ExitKind> {
+/// What the screen's own bindings make of `key` among its exit actions.
+/// Release events are ignored so one press is one action on terminals that
+/// report them (kitty protocol).
+fn action_for_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ExitKind> {
     if key.kind == KeyEventKind::Release {
         return None;
     }
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(ExitKind::QuitProcess)
-        }
-        KeyCode::Char('q' | 'Q') | KeyCode::Esc => Some(ExitKind::ReturnToTui),
+    match bindings.server_screen_exit(&key) {
+        Some(Action::ServerScreenReturn) => Some(ExitKind::ReturnToTui),
+        Some(Action::ServerScreenQuit) => Some(ExitKind::QuitProcess),
         _ => None,
     }
 }
@@ -1086,7 +1091,7 @@ fn footer_lines(
     };
     let first = |action| {
         bindings
-            .labels_reaching(action, server_screen_reaches)
+            .labels_reaching(action, |key| bindings.server_screen_reaches(key))
             .into_iter()
             .next()
             .unwrap_or_default()
@@ -1100,9 +1105,13 @@ fn footer_lines(
             Hint::key(first(Action::ScrollToTop), "oldest"),
             Hint::key(first(Action::ScrollToBottom), "latest"),
         ]),
-        row(&[Hint::fixed_keys(["q", "Esc"], "stop the server and return to dux").pinned()]),
-        row(&[Hint::fixed(
-            "Ctrl-c",
+        row(&[Hint::keys(
+            bindings.labels_list_for(Action::ServerScreenReturn),
+            "stop the server and return to dux",
+        )
+        .pinned()]),
+        row(&[Hint::keys(
+            bindings.labels_list_for(Action::ServerScreenQuit),
             match shutdown {
                 ShutdownPhase::Waiting(_) => "stop waiting and quit now",
                 ShutdownPhase::Serving | ShutdownPhase::Done(_) => "quit dux entirely",
@@ -1287,8 +1296,8 @@ impl ServerLogViewer {
         before != self.view.generation
     }
 
-    /// A key while the viewer is open: `q` and `Esc` close it, the scroll
-    /// bindings scroll it, everything else is ignored.
+    /// A key while the viewer is open: the screen's exit keys close it, the
+    /// scroll bindings scroll it, everything else is ignored.
     pub(crate) fn handle_key(&mut self, key: KeyEvent, bindings: &RuntimeBindings) -> ServerLogKey {
         match screen_key(key, bindings) {
             Some(ScreenKey::Exit(_)) => ServerLogKey::Close,
@@ -1378,7 +1387,7 @@ fn viewer_footer_lines(
 ) -> Vec<Line<'static>> {
     let first = |action| {
         bindings
-            .labels_reaching(action, server_screen_reaches)
+            .labels_reaching(action, |key| bindings.server_screen_reaches(key))
             .into_iter()
             .next()
             .unwrap_or_default()
@@ -1395,7 +1404,11 @@ fn viewer_footer_lines(
             Hint::key(first(Action::ScrollToTop), "oldest"),
             Hint::key(first(Action::ScrollToBottom), "latest"),
         ]),
-        row(&[Hint::fixed_keys(["q", "Esc"], "close the log").pinned()]),
+        row(&[Hint::keys(
+            bindings.labels_list_for(Action::ServerScreenReturn),
+            "close the log",
+        )
+        .pinned()]),
     ]
 }
 
@@ -1403,6 +1416,7 @@ fn viewer_footer_lines(
 mod tests {
     use super::*;
     use crate::keybindings::BINDING_DEFS;
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     /// The log panel counts browsers, and reads them from the ring the serve's
     /// connection registry keeps the count in.
@@ -1477,41 +1491,45 @@ mod tests {
         assert_eq!(header_urls(&live, &captured), live);
     }
 
+    /// `q` is one of the keys this screen answers with going back, so with the
+    /// default bindings it returns to dux rather than quitting it.
     #[test]
-    fn q_returns_to_tui() {
+    fn q_returns_to_the_terminal_ui() {
         assert_eq!(
-            action_for_key(key(KeyCode::Char('q'), KeyModifiers::NONE)),
-            Some(ExitKind::ReturnToTui)
+            screen_key(key(KeyCode::Char('q'), KeyModifiers::NONE), &bindings()),
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
     }
 
+    /// The binding is the lowercase key this screen answers with going back, so
+    /// the shifted spelling is not an exit key here either.
     #[test]
-    fn uppercase_q_returns_to_tui() {
+    fn an_unbound_shifted_q_is_ignored() {
         assert_eq!(
-            action_for_key(key(KeyCode::Char('Q'), KeyModifiers::SHIFT)),
-            Some(ExitKind::ReturnToTui)
+            screen_key(key(KeyCode::Char('Q'), KeyModifiers::SHIFT), &bindings()),
+            None
         );
     }
 
     #[test]
     fn esc_returns_to_tui() {
         assert_eq!(
-            action_for_key(key(KeyCode::Esc, KeyModifiers::NONE)),
-            Some(ExitKind::ReturnToTui)
+            screen_key(key(KeyCode::Esc, KeyModifiers::NONE), &bindings()),
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
     }
 
     #[test]
     fn ctrl_c_quits_process() {
         assert_eq!(
-            action_for_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            Some(ExitKind::QuitProcess)
+            screen_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &bindings()),
+            Some(ScreenKey::Exit(ExitKind::QuitProcess))
         );
     }
 
     #[test]
     fn plain_c_is_ignored() {
-        assert!(action_for_key(key(KeyCode::Char('c'), KeyModifiers::NONE)).is_none());
+        assert!(screen_key(key(KeyCode::Char('c'), KeyModifiers::NONE), &bindings()).is_none());
     }
 
     #[test]
@@ -1519,6 +1537,57 @@ mod tests {
         let mut ev = key(KeyCode::Char('q'), KeyModifiers::NONE);
         ev.kind = KeyEventKind::Release;
         assert!(screen_key(ev, &bindings()).is_none());
+    }
+
+    /// The exit keys are the ones the screen's own bindings hold: a rebound
+    /// quit quits here too, and a rebound return goes back, while the keys they
+    /// left behind stop exiting.
+    #[test]
+    fn the_exit_keys_are_the_ones_the_bindings_hold() {
+        let mut keys = KeysConfig::default();
+        keys.bindings
+            .insert("server_screen_quit".to_string(), vec!["ctrl-q".to_string()]);
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
+        let b = RuntimeBindings::from_keys_config(&keys);
+        assert_eq!(
+            screen_key(key(KeyCode::Char('q'), KeyModifiers::CONTROL), &b),
+            Some(ScreenKey::Exit(ExitKind::QuitProcess)),
+            "the rebound quit key quits the process"
+        );
+        assert_eq!(
+            screen_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL), &b),
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui)),
+            "the rebound return key goes back"
+        );
+        for code in [
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+            KeyCode::Char('Q'),
+            KeyCode::Char('c'),
+        ] {
+            let exits = matches!(
+                screen_key(key(code, KeyModifiers::NONE), &b),
+                Some(ScreenKey::Exit(_))
+            );
+            assert!(!exits, "{code:?} is no longer bound to an exit here");
+        }
+        assert!(
+            !matches!(
+                screen_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &b),
+                Some(ScreenKey::Exit(_))
+            ),
+            "Ctrl-c was rebound away from the quit key"
+        );
+        // The footer names the keys this file binds, not the ones they replaced.
+        let lines = footer_lines(&Theme::default_dark(), &b, ShutdownPhase::Serving, 100);
+        assert_eq!(
+            line_text(&lines[1]),
+            "<Ctrl-r> stop the server and return to dux"
+        );
+        assert_eq!(line_text(&lines[2]), "<Ctrl-q> quit dux entirely");
     }
 
     #[test]
@@ -1544,10 +1613,11 @@ mod tests {
         assert_eq!(press(KeyCode::Char('x')), None);
     }
 
-    /// `q` is bound to "jump to latest" elsewhere, but here it is the way back to
-    /// dux, and the way back always wins.
+    /// `q` is bound to "jump to latest" in this scope too, but it is one of the
+    /// keys the screen answers with going back first, so it returns rather than
+    /// scrolling.
     #[test]
-    fn q_leaves_the_screen_even_though_a_scroll_action_is_bound_to_it() {
+    fn q_returns_even_though_a_scroll_action_is_bound_to_it() {
         assert_eq!(
             screen_key(key(KeyCode::Char('q'), KeyModifiers::NONE), &bindings()),
             Some(ScreenKey::Exit(ExitKind::ReturnToTui))
@@ -1658,6 +1728,80 @@ mod tests {
     }
 
     // ── The incremental view ───────────────────────────────────────────────
+
+    /// The viewer's footer names the keys that close the log here, read from
+    /// the bindings: the screen's own return key, never the key that quits dux.
+    #[test]
+    fn the_viewer_footer_names_the_keys_that_close_it() {
+        let theme = Theme::default_dark();
+        let lines = viewer_footer_lines(&theme, &bindings(), 100);
+        assert_eq!(line_text(&lines[1]), "<q>/<Esc> close the log");
+
+        let mut keys = KeysConfig::default();
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
+        let rebound = RuntimeBindings::from_keys_config(&keys);
+        let lines = viewer_footer_lines(&theme, &rebound, 100);
+        assert_eq!(line_text(&lines[1]), "<Ctrl-r> close the log");
+    }
+
+    /// Every key the viewer's footer names closes the log when it is pressed
+    /// there, with the default bindings and after one is rebound, and a key the
+    /// rebinding took away no longer closes it.
+    #[test]
+    fn every_key_the_viewer_footer_names_closes_the_log() {
+        let theme = Theme::default_dark();
+        let dir = tempfile::tempdir().unwrap();
+        let mut viewer = ServerLogViewer::open(dir.path().join("server.log"), 10);
+        let b = bindings();
+        let default_keys = BINDING_DEFS
+            .iter()
+            .find(|def| def.action == Action::ServerScreenReturn)
+            .map_or_default(|def| def.default_keys.to_vec());
+        let footer = line_text(&viewer_footer_lines(&theme, &b, 100)[1]);
+        for (combination, label) in default_keys
+            .iter()
+            .zip(b.labels_list_for(Action::ServerScreenReturn))
+        {
+            assert!(
+                footer.contains(&label),
+                "the footer must name the key labelled {label}: {footer}"
+            );
+            let event: KeyEvent = (*combination).into();
+            assert_eq!(
+                viewer.handle_key(event, &b),
+                ServerLogKey::Close,
+                "{label} must close the log where the footer names it"
+            );
+        }
+
+        let mut keys = KeysConfig::default();
+        keys.bindings.insert(
+            "server_screen_return".to_string(),
+            vec!["ctrl-r".to_string()],
+        );
+        let rebound = RuntimeBindings::from_keys_config(&keys);
+        let footer = line_text(&viewer_footer_lines(&theme, &rebound, 100)[1]);
+        assert!(
+            footer.contains("Ctrl-r"),
+            "the footer must name the rebound key: {footer}"
+        );
+        assert_eq!(
+            viewer.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL), &rebound),
+            ServerLogKey::Close,
+            "the rebound key must close the log"
+        );
+        for combination in &default_keys {
+            let event: KeyEvent = (*combination).into();
+            assert_eq!(
+                viewer.handle_key(event, &rebound),
+                ServerLogKey::Handled,
+                "{event:?} closed the log after the return key was rebound away from it"
+            );
+        }
+    }
 
     /// The viewer closes on the flip's own close keys and scrolls on the same
     /// bindings, and no other key does anything.
@@ -1836,12 +1980,12 @@ mod tests {
     }
 
     /// What a turn of the shutdown wait makes of the events waiting for it: a
-    /// Ctrl-c key forces the quit, a resize redraws the viewer (it is not
+    /// quit key forces the quit, a resize redraws the viewer (it is not
     /// swallowed), and a read that fails ends the turn rather than spinning.
     #[test]
-    fn a_shutdown_turn_forces_on_ctrl_c_and_redraws_on_resize() {
+    fn a_shutdown_turn_forces_on_the_quit_key_and_redraws_on_resize() {
         let ctrl_c = Event::Key(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        let q = Event::Key(key(KeyCode::Char('q'), KeyModifiers::NONE));
+        let esc = Event::Key(key(KeyCode::Esc, KeyModifiers::NONE));
         let b = bindings();
         let turn = |events: Vec<std::io::Result<Event>>| shutdown_turn(events.into_iter(), &b);
         assert_eq!(
@@ -1851,9 +1995,10 @@ mod tests {
                 ..ShutdownTurn::default()
             }
         );
-        // `q` means "back to dux", which a quit under way has no use for.
+        // The key that goes back means "back to dux", which a quit under way
+        // has no use for.
         assert_eq!(
-            turn(vec![Ok(q), Ok(ctrl_c.clone())]),
+            turn(vec![Ok(esc), Ok(ctrl_c.clone())]),
             ShutdownTurn {
                 force: true,
                 ..ShutdownTurn::default()
@@ -1881,8 +2026,8 @@ mod tests {
         assert!(!turn.force);
     }
 
-    /// Once the wait is over (the result is in), Ctrl-c has nothing left to
-    /// stop waiting for, so the footer stops offering that.
+    /// Once the wait is over (the result is in), the quit key has nothing left
+    /// to stop waiting for, so the footer stops offering that.
     #[test]
     fn the_footer_drops_the_stop_waiting_hint_once_the_wait_ends() {
         let theme = Theme::default_dark();
@@ -1897,7 +2042,7 @@ mod tests {
     }
 
     #[test]
-    fn during_the_shutdown_the_footer_says_ctrl_c_stops_the_wait() {
+    fn during_the_shutdown_the_footer_says_the_quit_key_stops_the_wait() {
         let theme = Theme::default_dark();
         let lines = footer_lines(
             &theme,
@@ -2139,8 +2284,8 @@ mod tests {
         assert!(text.contains("http://127.0.0.1:8080"));
     }
 
-    /// The footer names the scroll keys from the bindings and the exit keys the
-    /// screen answers itself, and every key it names does what it says.
+    /// The footer names the scroll keys and the exit keys from the bindings, and
+    /// every key it names does what it says.
     #[test]
     fn the_footer_names_keys_that_do_what_it_says() {
         let theme = Theme::default_dark();
@@ -2165,6 +2310,10 @@ mod tests {
         );
         assert_eq!(
             press(KeyCode::Esc),
+            Some(ScreenKey::Exit(ExitKind::ReturnToTui))
+        );
+        assert_eq!(
+            press(KeyCode::Char('q')),
             Some(ScreenKey::Exit(ExitKind::ReturnToTui))
         );
 

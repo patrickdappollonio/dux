@@ -13,7 +13,7 @@ use crate::keybindings::RuntimeBindings;
 use crate::logger;
 use crate::storage::SessionStore;
 use dux_core::project_browser::canonical_or_original;
-use dux_core::text::count_of;
+use dux_core::text::{count_of, count_of_with};
 
 // CLI dispatch
 
@@ -232,6 +232,9 @@ fn print_config_help(out: &mut dyn std::io::Write) -> Result<()> {
 struct ResetLeftover {
     path: PathBuf,
     reason: String,
+    /// Where another filesystem is mounted in `path`, when that is what stopped
+    /// the reset.
+    mounted: Option<PathBuf>,
 }
 
 /// Why `reset --all` deleted nothing: something still runs, or a check had no
@@ -320,13 +323,27 @@ impl std::fmt::Display for ResetFailed {
                 write!(f, "\n  {}", path.display())?;
             }
         }
-        write!(
-            f,
-            "\nSomething may still be using it: stop whatever is running there, then delete it \
-             yourself (if git still lists it as a worktree of its project, run `git worktree \
-             remove --force -- {}` in that project's folder) and run the reset again.",
-            self.failed.path.display()
-        )
+        if let Some(mounted) = &self.failed.mounted {
+            let at = if mounted.as_os_str().is_empty() {
+                self.failed.path.clone()
+            } else {
+                self.failed.path.join(mounted)
+            };
+            write!(
+                f,
+                "\nUnmount the filesystem mounted at {}, then run the reset again.",
+                at.display()
+            )?;
+        } else {
+            write!(
+                f,
+                "\nSomething may still be using it: stop whatever is running there, then delete it \
+                 yourself (if git still lists it as a worktree of its project, run `git worktree \
+                 remove --force -- {}` in that project's folder) and run the reset again.",
+                self.failed.path.display()
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -403,7 +420,18 @@ fn run_reset(paths: &DuxPaths, scope: ResetScope, report: &mut ResetReport) -> R
     }
     remove_file_with_message(&paths.root.join("remotes.toml"), report)?;
     remove_file_with_message(&paths.root.join("remotes.toml.lock"), report)?;
+    // Unlinking a config kept in a dotfiles repository leaves the file it
+    // points at, with its password hash and `[env]` values, where it was.
+    let linked_config = fs::read_link(&paths.config_path).ok();
     remove_file_with_message(&paths.config_path, report)?;
+    if let Some(linked_config) = linked_config {
+        report.say(format_args!(
+            "left {} alone: {} was a symbolic link to it, and dux removed only the link. \
+             Remove it yourself if you want it gone",
+            linked_config.display(),
+            paths.config_path.display()
+        ));
+    }
     prune_empty_ancestors(&paths.config_path, &paths.root)?;
 
     // The lockfile (`dux.lock`) stays: unlinking it while holding the flock would
@@ -1290,7 +1318,11 @@ fn remove_created_folders(
     }
     report.say(format_args!(
         "removed {}",
-        count_of(removed, "standalone agent folder dux created")
+        count_of_with(
+            removed,
+            "standalone agent folder dux created",
+            "standalone agent folders dux created"
+        )
     ));
 }
 
@@ -1453,6 +1485,7 @@ fn stop_recorded_programs(
             running.push(ResetLeftover {
                 path: entry.folder.clone(),
                 reason: format!("{} that dux started would not stop", ps::describe(&left)),
+                mounted: None,
             });
         }
     }
@@ -1489,6 +1522,7 @@ fn ensure_nothing_runs(
                     "{} that dux started is still running",
                     ps::describe(&members)
                 ),
+                mounted: None,
             });
         }
     }
@@ -1497,6 +1531,7 @@ fn ensure_nothing_runs(
             running.push(ResetLeftover {
                 path: who.cwd,
                 reason: format!("process {} ({}) is working there", who.pid, who.command),
+                mounted: None,
             });
         }
     }
@@ -1511,7 +1546,8 @@ fn ensure_nothing_runs(
 }
 
 /// Clear the worktrees root, keeping every entry that contains or canonically is a
-/// standalone agent's folder; stops at the first failure, with `removed` extended so far.
+/// standalone agent's folder and never deleting inside another filesystem mounted in
+/// an entry; stops at the first failure, with `removed` extended so far.
 fn sweep_worktrees_root(
     root: &Path,
     occupied: &[PathBuf],
@@ -1530,6 +1566,7 @@ fn sweep_worktrees_root(
                 failed: ResetLeftover {
                     path: root.to_path_buf(),
                     reason: format!("its contents could not be read: {error}"),
+                    mounted: None,
                 },
             });
         }
@@ -1553,28 +1590,39 @@ fn sweep_worktrees_root(
             kept += 1;
             continue;
         }
-        // A link is removed as a link, whatever it points at.
-        let gone = if !link && entry.path().is_dir() {
-            fs::remove_dir_all(entry.path())
+        // A link is removed as a link, whatever it points at; a folder stops at
+        // another filesystem mounted anywhere in it, found before anything there
+        // is deleted, and names the folder it found. A managed worktree is
+        // checked the same way before git is let loose on it.
+        let gone = if !link && path.is_dir() {
+            dux_core::agent_folders::mount_inside(&path)
+                .and_then(|()| dux_core::agent_folders::remove_tree_without_crossing_mounts(&path))
+                .map_err(|kept| ResetLeftover {
+                    path: path.clone(),
+                    reason: kept.reason.message().to_string(),
+                    mounted: kept.mounted,
+                })
         } else {
-            fs::remove_file(entry.path())
+            fs::remove_file(&path).map_err(|error| ResetLeftover {
+                path: path.clone(),
+                reason: error.to_string(),
+                mounted: None,
+            })
         };
         match gone {
-            Ok(()) => removed.push(entry.path()),
-            Err(error) => {
+            Ok(()) => removed.push(path),
+            Err(failed) => {
                 return Err(ResetFailed {
                     removed: std::mem::take(removed),
-                    failed: ResetLeftover {
-                        path: entry.path(),
-                        reason: error.to_string(),
-                    },
+                    failed,
                 });
             }
         }
     }
     if kept > 0 {
         report.say(format_args!(
-            "reset {} but kept {kept} entr{} a standalone agent is running in",
+            "reset {} but kept {kept} entr{} holding a standalone agent's folder or a project's \
+             repository",
             root.display(),
             if kept == 1 { "y" } else { "ies" }
         ));
@@ -1647,11 +1695,20 @@ fn remove_session_worktree(
     }
     if worktree_holds_occupied_folder(worktree, occupied) {
         report.warn(format_args!(
-            "warning: keeping {}: a standalone agent is running in that directory or one \
-             inside it, and dux never removes a folder it did not make",
+            "warning: keeping {}: a standalone agent's folder or a project's repository is in \
+             that directory or one inside it, and dux never removes a folder it did not make",
             managed.worktree_path
         ));
         return SessionWorktreeReset::Skipped;
+    }
+    // Git deletes the folder tree itself, so a mount anywhere inside it is
+    // found before anything is removed, git's own deletion included.
+    if let Err(kept) = dux_core::agent_folders::mount_inside(worktree) {
+        return SessionWorktreeReset::Left(ResetLeftover {
+            path: worktree.to_path_buf(),
+            reason: kept.reason.message().to_string(),
+            mounted: kept.mounted,
+        });
     }
 
     // Through the shared core removal: it uses the right `-C <repo>`, prunes the
@@ -1707,15 +1764,16 @@ fn remove_session_worktree(
     SessionWorktreeReset::Removed
 }
 
-/// Delete what is left of a worktree folder, the reset's last resort; the
-/// leftover when it cannot.
+/// Delete what is left of a worktree folder, the reset's last resort, never
+/// entering another filesystem mounted in it; the leftover when it cannot.
 fn remove_leftover_folder(worktree: &Path) -> Option<SessionWorktreeReset> {
     if worktree.exists()
-        && let Err(error) = fs::remove_dir_all(worktree)
+        && let Err(kept) = dux_core::agent_folders::remove_tree_without_crossing_mounts(worktree)
     {
         return Some(SessionWorktreeReset::Left(ResetLeftover {
             path: worktree.to_path_buf(),
-            reason: error.to_string(),
+            reason: kept.reason.message().to_string(),
+            mounted: kept.mounted,
         }));
     }
     None
@@ -1882,6 +1940,36 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// One of a report's two streams, kept in memory so a test can read it.
+    #[derive(Clone, Default)]
+    struct Said(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Said {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).expect("utf-8 report")
+        }
+    }
+
+    impl std::io::Write for Said {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A report a test can read afterwards, with each stream as it was written.
+    fn reading_report() -> (ResetReport, Said, Said) {
+        let (out, err) = (Said::default(), Said::default());
+        let report = ResetReport {
+            out: Box::new(out.clone()),
+            err: Box::new(err.clone()),
+        };
+        (report, out, err)
     }
 
     #[test]
@@ -2765,8 +2853,8 @@ mod tests {
                 workspace: dux_core::model::AgentWorkspace::Managed(
                     dux_core::model::ManagedWorkspace {
                         project_id: "p1".to_string(),
-                        // No owning repo, so the removal is the CLI's own
-                        // `remove_dir_all` and no git subprocess runs.
+                        // No owning repo, so the removal is dux's own and no
+                        // git subprocess runs.
                         project_path: None,
                         source_branch: "main".to_string(),
                         branch_name: "feat".to_string(),
@@ -3584,6 +3672,218 @@ mod tests {
         }
     }
 
+    /// A config kept in a dotfiles repository is a link: the reset unlinks it,
+    /// leaves the file it points at, and names that file in what it prints.
+    #[test]
+    fn reset_unlinks_a_symlinked_config_and_names_the_file_it_left() {
+        let harness = ResetHarness::new();
+        let dotfiles = harness.paths.root.parent().unwrap().join("dotfiles");
+        fs::create_dir_all(&dotfiles).expect("dotfiles");
+        let kept = dotfiles.join("config.toml");
+        fs::write(&kept, "password_hash = \"kept\"\n").expect("dotfiles config");
+        std::os::unix::fs::symlink(&kept, &harness.paths.config_path).expect("config link");
+
+        let (mut report, out, _err) = reading_report();
+        run_reset(&harness.paths, ResetScope::ConfigOnly, &mut report).expect("reset");
+
+        assert!(
+            fs::symlink_metadata(&harness.paths.config_path).is_err(),
+            "the link itself is unlinked"
+        );
+        assert_eq!(
+            fs::read_to_string(&kept).expect("the file it pointed at stays"),
+            "password_hash = \"kept\"\n"
+        );
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "left {} alone: {} was a symbolic link to it, and dux removed only the link. \
+                 Remove it yourself if you want it gone",
+                kept.display(),
+                harness.paths.config_path.display()
+            )),
+            "{said}"
+        );
+    }
+
+    /// A worktree kept because a project's repository is inside it is reported
+    /// for that reason, not for a standalone agent that is not there.
+    #[test]
+    fn a_factory_reset_names_a_projects_repository_as_the_reason_it_kept_a_worktree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let managed_worktree = paths.worktrees_root.join("proj").join("feat");
+        let project_repo = managed_worktree.join("vendor");
+        fs::create_dir_all(&project_repo).expect("project dir");
+        fs::write(project_repo.join("keep.txt"), "mine\n").expect("seed a file");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "m1".to_string(),
+                slot_tab_id: "m1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat".to_string(),
+                        initial_branch: "feat".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: managed_worktree.to_string_lossy().to_string(),
+                    },
+                ),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert managed");
+        store
+            .upsert_project(&dux_core::config::ProjectConfig {
+                id: "p2".to_string(),
+                path: project_repo.to_string_lossy().into_owned(),
+                name: Some("vendor".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::default(),
+            })
+            .expect("upsert project");
+        drop(store);
+
+        let (mut report, out, err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert!(
+            project_repo.join("keep.txt").exists(),
+            "a project's repository survives a reset even when a managed worktree encloses it"
+        );
+        let warned = err.text();
+        assert!(
+            warned.contains(&format!(
+                "warning: keeping {}: a standalone agent's folder or a project's repository is in \
+                 that directory or one inside it, and dux never removes a folder it did not make",
+                managed_worktree.display()
+            )),
+            "{warned}"
+        );
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
+                 repository",
+                paths.worktrees_root.display()
+            )),
+            "{said}"
+        );
+    }
+
+    /// The sweep's summary names the reason it kept an entry: a standalone
+    /// agent's folder, whether or not its agent is running.
+    #[test]
+    fn a_factory_reset_summary_says_why_it_kept_a_standalone_agents_folder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let folder = paths.worktrees_root.join("notes");
+        fs::create_dir_all(&folder).expect("standalone folder");
+        fs::write(folder.join("mine.txt"), "mine\n").expect("seed a file");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "sa1".to_string(),
+                slot_tab_id: "sa1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(folder.to_string_lossy().to_string()),
+                ),
+                title: Some("notes".to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert standalone");
+        drop(store);
+
+        let (mut report, out, _err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert!(folder.join("mine.txt").exists(), "the folder survives");
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
+                 repository",
+                paths.worktrees_root.display()
+            )),
+            "{said}"
+        );
+    }
+
+    /// The reset's count of the standalone agent folders it removed reads
+    /// correctly for none, one and two of them.
+    #[test]
+    fn a_factory_reset_counts_the_standalone_agent_folders_it_removed() {
+        let now = Utc::now();
+        for (folders, expected) in [
+            (0_usize, "removed 0 standalone agent folders dux created"),
+            (1, "removed 1 standalone agent folder dux created"),
+            (2, "removed 2 standalone agent folders dux created"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let paths = paths_under(tmp.path());
+            let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+            for index in 0..folders {
+                let created = dux_core::agent_folders::create_agent_folder(
+                    &tmp.path().join("agents"),
+                    &format!("otter-{index}"),
+                )
+                .expect("created");
+                fs::write(created.path.join("notes.txt"), "agent wrote this\n").expect("seed");
+                store
+                    .upsert_session(&AgentSession {
+                        id: format!("made-{index}"),
+                        slot_tab_id: format!("made-{index}-slot"),
+                        provider: ProviderKind::new("claude"),
+                        workspace: dux_core::model::AgentWorkspace::Folder(
+                            dux_core::model::FolderWorkspace {
+                                folder_path: created.path.to_string_lossy().into_owned(),
+                                origin: dux_core::model::FolderOrigin::CreatedByDux(
+                                    created.identity,
+                                ),
+                            },
+                        ),
+                        title: Some(format!("otter-{index}")),
+                        started_providers: Vec::new(),
+                        desired_running: false,
+                        auto_reopen_enabled: false,
+                        status: SessionStatus::Detached,
+                        created_at: now,
+                        updated_at: now,
+                        last_focused_tab: None,
+                    })
+                    .expect("upsert");
+            }
+            drop(store);
+
+            let (mut report, out, _err) = reading_report();
+            reset_agent_data(&paths, &mut report).expect("reset");
+            let said = out.text();
+            assert!(said.contains(expected), "{folders}: {said}");
+        }
+    }
+
     #[test]
     fn reset_all_wipes_database_and_worktrees() {
         for seen in [None, Some("v0.6.0")] {
@@ -3637,7 +3937,7 @@ mod tests {
     }
 
     /// A worktree folder something is still writing into cannot be removed
-    /// whole (git and `remove_dir_all` both answer "Directory not empty"). The
+    /// whole (git and dux's own deletion both refuse it). The
     /// reset stops there: the database and config stay, and it says what it
     /// removed and what it could not.
     #[test]
@@ -3679,6 +3979,202 @@ mod tests {
             !removed.exists(),
             "what was removed before it stopped is gone"
         );
+    }
+
+    /// A factory reset finds another filesystem mounted in a worktree, or in an
+    /// entry of the worktrees root, before it removes anything there: it stops,
+    /// names the mount, and keeps the database and the config.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two deletion sites walked in order, each asserting what its reset left"
+    )]
+    fn reset_all_stops_at_a_mount_before_it_deletes_anything_in_its_folder() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let repo = tempdir.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "initial"]);
+
+        let root = tempdir.path().join("dux");
+        fs::create_dir_all(&root).expect("root");
+        let paths = paths_under(&root);
+        fs::create_dir_all(&paths.worktrees_root).expect("worktrees root");
+        let worktree = paths.worktrees_root.join("wt");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "branch-wt",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        fs::write(worktree.join("ours.txt"), "ours\n").expect("file in the worktree");
+        fs::create_dir_all(worktree.join("mnt")).expect("mount folder");
+        fs::write(worktree.join("mnt/theirs.txt"), "keep\n").expect("file in the mount");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "wt".to_string(),
+                slot_tab_id: "wt-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: true,
+                status: SessionStatus::Active,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "proj".to_string(),
+                        project_path: Some(repo.to_string_lossy().to_string()),
+                        source_branch: "main".to_string(),
+                        branch_name: "branch-wt".to_string(),
+                        initial_branch: "branch-wt".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: worktree.to_string_lossy().to_string(),
+                    },
+                ),
+            })
+            .expect("session");
+        drop(store);
+        crate::config::ensure_config(&paths).expect("config");
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&["mnt"]);
+        let refusal = run_reset(&paths, ResetScope::Everything, &mut report)
+            .expect_err("a mount in a worktree stops the reset");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        let mount_folder = worktree.join("mnt");
+        assert!(
+            message.contains(&worktree.display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("another filesystem is mounted inside it"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                mount_folder.display()
+            )),
+            "{message}"
+        );
+        assert!(
+            worktree.join("ours.txt").exists(),
+            "git deleted nothing in the worktree"
+        );
+        assert!(mount_folder.join("theirs.txt").exists(), "{message}");
+        assert!(
+            message.contains("Nothing was removed before it"),
+            "{message}"
+        );
+        assert!(paths.sessions_db_path.exists(), "the database stays");
+        assert!(paths.config_path.exists(), "the config stays");
+
+        let harness = ResetHarness::new();
+        let entry = harness.paths.worktrees_root.join("stray");
+        fs::create_dir_all(entry.join("deep/mnt")).expect("entry");
+        fs::write(entry.join("ours.txt"), "ours\n").expect("file in the entry");
+        fs::write(entry.join("deep/mnt/theirs.txt"), "keep\n").expect("file in the mount");
+        crate::config::ensure_config(&harness.paths).expect("config");
+        drop(SessionStore::open(&harness.paths.sessions_db_path).expect("store"));
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&["deep/mnt"]);
+        let refusal = run_reset(&harness.paths, ResetScope::Everything, &mut report)
+            .expect_err("a mount in an entry stops the sweep");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&entry.display().to_string()), "{message}");
+        assert!(
+            message.contains("another filesystem is mounted"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                entry.join("deep/mnt").display()
+            )),
+            "{message}"
+        );
+        assert!(
+            entry.join("deep/mnt/theirs.txt").exists(),
+            "the sweep deleted nothing inside the mount"
+        );
+        assert!(
+            entry.join("ours.txt").exists(),
+            "the file beside the mount stays too"
+        );
+        assert!(entry.exists(), "{message}");
+        assert!(
+            harness.paths.sessions_db_path.exists(),
+            "the database stays"
+        );
+        assert!(harness.paths.config_path.exists(), "the config stays");
+    }
+
+    /// An entry of the worktrees root that is itself the folder another
+    /// filesystem is mounted on is kept, and the report says to unmount it: it
+    /// is no git registration to forget, so the `git worktree remove` advice
+    /// would send the reader to the wrong tool.
+    #[test]
+    fn reset_all_says_to_unmount_an_entry_that_is_itself_a_mount() {
+        let harness = ResetHarness::new();
+        let entry = harness.paths.worktrees_root.join("mnt");
+        fs::create_dir_all(&entry).expect("entry");
+        fs::write(entry.join("ours.txt"), "ours\n").expect("file in the entry");
+        crate::config::ensure_config(&harness.paths).expect("config");
+        drop(SessionStore::open(&harness.paths.sessions_db_path).expect("store"));
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&[""]);
+        let refusal = run_reset(&harness.paths, ResetScope::Everything, &mut report)
+            .expect_err("an entry that is itself a mount stops the sweep");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&entry.display().to_string()), "{message}");
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                entry.display()
+            )),
+            "{message}"
+        );
+        assert!(
+            !message.contains("git worktree remove --force"),
+            "a mount is not a registration to forget: {message}"
+        );
+        assert!(entry.join("ours.txt").exists(), "{message}");
+        assert!(
+            harness.paths.sessions_db_path.exists(),
+            "the database stays"
+        );
+        assert!(harness.paths.config_path.exists(), "the config stays");
     }
 
     #[test]
@@ -4151,7 +4647,7 @@ mod tests {
     /// Factory-reset worktree removal must prune the repo's worktree
     /// registration and delete the branch, exactly as core
     /// `git::remove_worktree` does: `git worktree remove` needs `-C <repo>`
-    /// (else it hits the wrong repo, fails, and a bare `fs::remove_dir_all`
+    /// (else it hits the wrong repo, fails, and a bare folder deletion
     /// leaves a stale worktree ref that makes the branch undeletable). This
     /// proves the branch is gone.
     #[test]

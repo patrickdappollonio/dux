@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,7 +16,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::agent_folders::MARKER_FILE_NAME;
+use crate::agent_folders::{MARKER_FILE_NAME, StatNumber as _};
 use crate::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES;
 use crate::destructive::Cleared;
 use crate::git::{DiffStat, UNTRACKED_STATS_MAX_FILES, untracked_regular_file_stat_within};
@@ -38,21 +38,21 @@ struct FileStamp {
     ino: u64,
     size: u64,
     mtime: i64,
-    mtime_nsec: i64,
+    mtime_nsec: u64,
     ctime: i64,
-    ctime_nsec: i64,
+    ctime_nsec: u64,
 }
 
 impl FileStamp {
-    fn from_meta(meta: &fs::Metadata) -> Self {
+    fn from_stat(stat: &Stat) -> Self {
         Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.len(),
-            mtime: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
+            dev: stat.st_dev.number(),
+            ino: stat.st_ino,
+            size: u64::try_from(stat.st_size).unwrap_or_default(),
+            mtime: stat.st_mtime,
+            mtime_nsec: stat.st_mtime_nsec.number(),
+            ctime: stat.st_ctime,
+            ctime_nsec: stat.st_ctime_nsec.number(),
         }
     }
 }
@@ -370,11 +370,28 @@ pub fn list_level_cached(
     cache: Option<&LineCountCache>,
 ) -> Result<Vec<ChangedFile>, PlainFolderListError> {
     let abs_dir = resolve_list_dir(folder, rel_dir)?;
-    let read_dir = fs::read_dir(&abs_dir).map_err(|err| match err.kind() {
+    #[cfg(test)]
+    tests::run_before_list_open_hook();
+    // The names come from a descriptor the walk opened component by component
+    // without following a link, so a subfolder swapped for a link after the
+    // checks is refused rather than read.
+    let dir_fd = open_list_dir(folder, rel_dir)?;
+    #[cfg(test)]
+    tests::run_after_list_open_hook();
+    let names = dir_entry_names(&dir_fd).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
         std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
         _ => PlainFolderListError::Io(err),
     })?;
+
+    // An entry's path is built from the listing's path, not from the descriptor,
+    // so it may be read only while that path still names the directory the
+    // listing opened: a subfolder swapped for a link after the open gets counts
+    // or fingerprints from the descriptor, never from where the link points.
+    let path_names_opened_dir = fs::metadata(&abs_dir).is_ok_and(|meta| {
+        rustix::fs::fstat(&dir_fd)
+            .is_ok_and(|stat| stat.st_dev.number() == meta.dev() && stat.st_ino == meta.ino())
+    });
 
     let mut stat_pass = LineStatPass {
         max_bytes: max_line_count_bytes,
@@ -383,7 +400,7 @@ pub fn list_level_cached(
         next: HashMap::new(),
         cache,
     };
-    let (pending, name_counts) = collect_pending_entries(read_dir, rel_dir);
+    let (pending, name_counts) = collect_pending_entries(&dir_fd, names, &abs_dir, rel_dir);
 
     let mut used_names: std::collections::HashSet<String> = pending
         .iter()
@@ -398,10 +415,10 @@ pub fn list_level_cached(
         } else {
             format!("{rel_dir}/{name}")
         };
-        let mut row = if entry.file_type.is_symlink() {
+        let mut row = if entry.file_type == FileType::Symlink {
             ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
-        } else if entry.file_type.is_dir() {
-            let fingerprint = dir_stat_fingerprint(&entry.path);
+        } else if entry.file_type == FileType::Directory {
+            let fingerprint = Some(dir_stat_fingerprint(&entry.stat));
             ChangedFile::new(
                 "?".to_string(),
                 path,
@@ -409,8 +426,9 @@ pub fn list_level_cached(
             )
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
-            if entry.file_type.is_file() {
-                stat_pass.apply(&mut file, entry.raw_name, &entry.path);
+            if entry.file_type == FileType::RegularFile {
+                let readable = path_names_opened_dir.then_some(entry.path.as_path());
+                stat_pass.apply(&mut file, entry.raw_name, &entry.stat, readable);
             }
             file
         };
@@ -432,25 +450,21 @@ struct PendingEntry {
     raw_name: OsString,
     lossy_name: String,
     non_utf8: bool,
-    file_type: fs::FileType,
+    file_type: FileType,
+    stat: Stat,
     path: PathBuf,
 }
 
 fn collect_pending_entries(
-    read_dir: fs::ReadDir,
+    dir_fd: &OwnedFd,
+    names: Vec<CString>,
+    dir_path: &Path,
     rel_dir: &str,
 ) -> (Vec<PendingEntry>, HashMap<String, usize>) {
     let mut pending = Vec::new();
     let mut name_counts: HashMap<String, usize> = HashMap::new();
-    for entry in read_dir {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                logger::warn(&format!("plain_folder::list_level: skipping entry: {e}"));
-                continue;
-            }
-        };
-        let raw_name = entry.file_name();
+    for name in names {
+        let raw_name = OsString::from_vec(name.clone().into_bytes());
         let (lossy_name, non_utf8) = match raw_name.clone().into_string() {
             Ok(valid) => (valid, false),
             Err(os) => (os.to_string_lossy().into_owned(), true),
@@ -458,22 +472,27 @@ fn collect_pending_entries(
         if rel_dir.is_empty() && !non_utf8 && lossy_name == MARKER_FILE_NAME {
             continue;
         }
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(e) => {
+        // The type comes from the directory this listing opened, so a name
+        // re-pointed at a link after the open cannot be reported as a folder.
+        let stat = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(err) => {
                 logger::warn(&format!(
-                    "plain_folder::list_level: skipping entry {lossy_name}: {e}"
+                    "plain_folder::list_level: skipping entry {lossy_name}: {}",
+                    std::io::Error::from(err)
                 ));
                 continue;
             }
         };
+        let file_type = FileType::from_raw_mode(stat.st_mode);
         *name_counts.entry(lossy_name.clone()).or_insert(0) += 1;
         pending.push(PendingEntry {
+            path: dir_path.join(&raw_name),
             raw_name,
             lossy_name,
             non_utf8,
             file_type,
-            path: entry.path(),
+            stat,
         });
     }
     (pending, name_counts)
@@ -510,21 +529,29 @@ struct LineStatPass<'a> {
 }
 
 impl LineStatPass<'_> {
-    fn apply(&mut self, file: &mut ChangedFile, raw_name: OsString, entry_path: &Path) {
+    fn apply(
+        &mut self,
+        file: &mut ChangedFile,
+        raw_name: OsString,
+        entry_stat: &Stat,
+        readable_path: Option<&Path>,
+    ) {
         if self.budget == 0 || self.max_bytes == 0 {
             return;
         }
-        let Ok(meta) = fs::symlink_metadata(entry_path) else {
-            return;
-        };
-        if !meta.is_file() || meta.len() > self.max_bytes {
+        if FileType::from_raw_mode(entry_stat.st_mode) != FileType::RegularFile
+            || u64::try_from(entry_stat.st_size).unwrap_or(u64::MAX) > self.max_bytes
+        {
             return;
         }
         self.budget -= 1;
-        let stamp = FileStamp::from_meta(&meta);
+        let stamp = FileStamp::from_stat(entry_stat);
         let stat = match self.prev.get(&raw_name) {
             Some((prev_stamp, prev_stat)) if *prev_stamp == stamp => Some(*prev_stat),
             _ => {
+                let Some(entry_path) = readable_path else {
+                    return;
+                };
                 if let Some(c) = self.cache {
                     c.note_content_read();
                 }
@@ -657,24 +684,63 @@ fn resolve_list_dir(folder: &Path, rel_dir: &str) -> Result<PathBuf, PlainFolder
     Ok(current)
 }
 
+/// Open the directory [`resolve_list_dir`] verified, one component at a time
+/// without following a link, so a subfolder swapped for a link after the checks
+/// fails the listing instead of being read.
+fn open_list_dir(folder: &Path, rel_dir: &str) -> Result<OwnedFd, PlainFolderListError> {
+    let mut fd: OwnedFd = open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| match err {
+        Errno::NOENT => PlainFolderListError::NotFound,
+        Errno::NOTDIR => PlainFolderListError::NotADirectory,
+        err => PlainFolderListError::Io(err.into()),
+    })?;
+    let segments: Vec<&str> = rel_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for (index, segment) in segments.iter().enumerate() {
+        let is_last = index + 1 == segments.len();
+        fd = openat(
+            &fd,
+            *segment,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|err| match err {
+            Errno::NOENT => PlainFolderListError::NotFound,
+            // With `O_DIRECTORY | O_NOFOLLOW`, a link reports ENOTDIR on Linux,
+            // ELOOP on macOS and EMLINK on some BSDs; they are the same refusal.
+            Errno::LOOP | Errno::MLINK | Errno::NOTDIR => {
+                if is_last {
+                    PlainFolderListError::Symlink
+                } else {
+                    PlainFolderListError::SymlinkTraversal
+                }
+            }
+            err => PlainFolderListError::Io(err.into()),
+        })?;
+    }
+    Ok(fd)
+}
+
 /// O(1) directory stat fingerprint (inode, mtime, ctime) without reading inside.
-fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
-    let meta = fs::symlink_metadata(path).ok()?;
+fn dir_stat_fingerprint(stat: &Stat) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for value in [
-        meta.dev(),
-        meta.ino(),
-        meta.mtime().cast_unsigned(),
-        meta.mtime_nsec().cast_unsigned(),
-        meta.ctime().cast_unsigned(),
-        meta.ctime_nsec().cast_unsigned(),
+        stat.st_dev.number(),
+        stat.st_ino,
+        stat.st_mtime.cast_unsigned(),
+        stat.st_mtime_nsec.number(),
+        stat.st_ctime.cast_unsigned(),
+        stat.st_ctime_nsec.number(),
     ] {
         for byte in value.to_le_bytes() {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    Some(hash)
+    hash
 }
 
 /// Inspect and pin an entry inside `folder` for deletion without traversing
@@ -767,8 +833,7 @@ impl PreparedDelete {
                     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
             }
             DeleteKind::Directory(dir_fd) => {
-                remove_dir_contents(&dir_fd).map_err(PlainFolderDeleteError::Io)?;
-                drop(dir_fd);
+                remove_dir_contents(dir_fd).map_err(PlainFolderDeleteError::Io)?;
                 verify_unchanged()?;
                 unlinkat(&self.parent_fd, &self.leaf, AtFlags::REMOVEDIR)
                     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
@@ -839,6 +904,9 @@ pub enum MarkerAccess {
 pub enum MarkerProtectionError {
     /// The path targets `.dux-agent-folder` at the folder's root.
     ProtectedMarker,
+    /// The path holds a component dux cannot judge against the mark (an unresolved `..`,
+    /// an absolute path, or a name that is not UTF-8), so it may name the mark.
+    Unjudgeable,
     /// The path names another spelling that is (or cannot be told apart from) the same file as `.dux-agent-folder`.
     SameFileAsMarker,
     /// Reading `.dux-agent-folder` failed with an error other than its absence.
@@ -849,6 +917,7 @@ impl std::fmt::Display for MarkerProtectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProtectedMarker => f.write_str("cannot modify the dux folder marker"),
+            Self::Unjudgeable => f.write_str("path cannot be judged against the dux folder marker"),
             Self::SameFileAsMarker => {
                 f.write_str("entry is the same file as the dux folder marker")
             }
@@ -861,7 +930,7 @@ impl std::error::Error for MarkerProtectionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::ProtectedMarker | Self::SameFileAsMarker => None,
+            Self::ProtectedMarker | Self::Unjudgeable | Self::SameFileAsMarker => None,
         }
     }
 }
@@ -888,7 +957,8 @@ pub fn check_marker_write(
 /// # Errors
 ///
 /// Fails with [`MarkerProtectionError`] when `rel_path` targets a protected mark or
-/// its file, or when reading a relevant mark fails with an error other than its absence.
+/// its file, cannot be judged, or when reading a relevant mark fails with an error
+/// other than its absence.
 pub fn check_marker_write_in_folders(
     root: &Path,
     rel_path: &str,
@@ -903,13 +973,19 @@ pub fn check_marker_write_in_folders(
     for component in Path::new(rel_path).components() {
         match component {
             Component::Normal(os) => {
+                // A path whose segments cannot be read may still hold the mark:
+                // refuse rather than allow it.
                 let Some(seg) = os.to_str() else {
-                    return Ok(());
+                    return Err(MarkerProtectionError::Unjudgeable);
                 };
                 segments.push(seg);
             }
             Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Ok(()),
+            // An unresolved `..` and an absolute path may resolve to the mark,
+            // so both are refused rather than allowed.
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(MarkerProtectionError::Unjudgeable);
+            }
         }
     }
     if segments.is_empty() {
@@ -975,7 +1051,7 @@ pub fn check_marker_write_in_folders(
             {
                 let (_, marker_stat) = open_folder_and_marker(folder, &mut opened)?;
                 if let Some(marker) = marker_stat
-                    && meta.dev() == marker.st_dev
+                    && meta.dev() == marker.st_dev.number()
                     && meta.ino() == marker.st_ino
                 {
                     return Err(MarkerProtectionError::SameFileAsMarker);
@@ -1171,44 +1247,73 @@ fn classify_ancestor_error(
 
 /// Remove every entry inside `dir_fd` using only descriptor-relative calls and
 /// `O_NOFOLLOW`, so symlinks at any depth are unlinked rather than followed.
-fn remove_dir_contents(dir_fd: &OwnedFd) -> std::io::Result<()> {
-    for _ in 0..16 {
-        let names = dir_entry_names(dir_fd)?;
-        if names.is_empty() {
-            return Ok(());
+fn remove_dir_contents(dir_fd: OwnedFd) -> std::io::Result<()> {
+    /// One directory still being emptied; a directory nested thousands of
+    /// levels deep costs one of these on the heap, never the caller's stack.
+    struct Level {
+        dir: OwnedFd,
+        /// The name this directory has in its parent, which the parent unlinks
+        /// once this directory is empty; `None` for `dir_fd` itself.
+        name: Option<CString>,
+        /// Entries of the current pass not handled yet.
+        remaining: std::collections::VecDeque<CString>,
+        /// How many passes have listed this directory's entries, out of the 16
+        /// that entries arriving during the deletion allow.
+        passes: u8,
+    }
+    let mut levels = vec![Level {
+        dir: dir_fd,
+        name: None,
+        remaining: std::collections::VecDeque::new(),
+        passes: 0,
+    }];
+    loop {
+        let top = levels.len() - 1;
+        if levels[top].remaining.is_empty() && levels[top].passes < 16 {
+            levels[top].remaining = dir_entry_names(&levels[top].dir)?.into();
+            levels[top].passes += 1;
         }
-        for name in names {
-            let st = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => st,
+        let Some(name) = levels[top].remaining.pop_front() else {
+            let finished = levels.pop().expect("the level being emptied");
+            let Some(name) = finished.name else {
+                return Ok(());
+            };
+            let parent = levels.last().expect("the parent of a nested level");
+            match unlinkat(&parent.dir, &name, AtFlags::REMOVEDIR) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(err) => return Err(err.into()),
+            }
+            continue;
+        };
+        let st = match statat(&levels[top].dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(Errno::NOENT) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+            let child_fd = match openat(
+                &levels[top].dir,
+                &name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => fd,
                 Err(Errno::NOENT) => continue,
                 Err(err) => return Err(err.into()),
             };
-            if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-                let child_fd = match openat(
-                    dir_fd,
-                    &name,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                ) {
-                    Ok(fd) => fd,
-                    Err(Errno::NOENT) => continue,
-                    Err(err) => return Err(err.into()),
-                };
-                remove_dir_contents(&child_fd)?;
-                drop(child_fd);
-                match unlinkat(dir_fd, &name, AtFlags::REMOVEDIR) {
-                    Ok(()) | Err(Errno::NOENT) => {}
-                    Err(err) => return Err(err.into()),
-                }
-            } else {
-                match unlinkat(dir_fd, &name, AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => {}
-                    Err(err) => return Err(err.into()),
-                }
+            levels.push(Level {
+                dir: child_fd,
+                name: Some(name),
+                remaining: std::collections::VecDeque::new(),
+                passes: 0,
+            });
+        } else {
+            match unlinkat(&levels[top].dir, &name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(err) => return Err(err.into()),
             }
         }
     }
-    Ok(())
 }
 
 /// Permanently delete a file, symlink, or directory inside a plain folder,
@@ -1232,6 +1337,116 @@ mod tests {
     use crate::agent_folders::{MARKER_FILE_NAME, create_agent_folder};
     use crate::model::ChangedFileKind;
     use std::os::unix::fs::PermissionsExt;
+
+    thread_local! {
+        static BEFORE_LIST_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+        static AFTER_LIST_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs, once, the hook a test armed for the moment between the listing's
+    /// containment check and its read.
+    pub(super) fn run_before_list_open_hook() {
+        if let Some(hook) = BEFORE_LIST_OPEN.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A subfolder swapped for an escaping link between the containment check
+    /// and the read is refused, never listed from outside the folder.
+    #[test]
+    fn listing_subfolder_swapped_for_an_escaping_link_is_refused() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path().join("agent");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+        let folder = root.clone();
+        let elsewhere = outside.clone();
+        BEFORE_LIST_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(folder.join("data")).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, folder.join("data")).unwrap();
+            }));
+        });
+        let result = list_level(&root, "data");
+        assert!(
+            result.is_err(),
+            "a swapped link must be refused, not listed: {result:?}"
+        );
+    }
+
+    /// Runs, once, the hook a test armed for the moment after the listing
+    /// opened the directory it reads.
+    pub(super) fn run_after_list_open_hook() {
+        if let Some(hook) = AFTER_LIST_OPEN.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A subfolder swapped for an escaping link after the listing opened it lets
+    /// the listing read nothing from the folder the link points at: no line
+    /// count, no binary flag, and no fingerprint of its entries.
+    #[test]
+    fn listing_reads_nothing_from_a_subfolder_swapped_after_the_open() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path().join("agent");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(root.join("data/notes.md"), "inside\n").unwrap();
+        std::fs::write(outside.join("notes.md"), "1\n2\n3\n4\n5\n6\n").unwrap();
+        std::fs::write(root.join("data/blob.bin"), "text\n").unwrap();
+        std::fs::write(outside.join("blob.bin"), [0_u8, 1, 2, 3]).unwrap();
+        std::fs::create_dir(root.join("data/nested")).unwrap();
+        std::fs::create_dir(outside.join("nested")).unwrap();
+        let inside_fingerprint = {
+            let fd = open_list_dir(&root, "data").unwrap();
+            let stat = statat(&fd, "nested", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+            dir_stat_fingerprint(&stat)
+        };
+        let inside_fingerprint = Some(inside_fingerprint);
+        let folder = root.clone();
+        let elsewhere = outside.clone();
+        AFTER_LIST_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(folder.join("data"), folder.join("data-moved")).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, folder.join("data")).unwrap();
+            }));
+        });
+        let entries = list_level(&root, "data").expect("list the folder it opened");
+        let notes = entries
+            .iter()
+            .find(|e| e.path == "data/notes.md")
+            .expect("notes.md listed");
+        let blob = entries
+            .iter()
+            .find(|e| e.path == "data/blob.bin")
+            .expect("blob.bin listed");
+        let nested = entries
+            .iter()
+            .find(|e| e.path == "data/nested")
+            .expect("nested listed");
+        let expected = ChangedFileKind::LazyDirectory {
+            fingerprint: inside_fingerprint,
+        };
+        let mut read_outside = Vec::new();
+        if notes.additions != 0 {
+            read_outside.push(format!("notes.md has {} line(s)", notes.additions));
+        }
+        if blob.binary {
+            read_outside.push("blob.bin is flagged binary".to_string());
+        }
+        if nested.kind != expected {
+            read_outside.push(format!("nested has {:?}", nested.kind));
+        }
+        assert!(
+            read_outside.is_empty(),
+            "the listing read from the folder the link points at: {read_outside:?}"
+        );
+    }
 
     #[test]
     fn empty_folder_holding_only_marker_lists_nothing() {
@@ -1487,6 +1702,64 @@ mod tests {
         assert!(root.join("notes.md").exists());
     }
 
+    /// A folder nested 192 levels deep is deleted on a thread whose stack
+    /// cannot hold one frame per level, so the walk keeps the depth on the
+    /// heap. The test fits the 256 open files macOS allows by default and
+    /// never raises the limit.
+    #[test]
+    fn a_folder_192_levels_deep_is_deleted_on_a_stack_too_small_for_a_frame_per_level() {
+        // The walk holds one open descriptor per level while it empties the
+        // tree (building it holds two at a time), plus `MARGIN` for the
+        // harness's own files.
+        const DEPTH: u64 = 192;
+        const MARGIN: u64 = 64;
+        // Far less than one frame per level of a recursive walk needs.
+        const STACK_BYTES: usize = 64 * 1024;
+        let allowed = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+            .current
+            .unwrap_or(u64::MAX);
+        // A machine that cannot cover the tree cannot stand for the walk this
+        // test is about, so it says what stopped it instead of passing on a
+        // shallow tree.
+        assert!(
+            allowed >= DEPTH + MARGIN,
+            "this machine allows {allowed} open files, too few for the {DEPTH}-level tree and this \
+             test's own; raise the open-file limit and run it again"
+        );
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let mut level = open(
+            &created.path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("open the created folder");
+        for _ in 0..DEPTH {
+            rustix::fs::mkdirat(&level, "deep", Mode::from_bits_truncate(0o755))
+                .expect("make a level");
+            let next = openat(
+                &level,
+                "deep",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .expect("open the level below");
+            level = next;
+        }
+        drop(level);
+
+        let path = created.path.clone();
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(move || delete_entry(&path, "deep", || Ok(Cleared::any_for_tests())))
+            .expect("spawn the delete")
+            .join()
+            .expect("the walking thread finishes")
+            .expect("delete the deep folder");
+        assert!(!created.path.join("deep").exists());
+        assert!(created.path.join(MARKER_FILE_NAME).exists());
+    }
+
     #[test]
     fn delete_entry_survives_ancestor_swap_for_symlink_between_check_and_removal() {
         let tmp = crate::test_scratch::ScratchDir::new();
@@ -1731,6 +2004,28 @@ mod tests {
             .expect("distinct hard link should be deletable");
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(root.join(MARKER_FILE_NAME)).unwrap(), marker_bytes);
+    }
+
+    /// A path the guard cannot judge is refused rather than allowed: it cannot
+    /// tell whether it names the mark.
+    #[test]
+    fn check_marker_write_refuses_a_path_it_cannot_judge() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        fs::create_dir(root.join("sub")).unwrap();
+        for rel_path in [
+            format!("sub/../{MARKER_FILE_NAME}"),
+            format!("/elsewhere/{MARKER_FILE_NAME}"),
+        ] {
+            assert!(
+                matches!(
+                    check_marker_write(root, &rel_path, MarkerAccess::OverwriteContent),
+                    Err(MarkerProtectionError::Unjudgeable)
+                ),
+                "{rel_path} must be refused as a path the guard cannot judge"
+            );
+        }
     }
 
     #[test]

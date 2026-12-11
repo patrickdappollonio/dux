@@ -53,7 +53,9 @@ A handful of subcommands handle the file without you hunting for it:
   them, keeping every value exactly as it is.
 - `dux config reset` starts you over. Both forms refuse while another dux is running:
   - `dux config reset` removes the config, the log, the server log with its rotated copies
-    and your saved remotes. It **keeps your agents and worktrees**.
+    and your saved remotes. It **keeps your agents and worktrees**. A config kept in a
+    dotfiles repository is a link: the reset unlinks it, the file it points at stays, and it
+    tells you to remove that file yourself.
   - `dux config reset --all` is the full factory reset: all of that, plus the session
     database, every worktree dux made, and every folder dux created for a standalone agent
     that it still has a record of. A folder you kept when you deleted its agent stays. Of
@@ -241,8 +243,9 @@ the comments around them.
 > [!WARNING]
 > A factory reset (`dux config reset --all`) deletes every worktree dux made and every
 > folder dux created for a standalone agent that it still has a record of, **uncommitted
-> work and everything in them included**. It is all or nothing, and it refuses to run
-> while another dux is running.
+> work and everything in them included**. It never deletes inside another filesystem
+> mounted there: it stops and says which folder has one, so unmount that and run the
+> reset again. It is all or nothing, and it refuses to run while another dux is running.
 
 Here is what the reset does, in order:
 

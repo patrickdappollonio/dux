@@ -910,9 +910,11 @@ pub(crate) fn uses_environment_proxy(url: &url::Url, plain_http: PlainHttp) -> b
     !loopback && (url.scheme() == "https" || plain_http == PlainHttp::Anywhere)
 }
 
-/// This machine's own interface addresses.
+/// This machine's own interface addresses. A read that fails leaves this empty,
+/// so a plain-HTTP request to a CGNAT address counts as off the tailnet.
 pub(crate) fn local_addresses() -> Vec<std::net::IpAddr> {
     crate::tailscale::interfaces()
+        .unwrap_or_default()
         .into_iter()
         .map(|(_, address)| address)
         .collect()

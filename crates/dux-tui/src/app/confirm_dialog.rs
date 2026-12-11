@@ -65,10 +65,15 @@ impl<'a> ConfirmButton<'a> {
         }
     }
 
-    /// Draw the button disabled while it is not available.
+    /// Draw the button disabled while it is not available, keeping its focus
+    /// ring if the focus is on it.
     pub(crate) fn availability(mut self, availability: Availability) -> Self {
         if availability == Availability::Disabled {
-            self.resting = ButtonState::Disabled;
+            self.resting = if self.resting == ButtonState::Focused {
+                ButtonState::DisabledFocused
+            } else {
+                ButtonState::Disabled
+            };
         }
         self
     }
@@ -641,7 +646,7 @@ mod tests {
                     path: std::path::PathBuf::from("/tmp/worktrees/demo/some-long-branch"),
                     label: "some-long-branch".to_string(),
                     branch: Some("some-long-branch".to_string()),
-                    dirty: true,
+                    dirty: dux_core::worktree_manager::DirtyState::Dirty,
                     delete_branch: true,
                     focus: DeleteWorktreeFocus::Cancel,
                 })),

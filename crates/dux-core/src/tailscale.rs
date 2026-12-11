@@ -123,13 +123,22 @@ fn first_cli_answer<T>(
 }
 
 /// Every address on this machine's network interfaces with the interface's
-/// name, read with `getifaddrs`. Empty when they cannot be read.
-pub fn interfaces() -> Vec<(String, IpAddr)> {
+/// name, read with `getifaddrs`.
+///
+/// # Errors
+///
+/// Fails with the system call's own error when the addresses cannot be read, so
+/// a caller can keep the list it already has.
+pub fn interfaces() -> std::io::Result<Vec<(String, IpAddr)>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if take_injected_interface_failure() {
+        return Err(std::io::Error::other("injected test failure"));
+    }
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: `getifaddrs` fills `list` with a linked list it allocated, which
     // is walked read-only below and handed back to `freeifaddrs` exactly once.
     if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
-        return Vec::new();
+        return Err(std::io::Error::last_os_error());
     }
     let mut found = Vec::new();
     let mut cursor = list;
@@ -173,7 +182,24 @@ pub fn interfaces() -> Vec<(String, IpAddr)> {
     }
     // SAFETY: `list` came from a successful `getifaddrs` and is freed once.
     unsafe { libc::freeifaddrs(list) };
-    found
+    Ok(found)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static FAIL_NEXT_INTERFACE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next [`interfaces`] call on THIS thread fail the way a failed
+/// `getifaddrs` does, without changing this machine's interfaces.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_interface_read() {
+    FAIL_NEXT_INTERFACE_READ.with(|flag| flag.set(true));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_injected_interface_failure() -> bool {
+    FAIL_NEXT_INTERFACE_READ.with(|flag| flag.replace(false))
 }
 
 /// Whether one of `ifaces` holds a Tailscale address on Tailscale's own interface: a
@@ -339,7 +365,7 @@ pub(crate) fn local_evidence() -> LocalEvidence {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let address = if owned_tailscale_address(&interfaces(), &known) {
+    let address = if interfaces().is_ok_and(|ifaces| owned_tailscale_address(&ifaces, &known)) {
         TailscaleAddress::Owned
     } else {
         TailscaleAddress::NotOwned
@@ -2576,7 +2602,7 @@ mod identity_tests {
     }
     #[test]
     fn this_machines_interfaces_can_be_read_with_their_names() {
-        let ifaces = interfaces();
+        let ifaces = interfaces().expect("this machine's interfaces can be read");
         assert!(
             ifaces
                 .iter()

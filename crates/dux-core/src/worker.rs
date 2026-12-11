@@ -1064,7 +1064,9 @@ pub struct ReloadedConfig {
     /// The reloaded config.
     pub config: Config,
     /// The runtime project list the worker built and saved back; `None` when it
-    /// built none and the apply must.
+    /// handed back no list, so the terminal UI keeps the list on screen and asks
+    /// for another reload, and `dux server` builds the list when the reload
+    /// applies.
     pub projects: Option<Vec<crate::model::Project>>,
 }
 

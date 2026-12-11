@@ -579,25 +579,41 @@ impl Engine {
                 status_op_id: Some(key),
                 ..
             } => Some(key.clone()),
-            // A launch reports back under its tab, whatever surface started it.
-            Command::DispatchAgentLaunch { request } => Some(
-                crate::operations::launch_binding_key(request.tab_id.as_str()),
-            ),
             _ => None,
         };
+        // Whether the engine put the command off behind a reload: it has not
+        // run, and only the drain's own dispatch can answer under a key.
+        let deferred_before = self.deferred_commands.len();
         let applied = self.apply_admitted(command);
+        let deferred = self.deferred_commands.len() != deferred_before;
+        // A launch reports back under its tab only once its worker started: a
+        // launch refused before anything ran never reports, so its reservation
+        // must end with this call rather than wait out the spinner's ceiling.
+        let launch_key = match &applied {
+            Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched => {
+                Some(crate::operations::launch_binding_key(view.tab_id.as_str()))
+            }
+            _ => None,
+        };
         if let Some(reservation) = reservation {
-            let key = status_key.or_else(|| {
-                applied
-                    .as_ref()
-                    .ok()
-                    .and_then(crate::wire::wire_status_from_reaction)
-                    .filter(|status| {
-                        crate::statusline::StatusTone::from_wire(&status.tone)
-                            == crate::statusline::StatusTone::Busy
-                    })
-                    .and_then(|status| status.key)
-            });
+            // A command that failed, or that the engine put off, never answers
+            // under its status key, so it must not hold the reservation until
+            // some final that is never coming.
+            let key = if applied.is_ok() && !deferred {
+                status_key.or(launch_key).or_else(|| {
+                    applied
+                        .as_ref()
+                        .ok()
+                        .and_then(crate::wire::wire_status_from_reaction)
+                        .filter(|status| {
+                            crate::statusline::StatusTone::from_wire(&status.tone)
+                                == crate::statusline::StatusTone::Busy
+                        })
+                        .and_then(|status| status.key)
+                })
+            } else {
+                None
+            };
             if let Some(key) = key {
                 reservation.until_final(&key);
             }
@@ -1463,12 +1479,9 @@ impl Engine {
         // Reject a reentrant reload: a second would drop the live guard and
         // resume the writer mid-reload. A reload asked for during one joins the
         // deferred commands, and any number collapse into one follow-up.
-        self.reload_origin.reload_asked(if self.reloading {
-            crate::engine::reload_origin::ReloadSlot::AfterTheRunningOne
-        } else {
-            crate::engine::reload_origin::ReloadSlot::Now
-        });
         if self.reloading {
+            self.reload_origin
+                .reload_asked(crate::engine::reload_origin::ReloadSlot::AfterTheRunningOne);
             if !self
                 .deferred_commands
                 .iter()
@@ -1489,6 +1502,20 @@ impl Engine {
                  the latest config.toml is the one that applies.",
             ));
         }
+        // The reload's worker writes the projects config.toml lists into the
+        // session database, so it must not read the file between a project
+        // change's database write and that change's own write to the file.
+        if self.project_writes_in_flight > 0 {
+            self.reload_origin.hold_for_project_writes();
+            if let Some(id) = &self.operation_in_dispatch {
+                self.operations
+                    .await_reload(id, crate::engine::ReloadSlot::Now);
+            }
+            return EventReaction::Nothing;
+        }
+        self.reload_origin.held_reload_joins();
+        self.reload_origin
+            .reload_asked(crate::engine::reload_origin::ReloadSlot::Now);
         // Open the reload barrier: quiesce the writer so no queued save races
         // the reload, mark `reloading`, and start the surface's worker. An
         // unacknowledged pause means no barrier, so abort and let the caller retry.
@@ -1518,6 +1545,24 @@ impl Engine {
         self.surface
             .reload(self.paths.clone(), self.worker_tx.clone());
         EventReaction::Nothing
+    }
+
+    /// Start the reload held for project writes once none is being written
+    /// and the last one's change has been saved to `config.toml`. A refusal is
+    /// posted, since no command waits on this call.
+    pub(crate) fn start_reload_held_for_project_writes(&mut self) {
+        if !self.reload_origin.waits_for_project_writes()
+            || self.project_writes_in_flight > 0
+            || self.reloading
+        {
+            return;
+        }
+        let in_dispatch = self.operation_in_dispatch.take();
+        let reaction = self.reload_after_own_config_write(Self::apply_reload_config);
+        self.operation_in_dispatch = in_dispatch;
+        if let EventReaction::Status(status) = reaction {
+            self.post_status(status);
+        }
     }
 
     /// [`Command::RecoverConfig`]: overwrite a corrupt config file with the
@@ -3532,6 +3577,220 @@ mod tests {
         }
         // No in-flight launch key was set (the guard returned before dispatch).
         assert!(!engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1"))));
+    }
+
+    /// A launch refused before anything started holds no reservation: the other
+    /// agents in the same folder, which the launch would have stopped, keep
+    /// taking new attaches instead of every other device being turned away
+    /// for the spinner's half hour.
+    #[test]
+    fn a_refused_launch_leaves_the_agents_in_its_folder_open_to_attach() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let shared = tmp.path().join("shared-folder");
+        std::fs::create_dir_all(&shared).expect("shared folder");
+        for id in ["s1", "s2"] {
+            let mut session = sample_session(id, "p1", id);
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = shared.to_string_lossy().to_string();
+            engine
+                .session_store
+                .upsert_session(&session)
+                .expect("store");
+            engine.sessions.push(session);
+        }
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let running = crate::pty::PtyClient::spawn("/bin/sh", &args, &shared, 24, 80, 100)
+            .expect("spawn the running agent");
+        engine.providers.insert(TabId::new("s2-slot"), running);
+        // s1 is being deleted, so its launch is refused before it starts.
+        engine.closing_sessions.insert("s1".to_string());
+
+        let session = engine
+            .sessions
+            .iter()
+            .find(|session| session.id == "s1")
+            .cloned()
+            .expect("s1");
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        let reaction = engine
+            .apply(Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::DispatchAgentLaunchView(view) if !view.launched),
+            "the launch must be refused for this test to say anything"
+        );
+        let other = crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s2-slot".to_string(),
+            agent: Some("s2".to_string()),
+        };
+        assert!(
+            engine
+                .attachments
+                .attach("another-device", other, None, None)
+                .is_ok(),
+            "a refused launch must not keep the other agents in its folder reserved"
+        );
+    }
+
+    /// A project change the engine refused, or put off behind a reload, ends
+    /// no keyed record, so it holds no reservation: the project's agents keep
+    /// taking new attaches instead of being marked as being changed for half
+    /// an hour.
+    #[test]
+    fn a_refused_or_deferred_project_change_leaves_the_projects_agents_open_to_attach() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let session = sample_session("s1", "p1", "s1");
+        engine
+            .session_store
+            .upsert_session(&session)
+            .expect("store");
+        engine.sessions.push(session);
+        let target = || crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s1-slot".to_string(),
+            agent: Some("s1".to_string()),
+        };
+        let change = |key: &str| Command::PersistProject {
+            action: Box::new(crate::worker::ProjectPersistenceAction::Remove {
+                project_id: "p1".to_string(),
+                project_name: "repo".to_string(),
+            }),
+            status_op_id: Some(key.to_string()),
+        };
+
+        // A reload puts the change off: nothing will answer under its key.
+        engine.reloading = true;
+        let deferred = engine.apply(change("op-deferred"));
+        assert!(
+            matches!(deferred, Ok(EventReaction::Nothing)),
+            "the reload must put the change off for this test to say anything"
+        );
+        assert!(
+            engine
+                .attachments
+                .attach("device-a", target(), None, None)
+                .is_ok(),
+            "a deferred change must not keep the project's agents reserved"
+        );
+
+        // The project's earlier save is still running, so the change is refused.
+        engine.reloading = false;
+        engine.late_config_saves.project_save_started("p1");
+        let refused = engine.apply(change("op-refused"));
+        assert!(
+            refused.is_err(),
+            "the earlier save must refuse the change for this test to say anything"
+        );
+        assert!(
+            engine
+                .attachments
+                .attach("device-b", target(), None, None)
+                .is_ok(),
+            "a refused change must not keep the project's agents reserved"
+        );
+    }
+
+    /// An accepted launch keeps the other agents in its folder reserved until
+    /// it reports: nothing else attaches there while it starts, and the
+    /// reservation ends with the launch's own report.
+    #[test]
+    fn an_accepted_launch_keeps_the_agents_in_its_folder_reserved_until_it_reports() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let shared = tmp.path().join("shared-folder");
+        std::fs::create_dir_all(&shared).expect("shared folder");
+        for id in ["s1", "s2"] {
+            let mut session = sample_session(id, "p1", id);
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = shared.to_string_lossy().to_string();
+            engine
+                .session_store
+                .upsert_session(&session)
+                .expect("store");
+            engine.sessions.push(session);
+        }
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let running = crate::pty::PtyClient::spawn("/bin/sh", &args, &shared, 24, 80, 100)
+            .expect("spawn the other running agent");
+        engine.providers.insert(TabId::new("s2-slot"), running);
+
+        let session = engine
+            .sessions
+            .iter()
+            .find(|session| session.id == "s1")
+            .cloned()
+            .expect("s1");
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        let reaction = engine
+            .apply(Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::DispatchAgentLaunchView(view) if view.launched),
+            "the launch must be accepted for this test to say anything"
+        );
+        let target = || crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Tab,
+            id: "s2-slot".to_string(),
+            agent: Some("s2".to_string()),
+        };
+        assert!(
+            engine
+                .attachments
+                .attach("device-a", target(), None, None)
+                .is_err(),
+            "an accepted launch must keep the other agents in its folder reserved"
+        );
+
+        // The launch reports, ready or failed: either one is its report.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the launch reports");
+            let reported = matches!(
+                event,
+                WorkerEvent::AgentLaunchReady(_) | WorkerEvent::AgentLaunchFailed(_)
+            );
+            engine.process_worker_event(event);
+            if reported {
+                break;
+            }
+        }
+        assert!(
+            engine
+                .attachments
+                .attach("device-b", target(), None, None)
+                .is_ok(),
+            "the launch's report must end the reservation"
+        );
     }
 
     /// A launch whose environment cannot be resolved fails the way a launch

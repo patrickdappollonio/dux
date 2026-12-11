@@ -192,15 +192,22 @@ pub fn check_adopt_worktree(
             &error,
         )
     })?;
-    crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
-        .into_iter()
-        .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
-        .find(|entry| entry.path == requested)
-        .map(|entry| AdoptChecked {
-            path: entry.path,
-            branch_name: entry.branch_name,
-        })
-        .ok_or_else(|| not_adoptable(worktree_path, &project.name))
+    let entry =
+        crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
+            .into_iter()
+            .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
+            .find(|entry| entry.path == requested)
+            .ok_or_else(|| not_adoptable(worktree_path, &project.name))?;
+    // `branch_name` is the row label, `detached <sha>` for a detached HEAD;
+    // the agent's branch is the real branch, so a worktree with none has
+    // nothing to adopt.
+    let Some(branch_name) = entry.branch else {
+        return Err(no_branch_checked_out(worktree_path));
+    };
+    Ok(AdoptChecked {
+        path: entry.path,
+        branch_name,
+    })
 }
 
 /// The repository root at `path`, validated against `registered` for an add.
@@ -242,8 +249,17 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
         }
         Ok(_) => {}
     }
-    git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))?;
-    crate::project_browser::validate_add_path(path, registered).map_err(|e| anyhow::anyhow!(e))
+    // The probe's answer decides, so git is asked whether the folder is a
+    // repository once.
+    if !git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))? {
+        anyhow::bail!("\"{}\" is not a git repository.", folder.display());
+    }
+    crate::project_browser::validate_add_path_known(
+        path,
+        registered,
+        crate::project_browser::RepositoryAnswer::Yes,
+    )
+    .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Whether the repository at `validated` has commits yet.
@@ -291,4 +307,149 @@ pub(crate) fn not_adoptable(worktree_path: &str, project_name: &str) -> anyhow::
         "Worktree \"{worktree_path}\" is not an adoptable managed worktree for \
          project \"{project_name}\". Refresh the list and pick a worktree that has no agent yet."
     )
+}
+
+/// The refusal for a worktree whose HEAD is detached, so it has no branch to
+/// name the agent after.
+fn no_branch_checked_out(worktree_path: &str) -> anyhow::Error {
+    crate::answer::Refused::prose(no_branch_checked_out_prose(worktree_path)).into()
+}
+
+/// The sentence [`no_branch_checked_out`] builds, for a create that meets the
+/// same detached worktree in its own step.
+pub fn no_branch_checked_out_prose(worktree_path: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Worktree ")
+        .name(worktree_path)
+        .text(
+            " has no branch checked out, so dux did not start an agent in it. Check out a \
+             branch in it, then try again.",
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_support::{git, repo};
+    use crate::test_scratch::ScratchDir;
+
+    /// A project `p1` over a real repository in `root`, and the paths of a dux
+    /// whose managed worktrees live under `root`.
+    fn a_project_with_managed_worktree(
+        scratch: &ScratchDir,
+    ) -> (Project, crate::config::DuxPaths, PathBuf) {
+        let root = scratch.path();
+        let repository = repo(root);
+        let project = crate::engine::test_support::sample_project(
+            "p1",
+            repository.to_str().expect("a utf-8 path"),
+        );
+        let worktree = root.join("worktrees").join(&project.name).join("agent-one");
+        std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("worktrees folder");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "agent-one",
+                worktree.to_str().expect("a utf-8 path"),
+            ],
+        );
+        let paths = crate::config::DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        (project, paths, worktree)
+    }
+
+    /// A managed worktree on a branch is adopted under that branch's name.
+    #[test]
+    fn a_worktree_on_a_branch_is_adopted_under_its_branch() {
+        let scratch = ScratchDir::new();
+        let (project, paths, worktree) = a_project_with_managed_worktree(&scratch);
+        let checked = check_adopt_worktree(
+            &project,
+            &paths,
+            &[],
+            worktree.to_str().expect("a utf-8 path"),
+        )
+        .expect("a worktree on a branch is adoptable");
+        assert_eq!(checked.branch_name, "agent-one");
+    }
+
+    /// A worktree whose HEAD is detached has no branch to adopt: the listing's
+    /// `detached <sha>` row label is not a branch, so the check refuses it and
+    /// says to check a branch out in it.
+    #[test]
+    fn a_detached_worktree_is_refused_rather_than_given_its_row_label_as_a_branch() {
+        let scratch = ScratchDir::new();
+        let (project, paths, worktree) = a_project_with_managed_worktree(&scratch);
+        let spelled = worktree.to_str().expect("a utf-8 path");
+        git(&worktree, &["checkout", "-q", "--detach"]);
+
+        let refusal = check_adopt_worktree(&project, &paths, &[], spelled)
+            .expect_err("a detached worktree has no branch to adopt");
+        let message = refusal.to_string();
+        assert!(message.contains(spelled), "{message}");
+        assert!(message.contains("no branch checked out"), "{message}");
+        assert!(
+            message.contains("Check out a branch in it, then try again"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("detached "),
+            "the row label is not a branch: {message}"
+        );
+    }
+
+    /// A folder git says is not a repository is refused from the probe's own
+    /// answer: the add does not look again through the path gate, which would
+    /// ask the same question a second time.
+    #[test]
+    fn a_folder_outside_a_repository_is_refused_from_the_probes_answer() {
+        let scratch = ScratchDir::new();
+        let folder = scratch.path().join("plain");
+        std::fs::create_dir_all(&folder).expect("a plain folder");
+        let spelled = folder.to_str().expect("a utf-8 path");
+
+        let (refusal, logged) = crate::logger::capture_for_test(|| check_add_project(spelled, &[]));
+
+        let err = refusal.expect_err("a plain folder is not a project");
+        assert!(err.to_string().contains("is not a git repository"), "{err}");
+        assert!(
+            !logged
+                .iter()
+                .any(|line| line.contains("add project rejected")),
+            "the folder was looked at again after the probe said it is no repository: {logged:?}"
+        );
+    }
+
+    /// The add gate takes the probe's answer: a real repository is refused when
+    /// the answer says it is none, so the gate never asks git a second time.
+    #[test]
+    fn an_accepted_folder_does_not_ask_git_again() {
+        let scratch = ScratchDir::new();
+        let repository = repo(scratch.path());
+        let spelled = repository.to_str().expect("a utf-8 path");
+
+        let refusal = crate::project_browser::validate_add_path_known(
+            spelled,
+            &[],
+            crate::project_browser::RepositoryAnswer::No,
+        )
+        .expect_err("the probe's answer is what decides");
+        assert!(refusal.contains("is not a git repository"), "{refusal}");
+        crate::project_browser::validate_add_path_known(
+            spelled,
+            &[],
+            crate::project_browser::RepositoryAnswer::Yes,
+        )
+        .expect("a repository root is addable");
+    }
 }

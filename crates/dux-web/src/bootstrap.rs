@@ -314,6 +314,11 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
     };
 
     engine.normalize_restored_sessions();
+    engine.set_changes_pane_visibility(if engine.config.ui.show_changes_pane {
+        dux_core::engine::ChangesPaneVisibility::Shown
+    } else {
+        dux_core::engine::ChangesPaneVisibility::Hidden
+    });
     // Seed from the persisted `latest_prs` rows so PR state shows before the first
     // network poll, and shows at all when `gh` is unavailable.
     engine.seed_pull_requests_from_store();
@@ -373,6 +378,46 @@ mod tests {
             assert!(err.contains(about), "{body:?}: {err}");
             assert_eq!(std::fs::read_to_string(&paths.config_path).unwrap(), body);
         }
+    }
+
+    #[test]
+    fn a_server_started_with_the_changes_pane_hidden_does_not_watch_plain_folders() {
+        let (_tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, "[ui]\nshow_changes_pane = false\n").unwrap();
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        assert!(!engine.config.ui.show_changes_pane);
+        let created =
+            dux_core::agent_folders::create_agent_folder(&paths.root.join("agents"), "otter")
+                .expect("the folder");
+        let folder = created.path.to_string_lossy().into_owned();
+        let now = chrono::Utc::now();
+        let session = dux_core::model::AgentSession {
+            id: "otter".to_string(),
+            slot_tab_id: "otter-slot".to_string(),
+            provider: dux_core::model::ProviderKind::new("claude"),
+            title: Some("otter".to_string()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: dux_core::model::SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: folder,
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            }),
+        };
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), dux_core::git::FolderRepoStatus::NoRepo);
+        assert_eq!(
+            engine.set_watched_session(Some("otter")),
+            None,
+            "a hidden pane does not watch a plain folder from the start"
+        );
     }
 
     #[test]

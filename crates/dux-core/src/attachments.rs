@@ -541,7 +541,9 @@ struct Presence {
     target: Target,
     /// The lost socket's id in the PTY ownership record.
     seat: u64,
-    until: Instant,
+    /// When the grace runs out; `None` when it is longer than the clock can
+    /// count, so it has not run out.
+    until: Option<Instant>,
 }
 
 impl Attachment {
@@ -755,7 +757,7 @@ impl Attachments {
                 attachment.viewed_at,
                 attachment.facts.clone(),
                 attachment.pty_conn,
-            ) && viewed_at + grace > now
+            ) && viewed_at.checked_add(grace).is_none_or(|until| until > now)
                 && !attachment.superseded
                 && state.drove(&attachment)
             {
@@ -773,10 +775,12 @@ impl Attachments {
                     facts,
                     target: attachment.target,
                     seat,
-                    until: viewed_at + grace,
+                    until: viewed_at.checked_add(grace),
                 });
             }
-            state.presences.retain(|presence| presence.until > now);
+            state
+                .presences
+                .retain(|presence| presence.until.is_none_or(|until| until > now));
         });
     }
 
@@ -1181,7 +1185,7 @@ impl State {
             });
         }
         for presence in &self.presences {
-            if presence.until <= now
+            if presence.until.is_some_and(|until| until <= now)
                 || !covers(scope, self.owners.as_deref(), &presence.target)
                 || exempted(&presence.connection)
                 || presence
@@ -2356,6 +2360,35 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// A grace longer than the clock can add to the last viewed beat never
+    /// runs out: the row stays somebody's after the socket is lost, rather
+    /// than the process unwinding over the sum.
+    #[test]
+    fn a_grace_the_clock_cannot_add_keeps_the_row_for_good() {
+        let beat = Instant::now();
+        let (attachments, owners) = with_owners();
+        attachments.register(
+            "phone",
+            browser("100.64.0.9", "Safari"),
+            Some(Heard::at(beat)),
+        );
+        let token = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(9))
+            .unwrap();
+        owners.claim("s1-slot", 9);
+        attachments.note_viewed(token, beat);
+        owners.release("s1-slot", 9);
+        let lost_at = beat + Duration::from_secs(10);
+        attachments.detach(token, Ending::Lost, lost_at, Duration::from_secs(u64::MAX));
+        let later = beat + Duration::from_secs(60);
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), None, later).len(),
+            1,
+            "the row is still somebody's for the grace"
+        );
+        assert_eq!(attachments.remote_viewers(&agent_scope("s1"), later), 1);
     }
 
     /// A page showing one part of a row and keeping the other mounted off

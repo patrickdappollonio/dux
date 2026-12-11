@@ -724,6 +724,17 @@ fn commit_tree(
     tree: &str,
     overrides: &[String],
 ) -> std::result::Result<String, String> {
+    let out = commit_tree_command(path, tree, overrides)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn commit_tree_command(path: &Path, tree: &str, overrides: &[String]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(path);
     command.args([
@@ -736,14 +747,10 @@ fn commit_tree(
         command.arg("-c").arg(override_pair);
     }
     command.args(["commit-tree", tree, "-m", "Initial commit"]);
-    let out = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    // git's identity refusal is matched by `is_identity_failure`, so it must
+    // not be translated.
+    command.env("LC_ALL", "C");
+    command
 }
 
 /// Creates an empty initial commit so an otherwise-unborn repo gains a root
@@ -757,8 +764,9 @@ fn commit_tree(
 /// # Errors
 ///
 /// Fails when the index holds staged changes, git's state cannot be determined,
-/// HEAD is detached, another writer created the first commit meanwhile, or a git
-/// step fails.
+/// an unborn HEAD is detached, another writer created the first commit meanwhile,
+/// or a git step fails. A repo that is already born is idempotent success, and
+/// the branch it returns is empty when its HEAD is detached.
 pub fn create_initial_commit(path: &Path) -> Result<String> {
     let repo = path.to_string_lossy();
     // Fail closed on commit state: only a confirmed-unborn repo is bootstrapped;
@@ -1533,9 +1541,9 @@ pub struct BranchChoice {
 /// Fails when git cannot be run or `for-each-ref` fails.
 pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
     let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
         .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
             "for-each-ref",
             "--format=%(refname)%00%(worktreepath)%00",
             "--",
@@ -1552,8 +1560,8 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
     let mut remotes: Vec<BranchChoice> = Vec::new();
     for (refname, worktree) in parse_ref_worktree_records(&output.stdout) {
         if let Some(name) = refname.strip_prefix("refs/heads/") {
-            let held_by = (!worktree.is_empty())
-                .then(|| PathBuf::from(&worktree))
+            let held_by = (!worktree.as_os_str().is_empty())
+                .then(|| worktree.clone())
                 .filter(|holder| !same_folder(holder, repo_path));
             locals.push(BranchChoice {
                 name: name.to_string(),
@@ -1580,19 +1588,23 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
 
 /// Split `for-each-ref` records into `(refname, worktreepath)` pairs: each ends
 /// in NUL plus the newline `for-each-ref` appends, so the newline leads the NEXT
-/// refname and is stripped there.
-fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, String)> {
+/// refname and is stripped there. The worktree path is git's raw bytes, and a
+/// refname that is not UTF-8 is skipped: no lossy decode invents a branch name.
+fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
     let mut fields = bytes.split(|byte| *byte == 0);
     let mut records = Vec::new();
     while let (Some(refname), Some(worktree)) = (fields.next(), fields.next()) {
-        let refname = String::from_utf8_lossy(refname);
+        let Ok(refname) = std::str::from_utf8(refname) else {
+            continue;
+        };
         let refname = refname.trim_start_matches('\n');
         if refname.is_empty() {
             continue;
         }
         records.push((
             refname.to_string(),
-            String::from_utf8_lossy(worktree).into_owned(),
+            PathBuf::from(std::ffi::OsStr::from_bytes(worktree)),
         ));
     }
     records
@@ -1641,6 +1653,25 @@ impl std::fmt::Display for FetchTimedOut {
 
 impl std::error::Error for FetchTimedOut {}
 
+/// `git fetch origin` in `repo_path`, quiet, with maintenance off so a fetch
+/// never starts a background run of its own.
+fn fetch_origin_command(repo_path: &Path, started_by: StartedBy) -> Command {
+    let mut command = clone::network_git_command(started_by, &[]);
+    command.args([
+        "-c",
+        "maintenance.auto=false",
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "fetch",
+        "--quiet",
+        "origin",
+    ]);
+    // A sign-in refusal is matched by `clone::SignInRefusal::read` in git's and
+    // ssh's words, so they must not be translated.
+    command.env("LC_ALL", "C");
+    command
+}
+
 /// Run one `git fetch origin` in `repo_path`, stopped at `timeout`: the fetch
 /// runs in a process group of its own and the whole group is killed at the
 /// bound, so a transport helper cannot outlive it, and it never prompts on dux's
@@ -1652,16 +1683,7 @@ pub(crate) fn fetch_origin_bounded(
 ) -> Result<()> {
     use std::io::Read as _;
 
-    let mut child = clone::network_git_command(started_by, &[])
-        .args([
-            "-c",
-            "maintenance.auto=false",
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "fetch",
-            "--quiet",
-            "origin",
-        ])
+    let mut child = fetch_origin_command(repo_path, started_by)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -1683,18 +1705,29 @@ pub(crate) fn fetch_origin_bounded(
             .unwrap_or_default()
     };
     let deadline = std::time::Instant::now() + timeout;
+    // The group, not just git: `bounded_command` stops only its child, and a
+    // fetch's transport helper is exactly what hangs.
+    let stop = |child: &mut std::process::Child| {
+        if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            // A wait that failed leaves the fetch running, so it is stopped and
+            // reaped exactly as at the deadline.
+            Err(error) => {
+                stop(&mut child);
+                let _ = drain();
+                return Err(error.into());
+            }
         }
         if std::time::Instant::now() >= deadline {
-            // The group, not just git: `bounded_command` stops only its child,
-            // and a fetch's transport helper is exactly what hangs.
-            if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             let _ = drain();
             return Err(FetchTimedOut { timeout }.into());
         }
@@ -2169,6 +2202,7 @@ pub(crate) fn fast_forward_branch(
             "update-ref",
             "-m",
             "dux: move forward to the pull request's latest commit",
+            "--",
             &branch_ref,
             commit,
             old_tip,
@@ -2505,7 +2539,8 @@ pub(crate) fn forget_missing_worktree_registration(
     let repo = repo_path.to_string_lossy();
     let listed = Command::new("git")
         .args(["-C", repo.as_ref(), "worktree", "list", "--porcelain", "-z"])
-        .output()?;
+        .output()
+        .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
@@ -2537,7 +2572,16 @@ pub(crate) fn forget_missing_worktree_registration(
     if gone_but_locked {
         command.arg("--force");
     }
-    let output = command.args(["--", path.as_ref()]).output()?;
+    let output = command
+        .args(["--", path.as_ref()])
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to remove the worktree at {} in {}",
+                target.path.display(),
+                repo_path.display()
+            )
+        })?;
     if !output.status.success() {
         return Err(anyhow!(
             "git worktree remove failed: {}",
@@ -2809,7 +2853,7 @@ fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_
     }
     if let Err(err) = run_ref_update(
         repo_path,
-        &["update-ref", "--no-deref", "-d", refname, created_at],
+        &["update-ref", "--no-deref", "-d", "--", refname, created_at],
     ) {
         kept(format!("{err:#}"));
     }
@@ -2820,6 +2864,9 @@ fn worktree_add_command(repo_path: &Path, worktree_path: &Path, branch: &str) ->
     // `--` so the commit-ish is a REF and never an option: without it
     // `git worktree add <path> --force` obeys the flag (measured on git 2.55).
     command.arg(worktree_path).args(["--", branch]);
+    // A prune-race refusal is matched by `lost_the_prune_race` in git's words,
+    // so they must not be translated.
+    command.env("LC_ALL", "C");
     command
 }
 
@@ -3296,7 +3343,14 @@ fn registration_at(repo_path: &Path, worktree_path: &Path) -> Result<bool> {
         .arg("-C")
         .arg(repo_path)
         .args(["worktree", "list", "--porcelain", "-z"])
-        .output()?;
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to read the registration of {} in {}",
+                worktree_path.display(),
+                repo_path.display()
+            )
+        })?;
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
@@ -3703,7 +3757,13 @@ fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDele
             "--",
             branch_name,
         ])
-        .output()?;
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to force-delete branch {branch_name} in {}",
+                repo_path.display()
+            )
+        })?;
     if output.status.success() {
         return Ok(BranchDeletion::Deleted);
     }
@@ -3745,7 +3805,8 @@ pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<
             "--format=%(objectname) %(refname)",
             &reference,
         ])
-        .output()?;
+        .output()
+        .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(anyhow!(
             "{}",
@@ -4177,20 +4238,45 @@ pub(crate) fn push_leftover_file_names(
 /// Untracked files count because `git worktree remove --force` deletes them and
 /// they exist in no commit; only the presence of records is read.
 pub(crate) fn worktree_is_dirty(worktree_path: &Path) -> Result<bool> {
+    worktree_is_dirty_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) -> Result<bool> {
     // A scan that only reads: it never takes the index lock.
-    let output = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "-C",
-            worktree_path.to_string_lossy().as_ref(),
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            // A submodule `.gitmodules` or the config ignores is still dirty.
-            "--ignore-submodules=none",
-        ])
-        .output()?;
+    let mut command = Command::new("git");
+    command.args([
+        "--no-optional-locks",
+        "-C",
+        worktree_path.to_string_lossy().as_ref(),
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        // A submodule `.gitmodules` or the config ignores is still dirty.
+        "--ignore-submodules=none",
+    ]);
+    let output = match crate::bounded_command::run_command_with_timeout(
+        command,
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            return Err(anyhow!(
+                "git status for {} timed out and was stopped",
+                worktree_path.display()
+            ));
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!(
+                "git status could not be run for {}: {err}",
+                worktree_path.display()
+            ));
+        }
+    };
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed for {}: {}",
@@ -4216,10 +4302,10 @@ pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
     uncommitted_file_count_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
 }
 
-/// How long one worktree's uncommitted-file count waits for `git status`: a
-/// wedged filesystem must cost a failed count, said as "dux could not look",
-/// rather than holding the dialog. Longer than the ref probes because a status
-/// walks the whole tree.
+/// How long one worktree's uncommitted-file count or dirtiness check waits for
+/// `git status`: a wedged filesystem must cost a failed answer, said as "dux
+/// could not look", rather than holding the dialog. Longer than the ref probes
+/// because a status walks the whole tree.
 pub(crate) const UNCOMMITTED_COUNT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(15);
 
@@ -6416,6 +6502,19 @@ fn discard_untracked<'c>(
     // parent resolved, so a symlinked parent that escapes is caught) must lie in the
     // worktree; a link at the end is not followed, so deleting it removes the link.
     let inside = matches!((root, entry), (Some(root), Some(entry)) if entry.starts_with(root));
+    if root.is_some() && entry.is_none() {
+        // The parent could not be resolved, most often because the folder the
+        // file was in is gone: that is "no longer there", not an escape.
+        return Err(anyhow::Error::new(Refusal::changed(
+            crate::prose::Prose::new()
+                .text("File ")
+                .name(file_path)
+                .text(
+                    " is no longer there, or its folder is no longer in this working copy. \
+                     Nothing was deleted; refresh the changes and look again.",
+                ),
+        )));
+    }
     if !inside {
         return Err(anyhow::Error::new(Refusal::prose(
             crate::prose::Prose::new()
@@ -7063,18 +7162,54 @@ pub fn file_bytes_at_head(worktree_path: &Path, path: &str) -> Result<Option<Vec
     Ok(Some(output.stdout))
 }
 
+/// How long asking git for a committed file's size may take: it reads only the
+/// object header, so a wedged filesystem or lock is what the bound is for.
+const BLOB_SIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The size in bytes of a file's blob at HEAD via `cat-file -s`, which reads the
 /// object header without inflating it, or `None` for a new file.
-pub(crate) fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Option<u64>> {
-    let output = Command::new("git")
-        .args([
-            "-C",
-            worktree_path.to_string_lossy().as_ref(),
-            "cat-file",
-            "-s",
-            &format!("HEAD:{path}"),
-        ])
-        .output()?;
+///
+/// # Errors
+///
+/// Fails when git cannot be run, does not answer within [`BLOB_SIZE_TIMEOUT`],
+/// or `cat-file -s` prints something other than a decimal size; a path absent
+/// at HEAD is `Ok(None)`.
+pub fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Option<u64>> {
+    blob_size_at_head_within(worktree_path, path, BLOB_SIZE_TIMEOUT)
+}
+
+fn blob_size_at_head_within(
+    worktree_path: &Path,
+    path: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<u64>> {
+    let mut command = Command::new("git");
+    command.args([
+        "-C",
+        worktree_path.to_string_lossy().as_ref(),
+        "cat-file",
+        "-s",
+        &format!("HEAD:{path}"),
+    ]);
+    let output = match crate::bounded_command::run_command_with_timeout(
+        command,
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            return Err(anyhow!(
+                "git cat-file did not answer for {path} within {}s",
+                crate::duration_text::whole_seconds(timeout)
+            ));
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!("failed to run git cat-file for {path}: {err}"));
+        }
+    };
     if !output.status.success() {
         // Not present at HEAD (new/untracked file).
         return Ok(None);
@@ -7098,36 +7233,31 @@ pub(crate) fn file_prefix_at_head(
     path: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>> {
-    use std::io::Read as _;
-
     // Presence is answered by the object header, not the streaming read's exit status:
     // closing the pipe early kills git with SIGPIPE, which would read as "absent".
     if blob_size_at_head(worktree_path, path)?.is_none() {
         return Ok(None);
     }
-    let mut child = Command::new("git")
-        .args([
+    // A listing child, so a git that does not answer is stopped at its deadline.
+    let output = listing_child::output_prefix(
+        Command::new("git").args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
             "cat-file",
             "-p",
             &format!("HEAD:{path}"),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut prefix = Vec::new();
-    let read = child.stdout.as_mut().map_or(Ok(0), |stdout| {
-        stdout
-            .take(crate::numeric::usize_to_u64(limit))
-            .read_to_end(&mut prefix)
-    });
-    // Drop the pipe so a blob larger than the limit gets EPIPE and exits instead of
-    // blocking; the child is reaped before a failed read is answered.
-    drop(child.stdout.take());
-    let _ = child.wait();
-    read?;
-    Ok(Some(prefix))
+        ]),
+        crate::numeric::usize_to_u64(limit),
+        "git cat-file",
+    )
+    .map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            anyhow!("git cat-file did not answer for {path}: {err}")
+        } else {
+            anyhow!("failed to run git cat-file for {path}: {err}")
+        }
+    })?;
+    Ok(Some(output.stdout))
 }
 
 /// Whether `candidate` lies inside `base`, both canonicalized; `false` when either cannot be.
@@ -9145,6 +9275,22 @@ mod tests {
         assert_eq!(entries[2].label(), "detached abcdef1");
     }
 
+    /// A worktree path keeps git's bytes, and a refname git printed as bytes
+    /// that are not UTF-8 is left out rather than rebuilt into a name dux would
+    /// offer by a lossy decode.
+    #[test]
+    fn parse_ref_worktree_records_keeps_path_bytes_and_drops_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let input = b"refs/heads/main\0/base/rep\xFFo\0\nrefs/heads/feat\xFF\0/base/other\0\n";
+        let records = parse_ref_worktree_records(input);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "refs/heads/main");
+        assert_eq!(
+            records[0].1,
+            Path::new("/base").join(std::ffi::OsStr::from_bytes(b"rep\xFFo"))
+        );
+    }
+
     #[test]
     fn worktree_paths_and_a_repository_root_keep_their_exact_bytes() {
         use std::os::unix::ffi::OsStrExt;
@@ -9985,6 +10131,39 @@ mod tests {
         assert!(
             elsewhere.path().join("keep.txt").exists(),
             "the link's target stays"
+        );
+    }
+
+    /// A file whose folder is gone is no longer there, and nothing was deleted:
+    /// the escape sentence is for a path that really resolves outside.
+    #[test]
+    fn discarding_a_file_whose_folder_is_gone_says_it_is_no_longer_there() {
+        let repo = init_test_repo();
+        let wt = repo.path();
+        fs::create_dir(wt.join("gone")).unwrap();
+        fs::write(wt.join("gone").join("scratch.txt"), "work\n").unwrap();
+        fs::remove_dir_all(wt.join("gone")).unwrap();
+
+        let refused = discard_file(wt, "gone/scratch.txt", crate::git::FileTracking::Untracked)
+            .expect_err("the folder is gone, so there is nothing to delete");
+        let refusal = refused
+            .downcast_ref::<Refusal>()
+            .expect("a refusal, not a failure");
+        assert_eq!(refusal.kind(), RefusalKind::Changed, "{refused}");
+        let message = refused.to_string();
+        assert!(message.contains("no longer there"), "{message}");
+        assert!(message.contains("Nothing was deleted"), "{message}");
+        assert!(
+            !message.contains("resolves outside"),
+            "the folder is gone, not outside the worktree: {message}"
+        );
+        assert!(
+            matches!(
+                refusal.as_prose().segments(),
+                [_, crate::prose::ProseSegment::Name { .. }, ..]
+            ),
+            "the file is named as a chip: {:?}",
+            refusal.as_prose().segments()
         );
     }
 
@@ -10952,6 +11131,41 @@ mod tests {
         );
     }
 
+    /// The `LC_ALL` a built git command carries, when it sets one.
+    fn lc_all(command: &Command) -> Option<String> {
+        command
+            .get_envs()
+            .filter(|(key, _)| *key == "LC_ALL")
+            .last()
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    /// The three commands whose output dux decides on by its English words run
+    /// with git's messages untranslated: a translated git's `fatal:` and `error:`
+    /// lines would stop the identity retry, the sign-in refusal and the
+    /// prune-race retry from ever firing.
+    #[test]
+    fn the_git_commands_whose_words_dux_reads_ask_for_no_translation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            lc_all(&commit_tree_command(root, "tree", &[])).as_deref(),
+            Some("C"),
+            "git commit-tree's identity refusal is matched"
+        );
+        assert_eq!(
+            lc_all(&fetch_origin_command(root, StartedBy::Background)).as_deref(),
+            Some("C"),
+            "git fetch's sign-in refusal is matched"
+        );
+        assert_eq!(
+            lc_all(&worktree_add_command(root, &root.join("agent"), "agent")).as_deref(),
+            Some("C"),
+            "git worktree add's prune-race refusal is matched"
+        );
+    }
+
     /// Which adds the admin-folder strike hits.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Strikes {
@@ -11275,6 +11489,29 @@ mod tests {
                 .as_deref()
                 .map(|p| p.canonicalize().unwrap()),
             Some(held.canonicalize().unwrap())
+        );
+    }
+
+    // Linux only, for the reason `repo_path_kind_classifies_repos_under_non_utf8_paths`
+    // gives.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn list_branches_reads_the_project_folder_under_a_non_utf8_path_as_its_own() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = tempfile::tempdir().unwrap();
+        let repo = base.path().join(std::ffi::OsStr::from_bytes(b"rep\xFFo"));
+        std::fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "t"]);
+        run_git(&repo, &["config", "user.email", "t@t"]);
+        run_git(&repo, &["commit", "--allow-empty", "-q", "-m", "init"]);
+
+        let choices = list_branches(&repo).unwrap();
+
+        let main = choices.iter().find(|c| c.name == "main").unwrap();
+        assert_eq!(
+            main.held_by, None,
+            "the project folder's own branch is the current one, not a held one"
         );
     }
 
@@ -11939,6 +12176,59 @@ mod tests {
             worktree_is_dirty(&wt).unwrap(),
             "an untracked file must read as dirty"
         );
+    }
+
+    /// A `git status` for the dirtiness check that does not answer is stopped at
+    /// a bound and reported with the folder, as the uncommitted count's is: the
+    /// manager's list must not be held by one wedged worktree.
+    #[test]
+    fn worktree_is_dirty_stops_a_git_that_does_not_answer() {
+        let repo = repo_whose_status_hangs();
+        let cap = std::time::Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let err = worktree_is_dirty_within(repo.path(), cap)
+            .expect_err("a git that does not answer is a failed check");
+        assert!(
+            started.elapsed() < cap + std::time::Duration::from_millis(1500),
+            "the check must return close to its cap, took {:?}",
+            started.elapsed()
+        );
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(&repo.path().display().to_string()),
+            "the failure must name the folder: {message}"
+        );
+        assert!(
+            message.contains("timed out"),
+            "the failure must say it did not answer: {message}"
+        );
+    }
+
+    /// Asking for a committed file's size stops a git that does not answer, at
+    /// its bound, and says which path it was asking about. The read of a
+    /// committed file's first bytes asks this first, so that read is bounded
+    /// from its first git call.
+    #[test]
+    fn blob_size_at_head_stops_a_git_that_does_not_answer() {
+        let repo = init_test_repo();
+        let wt = add_worktree(repo.path(), "blob-size");
+        std::fs::write(wt.join("committed.txt"), "committed").unwrap();
+        let git = worktree_git(&wt);
+        git(&["add", "committed.txt"]);
+        git(&["commit", "-q", "-m", "committed"]);
+
+        let started = std::time::Instant::now();
+        let err = blob_size_at_head_within(&wt, "committed.txt", std::time::Duration::ZERO)
+            .expect_err("no git answers in no time");
+        let took = started.elapsed();
+
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "the ask was not stopped, it took {took:?}"
+        );
+        let message = format!("{err:#}");
+        assert!(message.contains("committed.txt"), "{message}");
+        assert!(message.contains("did not answer"), "{message}");
     }
 
     /// Every kind of uncommitted file the delete dialog warns about counts
@@ -15877,7 +16167,8 @@ mod tests {
     #[test]
     fn create_initial_commit_is_idempotent_on_a_born_detached_head() {
         // Born + detached HEAD (no symbolic ref): still idempotent success (no
-        // second commit, no error), per the documented contract.
+        // second commit, no error), and the branch it returns is empty when its
+        // HEAD is detached.
         let repo = init_test_repo(); // one commit on "main"
         let run = |args: &[&str]| {
             assert!(
@@ -15900,7 +16191,7 @@ mod tests {
         // project_browser).
         assert!(
             branch.is_empty(),
-            "a detached HEAD has no branch name, got {branch:?}"
+            "the branch is empty when HEAD is detached, got {branch:?}"
         );
         let out = test_support::git_command()
             .args([

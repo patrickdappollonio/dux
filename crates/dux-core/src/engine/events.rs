@@ -2539,6 +2539,8 @@ impl Engine {
         self.late_config_saves
             .project_save_answered(super::late_config_save::action_project_id(&action));
         if let Err(error) = result {
+            // No surface saves a failed change to config.toml.
+            self.start_reload_held_for_project_writes();
             return ProjectPersistenceOutcome {
                 action,
                 view: ProjectPersistenceView::PersistenceFailed { error },
@@ -2546,6 +2548,8 @@ impl Engine {
             };
         }
 
+        // The surface saves the change to config.toml next, which starts a
+        // reload held for project writes.
         let view = self.apply_persisted_project_action(&action);
 
         ProjectPersistenceOutcome {
@@ -3808,8 +3812,9 @@ impl Engine {
         &mut self,
         result: Result<crate::worker::ReloadedConfig, String>,
     ) -> EventReaction {
-        // The projects the worker built wait for the apply of its config; a
-        // reload with none leaves that apply to build them.
+        // The projects the worker built wait for the apply of its config. When
+        // it built none, `dux server`'s apply builds them, and the terminal UI
+        // keeps the list on screen and asks for another reload.
         let result = result.map(|reloaded| {
             if let Some(reload) = &mut self.reloaded_projects {
                 reload.built = reloaded.projects;
@@ -3876,6 +3881,7 @@ impl Engine {
         // the drain, so re-applied commands take the normal, non-deferred path.
         self.reload_guard = None;
         self.reloading = false;
+        self.resume_clones_after_reload();
 
         if !must_preswap {
             // No deferral: the bare reloaded config is surfaced for the surface to

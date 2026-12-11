@@ -66,7 +66,7 @@ pub(crate) struct PullRequestClone {
     /// waits on it, and goes ahead when it agrees.
     pub(crate) check_purpose: PrFolderCheck,
     /// The folder check's refusal, shown in the form.
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<dux_core::status_text::StatusText>,
 }
 
 /// What the form asks about a review copy for the name now in its field.
@@ -218,7 +218,8 @@ pub(crate) struct PrCloneFolderAnswer {
     pub(crate) agent_name: String,
     /// The form's edit count when the check started.
     pub(crate) edits: u64,
-    pub(crate) result: Result<(PrFolder, Option<ReviewCopyOutlook>), String>,
+    pub(crate) result:
+        Result<(PrFolder, Option<ReviewCopyOutlook>), dux_core::status_text::StatusText>,
 }
 
 /// Whether two pull requests are the same one, the repository compared
@@ -362,8 +363,7 @@ impl App {
                     },
                 };
                 (folder, check.review_copy)
-            })
-            .map_err(|refused| refused.to_string());
+            });
             let _ = tx.send(PrCloneFolderAnswer {
                 destination: raw,
                 agent_name: name,
@@ -390,10 +390,14 @@ impl App {
                 } = &mut self.prompt
                 {
                     form.checking = false;
-                    form.error = Some(format!(
-                        "The folder check stopped unexpectedly. Press {confirm_key} to check the \
-                         folder again."
-                    ));
+                    form.check_purpose = PrFolderCheck::Open;
+                    form.error = Some(
+                        format!(
+                            "The folder check stopped unexpectedly. Press {confirm_key} to check \
+                             the folder again."
+                        )
+                        .into(),
+                    );
                 }
                 self.mark_frame_dirty();
                 return;
@@ -537,11 +541,13 @@ impl App {
                     PrEdit::Folder => format!(
                         "The folder changed, so nothing will be sent. Press {confirm_key} to \
                          check it again."
-                    ),
+                    )
+                    .into(),
                     PrEdit::Name | PrEdit::Box => format!(
                         "That changed while the folder was being checked, so nothing will be \
                          sent. Press {confirm_key} again."
-                    ),
+                    )
+                    .into(),
                 });
             }
         }
@@ -602,7 +608,7 @@ impl App {
                 true
             }
             PrReviewQuestion::NoFreeName(message) => {
-                self.set_error(Prose::from_segments(message).plain());
+                self.set_error(Prose::from_segments(message));
                 true
             }
             PrReviewQuestion::Needed(_) | PrReviewQuestion::None => false,

@@ -117,6 +117,7 @@ pub mod text;
 pub mod text_encoding;
 pub mod theme;
 pub mod urls;
+pub mod use_existing_branch_prose;
 pub mod viewmodel;
 pub mod web_sessions;
 pub mod welcome;

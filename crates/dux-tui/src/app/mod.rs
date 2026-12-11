@@ -430,6 +430,10 @@ thread_local! {
     /// Count of [`App::engine_refusal_status`] calls on this thread, for tests
     /// checking that a confirm path uses the shared helper.
     pub(crate) static ENGINE_REFUSAL_STATUS_CALLS: Cell<usize> = const { Cell::new(0) };
+
+    /// Count of [`App::pull_request_branches`] calls on this thread, for a test
+    /// counting how often one drawn frame builds the branch view.
+    pub(crate) static PULL_REQUEST_BRANCH_BUILDS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The time the rest of a cut-off paste is measured by.
@@ -493,6 +497,14 @@ pub(crate) struct OneShotNotes {
     pub(crate) create_agent_started_here: bool,
 }
 
+/// Whether an apply asked for a reload to build the project list its reload's
+/// worker could not build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectListReload {
+    NotAsked,
+    AskedAfterAFailedWorker,
+}
+
 pub(crate) struct App {
     pub(crate) engine: Engine,
     pub(crate) bindings: RuntimeBindings,
@@ -524,6 +536,10 @@ pub(crate) struct App {
     pub(crate) stopped_layout: Option<(String, DockLayout)>,
     pub(crate) right_section: RightSection,
     pub(crate) files_index: usize,
+    /// The first row each changes list drew, carried across frames so a click or
+    /// a key step moves the window only as far as the selection needs.
+    pub(crate) unstaged_window_start: usize,
+    pub(crate) staged_window_start: usize,
     pub(crate) files_search: TextInput,
     pub(crate) files_search_active: bool,
     pub(crate) commit_input: TextInput,
@@ -581,6 +597,11 @@ pub(crate) struct App {
     /// Payload channel for the in-flight release-notes worker; `Some` means a
     /// fetch is in flight, which stops a second one from starting.
     pub(crate) notes_fetch_rx: Option<mpsc::Receiver<NotesFetched>>,
+    /// The status key the in-flight release-notes fetch shows its busy under, so
+    /// a worker that dies without answering takes that busy down with it.
+    pub(crate) notes_fetch_key: Option<String>,
+    /// The GitHub API base the release-notes fetch asks.
+    pub(crate) release_notes_api_base: &'static str,
     /// Notes that arrived while another modal was open, parked because
     /// `PromptState` is a single slot, and re-offered once it is free.
     pub(crate) deferred_first_load_notes: Option<Box<dux_core::release_notes::ReleaseNotes>>,
@@ -773,6 +794,9 @@ pub(crate) struct App {
     pub(crate) url_opener: UrlOpener,
     /// Active text selection in the startup command log output pane, if any.
     pub(crate) startup_log_selection: Option<TerminalSelection>,
+    /// The wrapped log row that row 0 of `startup_log_selection` names: a
+    /// selection's rows are `u16`, and a log can run past that many rows.
+    pub(crate) startup_log_selection_base: u32,
     /// When set, the run loop exits with [`RunExit::FlipToServer`], handing the
     /// pre-bound listeners and their URLs to the web server in the same process.
     pub(crate) pending_server_flip: Option<PendingServerFlip>,
@@ -814,6 +838,10 @@ pub(crate) struct App {
     /// the keyed busy, and the visible final comes from the downstream path.
     pub(crate) pending_pr_lookup_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PrLookupFinalOutcome>>,
+    /// The lookup this screen awaits, if a later lookup or a lookup by link has
+    /// not replaced it: an answer to any other lookup this screen started
+    /// belongs to a question the user is no longer asking.
+    pub(crate) pending_pr_lookup_op: PrLookupWait,
     /// The pull-request reference the user typed, held across a trip through the
     /// project chooser so the chosen project can be handed to the lookup.
     pub(crate) pending_pr_reference: Option<String>,
@@ -847,6 +875,9 @@ pub(crate) struct App {
     /// suffices.
     pub(crate) pending_config_reload_op:
         Option<dux_core::engine::HandlerStatusOp<TuiConfigReloadOutcome>>,
+    /// Whether the reload running now was asked for by an apply whose reload worker
+    /// could not build the project list, so a second failure asks for no third.
+    pub(crate) project_list_reload: ProjectListReload,
     /// The Change base branch picker's in-flight branch listing, if any.
     pub(crate) pending_branch_listing: Option<PendingBranchListing>,
     /// The live agent-list filter: `Some` while filter mode is active. This is a
@@ -960,8 +991,8 @@ pub(crate) enum ChangedFilesReadVoice {
 
 /// The one busy wording for a changed-files read, shared by the command's
 /// immediate spinner and the selection's late one.
-fn changed_files_read_busy(label: &str) -> String {
-    format!("Reading changed files for \"{label}\"\u{2026}")
+fn changed_files_read_busy(label: &str) -> dux_core::status_text::StatusText {
+    dux_core::status_text!["Reading changed files for ", q(label), "\u{2026}"]
 }
 
 /// A project's display name: the trimmed name the user gave, or the folder's
@@ -1117,8 +1148,8 @@ pub(crate) struct FolderOpDone {
 pub(crate) const SLOW_DIFF_READ: Duration = Duration::from_millis(300);
 
 /// The one busy wording for a diff computation.
-fn diff_read_busy(label: &str) -> String {
-    format!("Computing the diff for \"{label}\"\u{2026}")
+fn diff_read_busy(label: &str) -> dux_core::status_text::StatusText {
+    dux_core::status_text!["Computing the diff for ", q(label), "\u{2026}"]
 }
 
 /// Handler-computed outcome for an async worktree-deletion op: the completion
@@ -1149,6 +1180,17 @@ pub(crate) enum PrLookupFinalOutcome {
     HandedOff,
     /// The lookup failed; the engine already emitted the error.
     Failed,
+}
+
+/// Which lookup this screen is waiting on, so an answer can tell whether it is
+/// still the one the user wants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrLookupWait {
+    /// This screen awaits no lookup of its own: a lookup another surface
+    /// started still opens its prompt, and one this screen started does not.
+    Nothing,
+    /// The lookup with this op id is the one this screen started last.
+    ThisScreen(String),
 }
 
 /// Handler-computed outcome for a worktree-picker load op: the final depends on
@@ -1732,6 +1774,11 @@ pub(crate) fn agent_search_location(
     }
 }
 
+/// A branch the record holds, or the browser's word for one it never held.
+fn recorded_branch(branch: &str) -> &str {
+    if branch.is_empty() { "Unknown" } else { branch }
+}
+
 /// Build the body lines of the Agent Info modal from a session, each with its
 /// semantic tone so the renderer never substring-matches prose.
 pub(crate) fn agent_info_lines(
@@ -1762,12 +1809,14 @@ pub(crate) fn agent_info_lines(
                 format!("Current:      {}", managed.branch_name),
                 AgentInfoTone::Neutral,
             ));
+            // A legacy row that was never backfilled has no branch, and the
+            // browser's panel says "Unknown" for it.
             lines.push((
-                format!("Original:     {}", managed.initial_branch),
+                format!("Original:     {}", recorded_branch(&managed.initial_branch)),
                 AgentInfoTone::Neutral,
             ));
             lines.push((
-                format!("Forked from:  {}", managed.source_branch),
+                format!("Forked from:  {}", recorded_branch(&managed.source_branch)),
                 AgentInfoTone::Neutral,
             ));
             if branch_drifted(&managed.branch_name, &managed.initial_branch) {
@@ -1888,10 +1937,14 @@ pub(crate) struct StartupCommandLogPrompt {
     pub(crate) filter: TextInput,
     pub(crate) searching: bool,
     pub(crate) content: String,
-    pub(crate) scroll_offset: u16,
+    pub(crate) scroll_offset: u32,
     /// The body width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once; every index is into text wrapped at that width.
     pub(crate) wrap_width: u16,
+    /// The output's rows wrapped at `wrap_width`, empty until a frame wraps
+    /// them and cleared wherever `content` is replaced: a log can be megabytes
+    /// long, so a frame or a scroll key must not wrap all of it again.
+    pub(crate) wrapped: Vec<String>,
     pub(crate) focus: StartupCommandLogFocus,
     /// The project action list this was opened from, which closing it steps back
     /// to; `None` when nothing is behind it.
@@ -1904,15 +1957,37 @@ pub(crate) struct StartupLogViewer {
     pub(crate) path: Option<PathBuf>,
     pub(crate) display_name: String,
     pub(crate) content: String,
-    pub(crate) scroll_offset: u16,
+    pub(crate) scroll_offset: u32,
     /// The pane width `scroll_offset` and any live selection were computed at,
     /// zero until laid out once.
     pub(crate) wrap_width: u16,
+    /// The content's rows wrapped at `wrap_width`, empty until a frame wraps
+    /// them: a log can be megabytes long, so a frame or a scroll key must not
+    /// wrap all of it again.
+    pub(crate) wrapped: Vec<String>,
     pub(crate) search: TextInput,
     pub(crate) searching: bool,
     /// The picker this viewer was promoted from, restored when it closes;
     /// `None` means closing it closes outright.
     pub(crate) return_to: Option<Box<StartupCommandLogPrompt>>,
+}
+
+/// The rows `content` wraps to at `width`: the ones kept for that text and
+/// width when there are any, so a frame or a scroll key never wraps a log that
+/// can be megabytes long, else a fresh wrap the reconciling frame keeps.
+pub(crate) fn startup_log_rows<'a>(
+    content: &str,
+    kept: &'a [String],
+    wrap_width: u16,
+    width: u16,
+) -> std::borrow::Cow<'a, [String]> {
+    if wrap_width == width && !kept.is_empty() {
+        std::borrow::Cow::Borrowed(kept)
+    } else {
+        std::borrow::Cow::Owned(crate::app::input::startup_command_log_visual_lines(
+            content, width,
+        ))
+    }
 }
 
 /// One rendered row of the worktree manager's list, deliberately separate from
@@ -2472,7 +2547,9 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
     /// The branch the worktree is on, `None` when detached; it decides whether
     /// the branch checkbox exists at all.
     pub(crate) branch: Option<String>,
-    pub(crate) dirty: bool,
+    /// Whether the worktree holds uncommitted work, or why dux could not check
+    /// it; the confirmation says which.
+    pub(crate) dirty: dux_core::worktree_manager::DirtyState,
     pub(crate) delete_branch: bool,
     pub(crate) focus: DeleteWorktreeFocus,
 }
@@ -3363,8 +3440,11 @@ pub(crate) enum PromptState {
         /// True for a dux-created standalone folder with no git repository:
         /// Discard permanently deletes the entry from disk instead of running git.
         plain_folder: bool,
-        // No tracked/untracked flag: the classification is re-derived from live
-        // git status at confirm time, since an agent may be mutating the worktree.
+        /// What the row said the discard would do: a file git does not track is
+        /// deleted, a tracked one restored. It spells this dialog's sentence;
+        /// the discard's worker re-derives it from live git status, since an
+        /// agent may be mutating the worktree.
+        fate: DiscardFileFate,
         focus: ConfirmFocus, // Cancel (default) or Discard
     },
     /// Shown when adding a repo with no commits yet: confirming creates an empty
@@ -3568,10 +3648,13 @@ pub(crate) fn project_worktree_visual_rows(
     let mut rows = Vec::new();
     rows.push(ProjectWorktreeVisualRow::Header("Available Worktrees"));
     if available.is_empty() {
-        rows.push(ProjectWorktreeVisualRow::Empty(
+        // The note points at the agent-held section only when it is drawn.
+        let message = if disabled.is_empty() {
+            "No available worktrees."
+        } else {
             "No available worktrees. Worktrees that already have agents are shown below."
-                .to_string(),
-        ));
+        };
+        rows.push(ProjectWorktreeVisualRow::Empty(message.to_string()));
     } else {
         rows.extend(available.into_iter().map(ProjectWorktreeVisualRow::Entry));
     }
@@ -3771,6 +3854,18 @@ impl ConfigureFieldFocus {
         ];
         components::focus_ring::next_focus(&ring, self, direction)
     }
+}
+
+/// What a single file's discard will do to it, as the row that opened the
+/// dialog said: a file git does not track is deleted from disk, a tracked one
+/// restored to its last commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DiscardFileFate {
+    /// The file git tracks: the discard restores it to its last committed state.
+    #[default]
+    Restore,
+    /// The file git does not track: the discard permanently deletes it.
+    Delete,
 }
 
 /// Which control has focus in a two-button confirmation; a `bool` would read as a
@@ -4006,6 +4101,9 @@ pub(crate) struct MouseLayoutState {
     pub(crate) staged_list: Option<Rect>,
     pub(crate) commit_area: Option<Rect>,
     pub(crate) commit_text_area: Option<Rect>,
+    /// The changes list's search row, published while it is drawn so a click
+    /// can put the caret in it.
+    pub(crate) files_search: Option<Rect>,
 }
 
 impl MouseLayoutState {
@@ -4030,6 +4128,7 @@ impl MouseLayoutState {
         self.staged_list = None;
         self.commit_area = None;
         self.commit_text_area = None;
+        self.files_search = None;
     }
 }
 
@@ -4191,6 +4290,10 @@ pub(crate) enum OverlayMouseLayout {
         list: Rect,
         items: usize,
         offset: usize,
+    },
+    /// The input debugger's log, whose height is what a wheel notch moves within.
+    DebugInput {
+        log: Rect,
     },
     StartupCommandLogs {
         // No outer `area`: it is recorded once in the state's `frame`.
@@ -4741,6 +4844,7 @@ fn boot_status(
     live: dux_core::statusline::LiveStatusKeys,
     orientation: impl Into<String>,
     trap_warning: Option<String>,
+    log_warning: Option<String>,
     theme_warning: Option<String>,
     socket_warning: Option<String>,
 ) -> KeyedStatusController {
@@ -4752,6 +4856,11 @@ fn boot_status(
     // The pane-chord trap expires like any warning; the theme warning outranks it.
     if let Some(message) = trap_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
+    }
+    // The log stays unopened until dux starts again, so it holds the line.
+    if let Some(message) = log_warning {
+        status.set(Instant::now(), None, StatusTone::Warning, message);
+        status.pin();
     }
     if let Some(message) = theme_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
@@ -4778,7 +4887,7 @@ impl App {
     ) -> Result<Self> {
         let mut config = ensure_config(&paths)?;
 
-        logger::init(&config.logging, &paths);
+        let log_warning = logger::init(&config.logging, &paths);
         logger::info("bootstrapping dux");
 
         if let Err(msg) = validate_keys(&config.keys) {
@@ -4836,6 +4945,7 @@ impl App {
             live_status_keys.clone(),
             initial_status,
             key_bindings_warning(&bindings, &config),
+            log_warning,
             theme_warning,
             socket_warning,
         );
@@ -5023,6 +5133,8 @@ impl App {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
+            unstaged_window_start: 0,
+            staged_window_start: 0,
             files_search: TextInput::new(),
             files_search_active: false,
             commit_input: TextInput::new()
@@ -5052,6 +5164,8 @@ impl App {
             diff_wrap_ask: None,
             pr_clone_awaiting: None,
             notes_fetch_rx: None,
+            notes_fetch_key: None,
+            release_notes_api_base: dux_core::urls::GITHUB_API_BASE,
             deferred_first_load_notes: None,
             notes_fetch_explicit_request: Arc::new(AtomicBool::new(false)),
             fullscreen_overlay: FullscreenOverlay::None,
@@ -5142,6 +5256,7 @@ impl App {
             last_link_open: None,
             url_opener: default_url_opener(),
             startup_log_selection: None,
+            startup_log_selection_base: 0,
             pending_server_flip: None,
             drawn_ptys: Vec::new(),
             published_ptys: None,
@@ -5155,6 +5270,7 @@ impl App {
             pending_persist_ops: HashMap::new(),
             pending_worktree_ops: HashMap::new(),
             pending_pr_lookup_ops: HashMap::new(),
+            pending_pr_lookup_op: PrLookupWait::Nothing,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             #[cfg(test)]
@@ -5165,6 +5281,7 @@ impl App {
             pending_changed_files_refresh: None,
             pending_server_flip_op: None,
             pending_config_reload_op: None,
+            project_list_reload: ProjectListReload::NotAsked,
             pending_branch_listing: None,
             agent_filter: None,
             #[cfg(test)]
@@ -5237,6 +5354,7 @@ impl App {
             engine.live_status_keys.clone(),
             "Web server stopped. Your agents kept running, so you can reconnect to any session to pick up where it left off.",
             key_bindings_warning(&bindings, &engine.config),
+            None,
             theme_warning,
             None,
         );
@@ -6208,7 +6326,7 @@ impl App {
 
     /// Put a UI hint on the status line, keyed under one key so a newer hint replaces the older in
     /// place rather than queueing behind it.
-    pub(crate) fn set_ui_hint(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_ui_hint(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status.set(
             Instant::now(),
             Some(UI_HINT_KEY.to_string()),
@@ -6240,7 +6358,10 @@ impl App {
 
     /// The same slot, for a hint that has to warn: the toggle worked but left
     /// the user somewhere they need to know about.
-    pub(crate) fn set_ui_hint_warning(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_ui_hint_warning(
+        &mut self,
+        message: impl Into<dux_core::status_text::StatusText>,
+    ) {
         self.status.set(
             Instant::now(),
             Some(UI_HINT_KEY.to_string()),
@@ -6251,12 +6372,17 @@ impl App {
 
     /// Put the open modal's instruction on the status line, keyed like a chrome hint and cleared
     /// rather than left to expire once the prompt is gone.
-    pub(crate) fn set_prompt_hint(&mut self, message: impl Into<String>) {
-        self.status.set(
+    pub(crate) fn set_prompt_hint(
+        &mut self,
+        message: impl Into<dux_core::status_text::StatusText>,
+    ) {
+        self.status.set_scoped(
             Instant::now(),
             Some(PROMPT_HINT_KEY.to_string()),
             StatusTone::Info,
             message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
         );
     }
 
@@ -6271,20 +6397,26 @@ impl App {
     pub(crate) fn open_url_in_browser(
         &mut self,
         url: impl Into<String>,
-        success: impl Into<String>,
+        success: impl Into<dux_core::status_text::StatusText>,
     ) {
         let url = url.into();
         let success = success.into();
         let opener = Arc::clone(&self.url_opener);
         let failed_url = url.clone();
-        let op = dux_core::engine::status_op(format!("Opening {url} in your default browser..."))
-            .on_success(move |(): &()| dux_core::engine::Final::info(success))
-            .on_failure(move |error: &String| {
-                dux_core::engine::Final::error(format!(
-                    "Could not open {failed_url} in your default browser: {error}. Copy the \
-                     address and open it by hand."
-                ))
-            });
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Opening ",
+            n(&url),
+            " in your default browser..."
+        ])
+        .on_success(move |(): &()| dux_core::engine::Final::info(success))
+        .on_failure(move |error: &String| {
+            dux_core::engine::Final::error(dux_core::status_text![
+                "Could not open ",
+                n(&failed_url),
+                " in your default browser: ",
+                format!("{error}. Copy the address and open it by hand.")
+            ])
+        });
         let reaction = self
             .engine
             .spawn_status_op(op, move || opener(&url).map_err(|err| format!("{err:#}")));
@@ -6294,12 +6426,12 @@ impl App {
     /// Set an anonymous (unkeyed) `Busy` status; production busy states ride a keyed status op,
     /// so this remains only as a test helper that simulates an unrelated busy on screen.
     #[cfg(test)]
-    pub(crate) fn set_busy(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_busy(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status
             .set(Instant::now(), None, StatusTone::Busy, message);
     }
 
-    pub(crate) fn set_warning(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_warning(&mut self, message: impl Into<dux_core::status_text::StatusText>) {
         self.status
             .set(Instant::now(), None, StatusTone::Warning, message);
     }
@@ -6308,7 +6440,7 @@ impl App {
     /// generation it wrote, so the producer can retire its own message later.
     pub(crate) fn set_pinned_warning(
         &mut self,
-        message: impl Into<String>,
+        message: impl Into<dux_core::status_text::StatusText>,
     ) -> dux_core::statusline::Generation {
         let generation = self
             .status
@@ -6347,7 +6479,7 @@ impl App {
         #[cfg(test)]
         ENGINE_REFUSAL_STATUS_CALLS.set(ENGINE_REFUSAL_STATUS_CALLS.get() + 1);
         if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
-            Some(self.engine.terminal_refusal(in_the_way).into())
+            Some(self.engine.terminal_refusal(in_the_way))
         } else if let Some(refusal) = error.downcast_ref::<dux_core::git::Refusal>() {
             Some(refusal.as_prose().clone().into())
         } else if let Some(classify) = error.downcast_ref::<dux_core::git::DiscardClassifyError>() {
@@ -6410,7 +6542,10 @@ impl App {
             });
         if let Some(path) = missing_path {
             self.missing_project_warning_gen =
-                Some(self.set_pinned_warning(format!("Project path not found: {path}")));
+                Some(self.set_pinned_warning(dux_core::status_text![
+                    "Project path not found: ",
+                    n(&path)
+                ]));
             return;
         }
         // Clear only the warning this helper wrote: a tone check would also match the pinned
@@ -6950,7 +7085,7 @@ impl App {
             }
             "" => Ok(()),
             other => {
-                self.set_error(format!("Unknown command: \"{other}\""));
+                self.set_error(dux_core::status_text!["Unknown command: ", q(other)]);
                 Ok(())
             }
         }
@@ -7157,7 +7292,7 @@ impl App {
         theme_warning
     }
 
-    fn apply_reloaded_config(&mut self, mut config: Config) -> Result<()> {
+    fn apply_reloaded_config(&mut self, config: Config) {
         let theme_warning = self.take_reload_view_state(&config);
         let github_was_enabled = if self.engine.github_integration_enabled {
             dux_core::engine::GithubIntegration::Enabled
@@ -7165,23 +7300,41 @@ impl App {
             dux_core::engine::GithubIntegration::Disabled
         };
         self.engine.github_integration_enabled = config.ui.github_integration;
-        if let Some(projects) = self.engine.take_reloaded_projects() {
-            // The reload worker built and saved these already, so nothing
-            // here touches SQLite, git or the config file again.
+        let worker_built = self
+            .engine
+            .reloaded_projects
+            .as_ref()
+            .map(|reload| reload.built.is_some());
+        // The reload worker built and saved the list, so nothing here touches
+        // SQLite, git or the config file. Without it the list on screen stays
+        // until a reload's worker builds one.
+        let rebuild = if let Some(projects) = self.engine.take_reloaded_projects() {
             self.engine.projects = projects;
+            self.project_list_reload = ProjectListReload::NotAsked;
+            false
         } else {
-            self.engine.projects = load_projects(
-                &self.engine.session_store.load_projects()?,
-                &self.engine.session_store.load_project_created_ats()?,
-                &config,
-            );
-            persist_runtime_projects_to_config_and_store(
-                &self.engine.projects,
-                &mut config,
-                &self.engine.paths,
-                &self.engine.session_store,
-            )?;
-        }
+            match (worker_built, self.project_list_reload) {
+                // Not a reload's apply: no worker was asked for a list.
+                (None, _) => false,
+                // The worker could not read or save the list: asked again once.
+                (Some(false), ProjectListReload::AskedAfterAFailedWorker) => {
+                    self.project_list_reload = ProjectListReload::NotAsked;
+                    dux_core::logger::warn(
+                        "the config reload asked for to rebuild the project list could not \
+                         build it either; the list stays as it is until the next reload",
+                    );
+                    false
+                }
+                // The projects changed while the worker read them: it built a
+                // list, so a later failed worker is owed its retry again.
+                (Some(true), _) => {
+                    self.project_list_reload = ProjectListReload::NotAsked;
+                    true
+                }
+                // The worker could not read or save the list at all.
+                (Some(false), ProjectListReload::NotAsked) => true,
+            }
+        };
         let before = std::mem::replace(&mut self.engine.config, config);
         self.engine.pin_removed_provider_configs(&before, None);
         self.engine.retune_after_config_swap();
@@ -7189,7 +7342,39 @@ impl App {
         if let Some(message) = theme_warning {
             self.set_pinned_warning(message);
         }
-        Ok(())
+        if rebuild && self.reload_for_the_project_list() && worker_built == Some(false) {
+            // Asked once a worker could not build the list; a follow-up that never
+            // starts leaves the next reload to ask again.
+            self.project_list_reload = ProjectListReload::AskedAfterAFailedWorker;
+        }
+    }
+
+    /// Ask for the reload whose worker builds the project list an apply could not
+    /// take, quietly, as the reload dux owes after a write of its own. Says
+    /// whether a reload was asked for: one already running builds it, and a
+    /// writer that will not pause leaves nothing to wait for.
+    fn reload_for_the_project_list(&mut self) -> bool {
+        if self.engine.reloading {
+            // The reload already running builds it.
+            return false;
+        }
+        match self
+            .engine
+            .reload_after_own_config_write(|engine| engine.apply(Command::ReloadConfig))
+        {
+            Ok(reaction) => {
+                let asked = matches!(reaction, dux_core::engine::EventReaction::Nothing);
+                self.apply_reaction(reaction);
+                asked
+            }
+            Err(err) => {
+                self.report_runtime_error(
+                    "config reload for the project list failed",
+                    err.as_ref(),
+                );
+                false
+            }
+        }
     }
 
     /// Everything a reload owes once `engine.config` holds the new config, compared with the
@@ -7873,6 +8058,8 @@ impl App {
         if focus_change {
             // The lists are empty until the new agent's read lands.
             self.changes_tree.lists_for = None;
+            self.unstaged_window_start = 0;
+            self.staged_window_start = 0;
         }
         if let Some(path) = worktree {
             if focus_change {
@@ -7940,9 +8127,14 @@ impl App {
             // Reachable only for a standalone agent whose folder is not a working repository;
             // the reason comes from the one engine verdict every other refusal reads.
             let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
-            self.set_warning(format!(
-                "Could not refresh the changed files for \"{name}\": {reason}"
-            ));
+            self.set_status_text(
+                StatusTone::Warning,
+                dux_core::status_text![
+                    "Could not refresh the changed files for ",
+                    q(&name),
+                    format!(": {reason}")
+                ],
+            );
             return;
         };
         self.clamp_files_cursor();
@@ -7974,11 +8166,13 @@ impl App {
         };
         if announce_at.is_none() {
             self.engine.register_status_key(&key);
-            self.status.set(
+            self.status.set_scoped(
                 now,
                 Some(key.clone()),
                 StatusTone::Busy,
                 changed_files_read_busy(&label),
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
             );
         }
         self.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
@@ -8007,7 +8201,14 @@ impl App {
         let key = pending.key.clone();
         let message = changed_files_read_busy(&pending.label);
         self.engine.register_status_key(&key);
-        self.status.set(now, Some(key), StatusTone::Busy, message);
+        self.status.set_scoped(
+            now,
+            Some(key),
+            StatusTone::Busy,
+            message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
+        );
     }
 
     /// Resolve the read's keyed busy from the worker's answer, ignoring an event for a different
@@ -8040,15 +8241,20 @@ impl App {
         }
         match error {
             Some(err) => {
-                self.status.set(
-                Instant::now(),
-                Some(pending.key),
-                StatusTone::Error,
-                format!(
-                    "Could not read the changed files for \"{}\": {}. The list stays empty until a read succeeds; dux retries every few seconds.",
-                    name,
-                    err.trim().trim_end_matches('.')
-                    ),
+                self.status.set_scoped(
+                    Instant::now(),
+                    Some(pending.key),
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        "Could not read the changed files for ",
+                        q(&name),
+                        format!(
+                            ": {}. The list stays empty until a read succeeds; dux retries every few seconds.",
+                            err.trim().trim_end_matches('.')
+                        )
+                    ],
+                    dux_core::statusline::StatusScope::All,
+                    dux_core::statusline::Stickiness::Dismisses,
                 );
             }
             None if matches!(pending.voice, ChangedFilesReadVoice::QuietUnlessSlow) => {
@@ -8060,25 +8266,31 @@ impl App {
                 // Folded folders count by the files inside them.
                 let staged = dux_core::model::total_file_count(&self.engine.staged_files);
                 let unstaged = dux_core::model::total_file_count(&self.engine.unstaged_files);
-                let message: dux_core::status_text::StatusText = if self
-                    .selected_session_is_plain_folder()
-                {
-                    dux_core::status_text![
-                        "Files for ",
-                        q(name),
-                        format!(
-                            " refreshed: {} in this folder.",
-                            dux_core::model::count_words(unstaged, "entry", "entries"),
-                        )
-                    ]
-                } else {
-                    format!(
-                            "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
-                        )
-                        .into()
-                };
-                self.status
-                    .set(Instant::now(), Some(pending.key), StatusTone::Info, message);
+                let message: dux_core::status_text::StatusText =
+                    if self.selected_session_is_plain_folder() {
+                        dux_core::status_text![
+                            "Files for ",
+                            q(name),
+                            format!(
+                                " refreshed: {} in this folder.",
+                                dux_core::model::count_words(unstaged, "entry", "entries"),
+                            )
+                        ]
+                    } else {
+                        dux_core::status_text![
+                            "Changed files for ",
+                            q(&name),
+                            format!(" refreshed: {staged} staged, {unstaged} unstaged.")
+                        ]
+                    };
+                self.status.set_scoped(
+                    Instant::now(),
+                    Some(pending.key),
+                    StatusTone::Info,
+                    message,
+                    dux_core::statusline::StatusScope::All,
+                    dux_core::statusline::Stickiness::Dismisses,
+                );
             }
         }
     }
@@ -8258,7 +8470,7 @@ impl App {
                 self.spawn_rename_pushed_probe(&session.id);
             }
         } else {
-            self.set_error("No agent session selected.");
+            self.set_error("No agent session selected. Select an agent to rename it.");
         }
     }
 
@@ -9429,6 +9641,42 @@ mod tests {
         assert_eq!(app.status.tone(), StatusTone::Warning);
     }
 
+    /// The tmux warning quotes the lines the user must add to their tmux.conf, so
+    /// each is a chip rather than words inside a flattened sentence.
+    #[test]
+    fn the_tmux_extended_keys_warning_draws_its_tmux_conf_lines_as_chips() {
+        use crate::host_keys::TmuxReport;
+        use dux_core::config::ExtendedKeysMode;
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.host_keys.host = crate::host_keys::Host::Tmux;
+        let record = crate::host_keys::HostKeysRecord::new();
+        let probe = app.host_keys.probes.start();
+        app.apply_tmux_report_to(
+            &mut Vec::new(),
+            &record,
+            probe,
+            ExtendedKeysMode::On,
+            Some(TmuxReport::XtermFormat),
+        );
+        let (_, _, warning) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the warning is on the line");
+        let names: Vec<&str> = warning
+            .segments()
+            .unwrap_or_else(|| panic!("flattened warning {:?}", warning.message()))
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&"set -s extended-keys-format csi-u") && names.contains(&"force-redraw"),
+            "{names:?}"
+        );
+    }
+
     /// Every ready answer asks tmux again, the bit already set or not, so a
     /// force redraw restores a pane whose mode was reset since; and nothing is
     /// written when this run's host is not a verified tmux.
@@ -9921,6 +10169,30 @@ mod tests {
                 .iter()
                 .any(|(l, _)| l.to_lowercase().contains("changed since creation")),
             "an empty initial_branch must not produce a phantom drift line"
+        );
+    }
+
+    /// A branch the record does not hold reads "Unknown", as the browser's
+    /// panel says, rather than a label with nothing after it.
+    #[test]
+    fn agent_info_lines_say_unknown_for_a_branch_that_was_never_recorded() {
+        let mut s = test_session("s1", "p1", 0);
+        s.workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .initial_branch = String::new();
+        s.workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .source_branch = String::new();
+        let lines = agent_info_lines(&s, None, &[], WorkingCopy::Present);
+        assert!(
+            lines.iter().any(|(l, _)| l == "Original:     Unknown"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|(l, _)| l == "Forked from:  Unknown"),
+            "{lines:?}"
         );
     }
 
@@ -11489,6 +11761,75 @@ leading_branch = "main"
         assert_eq!(selectable_project_worktree_indices(&entries), vec![0]);
     }
 
+    /// With nothing selectable and nothing an agent holds, the empty state
+    /// promises no section: the picker draws only the project checkout below.
+    #[test]
+    fn the_empty_worktree_list_promises_no_section_it_does_not_draw() {
+        let entries = vec![ProjectWorktreeEntry {
+            path: PathBuf::from("/repo/main"),
+            branch_name: "main".to_string(),
+            branch: Some("main".to_string()),
+            is_managed_by_dux: false,
+            existing_session_id: None,
+            is_project_checkout: true,
+        }];
+
+        let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
+
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Project Checkout"))),
+            "{rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Already Has Agent"))),
+            "no agent-held section is drawn: {rows:?}"
+        );
+        let empty = rows
+            .iter()
+            .find_map(|row| match row {
+                ProjectWorktreeVisualRow::Empty(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("the empty row");
+        assert_eq!(empty, "No available worktrees.");
+    }
+
+    /// When agent-held worktrees are drawn below, the empty state says where
+    /// they are.
+    #[test]
+    fn the_empty_worktree_list_points_at_the_agent_held_section_it_draws() {
+        let entries = vec![ProjectWorktreeEntry {
+            path: PathBuf::from("/repo/managed"),
+            branch_name: "feature".to_string(),
+            branch: Some("feature".to_string()),
+            is_managed_by_dux: true,
+            existing_session_id: Some("s1".to_string()),
+            is_project_checkout: false,
+        }];
+
+        let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
+
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, ProjectWorktreeVisualRow::Header("Already Has Agent"))),
+            "{rows:?}"
+        );
+        let empty = rows
+            .iter()
+            .find_map(|row| match row {
+                ProjectWorktreeVisualRow::Empty(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("the empty row");
+        assert_eq!(
+            empty,
+            "No available worktrees. Worktrees that already have agents are shown below."
+        );
+    }
+
     #[test]
     fn terminal_selection_ordered_forward() {
         let sel = TerminalSelection {
@@ -11830,8 +12171,7 @@ leading_branch = "main"
             .expect("palette toggle off");
         let mut config = app.engine.config.clone();
         config.ui.github_integration = true;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
         assert_eq!(
             (
                 app.engine.pr_sync.refresh_starts(),
@@ -11854,8 +12194,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.ui.github_integration = true;
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config.clone());
         assert_eq!(
             app.engine.gh_probe.generation, 1,
             "a reload that turns the integration on re-runs the probe",
@@ -11864,16 +12203,14 @@ leading_branch = "main"
         // A reload that leaves it on with a settled, working answer is not a
         // transition and must not re-run it.
         app.engine.gh_status = dux_core::model::GhStatus::Available;
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config again");
+        app.apply_reloaded_config(config.clone());
         assert_eq!(app.engine.gh_probe.generation, 1);
 
         // One that leaves it on while `gh` is not usable re-checks, the same
         // rule the engine follows for every surface: reloading is one of the
         // ways a user retries after fixing `gh`.
         app.engine.gh_status = dux_core::model::GhStatus::NotInstalled;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config a third time");
+        app.apply_reloaded_config(config);
         assert_eq!(app.engine.gh_probe.generation, 2);
     }
 
@@ -11917,8 +12254,7 @@ leading_branch = "main"
             .keys
             .bindings
             .insert("focus_prev".to_string(), vec!["shift-tab".to_string()]);
-        app.apply_reloaded_config(config.clone())
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config.clone());
 
         let message = app.status.message();
         assert_eq!(
@@ -11942,8 +12278,7 @@ leading_branch = "main"
         // asserted at all.
         app.set_info(String::new());
         app.set_info("nothing to report");
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config again");
+        app.apply_reloaded_config(config);
         assert_eq!(
             app.status.message(),
             "nothing to report",
@@ -11963,8 +12298,7 @@ leading_branch = "main"
 
         let mut config = app.engine.config.clone();
         config.ui.status_clear_seconds = 1;
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
 
         app.status.tick(t0 + Duration::from_secs(2), BUSY_TIMEOUT);
         assert!(
@@ -11982,8 +12316,7 @@ leading_branch = "main"
         let mut config = app.engine.config.clone();
         config.ui.branch_sync_interval = 45;
 
-        app.apply_reloaded_config(config)
-            .expect("apply reloaded config");
+        app.apply_reloaded_config(config);
 
         assert_eq!(
             app.engine
@@ -11991,6 +12324,262 @@ leading_branch = "main"
                 .load(std::sync::atomic::Ordering::Relaxed),
             45,
         );
+    }
+
+    /// The project list a reloaded config carries, so a test can tell it from the
+    /// store's own list.
+    fn config_project_for_a_reload(app: &App, id: &str) -> crate::config::ProjectConfig {
+        crate::config::ProjectConfig {
+            id: id.to_string(),
+            path: app.engine.paths.root.display().to_string(),
+            name: Some("reloaded".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::default(),
+        }
+    }
+
+    /// The apply of a reload whose worker could not build a project list, as the
+    /// reload's answer hands it over.
+    fn apply_a_reload_without_a_worker_list(app: &mut App) {
+        app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
+            at_start: app.engine.projects.clone(),
+            built: None,
+        });
+        let mut config = app.engine.config.clone();
+        config.projects = vec![config_project_for_a_reload(app, "from-config")];
+        app.apply_reloaded_config(config);
+    }
+
+    /// A reload whose worker could not build the project list keeps the list on
+    /// screen without asking the store, and asks for a reload whose worker builds
+    /// it; when that one ends without a list, the list on screen still stays and
+    /// nothing more is asked for.
+    #[test]
+    fn a_reload_without_a_worker_project_list_never_reads_the_store() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.engine
+            .session_store
+            .run_sql_for_tests("drop table projects");
+        let on_screen: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        let ids: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, on_screen, "the list on screen stays");
+        assert!(app.engine.reloading, "a reload is asked for to build it");
+
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        let ids: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, on_screen, "the list on screen still stays");
+        assert!(!app.engine.reloading, "no third reload is asked for");
+    }
+
+    /// The same fallback writes no file either: the list in the store and the file
+    /// is the follow-up reload's worker's to save, never the thread that draws the
+    /// screen's.
+    #[test]
+    fn a_reload_without_a_worker_project_list_writes_no_config_file() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        assert!(
+            !app.engine.paths.config_path.exists(),
+            "the test starts with no config file"
+        );
+        // A reload already running leaves the branch without a worker of its own,
+        // whose later write would be the list's, not this apply's.
+        app.engine.reloading = true;
+        apply_a_reload_without_a_worker_list(&mut app);
+
+        assert!(
+            !app.engine.paths.config_path.exists(),
+            "the apply wrote config.toml"
+        );
+    }
+
+    /// A follow-up reload that never starts, or that ends before it applies, does
+    /// not use up the one asking: a later reload whose worker brings no list
+    /// still asks for its own follow-up.
+    #[test]
+    fn a_follow_up_reload_that_never_applies_lets_a_later_reload_ask_for_one() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let writer = std::mem::replace(
+            &mut app.engine.config_writer,
+            dux_core::config_queue::ConfigWriteQueue::with_dead_writer(),
+        );
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            !app.engine.reloading,
+            "the follow-up reload never starts while the writer will not pause, so its turn \
+             is not spent"
+        );
+        app.engine.config_writer = writer;
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a later reload asks for its own follow-up"
+        );
+
+        // The follow-up finds no config file, so it ends before it applies.
+        let answer = loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the follow-up reload ends");
+            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+        };
+        let reaction = app.engine.process_worker_event(answer);
+        app.apply_reaction(reaction);
+        assert!(!app.engine.reloading, "the follow-up reload ended");
+        assert!(
+            matches!(app.prompt, PromptState::ConfigReloadFailed { .. }),
+            "the follow-up reload failed before it applied: {:?}",
+            app.prompt
+        );
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a reload after the failed follow-up asks for its own"
+        );
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "its follow-up ended");
+    }
+
+    /// The running reload's answer, as its worker hands it over.
+    fn next_reload_answer(app: &App) -> WorkerEvent {
+        loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the reload ends");
+            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                return event;
+            }
+        }
+    }
+
+    /// `answer` as a worker that read the file but could not build the
+    /// project list hands it over.
+    fn without_a_worker_list(answer: WorkerEvent) -> WorkerEvent {
+        let WorkerEvent::ConfigReloadReady(result) = answer else {
+            panic!("not a reload's answer");
+        };
+        let reloaded = (*result).expect("the worker read the file");
+        WorkerEvent::ConfigReloadReady(Box::new(Ok(dux_core::worker::ReloadedConfig {
+            projects: None,
+            ..reloaded
+        })))
+    }
+
+    /// Land a reload's answer as the run loop does.
+    fn land_reload_answer(app: &mut App, answer: WorkerEvent) {
+        let reaction = app.engine.process_worker_event(answer);
+        app.apply_reaction(reaction);
+    }
+
+    /// A reload whose worker built a list that went stale asks for a follow-up;
+    /// when that follow-up's worker cannot build a list, it still gets the one
+    /// retry a failed worker is owed, and no more.
+    #[test]
+    fn a_follow_up_to_a_stale_list_whose_worker_builds_none_still_gets_its_retry() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        assert!(
+            !app.engine.projects.is_empty(),
+            "the test starts with projects"
+        );
+        // The worker built a list, but the projects changed while it ran.
+        app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
+            at_start: Vec::new(),
+            built: Some(app.engine.projects.clone()),
+        });
+        let config = app.engine.config.clone();
+        app.apply_reloaded_config(config);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        land_reload_answer(&mut app, answer);
+        assert!(
+            app.engine.reloading,
+            "the follow-up whose worker built none gets its retry"
+        );
+
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "no third reload is asked for");
+    }
+
+    /// A follow-up reload whose worker built and saved a list adopts it, and a
+    /// reload asked later whose worker builds none is not taken for the worker
+    /// that failed before the follow-up: it still asks for its own.
+    #[test]
+    fn a_follow_up_whose_worker_builds_a_list_lets_a_later_failed_worker_ask_again() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        // A reload whose worker built no list asks for a follow-up, and owes a
+        // failed worker of that follow-up the one retry.
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+
+        // The follow-up's worker built and saved the list, and nothing changed
+        // while it ran, so its apply takes the list.
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "the follow-up ended");
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a later reload whose worker builds none asks for its own follow-up"
+        );
+    }
+
+    /// A follow-up reload whose config the engine adopts while its own apply
+    /// fails does not use up the one asking: a later reload whose worker brings
+    /// no list still asks for its own follow-up.
+    #[test]
+    fn a_follow_up_reload_the_engine_adopts_lets_a_later_reload_ask_for_one() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+        // A change waiting for the follow-up makes the engine apply its config
+        // itself, and that apply cannot read the session database.
+        let mut env = BTreeMap::new();
+        env.insert("API".to_string(), "k".to_string());
+        app.engine
+            .apply(Command::PersistGlobalEnv { env })
+            .expect("the change waits for the reload");
+        let answer = without_a_worker_list(next_reload_answer(&app));
+        app.engine
+            .session_store
+            .run_sql_for_tests("drop table projects");
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "the follow-up ended");
+        assert_eq!(
+            app.engine.config.ui.left_width_pct, 33,
+            "the engine adopted the follow-up's config"
+        );
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a later reload asks for its own follow-up"
+        );
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "its follow-up ended");
     }
 
     /// A reentrant config reload (one already in flight) is queued behind it with an Info status
@@ -12263,6 +12852,20 @@ mod pinned_warning_tests {
             message.contains("Project path not found"),
             "the warning must be on the line: {message}"
         );
+        let (_, _, warning) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the warning is on the line");
+        assert!(
+            warning.segments().is_some_and(|segments| segments.contains(
+                &dux_core::prose::ProseSegment::Name {
+                    name: app.engine.projects[0].path.clone(),
+                    quoted: false,
+                }
+            )),
+            "the folder that is missing is a chip: {:?}",
+            warning.segments()
+        );
 
         let now = Instant::now();
         let _ = app
@@ -12357,7 +12960,7 @@ mod pinned_warning_tests {
         app.status.set_clear_after(WINDOW);
         let mut config = app.engine.config.clone();
         config.ui.theme = "no-such-theme-exists".to_string();
-        app.apply_reloaded_config(config).expect("reload applies");
+        app.apply_reloaded_config(config);
 
         let message = app
             .status
@@ -12393,6 +12996,7 @@ mod pinned_warning_tests {
             None,
             None,
             None,
+            None,
         );
         let _ = status.tick(t0 + WINDOW * 4, dux_core::statusline::BUSY_TIMEOUT);
         assert_eq!(
@@ -12410,6 +13014,7 @@ mod pinned_warning_tests {
             LiveStatusKeys::default(),
             "Press ? for help.",
             None,
+            None,
             Some("Theme 'nope' could not be loaded.".to_string()),
             None,
         );
@@ -12419,6 +13024,34 @@ mod pinned_warning_tests {
             "a theme that will not load is still true tomorrow: {}",
             status.message()
         );
+    }
+
+    /// A log dux could not open says so on the line, with its path and the
+    /// reason, and keeps saying it: it stays true until dux starts again.
+    #[test]
+    fn the_boot_status_holds_an_unopenable_log_warning_past_every_window() {
+        let t0 = Instant::now();
+        let mut status = boot_status(
+            WINDOW,
+            LiveStatusKeys::default(),
+            "Press ? for help.",
+            None,
+            Some(
+                "dux could not open its log at /read-only/dux.log: os error 13. It runs without \
+                 logging; change [logging] path to somewhere dux can write, then start dux again."
+                    .to_string(),
+            ),
+            None,
+            None,
+        );
+        let _ = status.tick(t0 + WINDOW * 4, dux_core::statusline::BUSY_TIMEOUT);
+        assert!(
+            status.message().contains("could not open its log at"),
+            "a log that will not open is still true tomorrow: {}",
+            status.message()
+        );
+        assert!(status.message().contains("/read-only/dux.log"));
+        assert!(status.message().contains("os error 13"));
     }
 
     /// A dux that started without its control socket says so on the line, and
@@ -12432,6 +13065,7 @@ mod pinned_warning_tests {
             "Press ? for help.",
             None,
             None,
+            None,
             Some("dux is running without its control socket: the path is too long.".to_string()),
         );
         let _ = status.tick(t0 + WINDOW * 4, dux_core::statusline::BUSY_TIMEOUT);
@@ -12443,6 +13077,190 @@ mod pinned_warning_tests {
             status.message().contains("without its control socket"),
             "{}",
             status.message()
+        );
+    }
+
+    /// The names the status on the line carries as chips, panicking when it
+    /// carries none because it was flattened into a plain string.
+    fn status_chip_names(app: &App, context: &str) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: no status on the line"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_warning_keeps_the_chips_of_the_sentence_it_is_handed() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "warning"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_pinned_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "pinned warning"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_ui_hint(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "hint"), ["demo"]);
+
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.set_ui_hint_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
+        assert_eq!(status_chip_names(&app, "hint that warns"), ["demo"]);
+    }
+
+    /// A changed-files read names its agent, and the palette's unknown command
+    /// names what was typed, as chips.
+    #[test]
+    fn changed_files_and_unknown_command_statuses_draw_names_as_chips() {
+        // 1. A refresh refused: the agent's folder is not a repository.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen("/home/someone/notes".to_string()),
+        );
+        app.engine
+            .folder_repo_statuses
+            .insert(id, dux_core::git::FolderRepoStatus::NoRepo);
+        let name = app.engine.sessions[0].display_label();
+        app.refresh_changed_files_now();
+        assert!(
+            status_chip_names(&app, "refresh refusal").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. A read that failed: the same agent is named.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let name = app.engine.sessions[0].display_label();
+        let worktree = PathBuf::from("/tmp/changed-files-chip");
+        *app.engine.watched_worktree.lock().unwrap() = Some(worktree.clone());
+        app.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
+            key: "changed-files-read:chip".to_string(),
+            label: name.clone(),
+            worktree: worktree.clone(),
+            voice: ChangedFilesReadVoice::Spoken,
+            announce_at: None,
+        });
+        app.apply_changed_files_refresh_outcome(&worktree, Some("boom".to_string()));
+        assert!(
+            status_chip_names(&app, "read failure").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A read that landed: the counts follow the same agent.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let name = app.engine.sessions[0].display_label();
+        let worktree = PathBuf::from("/tmp/changed-files-chip");
+        *app.engine.watched_worktree.lock().unwrap() = Some(worktree.clone());
+        app.pending_changed_files_refresh = Some(PendingChangedFilesRefresh {
+            key: "changed-files-read:chip".to_string(),
+            label: name.clone(),
+            worktree: worktree.clone(),
+            voice: ChangedFilesReadVoice::Spoken,
+            announce_at: None,
+        });
+        app.apply_changed_files_refresh_outcome(&worktree, None);
+        assert!(
+            status_chip_names(&app, "read landed").contains(&name),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. A name the palette does not know.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.execute_command("no-such-command").unwrap();
+        assert!(
+            status_chip_names(&app, "unknown command").contains(&"no-such-command".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A changed-files read and a diff computation name their agent or file
+    /// while they are still working, as a chip.
+    #[test]
+    fn changed_files_and_diff_read_busy_statuses_draw_names_as_chips() {
+        let worktree = tempfile::tempdir().unwrap().path().to_path_buf();
+
+        // 1. The changed-files read's immediate spinner.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.begin_changed_files_refresh(
+            "read-busy:chip".to_string(),
+            "feature".to_string(),
+            worktree.clone(),
+            ChangedFilesReadVoice::Spoken,
+        );
+        assert!(
+            status_chip_names(&app, "read busy").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+        app.pending_changed_files_refresh = None;
+
+        // 2. The spinner a slow read raises later.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.begin_changed_files_refresh(
+            "read-busy:chip".to_string(),
+            "feature".to_string(),
+            worktree,
+            ChangedFilesReadVoice::QuietUnlessSlow,
+        );
+        app.pending_changed_files_refresh
+            .as_mut()
+            .expect("the quiet read")
+            .announce_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .expect("an instant one second ago"),
+        );
+        app.announce_slow_changed_files_read(Instant::now());
+        assert!(
+            status_chip_names(&app, "late read busy").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A diff computation's spinner.
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let (_tx, rx) = mpsc::channel();
+        app.pending_diff = Some(PendingDiff {
+            key: crate::diff::DiffRequestKey {
+                worktree_path: "/tmp/wt".to_string(),
+                rel_path: "src/lib.rs".to_string(),
+                source: crate::diff::DiffSource::Git,
+                show_line_numbers: true,
+                tab_width: 4,
+                seq: 1,
+            },
+            rx,
+            label: "src/lib.rs".to_string(),
+            scroll: 0,
+            announce_at: Some(
+                Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .expect("an instant one second ago"),
+            ),
+        });
+        app.announce_slow_diff(Instant::now());
+        assert!(
+            status_chip_names(&app, "diff busy").contains(&"src/lib.rs".to_string()),
+            "{}",
+            app.status.text()
         );
     }
 }

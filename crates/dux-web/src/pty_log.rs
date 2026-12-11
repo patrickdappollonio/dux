@@ -131,6 +131,15 @@ pub fn describe_connection_reaped(conn_id: u64, failed: FailedSend) -> String {
     )
 }
 
+/// A connection is being closed because its peer sent nothing past the quiet
+/// deadline, so no send failed.
+pub fn describe_quiet_peer(conn_id: u64) -> String {
+    format!(
+        "PTY connection {conn_id} reaped: its peer sent nothing, not even a pong, past the \
+         quiet deadline, so the socket is torn down and its pty ownership released"
+    )
+}
+
 /// The scrollback replay reached the client (debug: one line per socket open).
 pub fn describe_replay_sent(pty_id: &str, generation: u64, bytes: usize) -> String {
     format!("PTY {pty_id}: replay generation {generation} sent, {bytes} bytes")
@@ -243,6 +252,24 @@ mod tests {
             describe_connection_reaped(5, FailedSend::ScrollbackReplay),
             "PTY connection 5 reaped: its scrollback replay send failed or ran past the \
              send deadline, so the socket is torn down and its pty ownership released"
+        );
+    }
+
+    #[test]
+    fn a_quiet_peer_is_reaped_for_saying_nothing_not_for_a_failed_send() {
+        let line = describe_quiet_peer(5);
+        assert!(
+            line.contains("connection 5"),
+            "the line names the connection: {line}"
+        );
+        assert!(
+            !line.contains("send failed") && !line.contains("liveness ping"),
+            "nothing was sent, so no send failed: {line}"
+        );
+        assert!(
+            describe_connection_reaped(5, FailedSend::LivenessPing)
+                .contains("its liveness ping send failed"),
+            "a ping send that really failed keeps its own line"
         );
     }
 

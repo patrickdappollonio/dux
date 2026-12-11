@@ -161,7 +161,7 @@ const RETIRED_KEY_ACTIONS: &[&str] = &[
 /// Removes `[keys]` entries for retired actions so an old config that still binds
 /// them does not fail `validate_keys`. Returns whether the document changed.
 fn prune_retired_key_actions(doc: &mut DocumentMut) -> bool {
-    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
+    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_like_mut) else {
         return false;
     };
     let mut changed = false;
@@ -229,7 +229,7 @@ fn key_string_list(item: &Item) -> Option<Vec<String>> {
 /// Moves `[keys]` entries for folded actions onto the action that absorbed them,
 /// unioning with any bindings already there. Returns whether the document changed.
 fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
-    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
+    let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_like_mut) else {
         return false;
     };
     let mut changed = false;
@@ -273,7 +273,7 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
                 for key in &merged {
                     array.push(key.as_str());
                 }
-                keys[current] = toml_edit::value(array);
+                keys.insert(current, toml_edit::value(array));
                 dux_core::logger::info(&format!(
                     "[keys] \"{legacy}\" {relation} \"{current}\"; merged its keys in, \
                      leaving {current} = {merged:?}"
@@ -320,6 +320,9 @@ enum FieldValue {
 
 enum CommentSource {
     Static(&'static str),
+    /// A comment whose words name keys, built from the bindings the file is
+    /// written with.
+    Keys(fn(&crate::keybindings::RuntimeBindings) -> String),
 }
 
 /// One entry in the config file layout.
@@ -843,9 +846,13 @@ fn config_schema() -> Vec<ConfigEntry> {
         },
         ConfigEntry::Field {
             key: "tab_reaches_agent",
-            comment: Some(CommentSource::Static(
-                "# Send Tab and Shift-Tab to the agent in the center pane instead of moving\n# between panes with them. Default false: Tab has cycled panes since dux's\n# first version. Turn it on for agents that use Tab to autocomplete and\n# Shift-Tab to cycle modes. In the terminal UI it also hands Tab to an agent's\n# docked terminal while you type into it. Panes still move either way, with the chords bound\n# under [keys] as focus_next and focus_prev (Ctrl-o and Ctrl-y by default).\n# Toggle at runtime from the TUI command palette, or the web UI's Preferences\n# dialog.",
-            )),
+            comment: Some(CommentSource::Keys(|bindings| {
+                format!(
+                    "# Send Tab and Shift-Tab to the agent in the center pane instead of moving\n# between panes with them. Default false: Tab has cycled panes since dux's\n# first version. Turn it on for agents that use Tab to autocomplete and\n# Shift-Tab to cycle modes. In the terminal UI it also hands Tab to an agent's\n# docked terminal while you type into it. Panes still move either way, with the chords bound\n# under [keys] as focus_next and focus_prev ({} and {}).\n# Toggle at runtime from the TUI command palette, or the web UI's Preferences\n# dialog.",
+                    focus_chord(bindings, keybindings::Action::FocusNext),
+                    focus_chord(bindings, keybindings::Action::FocusPrev),
+                )
+            })),
             value_fn: |c| FieldValue::Bool(c.ui.tab_reaches_agent),
         },
         ConfigEntry::Field {
@@ -906,9 +913,12 @@ fn config_schema() -> Vec<ConfigEntry> {
         },
         ConfigEntry::Field {
             key: "theme",
-            comment: Some(CommentSource::Static(
-                "# Visual theme for the dux interface.\n# Built-in options include \"dux_dark\" (the default), plus any theme\n# bundled with the opaline engine, for example: \"catppuccin_mocha\",\n# \"catppuccin_frappe\", \"nord\", \"dracula\", \"gruvbox_dark\",\n# \"tokyo_night\", \"solarized_dark\", \"one_dark\", \"rose_pine\", and others.\n# To use a custom theme, drop a TOML file into <config_dir>/themes/<name>.toml\n# (with the same token format as opaline themes) and reference it here\n# by file stem. Unknown names fall back to dux_dark with a warning.\n# Use the `change-theme` command in the palette (Ctrl-p) for an interactive picker.",
-            )),
+            comment: Some(CommentSource::Keys(|bindings| {
+                format!(
+                    "# Visual theme for the dux interface.\n# Built-in options include \"dux_dark\" (the default), plus any theme\n# bundled with the opaline engine, for example: \"catppuccin_mocha\",\n# \"catppuccin_frappe\", \"nord\", \"dracula\", \"gruvbox_dark\",\n# \"tokyo_night\", \"solarized_dark\", \"one_dark\", \"rose_pine\", and others.\n# To use a custom theme, drop a TOML file into <config_dir>/themes/<name>.toml\n# (with the same token format as opaline themes) and reference it here\n# by file stem. Unknown names fall back to dux_dark with a warning.\n# Use the `change-theme` command in the palette ({}) for an interactive picker.",
+                    bindings.label_for(keybindings::Action::OpenPalette)
+                )
+            })),
             value_fn: |c| FieldValue::Str(c.ui.theme.clone()),
         },
         ConfigEntry::Field {
@@ -1998,6 +2008,17 @@ fn config_schema() -> Vec<ConfigEntry> {
     ]
 }
 
+/// The chord that still moves panes while Tab goes to the agent: the first
+/// focus key the agent does not take, or the plain label when every key is taken.
+fn focus_chord(
+    bindings: &crate::keybindings::RuntimeBindings,
+    action: keybindings::Action,
+) -> String {
+    bindings
+        .label_for_typeable_center(action, keybindings::TabKey::ReachesAgent)
+        .unwrap_or_else(|| bindings.label_for(action))
+}
+
 /// The canonical, fully commented config written on first creation; later saves
 /// patch the file through `toml_edit` and keep the user's edits.
 fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings) -> String {
@@ -2020,6 +2041,7 @@ fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings
                 if let Some(c) = comment {
                     match c {
                         CommentSource::Static(s) => out.push_str(s),
+                        CommentSource::Keys(build) => out.push_str(&build(bindings)),
                     }
                     out.push('\n');
                 }
@@ -2198,7 +2220,7 @@ fn keys_start_problems(raw: &str) -> Vec<String> {
             .collect();
         for name in hidden {
             let shown = dux_core::config::shown_path(raw, &["keys".to_string(), name.clone()]);
-            problems.push(format!("[keys] {shown}: unknown action"));
+            problems.push(format!("{shown}: unknown action"));
             keys.remove(&name);
         }
         // A binding that is not a key is placed by its line and named by its
@@ -3920,6 +3942,83 @@ name = "test"
         );
     }
 
+    /// The comments that send the user to the palette and to the pane chords
+    /// name the keys bound in this file at the time it is written, so a user
+    /// who rebinds them is told the keys they press.
+    #[test]
+    fn canonical_template_names_the_keys_it_is_written_with() {
+        let mut config = Config::default();
+        for (action, key) in [
+            ("open_palette", "alt-p"),
+            ("focus_next", "alt-j"),
+            ("focus_prev", "alt-k"),
+        ] {
+            config
+                .keys
+                .bindings
+                .insert(action.to_string(), vec![key.to_string()]);
+        }
+        let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
+        let rendered = render_config_with(&config, &bindings);
+        assert!(
+            rendered.contains("palette (Alt-p)"),
+            "the theme comment must name the bound palette key: {rendered}"
+        );
+        assert!(
+            rendered.contains("(Alt-j and Alt-k)"),
+            "the Tab comment must name the bound focus keys: {rendered}"
+        );
+        assert!(
+            !rendered.contains("(Ctrl-p)"),
+            "the theme comment must not name a key this file does not bind: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Ctrl-o") && !rendered.contains("Ctrl-y"),
+            "the Tab comment must not name keys this file does not bind: {rendered}"
+        );
+    }
+
+    /// The status screen's return and quit keys are rows of the file too, filed
+    /// under their own section, so a user who wants another key for either one
+    /// finds its name and what it does.
+    #[test]
+    fn canonical_template_documents_the_server_screen_keys() {
+        let rendered = render_default_config();
+        assert!(
+            rendered.contains("server_screen_return = [\"q\", \"esc\"]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("server_screen_quit = [\"ctrl-c\"]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("# Stop the web server and return to dux from its status screen."),
+            "the return key must say what it does: {rendered}"
+        );
+        assert!(
+            rendered.contains("# Stop the web server and quit dux from its status screen."),
+            "the quit key must say what it does: {rendered}"
+        );
+        let mut section = "";
+        for line in rendered.lines() {
+            let line = line.trim();
+            if let Some(name) = line
+                .strip_prefix("# -- ")
+                .and_then(|n| n.strip_suffix(" --"))
+            {
+                section = name;
+            }
+            if line.starts_with("server_screen_return =") {
+                break;
+            }
+        }
+        assert_eq!(
+            section, "Web server screen",
+            "the status screen's keys must be filed under the screen they act in"
+        );
+    }
+
     /// The `gh` re-check interval is only understandable alongside the reason it
     /// exists, so the template must carry both: the value, and that dux keeps
     /// asking while GitHub features are unavailable.
@@ -4357,6 +4456,74 @@ oneshot_output = "stdout"
         assert!(
             providers.iter().all(|(name, _)| *name != "gemini"),
             "gemini was retired and must not ship as a default provider"
+        );
+    }
+
+    #[test]
+    fn the_key_migrations_reach_an_inline_keys_table() {
+        // The inline table and the dotted spelling carry the same rows as
+        // `[keys]`, so a retired or renamed action must be migrated there too.
+        let mut doc: DocumentMut =
+            "keys = { generate_commit_message = [\"ctrl-g\"], exit_interactive = [\"ctrl-x\"] }\n"
+                .parse()
+                .expect("parse doc");
+
+        assert!(
+            prune_retired_key_actions(&mut doc),
+            "the retired action should be pruned"
+        );
+        assert!(
+            fold_legacy_key_actions(&mut doc),
+            "the folded action should be moved"
+        );
+        assert!(
+            doc["keys"].get("generate_commit_message").is_none(),
+            "the retired action must be removed from the inline table"
+        );
+        assert!(
+            doc["keys"].get("exit_interactive").is_none(),
+            "the legacy action must be moved out of the inline table"
+        );
+        assert!(
+            doc["keys"].get("toggle_fullscreen").is_some(),
+            "the binding must survive under the action that absorbed it"
+        );
+    }
+
+    /// The inline table already binds the action that absorbs the legacy one, so
+    /// the fold merges into that row rather than dropping either binding.
+    #[test]
+    fn the_key_migrations_merge_into_an_inline_keys_table_row() {
+        let mut doc: DocumentMut =
+            "keys = { exit_interactive = [\"ctrl-x\"], toggle_fullscreen = [\"ctrl-g\"] }\n"
+                .parse()
+                .expect("parse doc");
+
+        assert!(
+            fold_legacy_key_actions(&mut doc),
+            "the folded action should be merged"
+        );
+
+        assert!(
+            doc["keys"].get("exit_interactive").is_none(),
+            "the legacy action must be moved out of the inline table"
+        );
+        let merged = doc["keys"]["toggle_fullscreen"]
+            .as_array()
+            .expect("the merged row is a key list")
+            .iter()
+            .map(|key| key.as_str().expect("a key string").to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            merged,
+            vec!["ctrl-g".to_string(), "ctrl-x".to_string()],
+            "the table's own binding keeps its place and gains the legacy key"
+        );
+        let parsed: Config = toml::from_str(&doc.to_string()).expect("the merged file parses");
+        assert_eq!(
+            parsed.keys.bindings.get("toggle_fullscreen"),
+            Some(&vec!["ctrl-g".to_string(), "ctrl-x".to_string()]),
+            "the merged row is what the terminal UI reads"
         );
     }
 
@@ -5804,6 +5971,24 @@ mod keys_names_tests {
                 .iter()
                 .any(|problem| problem.message.contains("the entry on line 2 of [keys]")),
             "{problems:?}"
+        );
+    }
+
+    /// The entry's line already names the table, so the refusal names it once.
+    #[test]
+    fn an_unknown_action_name_does_not_name_the_table_twice() {
+        install_canonical_renderer();
+        let raw = "[keys]\n\"Generate Commit Message\" = [\"ctrl-g\"]\n";
+        let problems = dux_core::config::start_problems_of(raw);
+        let message = problems
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .find(|message| message.contains("unknown action"))
+            .expect("the unknown action refusal");
+        assert_eq!(
+            message.matches("[keys]").count(),
+            1,
+            "the entry already names its table once: {message}"
         );
     }
 }

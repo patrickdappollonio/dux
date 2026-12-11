@@ -1002,19 +1002,84 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
             }
         }
         if !last {
-            fd = rustix::fs::openat(
+            // `O_NOFOLLOW` so a component swapped for a link after the
+            // containment check fails the create instead of being descended.
+            match rustix::fs::openat(
                 &fd,
                 name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 Mode::empty(),
-            )
-            .map_err(|e| {
-                anyhow::Error::new(std::io::Error::from(e))
-                    .context(format!("cannot create directory {rel_path}"))
-            })?;
+            ) {
+                Ok(opened) => fd = opened,
+                // `O_DIRECTORY | O_NOFOLLOW` reports ENOTDIR for a link on Linux,
+                // ELOOP on macOS and EMLINK on some BSDs: the same refusal,
+                // which the second attempt resolves past.
+                Err(
+                    rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP | rustix::io::Errno::MLINK,
+                ) => {
+                    let prefix: PathBuf = components[..=index].iter().collect();
+                    fd = open_linked_dir(&fd, name, &worktree.join(&prefix), worktree, rel_path)?;
+                }
+                Err(e) => {
+                    return Err(anyhow::Error::new(std::io::Error::from(e))
+                        .context(format!("cannot create directory {rel_path}")));
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Open `name` inside `dir` as a directory when `O_NOFOLLOW` refused it as a link:
+/// the link is descended only when `resolved_as` resolves inside `worktree`, and the
+/// handle is checked to be the directory that resolution names, so a link swapped in
+/// between cannot move the create outside.
+fn open_linked_dir(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    resolved_as: &Path,
+    worktree: &Path,
+    rel_path: &str,
+) -> anyhow::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    let cannot = |e: rustix::io::Errno| {
+        anyhow::Error::new(std::io::Error::from(e))
+            .context(format!("cannot create directory {rel_path}"))
+    };
+    let real_worktree = std::fs::canonicalize(worktree)
+        .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    let real = std::fs::canonicalize(resolved_as).map_err(|e| {
+        anyhow::Error::new(e).context(format!("cannot create directory {rel_path}"))
+    })?;
+    let real_rel = real.strip_prefix(&real_worktree).ok();
+    match real_rel {
+        Some(inside) if !crate::git::has_git_component(inside) => {}
+        Some(_) => {
+            return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                path: rel_path.to_string(),
+            }));
+        }
+        None => {
+            return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                path: rel_path.to_string(),
+            }));
+        }
+    }
+    let fd = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(cannot)?;
+    let pinned = rustix::fs::fstat(&fd).map_err(cannot)?;
+    let named = rustix::fs::stat(&real).map_err(cannot)?;
+    if pinned.st_dev != named.st_dev || pinned.st_ino != named.st_ino {
+        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+            path: rel_path.to_string(),
+        }));
+    }
+    Ok(fd)
 }
 
 /// Identifies which end of [`rename_entry`] a failure belongs to while keeping the
@@ -1250,8 +1315,12 @@ pub fn delete_entry<'c>(
     let canon_worktree = worktree
         .canonicalize()
         .context("cannot canonicalize worktree")?;
-    if let Ok(canon_path) = path.canonicalize()
-        && canon_path == canon_worktree
+    // A link is judged at its own path, since removing it leaves its target
+    // where it is, so a link resolving to the root is still just a link.
+    if !meta.file_type().is_symlink()
+        && path
+            .canonicalize()
+            .is_ok_and(|canon_path| canon_path == canon_worktree)
     {
         return Err(anyhow::Error::new(WorktreePathError::WorktreeRoot));
     }
@@ -2134,6 +2203,17 @@ mod tests {
         assert!(dir.path().join("a/b/c").is_dir());
     }
 
+    /// A link that stays inside the worktree is descended, as `create_file`
+    /// descends one; only a link out of it is refused.
+    #[test]
+    fn create_dir_through_a_link_that_stays_inside() {
+        let dir = worktree();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+        create_dir(dir.path(), "link/inner/deeper").unwrap();
+        assert!(dir.path().join("real/inner/deeper").is_dir());
+    }
+
     #[test]
     fn create_dir_refuses_existing() {
         let dir = worktree();
@@ -2160,6 +2240,29 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("escape")).unwrap();
         assert!(create_dir(dir.path(), "escape/nested/dir").is_err());
         assert!(!outside.path().join("nested").exists());
+    }
+
+    /// A parent swapped for an escaping link between the containment check and
+    /// the creation is refused, never followed out of the worktree.
+    #[test]
+    fn create_dir_refuses_an_ancestor_swapped_for_an_escaping_link() {
+        let dir = worktree();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let escaping = outside.path().to_path_buf();
+        let hooked = root.clone();
+        BEFORE_CREATE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_dir(hooked.join("sub")).unwrap();
+                std::os::unix::fs::symlink(&escaping, hooked.join("sub")).unwrap();
+            }));
+        });
+        assert!(create_dir(&root, "sub/inner").is_err());
+        assert!(
+            !outside.path().join("inner").exists(),
+            "nothing may be created outside the worktree"
+        );
     }
 
     thread_local! {
@@ -2308,6 +2411,17 @@ mod tests {
             "keep me\n",
             "symlink target must survive deleting the link"
         );
+    }
+
+    /// A link to the worktree root is still only a link: deleting it removes the
+    /// entry and never the root, as with any other link.
+    #[test]
+    fn delete_symlink_to_the_worktree_root_removes_only_the_link() {
+        let dir = worktree();
+        std::os::unix::fs::symlink(".", dir.path().join("self")).unwrap();
+        delete_entry(dir.path(), "self").unwrap();
+        assert!(!dir.path().join("self").exists());
+        assert!(dir.path().exists(), "the worktree root must survive");
     }
 
     #[test]

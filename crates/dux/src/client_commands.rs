@@ -36,35 +36,52 @@ impl Selection {
         }
     }
 
-    fn variable() -> Option<String> {
-        std::env::var(REMOTE_VARIABLE).ok()
+    fn variable() -> Result<Option<String>, CliError> {
+        match std::env::var(REMOTE_VARIABLE) {
+            Ok(value) => Ok(Some(value)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            // A value that is not text still names a remote, and no saved name
+            // can match it; the command stops instead of falling back.
+            Err(std::env::VarError::NotUnicode(_)) => Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "{REMOTE_VARIABLE} is set to a value that is not valid UTF-8, so dux \
+                     cannot read which remote it names. Set it to a saved remote's name, or \
+                     unset it to use the saved default."
+                ),
+            )),
+        }
     }
 
     /// [`crate::commands::check_config_target`] for `remote`, the name this
     /// selection resolved, with what selected it.
     pub(crate) fn check_config_target(&self, remote: Option<&str>) -> Result<(), String> {
-        crate::commands::check_config_target(
-            remote.map(|name| (name, self.remote_source())),
-            self.local_flag(),
-        )
+        // `dux --local config …` edits this machine's file, so nothing selected
+        // a remote and the variable need not name one.
+        if self.local {
+            return Ok(());
+        }
+        let source = self.remote_source().map_err(|error| error.message)?;
+        crate::commands::check_config_target(remote.map(|name| (name, source)), self.local_flag())
     }
 
     /// What selects the remote when one is selected: the flag, else the variable,
     /// else the saved default, in the order [`Self::remote_name`] reads them.
-    fn remote_source(&self) -> RemoteSource {
+    fn remote_source(&self) -> Result<RemoteSource, CliError> {
         if self.remote.is_some() {
-            RemoteSource::Flag
-        } else if Self::variable().is_some_and(|v| !v.is_empty()) {
-            RemoteSource::Variable
+            Ok(RemoteSource::Flag)
+        } else if self.selected_variable()?.is_some_and(|v| !v.is_empty()) {
+            Ok(RemoteSource::Variable)
         } else {
-            RemoteSource::SavedDefault
+            Ok(RemoteSource::SavedDefault)
         }
     }
 
     /// The remote this selection names, reading the saved default only when
-    /// nothing else names one.
+    /// nothing else names one, and the variable only when a flag leaves it to
+    /// name the target.
     pub(crate) fn remote_name(&self, paths: &DuxPaths) -> Result<Option<String>, CliError> {
-        let variable = Self::variable();
+        let variable = self.selected_variable()?;
         if self.local || self.remote.is_some() || variable.as_deref().is_some_and(|v| !v.is_empty())
         {
             return Ok(connect::selected_remote(
@@ -77,6 +94,16 @@ impl Selection {
         Ok(Remotes::load(&paths.root)?.default)
     }
 
+    /// The variable's value when nothing on the command line decides where the
+    /// command goes: a flag answers that without it, so a value that is not
+    /// text cannot stop a command that names its own target.
+    fn selected_variable(&self) -> Result<Option<String>, CliError> {
+        if self.local || self.remote.is_some() {
+            return Ok(None);
+        }
+        Self::variable()
+    }
+
     /// `remote_name` for `dux config`: a reset goes ahead past an unreadable
     /// remotes.toml, while any other command's error names the ways out.
     pub(crate) fn config_remote_name(
@@ -84,6 +111,10 @@ impl Selection {
         paths: &DuxPaths,
         args: &[String],
     ) -> Result<Option<String>, CliError> {
+        // The variable is read whatever the subcommand: a value that is not
+        // text names no remote, and dux config reset reaches this machine's
+        // file as every other config command does.
+        self.selected_variable()?;
         let selected = self.remote_name(paths);
         if args.first().is_some_and(|word| word == "reset") {
             // `remote_name` reads remotes.toml only when nothing else names a
@@ -108,7 +139,7 @@ impl Selection {
         connect::choose_target(
             self.remote.as_deref(),
             self.local_flag(),
-            Self::variable().as_deref(),
+            self.selected_variable()?.as_deref(),
             &remotes,
         )
     }
@@ -416,7 +447,7 @@ fn named_or_selected(
     connect::selected_remote(
         selection.remote.as_deref(),
         selection.local_flag(),
-        Selection::variable().as_deref(),
+        selection.selected_variable()?.as_deref(),
         saved.default.as_deref(),
     )
     .ok_or_else(|| {

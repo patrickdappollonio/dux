@@ -13,6 +13,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+# The `test-support` feature counts the control socket's requests, so a test
+# waits for the serve to have begun handling one before it stops that serve.
+dux-web = { path = "../dux-web", features = ["test-support"] }
 
 [lints]
 workspace = true

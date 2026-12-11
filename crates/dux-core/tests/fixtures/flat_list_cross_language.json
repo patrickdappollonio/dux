@@ -83,6 +83,20 @@
       "inactive": []
     },
     {
+      "what": "in manual order two terminals whose agents are gone come out grouped by their anchor, as the browser lists them",
+      "mode": "manual",
+      "agents": [
+        {"id": "a-one", "name": "one", "status": "active", "created": "2026-07-17T10:00:00Z", "updated": "2026-07-17T10:00:00Z", "hot": false, "running_terminal": false}
+      ],
+      "terminals": [
+        {"id": "t-first-gone-a", "name": "first a", "created": "2026-07-17T10:00:00Z", "updated": "2026-07-17T10:00:00Z", "busy": false, "after": "a-gone-a"},
+        {"id": "t-gone-b", "name": "b", "created": "2026-07-17T10:00:00Z", "updated": "2026-07-17T10:00:00Z", "busy": false, "after": "a-gone-b"},
+        {"id": "t-second-gone-a", "name": "second a", "created": "2026-07-17T10:00:00Z", "updated": "2026-07-17T10:00:00Z", "busy": false, "after": "a-gone-a"}
+      ],
+      "main": ["a-one", "t-first-gone-a", "t-second-gone-a", "t-gone-b"],
+      "inactive": []
+    },
+    {
       "what": "a stopped agent with a running terminal of its own stays in the main list, and terminals are never in the tail",
       "mode": "manual",
       "agents": [

@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Widget};
 
+use super::components::name_chip;
 use super::components::wrap_lines::wrap_styled_lines;
 use super::{App, RightSection};
 use crate::theme::{FocusState, Theme};
@@ -73,6 +74,7 @@ impl App {
 }
 
 fn notice_lines<'a>(branch: &str, theme: &Theme) -> [Line<'a>; 2] {
+    let text = Style::default().fg(theme.text_fg);
     [
         Line::from(Span::styled(
             HEADING,
@@ -80,10 +82,11 @@ fn notice_lines<'a>(branch: &str, theme: &Theme) -> [Line<'a>; 2] {
                 .fg(theme.warning_fg)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(Span::styled(
-            format!("dux keeps showing {branch} until one is checked out again."),
-            Style::default().fg(theme.text_fg),
-        )),
+        Line::from(vec![
+            Span::styled("dux keeps showing ", text),
+            name_chip(branch, theme),
+            Span::styled(" until one is checked out again.", text),
+        ]),
     ]
 }
 
@@ -142,7 +145,7 @@ mod tests {
         );
         assert_eq!(
             rows[2],
-            "│ dux keeps showing feat-login until one is checked out    │"
+            "│ dux keeps showing  feat-login  until one is checked out  │"
         );
         assert_eq!(
             rows[3],
@@ -170,6 +173,57 @@ mod tests {
             app.theme.text_fg,
             "the sentence is body text"
         );
+    }
+
+    /// The row and first column the buffer draws `name` at, which only exists
+    /// when every character of the name is contiguous in that row.
+    fn find_name(buffer: &Buffer, width: u16, height: u16, name: &str) -> Option<(u16, u16)> {
+        let len = u16::try_from(name.chars().count()).ok()?;
+        (0..height).find_map(|y| {
+            (0..width.saturating_sub(len.saturating_sub(1))).find_map(|x| {
+                let drawn: String = (x..x + len).map(|col| buffer[(col, y)].symbol()).collect();
+                (drawn == name).then_some((x, y))
+            })
+        })
+    }
+
+    #[test]
+    fn the_branch_dux_keeps_showing_is_drawn_as_a_name_chip() {
+        let app = app_on("feat-login", BranchCheckout::NoBranch);
+        let (buffer, _) = draw(&app, 60, 12);
+        let (x, y) =
+            find_name(&buffer, 60, 12, "feat-login").expect("the branch is drawn on one row");
+        let drawn: String = (x - 1..=x + 10)
+            .map(|column| buffer[(column, y)].symbol())
+            .collect();
+        assert_eq!(drawn, " feat-login ", "the name is padded by one cell");
+        for column in x - 1..=x + 10 {
+            assert_eq!(
+                buffer[(column, y)].fg,
+                app.theme.overlay_bg,
+                "column {column} of the name is drawn in the chip's colors"
+            );
+            assert_eq!(buffer[(column, y)].bg, app.theme.text_fg);
+        }
+    }
+
+    #[test]
+    fn a_branch_name_that_cannot_follow_the_intro_moves_on_whole() {
+        let app = app_on("feat-login", BranchCheckout::NoBranch);
+        // Too narrow for the padded name after "dux keeps showing", wide enough
+        // for it on the next row.
+        let (buffer, _) = draw(&app, 32, 14);
+        let (x, y) =
+            find_name(&buffer, 32, 14, "feat-login").expect("the branch is drawn on one row");
+        let intro: String = (0..32).map(|col| buffer[(col, y - 1)].symbol()).collect();
+        assert!(
+            intro.contains("dux keeps showing"),
+            "the name moves off the row that ends the intro: {intro:?}"
+        );
+        for column in x - 1..=x + 10 {
+            assert_eq!(buffer[(column, y)].fg, app.theme.overlay_bg);
+            assert_eq!(buffer[(column, y)].bg, app.theme.text_fg);
+        }
     }
 
     #[test]

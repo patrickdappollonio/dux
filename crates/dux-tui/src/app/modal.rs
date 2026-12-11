@@ -346,6 +346,7 @@ pub(crate) fn layout_publishes_confirm_button(layout: &OverlayMouseLayout) -> bo
         | OverlayMouseLayout::EditMacroList { .. }
         | OverlayMouseLayout::PullRequests { .. }
         | OverlayMouseLayout::ResourceMonitor { .. }
+        | OverlayMouseLayout::DebugInput { .. }
         | OverlayMouseLayout::StartupCommandLogs { .. }
         | OverlayMouseLayout::RenameSession { .. }
         // The PR modal's one button hands over to the project picker, so it does
@@ -583,6 +584,7 @@ pub(super) mod tests {
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         assert_eq!(
@@ -935,6 +937,7 @@ pub(super) mod tests {
                     content: String::new(),
                     scroll_offset: 0,
                     wrap_width: 0,
+                    wrapped: Vec::new(),
                     focus: StartupCommandLogFocus::List,
                 }),
             ),
@@ -1001,7 +1004,7 @@ pub(super) mod tests {
                     path: PathBuf::from("/tmp/worktrees/demo/free"),
                     label: "free".to_string(),
                     branch: Some("free".to_string()),
-                    dirty: false,
+                    dirty: dux_core::worktree_manager::DirtyState::Clean,
                     delete_branch: true,
                     focus: DeleteWorktreeFocus::Cancel,
                 })),
@@ -1174,6 +1177,7 @@ pub(super) mod tests {
                     file_path: "my notes.txt".to_string(),
                     kind: dux_core::model::ChangedFileKind::File,
                     plain_folder: false,
+                    fate: crate::app::DiscardFileFate::Restore,
                     focus: ConfirmFocus::Cancel,
                 },
             ),

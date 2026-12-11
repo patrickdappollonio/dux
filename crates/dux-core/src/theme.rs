@@ -89,6 +89,7 @@ pub fn discover_available(paths: &DuxPaths) -> Vec<ThemeListing> {
             display_name: info.display_name.clone(),
             source: ThemeSource::Opaline,
         })
+        .filter(|listing| !themes.iter().any(|listed| listed.id == listing.id))
         .collect();
     builtin.sort_by(|a, b| a.display_name.cmp(&b.display_name));
     themes.extend(builtin);
@@ -134,5 +135,30 @@ mod tests {
         let position = |id: &str| listed.iter().position(|(name, _)| name == id);
         assert!(position("ayu_mirage") < position("catppuccin_frappe"));
         assert!(position("catppuccin_mocha") < position("nord"));
+    }
+
+    /// A user theme named like a built-in is listed once, as the user's.
+    #[test]
+    fn a_user_theme_named_like_a_built_in_is_listed_once_as_the_users() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let themes = tmp.path().join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("nord.toml"), "").unwrap();
+        let root = tmp.path();
+        let paths = DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        let listed: Vec<(String, &str)> = discover_available(&paths)
+            .into_iter()
+            .map(|theme| (theme.id, theme.source.as_str()))
+            .collect();
+        let nord: Vec<&(String, &str)> = listed.iter().filter(|(id, _)| id == "nord").collect();
+        assert_eq!(nord.len(), 1, "one nord row: {listed:?}");
+        assert_eq!(nord[0].1, "user");
     }
 }

@@ -144,6 +144,17 @@ fn newest_source(root: &Path) -> Option<(SystemTime, PathBuf)> {
     // The workspace's Cargo.lock is left out on purpose: this crate's own
     // dependencies move it without changing a byte of dux.
     walk(&root.join("crates"), &mut newest);
+    // The workspace manifest and the cargo config decide what the binary is
+    // built from: a dependency bump or a profile change rebuilds it.
+    for name in ["Cargo.toml", ".cargo/config.toml"] {
+        let path = root.join(name);
+        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(t, _)| modified > *t) {
+            newest = Some((modified, path));
+        }
+    }
     newest
 }
 
@@ -544,6 +555,49 @@ mod tests {
         let cell = fresh_cell();
         assert_eq!(try_once(cell, Duration::from_secs(10), || 7).await, Ok(7));
         assert_eq!(try_once(cell, Duration::from_secs(10), || 8).await, Ok(7));
+    }
+
+    /// The helper that makes one file look older or newer than another.
+    fn set_modified(path: &Path, seconds: u64) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
+            )
+            .unwrap();
+    }
+
+    /// The workspace manifest and the cargo config decide what the binary is
+    /// built from, so a newer one of either makes an older binary stale.
+    #[test]
+    fn a_workspace_manifest_newer_than_the_crates_makes_the_binary_stale() {
+        let root =
+            std::env::temp_dir().join(format!("dux-journeys-newest-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/dux-core/src")).unwrap();
+        let source = root.join("crates/dux-core/src/lib.rs");
+        std::fs::write(&source, "").unwrap();
+        set_modified(&source, 1_700_000_000);
+
+        let mut newest = source;
+        for (manifest, seconds) in [
+            ("Cargo.toml", 1_700_001_000),
+            (".cargo/config.toml", 1_700_002_000),
+        ] {
+            let path = root.join(manifest);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            set_modified(&path, seconds);
+            assert_eq!(
+                newest_source(&root).map(|(_, path)| path),
+                Some(path.clone()),
+                "{manifest}, newer than {}, makes the binary built before it stale",
+                newest.display()
+            );
+            newest = path;
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

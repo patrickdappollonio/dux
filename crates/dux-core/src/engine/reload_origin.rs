@@ -36,6 +36,9 @@ pub struct ReloadOrigin {
     running: Asker,
     deferred: Asker,
     last: Asker,
+    /// Whether the deferred reload waits, with no reload running, for project
+    /// changes to reach the session database and `config.toml`.
+    held_for_project_writes: bool,
 }
 
 impl Default for ReloadOrigin {
@@ -45,11 +48,36 @@ impl Default for ReloadOrigin {
             running: Asker::DuxAfterOwnWrite,
             deferred: Asker::DuxAfterOwnWrite,
             last: Asker::Somebody,
+            held_for_project_writes: false,
         }
     }
 }
 
 impl ReloadOrigin {
+    /// Whether a reload asked for while project changes were being written
+    /// waits for them to reach the session database and `config.toml`.
+    pub fn waits_for_project_writes(&self) -> bool {
+        self.held_for_project_writes
+    }
+
+    /// The reload being asked for waits, in the deferred slot, until the
+    /// project changes being written have reached the database and the file.
+    pub(crate) fn hold_for_project_writes(&mut self) {
+        self.reload_asked(ReloadSlot::AfterTheRunningOne);
+        self.held_for_project_writes = true;
+    }
+
+    /// A reload starts now: one held for project writes starts as this one,
+    /// and anybody's ask among them makes it announce.
+    pub(crate) fn held_reload_joins(&mut self) {
+        if !std::mem::take(&mut self.held_for_project_writes) {
+            return;
+        }
+        if std::mem::replace(&mut self.deferred, Asker::DuxAfterOwnWrite) == Asker::Somebody {
+            self.asking = Asker::Somebody;
+        }
+    }
+
     /// Whether the reload that last finished was asked for by dux alone,
     /// after a write of its own, and so is not announced.
     pub fn last_reload_was_own(&self) -> bool {
@@ -146,5 +174,27 @@ mod tests {
         origin.end_asking_after_own_write();
         origin.reload_finished();
         assert!(!origin.last_reload_was_own());
+    }
+
+    /// A reload somebody asked for while project changes were being written
+    /// announces when dux starts it after they are; an own one stays quiet.
+    #[test]
+    fn a_reload_held_for_project_writes_keeps_who_asked_for_it() {
+        for (somebody_asked, quiet) in [(true, false), (false, true)] {
+            let mut origin = ReloadOrigin::default();
+            if !somebody_asked {
+                origin.begin_asking_after_own_write();
+            }
+            origin.hold_for_project_writes();
+            origin.end_asking_after_own_write();
+            assert!(origin.waits_for_project_writes());
+            origin.begin_asking_after_own_write();
+            origin.held_reload_joins();
+            origin.reload_asked(ReloadSlot::Now);
+            origin.end_asking_after_own_write();
+            assert!(!origin.waits_for_project_writes());
+            origin.reload_finished();
+            assert_eq!(origin.last_reload_was_own(), quiet);
+        }
     }
 }

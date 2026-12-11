@@ -1047,6 +1047,25 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(setAsideProvidersDraftMock.mock.calls[0][1]).toBe(1)
   })
 
+  it("draws the driving device and the agent of a driven refusal as chips", async () => {
+    seed({
+      providersDrivenRefusal: [
+        "This would also change the agent ",
+        { name: "refactor", quoted: true },
+        ", which is being driven from ",
+        { name: "Chrome on macOS", quoted: false },
+        " right now, and only the device driving it can change it, so dux did not make the change. Take that agent over on this device first, then try again.",
+      ],
+    })
+    render(<ProvidersDialog />)
+    await settle()
+
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("being driven from Chrome on macOS")
+    expect(screen.getByText("refactor").getAttribute("data-slot")).toBe("inline-code")
+    expect(screen.getByText("Chrome on macOS").getAttribute("data-slot")).toBe("inline-code")
+  })
+
   it("disables form fields, list controls, menu, and notice buttons while saving or reloading", async () => {
     seed({
       providersSaving: true,

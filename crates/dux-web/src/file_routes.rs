@@ -759,6 +759,19 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
         )
         .field(refusal.field)
         .into_response(),
+        MarkerProtectionError::Unjudgeable => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(&refusal.path)
+                .text(" is a path dux cannot judge against ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    ", which marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
         MarkerProtectionError::SameFileAsMarker => Answer::prose(
             Reason::Refused,
             Prose::new()
@@ -1535,9 +1548,9 @@ async fn write_file<R: EditorRoot>(
 /// Turn a save-route body rejection into a response by the shared scheme: the size case
 /// names the cap in MB and says the file can still be edited outside dux.
 fn write_rejection(rejection: &JsonRejection) -> Response {
-    let too_large = matches!(rejection, JsonRejection::BytesRejection(_))
-        || rejection.status() == StatusCode::PAYLOAD_TOO_LARGE;
-    if too_large {
+    // Only the length limit is the too-large case; a body that failed to buffer
+    // is answered like any other unreadable request.
+    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
         let limit_mb = MAX_EDIT_WRITE_BYTES / (1024 * 1024);
         return Answer::new(
             Reason::TooLarge,
@@ -2133,6 +2146,32 @@ mod tests {
         assert_eq!(mime_for_path("notes.txt"), "application/octet-stream");
         // A dot in a directory name must not be read as the file's extension.
         assert_eq!(mime_for_path("v1.2/Makefile"), "application/octet-stream");
+    }
+
+    /// A path the marker guard cannot judge is refused with a sentence that says
+    /// so, never one claiming it is the mark's file.
+    #[tokio::test]
+    async fn a_path_the_marker_guard_cannot_judge_is_not_reported_as_the_marker_file() {
+        use axum::body::to_bytes;
+        let refusal = EditorMarkerRefusal {
+            path: "sub/../.dux-agent-folder".to_string(),
+            field: "path",
+            verb: "overwrite",
+            error: dux_core::plain_folder::MarkerProtectionError::Unjudgeable,
+        };
+        let resp = editor_marker_refusal_response(&refusal);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains("is the same file as"),
+            "the guard cannot judge this path, so it must not call it the mark's file: {message}"
+        );
+        assert!(message.contains("cannot judge against"), "{message}");
+        assert!(
+            !message.contains("holds a path"),
+            "a path cannot hold a path: {message}"
+        );
     }
 
     /// Symlink containment tests for the `read_raw` image proxy.
@@ -3372,6 +3411,39 @@ mod tests {
             );
             assert!(
                 !wt.join("huge.txt").exists(),
+                "a refused save must write nothing"
+            );
+        }
+
+        /// A save whose body stopped arriving is the shared "could not read the
+        /// request" answer, not the size sentence: sending it again is what helps.
+        #[tokio::test]
+        async fn a_save_whose_body_failed_to_arrive_is_a_bad_request() {
+            let (_tmp, wt, app) = router_with_session();
+            let body = axum::body::Body::from_stream(futures_util::stream::once(async {
+                Err::<axum::body::Bytes, _>(std::io::Error::other("connection reset"))
+            }));
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/v1/sessions/s1/files/write")
+                .header("content-type", "application/json")
+                .body(body)
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            let body = body_json(resp).await;
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.contains("could not read the request") && !msg.contains("too large"),
+                "a body that failed to arrive is not a size problem: {body}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(wt.join("hello.txt")).unwrap(),
+                "hi\n",
                 "a refused save must write nothing"
             );
         }

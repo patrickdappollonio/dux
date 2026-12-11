@@ -159,16 +159,25 @@ pub(crate) fn write_config_atomic(
 fn auth_problem_identities(raw: &str) -> std::collections::BTreeSet<String> {
     crate::config::auth_problems_of(raw)
         .into_iter()
-        .map(|problem| {
-            // A line the sentence names is no part of what the problem is.
-            let without_positions: String = problem
-                .message
-                .chars()
-                .filter(|c| !c.is_ascii_digit())
-                .collect();
-            format!("{:?}:{without_positions}", problem.keys)
-        })
+        .map(|problem| auth_problem_identity(&problem))
         .collect()
+}
+
+/// What one `[server.auth]` problem is known by. A list entry by its id, which
+/// carries the entry's own text: its sentence names its position, so two entries
+/// read as one without it. Anything else by its settings and its sentence with
+/// the digits taken out, because a line the sentence names is no part of what the
+/// problem is.
+fn auth_problem_identity(problem: &crate::config_auth::Problem) -> String {
+    if problem.kind == crate::config_auth::ProblemKind::ListEntry {
+        return problem.id.clone();
+    }
+    let without_positions: String = problem
+        .message
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect();
+    format!("{:?}:{without_positions}", problem.keys)
 }
 
 /// Refuse a write (`act`) that would ADD a `[server.auth]` problem: dux refuses
@@ -185,14 +194,7 @@ fn check_auth_added_by(path: &Path, before: Option<&str>, contents: &str, act: &
         // by a line: the result is dux's text, which was never written.
         let reason = crate::config::auth_problems_of(contents)
             .into_iter()
-            .filter(|problem| {
-                let without_positions: String = problem
-                    .message
-                    .chars()
-                    .filter(|c| !c.is_ascii_digit())
-                    .collect();
-                !had.contains(&format!("{:?}:{without_positions}", problem.keys))
-            })
+            .filter(|problem| !had.contains(&auth_problem_identity(problem)))
             .map(|problem| match problem.keys.first() {
                 Some(keys) => format!("a problem with {}", crate::config::shown_path("", keys)),
                 None => "a problem with the section".to_string(),
@@ -2507,9 +2509,15 @@ fn patch_table_str(doc: &mut DocumentMut, section: &str, key: &str, value: &str)
     table[key] = toml_edit::value(value);
 }
 
+/// Write the setting when it has a value, and remove a line the file still has
+/// when it holds none: a setting reads back unset rather than as an old one.
 fn patch_table_opt_str(doc: &mut DocumentMut, section: &str, key: &str, value: Option<&str>) {
+    let Some(value) = value else {
+        remove_table_key(doc, section, key);
+        return;
+    };
     let table = ensure_table(doc, section);
-    table[key] = toml_edit::value(value.unwrap_or(""));
+    table[key] = toml_edit::value(value);
 }
 
 fn patch_table_u16(doc: &mut DocumentMut, section: &str, key: &str, value: u16) {
@@ -2689,12 +2697,9 @@ fn restore_unrepaired_default_provider(doc: &mut DocumentMut, config: &Config) {
 fn patch_macros(doc: &mut DocumentMut, macros: &MacrosConfig) {
     let table = ensure_table(doc, "macros");
 
-    // Remove entries that no longer exist in config.
-    let existing_keys: Vec<String> = table
-        .iter()
-        .filter(|(_, v)| v.is_inline_table())
-        .map(|(k, _)| k.to_string())
-        .collect();
+    // Remove entries that no longer exist in config: a macro written inline or
+    // as a `[macros.<name>]` section.
+    let existing_keys: Vec<String> = table.iter().map(|(k, _)| k.to_string()).collect();
     for key in &existing_keys {
         if !macros.entries.contains_key(key) {
             table.remove(key);
@@ -3378,6 +3383,45 @@ build = { text = \"cargo build\", surface = \"terminal\" }
             reparsed.macros.entries["build"].text,
             "cargo build --release"
         );
+    }
+
+    /// A macro written as its own `[macros.<name>]` section is a macro like one
+    /// written inline in `[macros]`, so removing it from memory removes it from
+    /// the file too, rather than the file reading it back on the next start.
+    #[test]
+    fn patch_macros_removes_a_macro_written_as_its_own_section() {
+        let raw = "\
+[macros.alpha]
+text = \"keep me\"
+surface = \"agent\"
+
+[macros.beta]
+text = \"bye\"
+surface = \"both\"
+";
+        let mut doc: DocumentMut = raw.parse().expect("parse");
+
+        let mut macros = MacrosConfig::default();
+        macros.entries.insert(
+            "alpha".to_string(),
+            crate::config::MacroEntry {
+                text: "keep me".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+            },
+        );
+        patch_macros(&mut doc, &macros);
+
+        let saved = doc.to_string();
+        assert!(
+            !saved.contains("beta"),
+            "stale key must be removed:\n{saved}"
+        );
+        let reparsed: Config = toml::from_str(&saved).expect("reparse");
+        assert_eq!(
+            reparsed.macros.entries.keys().collect::<Vec<_>>(),
+            vec!["alpha"]
+        );
+        assert_eq!(reparsed.macros.entries["alpha"].text, "keep me");
     }
 
     #[test]
@@ -5525,6 +5569,75 @@ second_note = \"nowhere to go\"
         );
     }
 
+    /// A save of another setting writes no `start_directory = ""` for a value the
+    /// file does not have and memory holds none of.
+    #[test]
+    fn a_save_writes_no_blank_start_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[ui]\nleft_width_pct = 20\n";
+        std::fs::write(&path, before).expect("seed");
+        let mut ours = crate::config::config_from_text_as_written(before).expect("the file loads");
+        // A machine with no home folder to fall back on holds none.
+        ours.defaults.start_directory = None;
+        ours.ui.left_width_pct = 31;
+        patch_config_file_with(&path, &ours, Durability::NoFsync).expect("the save lands");
+
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert!(!after.contains("start_directory"), "{after}");
+        let parsed: Config = toml::from_str(&after).expect("valid");
+        assert_eq!(parsed.ui.left_width_pct, 31, "{after}");
+    }
+
+    /// A save whose memory holds no `[defaults] start_directory` or
+    /// `standalone_agents_directory` removes the lines the file still has, so
+    /// reading it back gives both as unset.
+    #[test]
+    fn a_save_removes_an_optional_directory_it_holds_none_of() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[defaults]\nstart_directory = \"/x\"\n\
+                      standalone_agents_directory = \"/agents\"\n\n[ui]\nleft_width_pct = 20\n";
+        std::fs::write(&path, before).expect("seed");
+        let mut ours = crate::config::config_from_text_as_written(before).expect("the file loads");
+        assert_eq!(ours.defaults.start_directory.as_deref(), Some("/x"));
+        assert_eq!(
+            ours.defaults.standalone_agents_directory.as_deref(),
+            Some("/agents")
+        );
+        ours.defaults.start_directory = None;
+        ours.defaults.standalone_agents_directory = None;
+        ours.ui.left_width_pct = 31;
+        patch_config_file_with(&path, &ours, Durability::NoFsync).expect("the save lands");
+
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert!(!after.contains("start_directory"), "{after}");
+        assert!(!after.contains("standalone_agents_directory"), "{after}");
+        let parsed: Config = toml::from_str(&after).expect("valid");
+        assert_eq!(parsed.defaults.start_directory, None, "{after}");
+        assert_eq!(parsed.defaults.standalone_agents_directory, None, "{after}");
+        assert_eq!(parsed.ui.left_width_pct, 31, "{after}");
+    }
+
+    /// A blank `start_directory` means unset, so an unset value stays unset
+    /// across a save and a load.
+    #[test]
+    fn an_unset_start_directory_stays_unset_across_a_save_and_a_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[defaults]\nstart_directory = \"\"\n\n[ui]\nleft_width_pct = 20\n";
+        std::fs::write(&path, before).expect("seed");
+        let mut ours = crate::config::config_from_text_as_written(before).expect("the file loads");
+        assert_eq!(ours.defaults.start_directory, None, "blank means unset");
+        ours.ui.left_width_pct = 31;
+        patch_config_file_with(&path, &ours, Durability::NoFsync).expect("the save lands");
+
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert!(after.contains("left_width_pct = 31"), "{after}");
+        let parsed: Config = toml::from_str(&after).expect("valid");
+        assert_eq!(parsed.defaults.start_directory, None, "{after}");
+    }
+
     /// Every write path refuses a result whose `[server.auth]` would stop dux
     /// from starting.
     #[test]
@@ -5544,6 +5657,29 @@ second_note = \"nowhere to go\"
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("password_hash = \"hunter2\""), "{after}");
         assert!(after.contains("copy_on_select = false"), "{after}");
+    }
+
+    /// A `[server.auth]` problem is known by its id, not by its sentence with
+    /// the digits taken out: two bad `blocked_addresses` entries whose sentences
+    /// differ only in digits are two problems, so the write adds one.
+    #[test]
+    fn a_write_that_adds_a_bad_blocked_address_beside_another_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[server.auth]\nblocked_addresses = [\"10.0.0.0/33\"]\n";
+        for added in [
+            // A different address, whose reason differs only in its limit.
+            "\"2001:db8::/129\"",
+            // A different address whose reason is the same.
+            "\"192.168.0.0/40\"",
+        ] {
+            let after = format!("[server.auth]\nblocked_addresses = [\"10.0.0.0/33\", {added}]\n");
+            let error = format!(
+                "{:#}",
+                check_auth_added_by(&path, Some(before), &after, "write").unwrap_err()
+            );
+            assert!(error.contains("blocked_addresses"), "{added}: {error}");
+        }
     }
 
     /// A save beside a `[server.auth]` mistake the user made logs it once,

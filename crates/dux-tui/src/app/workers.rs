@@ -14,7 +14,7 @@ use super::text_input::TextInput;
 use super::{
     App, CenterMode, ChangedFilesAnswer, CpuWindow, DeleteReport, DrainedEventMetadata, FocusPane,
     FullscreenOverlay, InputTarget, LaunchView, LeftItem, PersistFinalOutcome,
-    PrLookupFinalOutcome, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
+    PrLookupFinalOutcome, PrLookupWait, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
     StartupCommandLogFocus, StartupCommandLogPrompt, TuiCheckoutInspectOutcome,
     TuiConfigReloadOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     build_visual_rows, manager_selectable_rows, project_display_name,
@@ -339,7 +339,7 @@ impl App {
 
     fn apply_exited_agent_tab(&mut self, support_provider: Option<String>, tab_focus: FocusState) {
         if let Some(provider) = support_provider {
-            self.set_info(format!("Tab ({provider}) exited."));
+            self.set_info(dux_core::status_text!["Tab (", n(provider), ") exited."]);
         }
         if self.input_target == InputTarget::Agent
             && self.focused_surface() == SessionSurface::Agent
@@ -381,14 +381,14 @@ impl App {
             "Select the agent and press \"{key}\" to relaunch it, or run \
              force-reconnect-agent from the palette to start a fresh session."
         );
-        let notices: Vec<String> = pruned
+        let notices: Vec<dux_core::status_text::StatusText> = pruned
             .iter()
             .filter(|pty| {
                 pty.kind == PrunedPtyKind::Agent
                     && pty.agent_detached
                     && reported != Some(pty.id.as_str())
             })
-            .map(|pty| dux_core::engine::detached_agent_notice(pty, &remedy).into())
+            .map(|pty| dux_core::engine::detached_agent_notice(pty, &remedy))
             .collect();
         for notice in notices {
             self.set_warning(notice);
@@ -465,27 +465,36 @@ impl App {
     }
 
     pub(super) fn drain_worker_events(&mut self) {
-        while let Ok(event) = self.engine.worker_rx.try_recv() {
-            // A drained event is a redraw source whatever it turns out to be.
-            self.mark_frame_dirty();
-            let metadata = DrainedEventMetadata::capture(&event);
-            self.disarm_tui_launch_for_failed_event(&event);
-            let reaction = self.engine.process_worker_event(event);
-            self.note_changed_files_owner(&metadata);
-            let chains_forward = if matches!(
-                reaction,
-                EventReaction::DispatchProjectDefaultBranchCheckout { .. }
-            ) {
-                InspectFollowUp::ChainsCheckout
-            } else {
-                InspectFollowUp::Done
-            };
-            let routing = self.companion_routing();
-            self.notify_companion(&reaction);
-            self.apply_routed_reaction(reaction, &routing);
-            self.apply_drained_event_metadata(metadata, chains_forward);
-            self.note_held_standalone_refusals();
-        }
+        while self.drain_one_worker_event() {}
+    }
+
+    /// Apply the next worker event, if one is waiting, and say whether it did.
+    /// One at a time is what a test needs to read the line between a
+    /// dispatched busy and the worker's final.
+    pub(super) fn drain_one_worker_event(&mut self) -> bool {
+        let Ok(event) = self.engine.worker_rx.try_recv() else {
+            return false;
+        };
+        // A drained event is a redraw source whatever it turns out to be.
+        self.mark_frame_dirty();
+        let metadata = DrainedEventMetadata::capture(&event);
+        self.disarm_tui_launch_for_failed_event(&event);
+        let reaction = self.engine.process_worker_event(event);
+        self.note_changed_files_owner(&metadata);
+        let chains_forward = if matches!(
+            reaction,
+            EventReaction::DispatchProjectDefaultBranchCheckout { .. }
+        ) {
+            InspectFollowUp::ChainsCheckout
+        } else {
+            InspectFollowUp::Done
+        };
+        let routing = self.companion_routing();
+        self.notify_companion(&reaction);
+        self.apply_routed_reaction(reaction, &routing);
+        self.apply_drained_event_metadata(metadata, chains_forward);
+        self.note_held_standalone_refusals();
+        true
     }
 
     /// A changed-files read for the watched worktree is what the engine just
@@ -648,6 +657,11 @@ impl App {
 
     fn resolve_pr_lookup_completion(&mut self, completion: (String, bool)) {
         let (id, succeeded) = completion;
+        // The lookup that answered is no longer the one this screen awaits,
+        // whether the answer opened a prompt or reported a failure.
+        if self.pending_pr_lookup_op == PrLookupWait::ThisScreen(id.clone()) {
+            self.pending_pr_lookup_op = PrLookupWait::Nothing;
+        }
         if let Some(op) = self.pending_pr_lookup_ops.remove(&id) {
             let outcome = if succeeded {
                 PrLookupFinalOutcome::HandedOff
@@ -753,11 +767,28 @@ impl App {
                 );
             }
 
-            EventReaction::OpenNewAgentPromptForPr {
-                pr,
-                status_op_id: _,
-            } => {
-                self.apply_open_new_agent_prompt_for_pr(&pr);
+            EventReaction::OpenNewAgentPromptForPr { pr, status_op_id } => {
+                // The prompt belongs to the lookup this screen dispatched last;
+                // an answer to one it has replaced since, by another lookup or
+                // by a lookup by link, opens nothing, and neither does one that
+                // arrives over a dialog or an overlay they opened.
+                let replaced = match (&self.pending_pr_lookup_op, status_op_id.as_deref()) {
+                    (PrLookupWait::ThisScreen(dispatched), Some(id)) => dispatched != id,
+                    // Still held here, so this screen started it and has
+                    // stopped awaiting it since.
+                    (PrLookupWait::Nothing, Some(id)) => {
+                        self.pending_pr_lookup_ops.contains_key(id)
+                    }
+                    (_, None) => false,
+                };
+                let wanted = !replaced;
+                let blocked = !matches!(self.prompt, PromptState::None)
+                    || self.help_scroll.is_some()
+                    || self.macro_bar.is_some()
+                    || self.fullscreen_overlay != FullscreenOverlay::None;
+                if wanted && !blocked {
+                    self.apply_open_new_agent_prompt_for_pr(&pr);
+                }
             }
             EventReaction::WorktreeRemoveSucceeded {
                 session_id,
@@ -938,16 +969,22 @@ impl App {
             message,
             segments,
             key,
+            scope,
             quiet_on,
             ask,
             ..
         } = update;
-        // A final ends whatever a change of this surface's still holds
-        // under its key, shown or not.
+        // A final ends whatever a change still holds under its key, shown or not.
         if tone != StatusTone::Busy
             && let Some(key) = &key
         {
             self.engine.attachments.finish_key(key);
+        }
+        // A status minted for one web connection is that browser's news, not
+        // this surface's: the terminal's line never shows what only a browser
+        // asked to be told.
+        if matches!(scope, dux_core::statusline::StatusScope::Connection(_)) {
+            return;
         }
         // A clone or add this surface started that stopped short of the agent for
         // want of the review-copy agreement leaves its project behind.
@@ -1015,9 +1052,13 @@ impl App {
         leading_branch: String,
     ) {
         let display_name = project_display_name(name, path);
-        let status_message = format!(
-            "Checked out \"{target_branch}\" and added project \"{display_name}\" to workspace."
-        );
+        let status_message = dux_core::status_text![
+            "Checked out ",
+            q(target_branch),
+            " and added project ",
+            q(&display_name),
+            " to workspace."
+        ];
         if let Err(error) = self.finish_add_project_with_status(
             path,
             name,
@@ -1073,10 +1114,11 @@ impl App {
                     q(project_name.clone()),
                     "\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish saving the branch it found for project \
-                     \"{project_name}\"; dux.log has the details."
-                ),
+                stopped: dux_core::status_text![
+                    "dux could not finish saving the branch it found for project ",
+                    q(&project_name),
+                    "; dux.log has the details."
+                ],
             },
             move || save_project_base(&db_path, &project_id, &base),
             move |app: &mut App, saved: Option<Result<BaseSaved, String>>| {
@@ -1095,14 +1137,21 @@ impl App {
         // The project as the workspace has it now decides whether the create
         // goes on; a row the database no longer holds was only not written.
         if !self.engine.projects.iter().any(|p| p.id == project.id) {
-            self.set_info(format!(
-                "No agent was started: project \"{project_name}\" was removed while dux was \
-                 saving the branch it found."
-            ));
+            self.set_info(dux_core::status_text![
+                "No agent was started: project ",
+                q(&project_name),
+                " was removed while dux was saving the branch it found."
+            ]);
             return;
         }
+        // A job that stopped before answering already said so on the line; nothing
+        // here knows whether it saved the branch, so nothing here says more.
+        let Some(saved) = saved else {
+            return;
+        };
+        let mut failure: Option<dux_core::status_text::StatusText> = None;
         match saved {
-            Some(Ok(BaseSaved::Saved)) => {
+            Ok(BaseSaved::Saved) => {
                 let mut candidate = self.engine.config.clone();
                 candidate.projects = self.rebuilt_config_projects();
                 let subject = dux_core::status_text!["the branch of project ", q(project_name)];
@@ -1110,38 +1159,57 @@ impl App {
                     WaitedSave::Saved => self.engine.config.projects = candidate.projects,
                     WaitedSave::NotSaved(error) => {
                         self.engine.config.projects = candidate.projects;
-                        self.set_error(format!(
-                            "Project branch was detected, but config.toml could not be \
-                             updated: {error}"
-                        ));
+                        failure = Some(
+                            format!(
+                                "Project branch was detected, but config.toml could not be \
+                                 updated: {error}"
+                            )
+                            .into(),
+                        );
                     }
-                    WaitedSave::InTheWay(refusal) => self.set_error(format!(
-                        "Project branch was detected, but config.toml was not updated. {}",
-                        self.engine.terminal_refusal(&refusal)
-                    )),
+                    WaitedSave::InTheWay(refusal) => {
+                        failure = Some(dux_core::status_text![
+                            "Project branch was detected, but config.toml was not updated. ",
+                            self.engine.terminal_refusal(&refusal)
+                        ]);
+                    }
                     WaitedSave::StillWriting(busy) => {
                         self.apply_reaction(EventReaction::Status(busy));
                     }
                 }
             }
-            Some(Err(error)) => self.set_error(format!(
-                "Project branch was detected, but the session database could not be updated: \
-                 {error}"
-            )),
-            Some(Ok(BaseSaved::ProjectGone)) | None => {}
+            Err(error) => {
+                failure = Some(
+                    format!(
+                        "Project branch was detected, but the session database could not be \
+                         updated: {error}"
+                    )
+                    .into(),
+                );
+            }
+            Ok(BaseSaved::ProjectGone) => {}
         }
         if let Some(blocker) = self.job_dialog_blocker() {
-            self.set_info(format!(
-                "The new agent's name prompt for project \"{project_name}\" was not opened \
-                 because {blocker}. Start the agent again when you are ready."
-            ));
-            return;
+            self.set_info(dux_core::status_text![
+                "The new agent's name prompt for project ",
+                q(&project_name),
+                format!(
+                    " was not opened because {blocker}. Start the agent again when you are ready."
+                )
+            ]);
+        } else {
+            self.continue_create_agent_after_branch_inspection(project, inspection);
+            self.set_info(dux_core::status_text![
+                "Branch check complete for ",
+                q(&project_name),
+                ". Confirm or edit the agent name to continue."
+            ]);
         }
-        self.continue_create_agent_after_branch_inspection(project, inspection);
-        self.set_info(format!(
-            "Branch check complete for \"{project_name}\". Confirm or edit the agent name to \
-             continue."
-        ));
+        // A failure is said last: any sentence arriving after one already on the
+        // line retires it, and this one is what the user has to act on.
+        if let Some(failure) = failure {
+            self.set_error(failure);
+        }
     }
 
     fn apply_dispatch_project_default_branch_checkout(
@@ -1172,30 +1240,11 @@ impl App {
 
     pub(crate) fn apply_reloaded_config_reaction(&mut self, config: Config) {
         let before = self.engine.config.clone();
-        let github_was_enabled = if self.engine.github_integration_enabled {
-            dux_core::engine::GithubIntegration::Enabled
-        } else {
-            dux_core::engine::GithubIntegration::Disabled
-        };
-        let fallback = config.clone();
-        let mut apply_error = None;
-        let outcome = match self.apply_reloaded_config(config) {
-            Err(error) => {
-                // The view could not take the new config, but the engine still
-                // adopts it; a swap's effects run and the failure is said last.
-                self.engine.keep_reloaded_config(fallback);
-                self.run_config_swap_effects(&before, github_was_enabled);
-                self.note_config_adopted(&before);
-                let error = format!("{error:#}");
-                apply_error = Some(error.clone());
-                TuiConfigReloadOutcome::ApplyFailed(error)
-            }
-            Ok(()) => TuiConfigReloadOutcome::Applied,
-        };
+        self.apply_reloaded_config(config);
+        let outcome = TuiConfigReloadOutcome::Applied;
         // A reload dux asked for after writing the file itself is nobody's
         // news.
-        let quiet = matches!(outcome, TuiConfigReloadOutcome::Applied)
-            && self.engine.reload_origin.last_reload_was_own();
+        let quiet = self.engine.reload_origin.last_reload_was_own();
         if let Some(op) = self.pending_config_reload_op.take() {
             self.apply_reaction(op.resolve(&outcome).into_reaction());
         }
@@ -1204,11 +1253,8 @@ impl App {
         }
         // This surface owns the reload here, so a client that asked for it
         // hears how it ended.
-        let told = match apply_error {
-            Some(error) => ConfigReloadOutcome::ApplyFailed(error),
-            None => ConfigReloadOutcome::Applied {
-                notes: self.note_config_adopted(&before).into_iter().collect(),
-            },
+        let told = ConfigReloadOutcome::Applied {
+            notes: self.note_config_adopted(&before).into_iter().collect(),
         };
         self.engine.finish_config_reload_operations(&told);
     }
@@ -1221,6 +1267,9 @@ impl App {
         github: dux_core::engine::GithubIntegration,
         error: String,
     ) {
+        // The reload's apply never ran, so a follow-up it was asked for to
+        // build the project list is owed again by the next reload.
+        self.project_list_reload = crate::app::ProjectListReload::NotAsked;
         let adopted = self.engine.config.clone();
         // The failure is the message, so the theme's own warning is left to
         // the next reload.
@@ -1285,6 +1334,9 @@ impl App {
     }
 
     fn apply_open_config_reload_failed_modal(&mut self, message: String) {
+        // The reload ended without applying, so a follow-up it was asked for to
+        // build the project list is owed again by the next reload.
+        self.project_list_reload = crate::app::ProjectListReload::NotAsked;
         self.engine
             .finish_config_reload_operations(&ConfigReloadOutcome::Refused(message.clone()));
         self.open_config_reload_failed_modal(message);
@@ -1528,6 +1580,7 @@ impl App {
             content: listing.content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
     }
@@ -1721,7 +1774,10 @@ impl App {
         self.set_error(project_persistence_failure_message(action, error));
     }
 
-    fn apply_added_project(&mut self, status_message: String) {
+    fn apply_added_project(
+        &mut self,
+        status_message: impl Into<dux_core::status_text::StatusText>,
+    ) {
         self.rebuild_left_items();
         self.reload_changed_files();
         // Add already saves config inline with database rollback; saving here would write twice.
@@ -1889,7 +1945,7 @@ impl App {
                 project_id: _,
                 status_message,
             } => {
-                self.apply_added_project(status_message.to_string());
+                self.apply_added_project(status_message);
             }
             ProjectPersistenceView::Removed { project_name } => {
                 self.apply_project_removal(
@@ -2167,9 +2223,14 @@ impl App {
                 message,
                 ..
             } => {
-                self.set_warning(format!(
-                    "Couldn't auto-reopen agent \"{agent_label}\": {message}"
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Couldn't auto-reopen agent ",
+                        q(&agent_label),
+                        format!(": {message}")
+                    ],
+                );
             }
             AgentLaunchFailedOutcome::Tab {
                 agent_label,
@@ -2178,9 +2239,14 @@ impl App {
             } => {
                 // A tab launch failed (fresh create or dormant relaunch): surface
                 // the real error. The engine already removed a failed create's row.
-                self.set_warning(format!(
-                    "Tab launch failed for \"{agent_label}\": {message}"
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Tab launch failed for ",
+                        q(&agent_label),
+                        format!(": {message}")
+                    ],
+                );
             }
             // The create op's keyed error final is resolved ENGINE-SIDE and
             // arrives as a sibling `Status` in the same `Multi`.
@@ -2293,23 +2359,35 @@ enum RepoSetup {
     InitializedWithGitignore,
 }
 
-fn initial_commit_project_status(display_name: &str, repo: RepoSetup) -> String {
+fn initial_commit_project_status(
+    display_name: &str,
+    repo: RepoSetup,
+) -> dux_core::status_text::StatusText {
     match repo {
-        RepoSetup::InitializedWithGitignore => format!(
-            "Initialized a git repository, seeded a starter .gitignore, created an initial commit, and added project \"{display_name}\" to workspace."
-        ),
-        RepoSetup::Initialized => format!(
-            "Initialized a git repository, created an initial commit, and added project \"{display_name}\" to workspace."
-        ),
-        RepoSetup::Existing => {
-            format!("Created an initial commit and added project \"{display_name}\" to workspace.")
-        }
+        RepoSetup::InitializedWithGitignore => dux_core::status_text![
+            "Initialized a git repository, seeded a starter .gitignore, created an initial commit, and added project ",
+            q(display_name),
+            " to workspace."
+        ],
+        RepoSetup::Initialized => dux_core::status_text![
+            "Initialized a git repository, created an initial commit, and added project ",
+            q(display_name),
+            " to workspace."
+        ],
+        RepoSetup::Existing => dux_core::status_text![
+            "Created an initial commit and added project ",
+            q(display_name),
+            " to workspace."
+        ],
     }
 }
 
 /// The status line for one pruned agent PTY. A refused resume is its own sentence
 /// from `dux_core`; the remedy adds a fresh start, since the relaunch key resumes.
-fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
+fn pruned_agent_exit_message(
+    pty: &PrunedPty,
+    reconnect_key: &str,
+) -> dux_core::status_text::StatusText {
     let remedy = format!(
         "Press \"{reconnect_key}\" to try again, or run force-reconnect-agent from the palette \
          to start a fresh session; the full output is in the agent's pane."
@@ -2317,7 +2395,7 @@ fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
     if let Some(warning) = pty.refused_resume_excerpt.as_deref().and_then(|excerpt| {
         dux_core::tab_verdict::refused_resume_warning(&pty.label, excerpt, &remedy)
     }) {
-        return warning.to_string();
+        return warning;
     }
     agent_exit_status_message(
         pty.exit_success,
@@ -2330,6 +2408,7 @@ fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
         pty.read_error.as_deref(),
         reconnect_key,
     )
+    .into()
 }
 
 /// How much an exited agent left on its screen.
@@ -2554,6 +2633,11 @@ mod tests {
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(tone, dux_core::statusline::StatusTone::Warning);
         assert_eq!(message, "Agent \"docs-pass\" exited.");
+        assert!(
+            status_chip_names(&app).contains(&"docs-pass".to_string()),
+            "the agent must be a chip: {}",
+            app.status.text()
+        );
 
         // The selected agent's own richer line already said it, so the sweep
         // stays quiet rather than saying it a second time.
@@ -2727,6 +2811,423 @@ mod tests {
         ask_for_a_reload(&mut app);
         let read = next_reload_read(&app);
         assert_eq!(land_reloads(&mut app, read), vec![RELOADED.to_string()]);
+    }
+
+    /// A git checkout at `path` for a project to point at.
+    fn project_checkout(path: &Path) -> String {
+        let status = dux_core::test_git::fixture_git()
+            .args(["init", "-q", "-b", "main"])
+            .arg(path)
+            .status()
+            .expect("git runs");
+        assert!(status.success());
+        path.display().to_string()
+    }
+
+    fn project_ids(app: &App) -> Vec<String> {
+        app.engine.projects.iter().map(|p| p.id.clone()).collect()
+    }
+
+    /// A project is added while a reload reads the file, so the list the reload's
+    /// worker built is stale when it applies. The apply keeps the list on screen
+    /// and builds nothing on this thread; once the reload settles, the list is the
+    /// database's merged with the file, with each project's creation date, and the
+    /// database and the file hold that list.
+    #[test]
+    fn a_reload_whose_worker_list_went_stale_lands_the_databases_list_once_settled() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let paths = app.engine.paths.clone();
+        let first = project_checkout(&paths.root.join("first"));
+        let second = project_checkout(&paths.root.join("second"));
+        std::fs::write(
+            &paths.config_path,
+            format!("[[projects]]\nid = \"p1\"\npath = \"{first}\"\nname = \"first\"\n"),
+        )
+        .expect("a config file");
+        ask_for_a_reload(&mut app);
+        let read = next_reload_read(&app);
+        land_reloads(&mut app, read);
+        let mut settled = project_ids(&app);
+        assert!(settled.contains(&"p1".to_string()), "{settled:?}");
+        settled.push("p2".to_string());
+
+        ask_for_a_reload(&mut app);
+        let read = next_reload_read(&app);
+        let added = dux_core::config::ProjectConfig {
+            id: "p2".to_string(),
+            path: second,
+            name: Some("second".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        };
+        app.engine
+            .session_store
+            .upsert_project(&added)
+            .expect("the added project's row");
+        let created = app
+            .engine
+            .session_store
+            .load_project_created_ats()
+            .expect("creation dates");
+        let built = crate::app::load_projects(&[added], &created, &app.engine.config);
+        app.engine.projects.extend(built);
+        let on_screen = project_ids(&app);
+
+        let reaction = app.engine.process_worker_event(read);
+        app.apply_reaction(reaction);
+        assert_eq!(
+            project_ids(&app),
+            on_screen,
+            "the apply kept the list on screen rather than building one"
+        );
+        assert!(app.engine.reloading, "a reload rebuilds the list");
+
+        let read = next_reload_read(&app);
+        land_reloads(&mut app, read);
+        assert_eq!(project_ids(&app), settled);
+        for project in &app.engine.projects {
+            assert_eq!(
+                project.created_at,
+                created.get(&project.id).copied(),
+                "{} keeps its creation date",
+                project.id
+            );
+        }
+        let stored: Vec<String> = app
+            .engine
+            .session_store
+            .load_projects()
+            .expect("the stored projects")
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(stored, settled);
+        let file = crate::config::ensure_config(&paths).expect("the config file");
+        let mut in_file: Vec<String> = file.projects.into_iter().map(|p| p.id).collect();
+        in_file.sort();
+        settled.sort();
+        assert_eq!(in_file, settled);
+    }
+
+    fn stored_project_ids(app: &App) -> Vec<String> {
+        app.engine
+            .session_store
+            .load_projects()
+            .expect("the stored projects")
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// A reload is asked for while a project removal's record is being written:
+    /// the reload waits for that write, and once the reload it held has run, the
+    /// project is gone from the list on screen, the database and the file, and it
+    /// never came back onto the list on the way.
+    #[test]
+    fn a_project_removed_while_its_record_is_written_stays_removed_once_the_reload_it_holds_runs() {
+        let (mut app, removed) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        reload_while_the_record_is_written(
+            &mut app,
+            |app| {
+                app.run_remove_project(&removed)
+                    .expect("the removal is asked for");
+            },
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// A project removal is asked for while a reload runs: the removal waits
+    /// for the reload, and once it has landed, the project is gone from the list
+    /// on screen, the database and the file, and it never came back.
+    #[test]
+    fn a_project_removed_while_a_reload_runs_stays_removed_once_it_lands() {
+        let (mut app, removed) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.run_remove_project(&removed)
+                    .expect("the removal is asked for");
+            },
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// A project is deleted, and then a reload is asked for: once the reload
+    /// has landed, and after one more reload, the project is gone from the list
+    /// on screen, the database and the file, and the list never showed it again.
+    #[test]
+    fn a_project_deleted_before_a_reload_is_asked_stays_deleted() {
+        let (mut app, deleted) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        app.run_delete_project(&deleted)
+            .expect("the deletion is asked for");
+        check(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// A reload is asked for, then the project is deleted while it runs: the
+    /// delete waits for the reload, and once it has landed, the project is gone
+    /// from the list on screen, the database and the file, and it stays gone
+    /// after one more reload.
+    #[test]
+    fn a_project_deleted_while_a_reload_runs_stays_deleted() {
+        let (mut app, deleted) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.run_delete_project(&deleted)
+                    .expect("the deletion is asked for");
+            },
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// An app whose list holds the project `p1`, read from config.toml by a
+    /// reload that has landed.
+    fn app_with_one_project() -> (App, Project) {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let paths = app.engine.paths.clone();
+        let first = project_checkout(&paths.root.join("first"));
+        std::fs::write(
+            &paths.config_path,
+            format!("[[projects]]\nid = \"p1\"\npath = \"{first}\"\nname = \"first\"\n"),
+        )
+        .expect("a config file");
+        ask_for_a_reload(&mut app);
+        let read = next_reload_read(&app);
+        land_reloads(&mut app, read);
+        let project = app
+            .engine
+            .projects
+            .iter()
+            .find(|project| project.id == "p1")
+            .cloned()
+            .expect("the project is on the list");
+        (app, project)
+    }
+
+    /// Process one event the way the run loop does, then run `check`.
+    fn land_watching(app: &mut App, event: WorkerEvent, check: &mut impl FnMut(&App)) {
+        let reaction = app.engine.process_worker_event(event);
+        app.apply_reaction(reaction);
+        check(app);
+    }
+
+    /// Land every event one by one, running `check` after each, until no
+    /// reload runs or waits, no record is being written, and nothing more
+    /// arrives for a while.
+    fn settle_watching(app: &mut App, check: &mut impl FnMut(&App)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut quiet_since = std::time::Instant::now();
+        loop {
+            if let Ok(event) = app
+                .engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(20))
+            {
+                land_watching(app, event, check);
+                quiet_since = std::time::Instant::now();
+            } else {
+                let busy = app.engine.reloading
+                    || app.engine.reload_origin.waits_for_project_writes()
+                    || app.engine.reloaded_projects.is_some()
+                    || !app.engine.deferred_commands.is_empty()
+                    || app.engine.project_writes_in_flight > 0;
+                if busy {
+                    quiet_since = std::time::Instant::now();
+                } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
+                    return;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the app never settled; status: {:?}",
+                app.status.text()
+            );
+        }
+    }
+
+    /// The event that says a project change's record reached the session
+    /// database.
+    fn next_record_written(app: &App) -> WorkerEvent {
+        loop {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the change writes its record");
+            if matches!(event, WorkerEvent::ProjectPersistenceCompleted { .. }) {
+                return event;
+            }
+        }
+    }
+
+    /// Ask for a project change through `change`, ask for a reload while its
+    /// record is being written, land that write, and settle, running `check`
+    /// after every event. The reload waits for the write instead of running
+    /// while the old list could still be saved back.
+    fn reload_while_the_record_is_written(
+        app: &mut App,
+        change: impl FnOnce(&mut App),
+        check: &mut impl FnMut(&App),
+    ) {
+        change(app);
+        let written = next_record_written(app);
+        ask_for_a_reload(app);
+        assert!(
+            !app.engine.reloading,
+            "the reload waits for the record's write"
+        );
+        assert!(
+            app.engine.reload_origin.waits_for_project_writes(),
+            "the reload is held for the record's write"
+        );
+        land_watching(app, written, check);
+        settle_watching(app, check);
+    }
+
+    /// Ask for a reload, ask for a project change through `change` while it
+    /// runs, and settle, running `check` after every event. The change waits
+    /// for the reload and runs once it has landed.
+    fn change_while_a_reload_runs(
+        app: &mut App,
+        change: impl FnOnce(&mut App),
+        check: &mut impl FnMut(&App),
+    ) {
+        ask_for_a_reload(app);
+        let read = next_reload_read(app);
+        assert!(app.engine.reloading, "the reload runs");
+        change(app);
+        assert!(
+            !app.engine.deferred_commands.is_empty(),
+            "the change waits for the reload"
+        );
+        land_watching(app, read, check);
+        assert!(
+            app.engine.deferred_commands.is_empty(),
+            "the change ran once the reload landed"
+        );
+        settle_watching(app, check);
+    }
+
+    /// A check that fails once `p1`, gone from the list on screen, comes back.
+    fn p1_never_comes_back() -> impl FnMut(&App) {
+        let mut gone = false;
+        move |app: &App| {
+            let listed = project_ids(app).contains(&"p1".to_string());
+            assert!(
+                !(gone && listed),
+                "the removed project came back onto the list"
+            );
+            gone |= !listed;
+        }
+    }
+
+    fn assert_p1_gone_everywhere(app: &App) {
+        let ids = project_ids(app);
+        assert!(!ids.contains(&"p1".to_string()), "list: {ids:?}");
+        let stored = stored_project_ids(app);
+        assert!(!stored.contains(&"p1".to_string()), "database: {stored:?}");
+        let file = crate::config::ensure_config(&app.engine.paths).expect("the config file");
+        let in_file: Vec<String> = file.projects.into_iter().map(|p| p.id).collect();
+        assert!(
+            !in_file.contains(&"p1".to_string()),
+            "config.toml: {in_file:?}"
+        );
+    }
+
+    /// The auto-reopen setting of `p1`, as the database and config.toml hold it.
+    fn stored_and_filed_auto_reopen(app: &App) -> (Option<bool>, Option<bool>) {
+        let stored = app
+            .engine
+            .session_store
+            .load_projects()
+            .expect("the stored projects")
+            .into_iter()
+            .find(|p| p.id == "p1")
+            .expect("the stored project")
+            .auto_reopen_agents;
+        let filed = crate::config::ensure_config(&app.engine.paths)
+            .expect("the config file")
+            .projects
+            .into_iter()
+            .find(|p| p.id == "p1")
+            .expect("the filed project")
+            .auto_reopen_agents;
+        (stored, filed)
+    }
+
+    /// A check that fails once the status line says config.toml could not be
+    /// updated.
+    fn config_never_said_unwritten(app: &App) {
+        let status = app.status.text();
+        assert!(!status.contains("could not be updated"), "status: {status}");
+    }
+
+    /// A project setting is changed while its record is being written, with a
+    /// reload asked for meanwhile: the reload waits for that write, and once it
+    /// has run, the database and config.toml hold the setting, and the status
+    /// line never said config.toml could not be updated.
+    #[test]
+    fn a_project_setting_changed_while_its_record_is_written_lands_in_the_database_and_the_file() {
+        let (mut app, project) = app_with_one_project();
+        reload_while_the_record_is_written(
+            &mut app,
+            |app| {
+                app.toggle_project_auto_reopen_agents_for(&project)
+                    .expect("the change is asked for");
+            },
+            &mut config_never_said_unwritten,
+        );
+        assert_eq!(
+            stored_and_filed_auto_reopen(&app),
+            (Some(false), Some(false))
+        );
+    }
+
+    /// A project setting is changed while a reload runs: the change waits for
+    /// the reload, and once it has landed, the database and config.toml hold the
+    /// setting, and the status line never said config.toml could not be updated.
+    #[test]
+    fn a_project_setting_changed_while_a_reload_runs_lands_in_the_database_and_the_file() {
+        let (mut app, project) = app_with_one_project();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.toggle_project_auto_reopen_agents_for(&project)
+                    .expect("the change is asked for");
+            },
+            &mut config_never_said_unwritten,
+        );
+        assert_eq!(
+            stored_and_filed_auto_reopen(&app),
+            (Some(false), Some(false))
+        );
     }
 
     fn test_session(worktree: &Path) -> AgentSession {
@@ -3261,6 +3762,98 @@ mod tests {
             .most_recent_tui()
             .expect("the final must be shown rather than strand the spinner");
         assert_eq!(message, "launched");
+    }
+
+    /// A status the engine minted for one web connection is not this surface's
+    /// to show: the terminal's line stays empty, while a status for everyone
+    /// still takes it.
+    #[test]
+    fn a_status_scoped_to_one_web_connection_stays_off_the_terminal_status_line() {
+        use dux_core::statusline::StatusScope;
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let (companion, _recorded) = crate::app::background_server::tests::FakeCompanion::serving();
+        app.companion = Some(companion);
+
+        app.apply_reaction(EventReaction::Status(
+            StatusUpdate::keyed(
+                "web:add-project",
+                StatusTone::Warning,
+                "a browser's own news",
+            )
+            .with_scope(StatusScope::Connection("web-7".to_string())),
+        ));
+
+        assert!(
+            app.status.is_empty(),
+            "a browser's own status must not reach this line, got {:?}",
+            app.status.most_recent_tui()
+        );
+
+        app.apply_reaction(EventReaction::Status(StatusUpdate::info(
+            "news for everyone",
+        )));
+        assert_eq!(app.status.text(), "news for everyone");
+    }
+
+    /// A final meant for one web connection still ends the reservation held
+    /// under its key, while staying off the terminal's status line.
+    #[test]
+    fn a_connection_scoped_final_ends_the_reservation_under_its_key() {
+        use dux_core::attachments::{Life, Policy, Scope, Target, TargetKind};
+        use dux_core::statusline::StatusScope;
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let target = Target {
+            kind: TargetKind::Terminal,
+            id: "term-reserved".to_string(),
+            agent: None,
+        };
+        let mut scope = Scope::default();
+        scope.ptys.insert(target.id.clone());
+        app.engine
+            .attachments
+            .reserve(
+                scope,
+                &Policy::default(),
+                Life::Key {
+                    key: "web:delete-terminal".to_string(),
+                    until: Instant::now() + std::time::Duration::from_secs(600),
+                },
+                Instant::now(),
+            )
+            .expect("nobody is in the way");
+        assert!(
+            app.engine
+                .attachments
+                .attach("web-7", target.clone(), None, None)
+                .is_err(),
+            "test premise: the reservation refuses an attach"
+        );
+
+        app.apply_reaction(EventReaction::Status(
+            StatusUpdate::keyed(
+                "web:delete-terminal",
+                StatusTone::Info,
+                "the browser's terminal is closed",
+            )
+            .with_scope(StatusScope::Connection("web-7".to_string())),
+        ));
+
+        assert!(
+            app.status.is_empty(),
+            "the browser's own final stays off this line, got {:?}",
+            app.status.most_recent_tui()
+        );
+        assert!(
+            app.engine
+                .attachments
+                .attach("web-7", target, None, None)
+                .is_ok(),
+            "the final under the key ends the reservation"
+        );
     }
 
     /// A folder that could not be listed is said, not shown as an empty folder.
@@ -4052,6 +4645,92 @@ mod tests {
         );
     }
 
+    /// The names a status text carries as chips.
+    fn status_text_chip_names(status: &dux_core::status_text::StatusText) -> Vec<String> {
+        let prose = status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The first-commit project status draws the project as a chip in each of
+    /// its three cases, and keeps it on the way to the line through the code
+    /// that shows it; the refused-resume warning does too.
+    #[test]
+    fn the_initial_commit_status_and_a_refused_resume_draw_their_names_as_chips() {
+        for repo in [
+            RepoSetup::InitializedWithGitignore,
+            RepoSetup::Initialized,
+            RepoSetup::Existing,
+        ] {
+            let status = initial_commit_project_status("demo", repo);
+            assert!(
+                status_text_chip_names(&status).contains(&"demo".to_string()),
+                "{repo:?}: {status:?}"
+            );
+        }
+
+        // The add that created the commit shows the sentence it was handed.
+        let folder = tempdir().expect("project folder");
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_add_project_after_initial_commit(
+            &folder.path().to_string_lossy(),
+            "seeded",
+            "main".to_string(),
+            "main".to_string(),
+            (true, true, None),
+        );
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the first-commit status is on the line");
+        assert!(
+            shown
+                .segments()
+                .is_some_and(|segments| segments.iter().any(|segment| matches!(
+                    segment,
+                    dux_core::prose::ProseSegment::Name { name, quoted: true }
+                        if name == "seeded"
+                ))),
+            "the project must stay a chip on its way to the line: {shown:?}"
+        );
+
+        let mut pty = pruned_agent("feat/x");
+        pty.refused_resume_excerpt =
+            Some(vec!["That session cannot be continued here.".to_string()]);
+        let status = pruned_agent_exit_message(&pty, "Ctrl-r");
+        assert!(
+            status_text_chip_names(&status).contains(&"feat/x".to_string()),
+            "{status:?}"
+        );
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_selected_agent_exit_status(&pty);
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refused resume is on the line");
+        assert!(
+            shown
+                .segments()
+                .is_some_and(|segments| segments.iter().any(|segment| matches!(
+                    segment,
+                    dux_core::prose::ProseSegment::Name { name, quoted: true }
+                        if name == "feat/x"
+                ))),
+            "the agent must stay a chip on its way to the line: {shown:?}"
+        );
+    }
+
     /// An ordinary exit keeps the wording it had.
     #[test]
     fn an_ordinary_agent_exit_status_is_unchanged() {
@@ -4775,5 +5454,254 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The names the status on the line carries as chips.
+    fn status_chip_names(app: &App) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("a status on the line");
+        let prose = status_text
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status_text.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The worker statuses that name a provider, a branch, a project or an
+    /// agent draw each as a chip.
+    #[test]
+    fn worker_statuses_draw_the_names_they_carry_as_chips() {
+        let inspection = || dux_core::worker::CreateAgentBranchInspection {
+            current_branch: "main".to_string(),
+            leading_branch: "main".to_string(),
+        };
+
+        // 1. A support tab exited: the provider is a chip.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_exited_agent_tab(
+            Some("claude".to_string()),
+            crate::theme::FocusState::Focused,
+        );
+        assert!(
+            status_chip_names(&app).contains(&"claude".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. A project added after its branch was checked out names both.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let folder = tempdir().expect("project folder");
+        app.apply_add_project_after_branch_checkout(
+            &folder.path().to_string_lossy(),
+            "added-demo",
+            "main",
+            "main".to_string(),
+        );
+        let names = status_chip_names(&app);
+        assert!(
+            names.contains(&"added-demo".to_string()) && names.contains(&"main".to_string()),
+            "{names:?}"
+        );
+
+        // 3. A create whose project was removed while the branch was saved.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let mut gone = app.engine.projects[0].clone();
+        gone.id = "project-gone".to_string();
+        app.continue_after_base_saved(gone, inspection(), None);
+        assert!(
+            status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
+            "{}",
+            app.status.text()
+        );
+
+        // 4. The name prompt a blocker kept from opening.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project_name = app.engine.projects[0].name.clone();
+        app.input_target = crate::app::InputTarget::MacroText;
+        app.continue_after_base_saved(
+            app.engine.projects[0].clone(),
+            inspection(),
+            Some(Ok(BaseSaved::Saved)),
+        );
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "{}",
+            app.status.text()
+        );
+
+        // 5. The branch check that lets the name prompt open.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project_name = app.engine.projects[0].name.clone();
+        app.continue_after_base_saved(
+            app.engine.projects[0].clone(),
+            inspection(),
+            Some(Ok(BaseSaved::Saved)),
+        );
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "{}",
+            app.status.text()
+        );
+
+        // 6. An agent dux could not reopen at startup.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::StartupAutoReopen {
+            session_id: "session-1".to_string(),
+            agent_label: "feat-login".to_string(),
+            message: "nope".to_string(),
+        });
+        assert!(
+            status_chip_names(&app).contains(&"feat-login".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 7. A tab whose launch failed.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::Tab {
+            session_id: "session-1".to_string(),
+            tab_id: "session-1-slot".to_string(),
+            agent_label: "feat-login".to_string(),
+            message: "nope".to_string(),
+        });
+        assert!(
+            status_chip_names(&app).contains(&"feat-login".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A branch dux found but could not keep is what the user has to act on, so
+    /// the sentence that follows the failure must not take it off the line.
+    #[test]
+    fn a_refused_config_update_after_a_saved_branch_stays_on_the_line() {
+        let inspection = || dux_core::worker::CreateAgentBranchInspection {
+            current_branch: "main".to_string(),
+            leading_branch: "main".to_string(),
+        };
+
+        // 1. The write fails, as it does on a full disk or a read-only folder.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        // config.toml is a folder, so writing the file over it fails.
+        std::fs::create_dir(app.engine.paths.config_path.clone()).expect("block config.toml");
+        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        assert!(
+            app.status
+                .text()
+                .contains("config.toml could not be updated"),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. The session database cannot take the branch.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.continue_after_base_saved(
+            project,
+            inspection(),
+            Some(Err("the database is locked".to_string())),
+        );
+        assert!(
+            app.status
+                .text()
+                .contains("the session database could not be updated"),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. An earlier write to config.toml is still writing, so this one is
+        // refused with the sentence that names what it was writing. Holding the
+        // file's lock keeps the earlier write out however fast the writer is.
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::ZERO);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&app.engine.paths.config_path)
+            .expect("the config lock");
+        let project = app.engine.projects[0].clone();
+        app.continue_after_base_saved(project.clone(), inspection(), Some(Ok(BaseSaved::Saved)));
+        drop(held);
+        // The first ask opened the name prompt, so the second ask goes through
+        // the sentence that says its prompt was not opened.
+        assert!(
+            matches!(app.prompt, crate::app::PromptState::NameNewAgent { .. }),
+            "the first ask left the name prompt open: {:?}",
+            app.prompt
+        );
+        app.continue_after_base_saved(project, inspection(), Some(Ok(BaseSaved::Saved)));
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), StatusTone::Error, "{text}");
+        assert!(text.contains("Another change is still running"), "{text}");
+        assert!(
+            !text.contains("Branch check complete"),
+            "the refusal is on the line, not that sentence: {text}"
+        );
+        assert!(
+            !text.contains("was not opened"),
+            "the refusal is on the line, not that sentence: {text}"
+        );
+        assert!(
+            status_chip_names(&app).contains(&app.engine.projects[0].name.clone()),
+            "the write in the way names its project as a chip: {text}"
+        );
+    }
+
+    /// A branch save whose worker stops without answering says so on the line,
+    /// naming the project as a chip, and nothing that would follow it takes that
+    /// away.
+    #[test]
+    fn a_branch_save_that_stops_keeps_its_sentence_on_the_line() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        let project_name = project.name.clone();
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.apply_continue_create_agent_after_inspection(
+            project,
+            dux_core::worker::CreateAgentBranchInspection {
+                current_branch: "main".to_string(),
+                leading_branch: "main".to_string(),
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.ui_jobs.is_idle() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch save never answered"
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), StatusTone::Error, "{text}");
+        assert!(
+            text.contains("could not finish saving the branch it found for project "),
+            "{text}"
+        );
+        assert!(!text.contains("Branch check complete"), "{text}");
+        assert!(!text.contains("was not opened"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&project_name),
+            "the project the save stopped for is a chip: {text}"
+        );
     }
 }

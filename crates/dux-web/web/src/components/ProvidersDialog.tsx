@@ -268,7 +268,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           : []),
       ]}
     >
-      {shownDrivenRefusal}
+      {renderProse(prose`${shownDrivenRefusal}`)}
     </Notice>
   ) : null
 

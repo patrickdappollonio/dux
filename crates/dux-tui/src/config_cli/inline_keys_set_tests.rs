@@ -16,7 +16,7 @@ fn set_says_the_terminal_ui_will_not_start_with_a_file_it_refuses() {
         lock_path: dir.join("dux.lock"),
         socket_path: dir.join("dux.sock"),
     };
-    let text = "keys = { generate_commit_message = \"ctrl-y\" }\n";
+    let text = "keys = { quit = \"q\" }\n";
     std::fs::write(&paths.config_path, text).expect("seed");
     let mut out = Vec::new();
     run_set(

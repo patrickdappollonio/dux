@@ -14,6 +14,7 @@ use super::{
     PromptState, WorktreesFinalOutcome,
 };
 use crate::model::Project;
+use crate::statusline::StatusTone;
 
 impl App {
     /// Per-project body for `ManageWorktrees`: opens the manager and spawns the
@@ -25,7 +26,10 @@ impl App {
     ) {
         if project.path_missing {
             self.prompt = PromptState::None;
-            self.set_warning(format!("Project path not found: {}", project.path));
+            self.set_status_text(
+                StatusTone::Warning,
+                dux_core::status_text!["Project path not found: ", n(&project.path)],
+            );
             return;
         }
 
@@ -98,7 +102,7 @@ impl App {
         project_id: &str,
         entries: Vec<dux_core::worktree_manager::ManagedWorktree>,
         leftovers: Vec<dux_core::leftover_folders::LeftoverFolder>,
-    ) -> Option<String> {
+    ) -> Option<dux_core::status_text::StatusText> {
         let (manager, folder) = match &mut self.prompt {
             PromptState::LeftoverFolderActions(prompt) => (&mut prompt.previous, &prompt.folder),
             PromptState::ConfirmDeleteLeftoverFolder(prompt) => {
@@ -113,17 +117,18 @@ impl App {
         let unchanged = fresh.is_some_and(|index| leftovers[index] == *folder);
         let note = match fresh {
             _ if unchanged => None,
-            Some(_) => Some(format!(
-                "The row for the left-over folder at {} changed while it was open, so it was \
-                 closed before anything was deleted. Look again at the refreshed worktree \
-                 manager before deleting it.",
-                folder.path.display()
-            )),
-            None => Some(format!(
-                "The left-over folder at {} is no longer listed, so nothing was deleted. Look \
-                 again at the refreshed worktree manager.",
-                folder.path.display()
-            )),
+            Some(_) => Some(dux_core::status_text![
+                "The row for the left-over folder at ",
+                n(folder.path.display()),
+                " changed while it was open, so it was closed before anything was deleted. Look \
+                 again at the refreshed worktree manager before deleting it."
+            ]),
+            None => Some(dux_core::status_text![
+                "The left-over folder at ",
+                n(folder.path.display()),
+                " is no longer listed, so nothing was deleted. Look again at the refreshed \
+                 worktree manager."
+            ]),
         };
         manager.selected = fresh.map(ManagerSelection::Leftover).or_else(|| {
             crate::app::manager_selectable_rows(&entries, &leftovers)
@@ -274,7 +279,7 @@ impl App {
             path: entry.path.clone(),
             label: entry.label.clone(),
             branch: entry.branch.clone(),
-            dirty: entry.dirty,
+            dirty: entry.dirty.clone(),
             // Default ON, matching the web dialog's checkbox: this surface
             // exists to delete a branch by hand, so the common case is default.
             delete_branch: true,
@@ -509,7 +514,7 @@ mod tests {
             path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
             label: format!("br-{name}"),
             branch: Some(format!("br-{name}")),
-            dirty: false,
+            dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: attached.map(str::to_string),
             being_removed: false,
             busy: busy.map(str::to_string),
@@ -613,7 +618,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: branch.unwrap_or("detached abc1234").to_string(),
             branch: branch.map(str::to_string),
-            dirty: state == crate::app::test_support::WorktreeState::Dirty,
+            dirty: state,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
             busy: None,
@@ -1880,5 +1885,74 @@ mod tests {
             "NotLeftover must tell the person to reopen, not refresh: {not_leftover_msg}"
         );
         assert_short_chip("NotLeftover", &not_leftover_segs);
+    }
+
+    /// The path a left-over folder's note names reaches the status line as a
+    /// chip, whether its row changed or it is gone from the listing.
+    #[test]
+    fn a_left_over_folder_note_draws_its_path_as_a_chip() {
+        for (leftovers, cases) in [
+            (
+                vec![leftover(
+                    "stuck",
+                    &[],
+                    Some(dux_core::model::BranchProvenance::CreatedByDux),
+                    None,
+                )],
+                "changed",
+            ),
+            (Vec::new(), "gone"),
+        ] {
+            let mut app = test_app(default_bindings());
+            open_manager_on_leftovers(&mut app, vec![leftover("stuck", &[], None, None)]);
+            app.activate_manager_selection();
+            let project_id = app.engine.projects[0].id.clone();
+            let note = app
+                .refresh_open_leftover_prompt(&project_id, Vec::new(), leftovers)
+                .expect("the note that closed the prompt");
+            app.set_info(note);
+            let (_, _, status_text) = app
+                .status
+                .most_recent_tui_status()
+                .expect("the note's status");
+            let prose = status_text
+                .prose()
+                .unwrap_or_else(|| panic!("{cases}: flattened status {:?}", status_text.message()));
+            let expected = "/tmp/worktrees/demo/stuck";
+            assert!(
+                prose.segments().iter().any(|segment| matches!(
+                    segment,
+                    dux_core::prose::ProseSegment::Name { name, .. } if name.as_str() == expected
+                )),
+                "{cases}: expected {expected:?} as a chip in {:?}",
+                prose.segments()
+            );
+        }
+    }
+
+    /// A worktree manager opened on a project whose path is gone names that
+    /// path as a chip.
+    #[test]
+    fn a_missing_project_path_draws_the_path_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let mut project = app.engine.projects[0].clone();
+        project.path_missing = true;
+        let path = project.path.clone();
+        app.begin_manage_worktrees_for_project(project, None);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal status");
+        let prose = status_text
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status_text.message()));
+        assert!(
+            prose.segments().iter().any(|segment| matches!(
+                segment,
+                dux_core::prose::ProseSegment::Name { name, .. } if name.as_str() == path
+            )),
+            "expected {path:?} as a chip in {:?}",
+            prose.segments()
+        );
     }
 }

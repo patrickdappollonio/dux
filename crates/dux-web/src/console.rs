@@ -132,7 +132,7 @@ impl LineWriter {
         let (tx, rx) = std::sync::mpsc::sync_channel::<WriterMsg>(bound);
         std::thread::Builder::new()
             .name(format!("dux-console-{name}"))
-            .spawn(move || writer_loop(writer, &rx))
+            .spawn(move || writer_loop(writer, &rx, name))
             .expect("spawn console writer thread");
         Self {
             tx,
@@ -153,7 +153,9 @@ impl LineWriter {
     /// Queue `line` without blocking. After a drop streak, a note naming the
     /// count goes first, once.
     fn send(&self, line: &LogLine, clock: Clock) {
-        let drop_streak = self.dropped.load(Ordering::Relaxed);
+        // Taken, not read: two senders that both read the same streak would
+        // both subtract it, and the counter would wrap.
+        let drop_streak = self.dropped.swap(0, Ordering::Relaxed);
         if drop_streak > 0 {
             let note = LogLine::event(
                 &clock(),
@@ -172,9 +174,9 @@ impl LineWriter {
             if self
                 .tx
                 .try_send(WriterMsg::Line(self.render(&note)))
-                .is_ok()
+                .is_err()
             {
-                self.dropped.fetch_sub(drop_streak, Ordering::Relaxed);
+                self.dropped.fetch_add(drop_streak, Ordering::Relaxed);
             }
         }
         match self.tx.try_send(WriterMsg::Line(self.render(line))) {
@@ -739,12 +741,27 @@ impl Console {
 
 /// The dedicated writer thread body: own the writer, drain the channel, write and
 /// flush each line, acknowledge each barrier; the thread exits when the channel closes.
-fn writer_loop(mut writer: Box<dyn Write + Send>, rx: &std::sync::mpsc::Receiver<WriterMsg>) {
+/// The first write or flush that fails is named in `dux.log`, once.
+fn writer_loop(
+    mut writer: Box<dyn Write + Send>,
+    rx: &std::sync::mpsc::Receiver<WriterMsg>,
+    name: &'static str,
+) {
+    let mut reported = false;
     while let Ok(msg) = rx.recv() {
         match msg {
             WriterMsg::Line(line) => {
-                let _ = writeln!(writer, "{line}");
-                let _ = writer.flush();
+                if let Err(error) = writeln!(writer, "{line}").and_then(|()| writer.flush())
+                    && !reported
+                {
+                    // A stream that failed once keeps failing, so every line
+                    // after this is lost and one note is what the operator needs.
+                    reported = true;
+                    dux_core::logger::warn(&format!(
+                        "[server] console output on {name} stopped: {error}. Everything after \
+                         this is lost."
+                    ));
+                }
             }
             WriterMsg::Sync(ack) => {
                 let _ = ack.send(());
@@ -1481,6 +1498,47 @@ mod tests {
         }
     }
 
+    /// A writer whose every `write` and `flush` fails, as a closed pipe or a
+    /// full disk does.
+    struct BrokenWriter;
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    /// A stream that stops taking lines is named once in `dux.log`, with the
+    /// reason: a note per line would bury it, and silence would leave the
+    /// operator watching a server that prints nothing.
+    #[test]
+    fn a_broken_output_stream_is_reported_once_in_the_log() {
+        // Driven on this thread, so the note lands in the log capture here
+        // rather than in process-wide state another test in this binary needs.
+        let (tx, rx) = std::sync::mpsc::channel();
+        for n in 0..3 {
+            tx.send(WriterMsg::Line(format!("/{n} 200 1ms"))).unwrap();
+        }
+        drop(tx);
+
+        let ((), logged) = dux_core::logger::capture_for_test(|| {
+            writer_loop(Box::new(BrokenWriter), &rx, "stdout");
+        });
+
+        let notes: Vec<&String> = logged
+            .iter()
+            .filter(|line| line.contains("console output on stdout stopped"))
+            .collect();
+        assert_eq!(notes.len(), 1, "one note, not one per line: {logged:?}");
+        assert!(
+            notes[0].contains("broken pipe"),
+            "the note names the reason: {logged:?}"
+        );
+    }
+
     #[test]
     fn writer_thread_drops_on_full_and_warns_with_count() {
         // bound = 2 + a writer wedged on its first write: lines 2 and 3 fill the
@@ -1528,5 +1586,69 @@ mod tests {
         assert_eq!(out.matches("console output fell behind").count(), 1);
         assert_eq!(console.dropped_count(), 0);
         assert!(out.contains("/after"));
+    }
+
+    /// Two senders that reach the note together have one streak between them:
+    /// one note names the run, and the counter cannot wrap to a huge number.
+    #[test]
+    fn two_senders_cannot_claim_one_drop_streak_between_them() {
+        const SENDERS: usize = 8;
+        const BOUND: usize = 32;
+        let buf = SharedBuffer::new();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let writer = GatedWriter {
+            buf: buf.clone(),
+            gate: release_rx,
+            entered: entered_tx,
+        };
+        let console = Console::test_capture_bounded(Coloring::Plain, BOUND, Box::new(writer));
+
+        // The writer wedges in its first write and the next lines fill the queue,
+        // so the three after them are dropped as one streak of three.
+        console.access("GET", "/wedged", 200, 1);
+        entered_rx
+            .recv()
+            .expect("the writer thread must enter write(/wedged)");
+        for n in 0..BOUND {
+            console.access("GET", &format!("/queued-{n}"), 200, 1);
+        }
+        for n in 0..3 {
+            console.access("GET", &format!("/dropped-{n}"), 200, 1);
+        }
+        assert_eq!(console.dropped_count(), 3);
+
+        // Drain what was queued, so the queue is empty and every note below fits.
+        for _ in 0..256 {
+            let _ = release_tx.send(());
+        }
+        console.flush();
+
+        let start = std::sync::Arc::new(std::sync::Barrier::new(SENDERS));
+        let mut handles = Vec::new();
+        for n in 0..SENDERS {
+            let c = console.clone();
+            let start = std::sync::Arc::clone(&start);
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                c.access("GET", &format!("/race-{n}"), 200, 1);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        for _ in 0..256 {
+            let _ = release_tx.send(());
+        }
+        console.flush();
+
+        let out = buf.contents();
+        assert_eq!(
+            out.matches("console output fell behind").count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("3 lines dropped"), "{out}");
+        assert_eq!(console.dropped_count(), 0);
     }
 }

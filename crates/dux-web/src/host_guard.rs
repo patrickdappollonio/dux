@@ -10,7 +10,8 @@
 //! 1. is `localhost` or a loopback IP literal;
 //! 2. parses as an `IpAddr` while any `bound_ips` entry is unspecified (`0.0.0.0` / `::`);
 //! 3. parses as an `IpAddr` in `bound_ips` (a Tailscale `100.x` or `--bind` IP);
-//! 4. equals a port-stripped `configured` entry, case-insensitively;
+//! 4. equals a port-stripped `configured` entry, case-insensitively, or spells
+//!    the same IP address as one;
 //! 5. is an IP literal in Tailscale's own ranges (CGNAT `100.64.0.0/10` or
 //!    `fd7a:115c:a1e0::/48`) while `[server] tailscale` is not `"no"`, bound or not;
 //! 6. is this machine's own `MagicDNS` name on any port while that mode is on, which a
@@ -88,6 +89,28 @@ fn parse_normalized_host_as_ip(host: &str) -> Option<IpAddr> {
     None
 }
 
+/// Whether two normalized hosts are the same IP literal, whatever spelling each
+/// uses: `[2001:db8::1]` and `[2001:0db8:0:0:0:0:0:1]` are one address.
+fn same_ip_literal(left: &str, right: &str) -> bool {
+    match (
+        parse_normalized_host_as_ip(left),
+        parse_normalized_host_as_ip(right),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Normalize one `[server] allowed_hosts` entry. Unlike a `Host` header, an entry
+/// may be a bare IPv6 literal, so an entry that does not normalize is kept as the
+/// address's own spelling.
+fn normalize_configured_host(raw: &str) -> Option<String> {
+    if let Some(normalized) = normalize_host_for_match(raw) {
+        return Some(normalized);
+    }
+    raw.trim().parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
 /// Whether `ip` is one of Tailscale's own addresses (CGNAT `100.64.0.0/10` or the
 /// `fd7a:115c:a1e0::/48` ULA), through the same predicates the detector parses with.
 fn is_tailscale_range(ip: IpAddr) -> bool {
@@ -147,8 +170,8 @@ pub type PasswordSet = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct LiveHostNames(Arc<std::sync::RwLock<Vec<String>>>);
 
 impl LiveHostNames {
-    /// A set holding `raw`, normalized. An entry that does not normalize (an
-    /// empty string, an unbracketed IPv6 with a port) is dropped.
+    /// A set holding `raw`, normalized. An entry that is neither a name nor an
+    /// IP literal (an empty string) is dropped.
     pub fn new(raw: &[String]) -> Self {
         let names = Self::default();
         names.replace(raw);
@@ -159,7 +182,7 @@ impl LiveHostNames {
     pub fn replace(&self, raw: &[String]) {
         let normalized: Vec<String> = raw
             .iter()
-            .filter_map(|h| normalize_host_for_match(h))
+            .filter_map(|h| normalize_configured_host(h))
             .collect();
         match self.0.write() {
             Ok(mut slot) => *slot = normalized,
@@ -175,11 +198,13 @@ impl LiveHostNames {
         }
     }
 
-    /// Whether `host`, ALREADY normalized, is in the set.
+    /// Whether `host`, ALREADY normalized, is in the set: equal as text, or the
+    /// same IP literal in another spelling.
     fn contains(&self, host: &str) -> bool {
+        let matches = |name: &String| name == host || same_ip_literal(name, host);
         match self.0.read() {
-            Ok(slot) => slot.iter().any(|name| name == host),
-            Err(poisoned) => poisoned.into_inner().iter().any(|name| name == host),
+            Ok(slot) => slot.iter().any(matches),
+            Err(poisoned) => poisoned.into_inner().iter().any(matches),
         }
     }
 }
@@ -340,10 +365,14 @@ impl HostAllowlist {
             }
             // Rule 5: a literal in Tailscale's own ranges while the server is willing
             // to serve the tailnet; independent of whether the leg is bound.
-            return self.tailscale_literals.allowed() && is_tailscale_range(ip);
+            if self.tailscale_literals.allowed() && is_tailscale_range(ip) {
+                return true;
+            }
+            // Anything else falls through to rule 4, which an IP literal in
+            // `[server] allowed_hosts` needs.
         }
 
-        // Rule 4: operator-configured hostname (case-insensitive, port-stripped).
+        // Rule 4: operator-configured entry (case-insensitive, port-stripped).
         if self.configured.contains(&host) {
             return true;
         }
@@ -488,6 +517,48 @@ mod tests {
         );
         // A different hostname is rejected.
         assert!(!al.allows_host("evil.tailnet.ts.net"), "different hostname");
+    }
+
+    /// Rule 4 also covers an IP literal an operator wrote into
+    /// `[server] allowed_hosts`, which is what the 403 tells them to do.
+    #[test]
+    fn a_configured_ip_literal_is_allowed_like_a_configured_hostname() {
+        let al = HostAllowlist::new(
+            &ips(&["127.0.0.1"]),
+            &["192.168.1.5".to_string()],
+            TailscaleLiteralRule::Refuse,
+        );
+        assert!(al.allows_host("192.168.1.5"), "exact match");
+        assert!(al.allows_host("192.168.1.5:8080"), "with port");
+        // A neighbouring address is still rejected.
+        assert!(!al.allows_host("192.168.1.6"), "different ip");
+    }
+
+    /// Rule 4 admits an IPv6 literal however it is written in `allowed_hosts`
+    /// (bare, bracketed, or a longer spelling) and however the request spells
+    /// the same address.
+    #[test]
+    fn a_configured_ipv6_literal_is_allowed_in_any_spelling() {
+        for configured in ["2001:db8::1", "[2001:db8::1]", "[2001:0db8:0:0:0:0:0:1]"] {
+            let al = HostAllowlist::new(
+                &ips(&["127.0.0.1"]),
+                &[configured.to_string()],
+                TailscaleLiteralRule::Refuse,
+            );
+            for host in [
+                "[2001:db8::1]",
+                "[2001:db8::1]:8080",
+                "[2001:0DB8:0000:0000:0000:0000:0000:0001]",
+                "[2001:db8:0:0::1]:443",
+            ] {
+                assert!(al.allows_host(host), "configured {configured}, host {host}");
+            }
+            // A neighbouring address is still rejected.
+            assert!(
+                !al.allows_host("[2001:db8::2]"),
+                "different ip, configured {configured}"
+            );
+        }
     }
 
     /// Rule 2: when ANY bound IP is unspecified (0.0.0.0 or ::), accept any

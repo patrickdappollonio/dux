@@ -505,7 +505,7 @@ fn a_macro_or_env_change_with_no_terminal_and_no_yes_is_refused_and_writes_nothi
         // Refused before it is asked or sent, and never repeated.
         (
             &["env", "set", "zz LEAK.x", "--stdin", "--yes"][..],
-            1,
+            2,
             NOT_A_NAME,
         ),
         (&["env", "rm", "zz LEAK.x"][..], 3, UNCONFIRMED),
@@ -825,6 +825,144 @@ fn a_provider_change_against_a_remote_that_does_not_answer_stops_and_leaves_this
             assert!(!dir.join("dux.lock").exists(), "{args:?} {env:?}");
         }
     }
+}
+
+/// `DUX_REMOTE` set to a value that is not text stops the command with a
+/// sentence naming the variable, rather than falling back to this machine.
+#[test]
+fn a_remote_variable_that_is_not_text_stops_the_command() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = home("remote-not-text");
+    let out = Command::new(env!("CARGO_BIN_EXE_dux"))
+        .args(["providers", "ls"])
+        .env("DUX_HOME", &dir)
+        .env_remove("DUX_REMOTE")
+        .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("the dux binary runs");
+    let code = out.status.code().expect("exited normally");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("DUX_REMOTE") && stderr.contains("not valid UTF-8"),
+        "{stderr}"
+    );
+}
+
+/// A flag decides the target, so a `DUX_REMOTE` that is not text stops no
+/// command that names where it goes.
+#[test]
+fn a_remote_variable_that_is_not_text_does_not_stop_a_command_naming_its_target() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = home("remote-not-text-flag");
+    std::fs::write(
+        dir.join("config.toml"),
+        "[providers.mine]\ncommand = \"my-cli\"\n",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("find a free port")
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let added = dux_in(&dir, &["remote", "add", "box", &url], &[]);
+    assert_eq!(added.code(), 0, "{}", added.stderr());
+
+    let with_variable = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dux"))
+            .args(args)
+            .env("DUX_HOME", &dir)
+            .env_remove("DUX_REMOTE")
+            .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("the dux binary runs")
+    };
+
+    let local = with_variable(&["--local", "providers", "ls"]);
+    let stderr = String::from_utf8_lossy(&local.stderr);
+    assert_eq!(local.status.code(), Some(0), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&local.stdout).contains("mine"),
+        "--local reads this machine's config.toml: {}",
+        String::from_utf8_lossy(&local.stdout)
+    );
+
+    let remote = with_variable(&["--remote", "box", "providers", "ls"]);
+    let stderr = String::from_utf8_lossy(&remote.stderr);
+    assert_ne!(remote.status.code(), Some(2), "{stderr}");
+    assert!(!stderr.contains("not valid UTF-8"), "{stderr}");
+    assert!(stderr.contains("box"), "{stderr}");
+}
+
+/// `dux config` stops on a `DUX_REMOTE` that is not text with one sentence
+/// about the variable, and a reset is checked the same way as every other
+/// config command until `--local` says this machine's file.
+#[test]
+fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = home("config-remote-not-text");
+    let config = "[providers.mine]\ncommand = \"my-cli\"\n";
+    std::fs::write(dir.join("config.toml"), config).unwrap();
+    let with_variable = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dux"))
+            .args(args)
+            .env("DUX_HOME", &dir)
+            .env_remove("DUX_REMOTE")
+            .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("the dux binary runs")
+    };
+
+    let path = with_variable(&["config", "path"]);
+    let said = String::from_utf8_lossy(&path.stderr).into_owned();
+    assert_eq!(path.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("DUX_REMOTE") && said.contains("not valid UTF-8"),
+        "{said}"
+    );
+    for file in ["that file", "config.toml"] {
+        assert!(!said.contains(file), "names no file: {said}");
+    }
+    assert!(!said.contains(".."), "ends one sentence: {said}");
+    assert!(!said.contains("--local"), "offers no way out: {said}");
+
+    let reset = with_variable(&["config", "reset"]);
+    let said = String::from_utf8_lossy(&reset.stderr).into_owned();
+    assert_eq!(reset.status.code(), Some(2), "{said}");
+    assert!(said.contains("DUX_REMOTE"), "{said}");
+    assert!(!said.contains("that file"), "names no file: {said}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).expect("the config is still there"),
+        config
+    );
+
+    let local_reset = with_variable(&["--local", "config", "reset"]);
+    assert_eq!(
+        local_reset.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&local_reset.stderr)
+    );
+    assert!(
+        !dir.join("config.toml").exists(),
+        "dux --local config reset removed this machine's config"
+    );
+
+    let local = with_variable(&["--local", "config", "path"]);
+    assert_eq!(
+        local.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&local.stdout).contains("config.toml"),
+        "{}",
+        String::from_utf8_lossy(&local.stdout)
+    );
 }
 
 #[test]

@@ -590,7 +590,9 @@ pub fn write_cache(path: &Path, notes: &ReleaseNotes, now: DateTime<Utc>) -> Res
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    std::fs::write(path, json).with_context(|| format!("failed to write {}", path.display()))
+    std::fs::write(path, json).with_context(|| format!("failed to write {}", path.display()))?;
+    crate::file_modes::restrict_to_owner_best_effort(path, "release-notes cache");
+    Ok(())
 }
 
 /// The startup path for one tag: cache first, network second, stale cache as a
@@ -1585,5 +1587,19 @@ Its description.
             cached_notes(&path, "v1", CACHE_TTL, now),
             CacheLookup::Stale(_)
         ));
+    }
+
+    #[test]
+    fn the_cache_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = cache_path(tmp.path());
+        write_cache(&path, &ReleaseNotes::default(), Utc::now()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the release-notes cache is one of the files dux keeps for itself"
+        );
     }
 }

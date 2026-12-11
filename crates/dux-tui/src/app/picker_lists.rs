@@ -222,7 +222,7 @@ fn managed_worktree(name: &str) -> dux_core::worktree_manager::ManagedWorktree {
         path: PathBuf::from(format!("/repo/worktrees/{name}")),
         label: name.to_string(),
         branch: Some(name.to_string()),
-        dirty: false,
+        dirty: dux_core::worktree_manager::DirtyState::Clean,
         attached_session_id: None,
         being_removed: false,
         busy: None,
@@ -711,6 +711,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                     content: String::new(),
                     scroll_offset: 0,
                     wrap_width: 0,
+                    wrapped: Vec::new(),
                     focus: StartupCommandLogFocus::List,
                 })
             };

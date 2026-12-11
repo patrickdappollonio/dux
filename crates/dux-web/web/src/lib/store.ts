@@ -632,7 +632,7 @@ export interface DuxState {
   providersSaving: boolean
   providersDraft: ProvidersEdit | null
   providersConflict: string | null
-  providersDrivenRefusal: string | null
+  providersDrivenRefusal: string | Prose | null
   providersDraftEpoch: number
   // Derived from the route; ignored on desktop.
   mobileScreen: MobileScreen
@@ -8961,7 +8961,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     if (isRowDriven(e)) {
       setState({
         providersSaving: false,
-        providersDrivenRefusal: e.message,
+        providersDrivenRefusal: errorNotice(e, "Could not save the providers."),
         providersConflict: null,
       })
       return
@@ -9520,8 +9520,9 @@ export interface LeftRunning {
   terminalsOnly?: boolean
   device: string | null
   block: RowBlock
-  /** Server refusal text, overriding `block` and `device` when present. */
-  said?: string
+  /** Server refusal, with its names as chips when the server sent them, overriding
+   * `block` and `device` when present. */
+  said?: string | Prose
 }
 
 /** Partitions running agents and terminals into those this page can stop vs those left running. */
@@ -9589,23 +9590,30 @@ function terminalRowName(terminals: readonly TerminalView[], terminal: TerminalV
 /** Formats `LeftRunning` entries into one prose sentence per refusal reason. */
 export function leftRunningProse(left: readonly LeftRunning[]): Prose {
   const byBlock = new Map<RowBlock, LeftRunning[]>()
-  const bySaid = new Map<string, LeftRunning[]>()
+  const bySaid = new Map<string, { said: string | Prose; parts: LeftRunning[] }>()
   const out: ProseSegment[] = []
   for (const part of left) {
     if (part.said === undefined) {
       byBlock.set(part.block, [...(byBlock.get(part.block) ?? []), part])
     } else {
-      bySaid.set(part.said, [...(bySaid.get(part.said) ?? []), part])
+      const key = typeof part.said === "string" ? part.said : proseText(part.said)
+      const group: { said: string | Prose; parts: LeftRunning[] } = bySaid.get(key) ?? {
+        said: part.said,
+        parts: [],
+      }
+      group.parts.push(part)
+      bySaid.set(key, group)
     }
   }
-  for (const [said, parts] of bySaid) {
+  for (const { said, parts } of bySaid.values()) {
     if (out.length > 0) out.push(" ")
     out.push("Left running: ")
     parts.forEach((part, index) => {
       if (index > 0) out.push(index === parts.length - 1 ? " and " : ", ")
       out.push(...leftPartProse(part))
     })
-    out.push(parts.length === 1 ? `. ${said}` : `. Each was refused with the same answer: ${said}`)
+    out.push(parts.length === 1 ? ". " : ". Each was refused with the same answer: ")
+    out.push(...(typeof said === "string" ? [said] : said))
   }
   for (const [block, parts] of byBlock) {
     if (out.length > 0) out.push(" ")
@@ -9716,7 +9724,7 @@ export async function stopAllRunning(
     kind: "agents" | "terminals",
     request: Promise<unknown>,
     fallback: string,
-  ): Promise<"stopped" | "failed" | "attached" | { said: string }> => {
+  ): Promise<"stopped" | "failed" | "attached" | { said: string | Prose }> => {
     try {
       await request
       stopped[kind] += 1
@@ -9726,13 +9734,13 @@ export async function stopAllRunning(
         for (const blocker of e.blockers) blockers.set(blocker.key, blocker)
         return "attached"
       }
-      if (isRowDriven(e)) return { said: e.message }
+      if (isRowDriven(e)) return { said: e instanceof ReplyError ? (spoken(e.said) ?? e.message) : e.message }
       tellingFailedRecord(e)
       notifyError(errorNotice(e, fallback))
       return "failed"
     }
   }
-  const refusedRow = (row: StopRow, from: number, terminalsOnly: boolean, said: string) => {
+  const refusedRow = (row: StopRow, from: number, terminalsOnly: boolean, said: string | Prose) => {
     const session =
       row.session === null ? undefined : state.spine?.sessions.find((s) => s.id === row.session)
     const rest = row.terminals.slice(from)

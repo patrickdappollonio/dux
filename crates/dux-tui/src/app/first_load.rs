@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
+use crate::app::components::wrap_lines::display_width;
 use crate::app::components::{Hint, modal_hint_line, render_scroll_view};
 use crate::app::render::centered_rect_exact;
 use dux_core::release_notes::ReleaseNotes;
@@ -65,8 +66,12 @@ pub(crate) fn shows_art(inner_width: u16) -> bool {
 }
 
 /// Char-safe greedy word wrap: multi-byte prose and paths would panic under byte
-/// slicing.
+/// slicing, and a word is measured in the columns it is drawn in, so a line of
+/// CJK or emoji never runs past `width`. A run with no space to break at is
+/// broken between graphemes instead of hanging past the column edge.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+
     if width == 0 {
         return Vec::new();
     }
@@ -74,18 +79,35 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut line = String::new();
     let mut len = 0usize;
     for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if len == 0 {
-            line.push_str(word);
-            len = wlen;
-        } else if len + 1 + wlen <= width {
+        let wlen = display_width(word);
+        // The word fits after the space that separates it from the one before.
+        if len > 0 && len + 1 + wlen <= width {
             line.push(' ');
             line.push_str(word);
             len += 1 + wlen;
-        } else {
+            continue;
+        }
+        if len > 0 {
             lines.push(std::mem::take(&mut line));
+            len = 0;
+        }
+        // On a fresh row a word that fits simply starts there.
+        if wlen <= width {
             line.push_str(word);
             len = wlen;
+            continue;
+        }
+        // A word wider than any row is broken at grapheme boundaries.
+        for grapheme in word.graphemes(true) {
+            let gwidth = display_width(grapheme);
+            // `len > 0` keeps one glyph wider than the row from looping
+            // forever; it overflows the row instead, as the renderer clips it.
+            if len + gwidth > width && len > 0 {
+                lines.push(std::mem::take(&mut line));
+                len = 0;
+            }
+            line.push_str(grapheme);
+            len += gwidth;
         }
     }
     if !line.is_empty() {
@@ -304,18 +326,35 @@ pub(crate) fn welcome_lines(
     }
 
     for (i, step) in screen.steps.iter().enumerate() {
-        lines.push(Line::from(vec![
-            // Carried by the core step rather than derived from the index, so
-            // both surfaces number the steps the same.
-            Span::styled(format!(" {} ", step.number), colors.filled()),
-            Span::raw(" "),
-            Span::styled(
-                step.title.to_string(),
-                Style::default()
-                    .fg(colors.heading)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
+        // Carried by the core step rather than derived from the index, so
+        // both surfaces number the steps the same.
+        let prefix = format!(" {} ", step.number);
+        let indent = prefix.chars().count() + 1;
+        let mut title_lines = wrap(step.title, w.saturating_sub(indent));
+        if title_lines.is_empty() {
+            title_lines.push(String::new());
+        }
+        for (row, title) in title_lines.into_iter().enumerate() {
+            let start = if row == 0 {
+                vec![
+                    Span::styled(prefix.clone(), colors.filled()),
+                    Span::raw(" "),
+                ]
+            } else {
+                vec![Span::raw(" ".repeat(indent))]
+            };
+            lines.push(Line::from(
+                start
+                    .into_iter()
+                    .chain(std::iter::once(Span::styled(
+                        title,
+                        Style::default()
+                            .fg(colors.heading)
+                            .add_modifier(Modifier::BOLD),
+                    )))
+                    .collect::<Vec<_>>(),
+            ));
+        }
         for l in wrap(step.detail, w.saturating_sub(5)) {
             lines.push(Line::from(vec![
                 Span::raw("     "),
@@ -358,10 +397,12 @@ pub(crate) fn whats_new_lines(
     // `has_renderable_body`, not an empty `lines`: a lone headline leaves the
     // pane blank, which is the shape an appended release section produces.
     if !notes.has_renderable_body() {
-        lines.push(Line::from(Span::styled(
-            dux_core::release_notes::NO_NOTES_EXPLANATION.to_string(),
-            Style::default().fg(colors.body),
-        )));
+        for l in wrap(dux_core::release_notes::NO_NOTES_EXPLANATION, w) {
+            lines.push(Line::from(Span::styled(
+                l,
+                Style::default().fg(colors.body),
+            )));
+        }
         return lines;
     }
 
@@ -738,6 +779,7 @@ impl App {
     pub(crate) fn spawn_release_notes_fetch(&mut self, purpose: NotesFetchPurpose) {
         let root = self.engine.paths.root.clone();
         let version = dux_core::display_version().to_string();
+        let api_base = self.release_notes_api_base;
         let worker_tx = self.engine.worker_tx.clone();
         let (tx, rx) = mpsc::channel();
         self.notes_fetch_rx = Some(rx);
@@ -748,9 +790,11 @@ impl App {
 
         let op = notes_status_op(purpose, Arc::clone(&explicit_waiting));
         let pending = self.engine.begin_status_op(&op);
+        self.notes_fetch_key.clone_from(&pending.key);
 
         thread::spawn(move || {
-            let result = dux_core::release_notes::load_release_notes(&root, &version);
+            let result =
+                dux_core::release_notes::load_release_notes_from(api_base, &root, &version);
             let outcome = dux_core::release_notes::outcome_of(&result);
             if let Err(err) = &result {
                 // Info, not warn, for a definitive `NoSuchRelease`: a dev, local, or
@@ -782,10 +826,26 @@ impl App {
         let Some(rx) = self.notes_fetch_rx.as_ref() else {
             return;
         };
-        let Ok(fetched) = rx.try_recv() else {
-            return;
+        let fetched = match rx.try_recv() {
+            Ok(fetched) => fetched,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // The worker is the only sender, so a worker that died leaves
+                // the receiver disconnected with nothing to fold in; its busy
+                // would wait for a final that can never come.
+                self.notes_fetch_rx = None;
+                if let Some(key) = self.notes_fetch_key.take() {
+                    self.status.clear(&key, None);
+                }
+                self.set_error(
+                    "The release notes fetch stopped before it answered. Run show-release-notes \
+                     to fetch them again.",
+                );
+                return;
+            }
         };
         self.notes_fetch_rx = None;
+        self.notes_fetch_key = None;
         self.mark_frame_dirty();
         self.apply_notes_fetch(fetched);
     }
@@ -935,7 +995,8 @@ impl App {
                 self.open_project_browser();
             }
             FirstLoadAction::OpenUrl(url) => {
-                let success = format!("Opened {url} in your default browser.");
+                let success =
+                    dux_core::status_text!["Opened ", n(&url), " in your default browser."];
                 self.open_url_in_browser(url, success);
             }
             FirstLoadAction::Dismiss => {
@@ -982,10 +1043,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::components::scroll_marker_rect;
+    use crate::app::OverlayMouseLayout;
+    use crate::app::components::{MARKER_GLYPHS, scroll_marker_rect};
     use crate::app::test_support::{default_bindings, test_app};
     use crate::app::text_input::TextInput;
-    use crate::app::{OverlayMouseLayout, first_load};
     use crate::keybindings::Action;
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -1114,6 +1175,56 @@ mod tests {
             "░██環境変数とても長い行🦆░██".chars().count()
         );
         assert!(wrap("anything", 0).is_empty(), "zero width yields nothing");
+    }
+
+    /// The prose is wrapped to the columns it is drawn in, so a line of wide
+    /// glyphs never runs past the prose column, where the modal clips it with no
+    /// mark and its tail is lost.
+    #[test]
+    fn wrap_measures_the_columns_a_line_is_drawn_in() {
+        use crate::app::components::wrap_lines::display_width;
+
+        let width = 20;
+        let lines = wrap("環境変数 とても長い行 🦆🦆🦆 環境変数", width);
+        for line in &lines {
+            assert!(
+                display_width(line) <= width,
+                "{line:?} is {} columns wide, past {width}",
+                display_width(line)
+            );
+        }
+    }
+
+    /// A run of characters with no space to break at is broken across rows
+    /// instead of running past the prose column: CJK and a run of emoji are
+    /// each measured in the columns they are drawn in.
+    #[test]
+    fn a_run_wider_than_the_line_is_broken_across_rows() {
+        use crate::app::components::wrap_lines::display_width;
+
+        let width = 20;
+        let cjk = "環".repeat(31);
+        let lines = wrap(&cjk, width);
+        assert!(lines.len() > 1, "the run must be broken: {lines:?}");
+        for line in &lines {
+            assert!(
+                display_width(line) <= width,
+                "{line:?} is {} columns wide, past {width}",
+                display_width(line)
+            );
+        }
+        assert_eq!(lines.concat(), cjk, "no character is lost or added");
+
+        let ducks = "🦆".repeat(25);
+        let lines = wrap(&ducks, 10);
+        for line in &lines {
+            assert!(
+                display_width(line) <= 10,
+                "{line:?} is {} columns wide, past 10",
+                display_width(line)
+            );
+        }
+        assert_eq!(lines.concat(), ducks);
     }
 
     // ── buttons ──────────────────────────────────────────────────────────
@@ -1311,6 +1422,61 @@ mod tests {
         }
     }
 
+    /// The explanation a release with no readable notes shows wraps to the
+    /// prose column like every other paragraph there.
+    #[test]
+    fn the_no_notes_explanation_wraps_to_the_prose_column() {
+        let notes = ReleaseNotes {
+            version: "v0.7.1".to_string(),
+            ..Default::default()
+        };
+        let prose_cols = 50u16;
+        let lines = whats_new_lines(&notes, prose_cols, &colors());
+        let text = words(&lines);
+        assert!(
+            text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
+            "the whole explanation must be drawn: {text:?}"
+        );
+        for line in &lines {
+            let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+            assert!(
+                width <= usize::from(prose_cols),
+                "the explanation runs past its column: {line:?}"
+            );
+        }
+    }
+
+    /// A welcome step's title wraps like its detail, so it never runs past the
+    /// right edge of the prose column.
+    #[test]
+    fn a_welcome_step_title_wraps_to_the_prose_column() {
+        static STEPS: &[dux_core::welcome_screen::WelcomeStep] =
+            &[dux_core::welcome_screen::WelcomeStep {
+                number: 1,
+                title: "Point dux at the repository you want it to watch and work in today",
+                detail: "Any git repo works.",
+            }];
+        let welcome = WelcomeScreen {
+            tagline: "One worktree per agent.",
+            paragraphs: Vec::new(),
+            steps: STEPS,
+        };
+        let prose_cols = 50u16;
+        let lines = welcome_lines(&welcome, prose_cols, &colors());
+        let text = words(&lines);
+        assert!(
+            text.contains(STEPS[0].title),
+            "the whole title must be drawn: {text:?}"
+        );
+        for line in &lines {
+            let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+            assert!(
+                width <= usize::from(prose_cols),
+                "a step's title runs past its column: {line:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_release_with_no_body_still_says_something() {
         let notes = ReleaseNotes {
@@ -1323,7 +1489,7 @@ mod tests {
             "an empty pane is not an acceptable state"
         );
         assert!(
-            flatten(&lines).contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
+            words(&lines).contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{:?}",
             flatten(&lines)
         );
@@ -1346,7 +1512,7 @@ mod tests {
             !notes.has_renderable_body(),
             "the fixture must be the shape under test"
         );
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "a blank body with no explanation: {text:?}"
@@ -1368,7 +1534,7 @@ mod tests {
             html_url: "https://example.invalid/v0.7.0".to_string(),
             ..from_parsed(dux_core::release_notes::parse_release_body(body))
         };
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "the appended rule was rendered as if it were notes: {text:?}"
@@ -1401,7 +1567,7 @@ mod tests {
             sections: vec![String::new()],
             ..Default::default()
         };
-        let text = flatten(&whats_new_lines(&notes, 60, &colors()));
+        let text = words(&whats_new_lines(&notes, 60, &colors()));
         assert!(
             text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{text:?}"
@@ -1414,11 +1580,19 @@ mod tests {
 
     #[test]
     fn a_release_with_real_notes_never_shows_the_no_notes_explanation() {
-        let text = flatten(&whats_new_lines(&sample_notes(), 60, &colors()));
+        let text = words(&whats_new_lines(&sample_notes(), 60, &colors()));
         assert!(
             !text.contains(dux_core::release_notes::NO_NOTES_EXPLANATION),
             "{text:?}"
         );
+    }
+
+    /// The lines' words, joined across the rows they wrap onto.
+    fn words(lines: &[Line<'static>]) -> String {
+        flatten(lines)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn flatten(lines: &[Line<'static>]) -> String {
@@ -1941,6 +2115,65 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_worker_that_dies_lets_the_command_fetch_again_at_once() {
+        let mut app = test_app(default_bindings());
+        // The real start puts the fetch's keyed busy on the line.
+        app.spawn_release_notes_fetch(NotesFetchPurpose::Explicit);
+        assert!(
+            app.status
+                .message()
+                .contains("Fetching the dux release notes"),
+            "the fetch is on the line before the worker dies, got {:?}",
+            app.status.message()
+        );
+        assert_eq!(
+            app.engine.live_status_keys.len(),
+            1,
+            "the fetch's key is the one operation registered"
+        );
+        // The worker owns the only sender, so a panic inside it drops the
+        // sender and leaves the receiver disconnected with nothing to read.
+        let (tx, rx) = mpsc::channel::<NotesFetched>();
+        app.notes_fetch_rx = Some(rx);
+        drop(tx);
+
+        app.drain_notes_fetch();
+        assert!(
+            app.notes_fetch_rx.is_none(),
+            "a fetch that can no longer answer must not stay in flight"
+        );
+        let message = app.status.message();
+        assert!(
+            message.contains("stopped") && message.contains("show-release-notes"),
+            "the line must say the fetch stopped and what to run, got {message:?}"
+        );
+        assert!(
+            !message.contains("Fetching the dux release notes"),
+            "the fetch's busy must leave the line with it, got {message:?}"
+        );
+        assert_eq!(
+            app.engine.live_status_keys.len(),
+            0,
+            "no keyed busy is left live to bring the spinner back"
+        );
+        // The spinner must not be queued behind the sentence, ready to take the
+        // line again once the sentence goes.
+        let queued = app.status.snapshot();
+        assert!(
+            !queued
+                .iter()
+                .any(|s| s.message.contains("Fetching the dux release notes")),
+            "the spinner never comes back after the sentence, got {queued:?}"
+        );
+
+        app.show_release_notes_command();
+        assert!(
+            app.notes_fetch_rx.is_some(),
+            "a later run must start a new fetch rather than answer 'Already loading...'"
+        );
+    }
+
+    #[test]
     fn an_escalated_automatic_fetch_takes_the_explicit_path() {
         let mut app = test_app(default_bindings());
         app.pending_first_load = Some(FirstLoadPlan {
@@ -1968,10 +2201,9 @@ mod tests {
     #[test]
     fn the_scroll_marker_never_occupies_a_cell_content_could_use() {
         // The marker sits in the modal's right BORDER column, which is chrome by
-        // construction, so no content cell can ever collide with it. (The prose
-        // column's own last column is NOT safe: `wrap` emits an over-long
-        // unbreakable word as a line wider than the wrap width, and the
-        // `Paragraph` then fills the pane's full width including that column.)
+        // construction, so no content cell can ever collide with it: the prose is
+        // wrapped to the content width, which `wrap` keeps by breaking an
+        // over-long word at grapheme boundaries.
         for (aw, ah) in [(90u16, 21u16), (68, 21), (60, 21), (30, 12), (8, 6)] {
             let area = Rect::new(3, 2, aw, ah);
             // The two shapes the renderer actually produces: the prose column to
@@ -2005,54 +2237,65 @@ mod tests {
         }
     }
 
+    /// A notes screen with more prose than fits draws its marker in the modal's
+    /// right border column: never inside the prose, and never left out.
     #[test]
-    fn an_overlong_unbreakable_word_keeps_every_column_it_is_given() {
-        // A marker at the bottom-right of the content would collide with a word
-        // too long to wrap, which fills the pane's full width: a marker drawn in
-        // that pane's last column would silently eat a character of it.
-        let mut notes = sample_notes();
-        // One 140-column unbreakable token, which `wrap` cannot split, so it is
-        // emitted as a single line WIDER than the wrap width and the `Paragraph`
-        // fills the pane's full width with it. Repeated enough times to overflow
-        // the pane, or the marker would never draw and the test would prove
-        // nothing.
-        let long = "supercalifragilisticexpialidocious-".repeat(4);
-        notes.paragraphs = vec![long.clone(); 12];
-        notes.sections = vec![long.clone(); 4];
-
+    fn the_overflowing_notes_screen_draws_its_marker_in_the_right_border_column() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Write));
-        let backend = TestBackend::new(120, 40);
-        let mut terminal = Terminal::new(backend).expect("terminal");
+        let notes = ReleaseNotes {
+            version: "v0.7.0".to_string(),
+            headline: "Quieter plumbing, louder failures".to_string(),
+            paragraphs: (0..40)
+                .map(|n| format!("Paragraph {n} is ordinary prose that wraps inside the column."))
+                .collect(),
+            sections: vec!["A section title".to_string()],
+            html_url: "https://github.com/patrickdappollonio/dux/releases/tag/v0.7.0".to_string(),
+        };
+        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Skip));
+
+        let mut terminal =
+            Terminal::new(TestBackend::new(OVERFLOW_TERM.0, OVERFLOW_TERM.1)).expect("terminal");
         terminal
             .draw(|frame| app.render(frame))
             .expect("render frame");
-        let buf = terminal.backend().buffer().clone();
+        let buf = terminal.backend().buffer();
 
-        let area = first_load::modal_area(Rect::new(0, 0, 120, 40));
-        // There must be something to scroll, or the marker never draws at all.
-        assert!(
-            app.last_first_load_lines > app.last_first_load_height,
-            "the fixture must overflow the pane for this test to mean anything"
+        let marks: Vec<(u16, u16)> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|(x, y)| MARKER_GLYPHS.contains(&buf[(*x, *y)].symbol()))
+            .collect();
+        assert_eq!(
+            marks.len(),
+            1,
+            "an overflowing notes screen draws exactly one marker: {marks:?}"
         );
-        let marker = ["↓", "↑", "↕"];
-        for x in area.x + 1..area.x + area.width - 1 {
-            for y in area.y + 1..area.y + area.height - 1 {
-                let symbol = buf[(x, y)].symbol();
-                assert!(
-                    !marker.contains(&symbol),
-                    "the scroll marker landed at ({x},{y}), inside the modal's \
-                     interior where content lives"
-                );
-            }
-        }
-        // ...and it really did draw, in the border column.
-        let border_x = area.x + area.width - 1;
-        let found =
-            (area.y..area.y + area.height).any(|y| marker.contains(&buf[(border_x, y)].symbol()));
+        let (x, y) = marks[0];
+
+        // The modal's right border column is the one at the modal's own right
+        // edge: the left border and the rule between the duck and the prose are
+        // both drawn as `│` on this row, so only the edge tells them apart.
+        let modal = modal_area(buf.area);
+        assert_eq!(
+            x,
+            modal.x + modal.width - 1,
+            "the marker at ({x},{y}) is not in the modal's right border column"
+        );
+
+        // The modal's right border column runs through the marker's own row: the
+        // border cell above and below it is where the marker must sit.
         assert!(
-            found,
-            "the marker must still be drawn, in the border column"
+            y > 0 && y + 1 < buf.area.height,
+            "the marker's row {y} has no border cell beside it"
+        );
+        assert_eq!(
+            buf[(x, y - 1)].symbol(),
+            "│",
+            "the marker at ({x},{y}) is not in the modal's right border column"
+        );
+        assert_eq!(
+            buf[(x, y + 1)].symbol(),
+            "│",
+            "the marker at ({x},{y}) is not in the modal's right border column"
         );
     }
 
@@ -2214,6 +2457,53 @@ mod tests {
         app.prompt = PromptState::FirstLoad(prompt);
         app.handle_key(key(KeyCode::Char(' '))).expect("space");
         assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    /// Activating the link says it opened the address, and the address is a chip.
+    #[test]
+    fn the_opened_link_draws_the_address_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let notes = sample_notes();
+        let url = dux_core::release_notes::notes_url(Some(&notes));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.url_opener = std::sync::Arc::new(move |url: &str| {
+            let _ = tx.send(url.to_string());
+            Ok(())
+        });
+        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Write));
+
+        app.handle_key(key(KeyCode::Char(' '))).expect("space");
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the opener is asked for the link"),
+            url
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.status.text().starts_with("Opened ") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the open never answered; status: {}",
+                app.status.text()
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (_, _, opened) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the opened sentence is on the line");
+        let names: Vec<String> = opened
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", opened.message()))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(names.contains(&url), "the address is a chip in {names:?}");
     }
 
     #[test]

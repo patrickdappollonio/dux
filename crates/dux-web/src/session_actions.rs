@@ -975,10 +975,11 @@ async fn delete_session(
     } else {
         match serde_json::from_slice(&body) {
             Ok(body) => body,
-            Err(err) => {
+            Err(_) => {
                 return Answer::new(
                     Reason::Invalid,
-                    format!("The agent was not deleted: the request body is not valid: {err}."),
+                    "The agent was not deleted: the request body is not valid. Send the delete \
+                     dialog's branch answers as \"branches\", or omit the body.",
                 )
                 .into_response();
             }
@@ -1049,9 +1050,23 @@ struct PatchSessionResponse {
 
 /// What a request that changes several fields answers when one failed: `why` alone
 /// when nothing had changed, otherwise which fields changed and which did not.
+#[cfg(test)]
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     let (prefix, suffix) = partly_applied_frame(changed, unchanged, why);
     format!("{prefix}{why}{suffix}")
+}
+
+/// [`partly_applied`] for a sentence with names, which stay chips.
+fn partly_applied_prose(
+    changed: &[&str],
+    unchanged: &[&str],
+    why: dux_core::prose::Prose,
+) -> dux_core::prose::Prose {
+    let (prefix, suffix) = partly_applied_frame(changed, unchanged, &why.plain());
+    dux_core::prose::Prose::new()
+        .text(prefix)
+        .then(why)
+        .text(suffix)
 }
 
 /// The text placed before and after `why` for [`partly_applied`].
@@ -1388,7 +1403,7 @@ fn stopped_at(
     };
     let (changed, unchanged) = words.split_at(applied);
     crate::row_asker::RowAsker::current()
-        .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
+        .amend_refusal(|why| partly_applied_prose(changed, unchanged, why));
     let reason = failure.reason();
     let why = match failure {
         crate::engine_actor::WireFailure::NotSent if applied > 0 => {
@@ -1684,11 +1699,14 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
         }
     };
     if observed != known {
-        let applied = state
+        let applied = match state
             .engine
             .record_managed_worktree_status(id.clone(), observed)
             .await
-            == Ok(true);
+        {
+            Ok(applied) => applied,
+            Err(unanswered) => return unanswered.into_response(),
+        };
         if applied && !observed.changes_panel_works() {
             state.changes.empty_for_missing_folder(&id).await;
         }
@@ -2036,36 +2054,48 @@ mod tests {
     use crate::test_support::router_no_auth;
 
     /// A request refused at a later field says what it had changed by then,
-    /// in the answer the refusal is sent with; one refused before any change
-    /// keeps the refusal as it was.
+    /// in the answer the refusal is sent with, keeping the sentence's names as
+    /// chips; one refused before any change keeps the refusal as it was.
     #[test]
     fn a_request_stopped_partway_says_what_it_changed() {
+        use dux_core::prose::{Prose, ProseSegment};
+
         let asker = crate::row_asker::RowAsker::default();
         assert!(!asker.amend_refusal(|_| unreachable!("nothing was refused")));
-        asker.refuse("Another device drives it.".to_string());
+        asker.refuse(
+            Prose::new()
+                .text("This agent is driven from ")
+                .name("Firefox on Linux")
+                .text("."),
+        );
         assert_eq!(
             super::partly_applied(&[], &["the name"], "Another device drives it."),
             "Another device drives it."
         );
+        assert!(asker.amend_refusal(|why| {
+            super::partly_applied_prose(&["the name"], &["the provider"], why)
+        }));
+        let mut names: Vec<String> = Vec::new();
+        let mut message = String::new();
+        assert!(asker.amend_refusal(|why| {
+            message = why.plain();
+            names = why
+                .segments()
+                .iter()
+                .filter_map(|segment| match segment {
+                    ProseSegment::Name { name, .. } => Some(name.clone()),
+                    ProseSegment::Text(_) => None,
+                })
+                .collect();
+            why
+        }));
+        assert!(message.contains("dux changed the name"), "{message}");
+        assert!(message.contains("did not change the provider"), "{message}");
         assert!(
-            asker.amend_refusal(|why| {
-                super::partly_applied(&["the name"], &["the provider"], why)
-            })
+            message.ends_with("This agent is driven from Firefox on Linux."),
+            "{message}"
         );
-        let mut answered = String::new();
-        asker.amend_refusal(|sentence| {
-            answered = sentence.to_string();
-            sentence.to_string()
-        });
-        assert!(answered.contains("dux changed the name"), "{answered}");
-        assert!(
-            answered.contains("did not change the provider"),
-            "{answered}"
-        );
-        assert!(
-            answered.ends_with("Another device drives it."),
-            "{answered}"
-        );
+        assert_eq!(names, vec!["Firefox on Linux"]);
     }
 
     /// An agent field the engine refused answers with everything the refusal
@@ -2451,6 +2481,59 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
+    /// The engine answers the look but cannot record what it found: the answer is
+    /// the engine's refusal, not a 200 that reads as a poll which changed nothing.
+    #[tokio::test]
+    async fn the_look_answers_the_refusal_when_the_engine_cannot_record_it() {
+        use dux_core::storage::SessionStore;
+
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("worktrees")).unwrap();
+        {
+            let store = SessionStore::open(&root.join("sessions.sqlite3")).unwrap();
+            let mut agent = crate::test_support::sample_agent("s1");
+            if let dux_core::model::AgentWorkspace::Managed(managed) = &mut agent.workspace {
+                managed.worktree_path = root.join("s1-worktree").to_string_lossy().into_owned();
+            }
+            store.create_session(&agent).unwrap();
+        }
+        let engine = crate::test_support::unstarted_test_engine(&root);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        // The engine looked at a missing folder at boot, so a folder it now finds
+        // is a verdict it has not recorded yet.
+        std::fs::create_dir_all(root.join("s1-worktree")).unwrap();
+        let handle = crate::engine_actor::passing_through(handle, |request| match request {
+            crate::engine_actor::EngineRequest::RecordManagedWorktreeStatus(..) => {
+                crate::engine_actor::Pass::Drop
+            }
+            _ => crate::engine_actor::Pass::Forward,
+        });
+        let router = crate::server::router(handle);
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/s1/working-copy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            header_str(resp.headers(), dux_core::answer::REASON_HEADER),
+            Some("no-answer")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["message"],
+            crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE
+        );
+    }
+
     #[tokio::test]
     async fn kill_session_404_for_unknown_session() {
         let (_tmp, app) = router_no_auth();
@@ -2466,6 +2549,37 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// A delete body of the wrong shape says what to send, in dux's own words:
+    /// no Rust type name and no byte offset reach the person.
+    #[tokio::test]
+    async fn a_delete_body_of_the_wrong_shape_says_what_to_send() {
+        use axum::body::Body;
+        let (_tmp, app) = crate::test_support::router_no_auth();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/s1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"branches":5}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header_str(resp.headers(), dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["message"],
+            "The agent was not deleted: the request body is not valid. Send the delete dialog's \
+             branch answers as \"branches\", or omit the body."
+        );
     }
 
     /// Send `request` and read its status, its `x-dux-operation` and its body

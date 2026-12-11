@@ -625,20 +625,6 @@ impl PtySizeOwners {
             .is_some_and(|record| record.conn_id == conn_id)
     }
 
-    /// Whether a connection other than `conn_id` drives `pty_id`'s row; an unowned
-    /// row is not held, so a first writer is not told off. A courtesy check only.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
-    pub fn held_by_another(&self, pty_id: &str, conn_id: u64) -> bool {
-        let owners = self.lock();
-        owners
-            .map
-            .get(&owners.row_for(pty_id))
-            .is_some_and(|record| record.conn_id != conn_id)
-    }
-
     /// May `conn_id` write stdin to `pty_id`, and does writing claim an unowned pty?
     /// `enqueue` runs under the owners lock exactly when allowed, so a take-over
     /// cannot land between the verdict and the bytes; it must not block or panic.

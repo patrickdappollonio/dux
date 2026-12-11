@@ -4101,6 +4101,180 @@ pub(super) mod tests {
         );
     }
 
+    /// A macro whose write the program's full queue dropped was not sent, and
+    /// the status line says so rather than claiming it was.
+    #[test]
+    fn a_macro_a_full_write_queue_dropped_says_it_was_not_sent() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let go = dir.path().join("go");
+        let script = format!(
+            "stty raw -echo; while [ ! -e '{}' ]; do sleep 0.01; done; exec cat > /dev/null",
+            go.display()
+        );
+        let client = crate::pty::PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), script],
+            std::path::Path::new("."),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn a program that does not read yet");
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // The program reads nothing until `go` exists, so its queue fills and
+        // stays full.
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program's write queue never stayed full"
+            );
+            while client.enqueue_bytes(b"q") {}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !client.enqueue_bytes(b"q") {
+                break;
+            }
+        }
+        app.engine.providers.insert(TabId::new(slot), client);
+
+        open_the_macro_bar(&mut app);
+        press_enter(&mut app);
+
+        assert!(app.macro_bar.is_none(), "the bar closes either way");
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.starts_with("Did not send macro \"Greet\":")
+                && message.contains("write queue is full"),
+            "a macro a full queue dropped must say it was not sent: {message}"
+        );
+    }
+
+    /// A macro whose program went away after the bar opened was not sent, and
+    /// the status line says so rather than claiming it was.
+    #[test]
+    fn a_macro_whose_program_vanished_says_it_was_not_sent() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        let client = crate::pty::PtyClient::spawn(
+            "sh",
+            &["-c".to_string(), "sleep 5".to_string()],
+            std::path::Path::new("."),
+            10,
+            10,
+            100,
+        )
+        .expect("spawn a program");
+        app.engine
+            .providers
+            .insert(TabId::new(slot.clone()), client);
+
+        open_the_macro_bar(&mut app);
+        app.engine.providers.remove(TabIdRef::new(&slot));
+        press_enter(&mut app);
+
+        assert!(app.macro_bar.is_none(), "the bar closes either way");
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.starts_with("Did not send macro \"Greet\":")
+                && message.contains("nothing is running in this terminal to receive it"),
+            "a macro whose program is gone must say it was not sent: {message}"
+        );
+    }
+
+    /// A take-over that lands between the card check and the write is reported
+    /// as one: the row is another device's now, so the sentence names it
+    /// instead of claiming nothing is running in the terminal.
+    #[test]
+    fn a_macro_a_take_over_before_the_write_names_the_new_driver() {
+        let (mut app, _recorded, seat) = app_with_a_live_pty_running("sleep 5");
+        app.focus = FocusPane::Center;
+        seat.owners
+            .claim("session-1-slot", seat.conn_id)
+            .expect("this surface drives the row");
+        open_the_macro_bar(&mut app);
+        let browser = seat.owners.next_conn_id();
+
+        // One input pass, so the card answer is read once: this surface still
+        // drives the row, and the browser takes it over before the write.
+        app.in_row_pass(|app| {
+            assert_eq!(
+                app.focused_pty_takeover_card(),
+                None,
+                "the row is this surface's when the card is read"
+            );
+            seat.owners
+                .claim_for_resize(
+                    "session-1-slot",
+                    browser,
+                    dux_core::pty_owners::ResizeIntent::TakeOver {
+                        expected_owner: None,
+                    },
+                    Some(REAL_CHROME_UA),
+                    |_| {},
+                )
+                .epoch
+                .expect("the browser claimed the pty");
+            press_enter(app);
+        });
+
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.contains("Did not send macro") && message.contains("Chrome on macOS"),
+            "the refusal names who drives the row now: {message}"
+        );
+        assert!(
+            !message.contains("nothing is running in this terminal"),
+            "a take-over is not a missing program: {message}"
+        );
+        assert!(!app.engine.pty_run_was_used("session-1-slot"));
+        assert!(seat.owners.is_owner("session-1-slot", browser));
+    }
+
+    /// A row that goes free between the card check and the write is reported
+    /// with the sentence for a row nobody drives, not as a missing program.
+    #[test]
+    fn a_macro_whose_row_went_free_before_the_write_says_nothing_drives_it() {
+        let (mut app, _recorded, seat) = app_with_a_live_pty_running("sleep 5");
+        app.focus = FocusPane::Center;
+        seat.owners
+            .claim("session-1-slot", seat.conn_id)
+            .expect("this surface drives the row");
+        open_the_macro_bar(&mut app);
+
+        // One input pass, so the card answer is read once: this surface still
+        // drives the row, and lets it go before the write.
+        app.in_row_pass(|app| {
+            assert_eq!(
+                app.focused_pty_takeover_card(),
+                None,
+                "the row is this surface's when the card is read"
+            );
+            seat.owners
+                .release("session-1-slot", seat.conn_id)
+                .expect("the row goes free");
+            press_enter(app);
+        });
+
+        let (tone, message) = app.status.most_recent_tui().expect("a status was set");
+        assert_eq!(tone, StatusTone::Warning);
+        assert!(
+            message.contains("Did not send macro")
+                && message.contains("nothing is driving this terminal yet"),
+            "the refusal says nobody drives the row: {message}"
+        );
+        assert!(
+            !message.contains("nothing is running in this terminal"),
+            "a free row is not a missing program: {message}"
+        );
+        assert!(!app.engine.pty_run_was_used("session-1-slot"));
+    }
+
     /// The driver's own macro reaches its child and says it was sent.
     #[test]
     fn a_macro_from_the_driving_surface_is_sent() {

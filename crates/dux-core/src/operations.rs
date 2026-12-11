@@ -1511,11 +1511,20 @@ impl crate::engine::Engine {
         };
         let now = Instant::now();
         let before = IdSnapshot::of(self);
+        // A web project add's statuses go to the connection that asked for it.
+        let caller_origin = self
+            .pending_web_add_project_ops
+            .get(&id)
+            .map(|op| op.scope().clone())
+            .map(|scope| std::mem::replace(&mut self.current_origin, scope));
         self.operation_in_dispatch = Some(id.clone());
         self.late_config_saves.begin_command();
-        let result = self.apply(command);
+        let mut result = self.apply(command);
         let still_writing = self.late_config_saves.command_left_writing();
         self.operation_in_dispatch = None;
+        if let Some(origin) = caller_origin {
+            self.current_origin = origin;
+        }
         // Held back again behind a reload this drain started: nothing has
         // happened yet, so the record waits for the drain that runs it.
         if self
@@ -1525,11 +1534,25 @@ impl crate::engine::Engine {
         {
             return result;
         }
-        match &result {
+        if let Some(op) = self.pending_web_add_project_ops.remove(&id) {
+            return Ok(self.end_deferred_web_project_add(
+                &id,
+                op,
+                &result,
+                still_writing,
+                &before,
+                now,
+            ));
+        }
+        match &mut result {
             Ok(reaction) => {
+                // A project add answers with its outcome alone, which says
+                // nothing on a surface; the keyed final it ends on is what the
+                // client that asked shows.
+                let keyed_add = crate::wire::added_status_message(reaction).is_some();
                 self.operations
                     .note(&id, &before.changes_to(&IdSnapshot::of(self)));
-                let mut status = if crate::wire::added_status_message(reaction).is_some() {
+                let mut status = if keyed_add {
                     crate::wire::added_project_status(reaction)
                 } else {
                     crate::wire::wire_status_from_reaction(reaction)
@@ -1554,13 +1577,92 @@ impl crate::engine::Engine {
                     },
                     now,
                 );
+                // A final said as a bare status ends the client's operation, so
+                // it goes out under the operation's key, whatever its tone,
+                // replacing the client's busy rather than arriving beside it.
+                let ended = status.as_ref().is_some_and(|s| {
+                    StatusTone::from_wire(&s.tone) != StatusTone::Busy
+                        && s.key.as_deref() == Some(id.as_str())
+                });
+                if keyed_add && let Some(status) = status {
+                    return Ok(crate::engine::EventReaction::Status(status.into_update()));
+                }
+                if ended {
+                    stamp_status_key(reaction, &id);
+                }
             }
             Err(error) => {
                 self.operations
                     .finish(&id, StatusTone::Error, &format!("{error:#}"), None, now);
+                return Ok(crate::engine::EventReaction::Status(
+                    crate::engine::StatusUpdate::error(format!(
+                        "A deferred config change failed after reload: {error:#}"
+                    ))
+                    .with_key(id),
+                ));
             }
         }
         result
+    }
+
+    /// End a web project add a config reload put off, now that the drain ran
+    /// it: its op resolves to what the add did, under its own key, and a save
+    /// still being written keeps its own busy beside that final.
+    fn end_deferred_web_project_add(
+        &self,
+        id: &str,
+        op: crate::engine::HandlerStatusOp<crate::engine::WebAddProjectOutcome>,
+        result: &anyhow::Result<crate::engine::EventReaction>,
+        still_writing: Option<String>,
+        before: &IdSnapshot,
+        now: Instant,
+    ) -> crate::engine::EventReaction {
+        use crate::engine::{EventReaction, WebAddProjectOutcome};
+        self.operations
+            .note(id, &before.changes_to(&IdSnapshot::of(self)));
+        let said = result
+            .as_ref()
+            .map_or_else(|_| Vec::new(), crate::wire::wire_statuses_from_reaction);
+        let added = result.as_ref().ok().and_then(crate::wire::added_project);
+        let outcome = match (&added, result) {
+            (Some((_, status_message)), _) => WebAddProjectOutcome::Added {
+                status_message: status_message.clone(),
+            },
+            (None, Ok(_)) => WebAddProjectOutcome::AddFailed {
+                message: crate::wire::ProjectAddResult {
+                    statuses: said.clone(),
+                    added: None,
+                }
+                .failure(
+                    &"A deferred config change failed after reload: the add did not say why."
+                        .into(),
+                ),
+            },
+            (None, Err(error)) => WebAddProjectOutcome::AddFailed {
+                message: format!("A deferred config change failed after reload: {error:#}").into(),
+            },
+        };
+        let mut ending =
+            crate::wire::wire_statuses_from_reaction(&op.resolve(&outcome).into_reaction());
+        let running = still_writing.filter(|_| added.is_some());
+        self.settle_operation(
+            id,
+            running,
+            ending.first_mut(),
+            None,
+            Settle {
+                may_rekey: false,
+                stamp_key: true,
+            },
+            now,
+        );
+        EventReaction::Multi(
+            said.into_iter()
+                .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
+                .chain(ending)
+                .map(|status| EventReaction::Status(status.into_update()))
+                .collect(),
+        )
     }
 
     /// Leave the record waiting on the key its change still runs under, or end it
@@ -1683,6 +1785,26 @@ impl crate::engine::Engine {
     /// reads still lets go of them.
     pub(crate) fn prune_operations(&self) {
         self.operations.prune(Instant::now());
+    }
+}
+
+/// Write `key` onto every status `reaction` carries with no key of its own, so a
+/// client that asked under that operation id replaces its busy rather than
+/// getting a second, unkeyed status beside it. A status that already names a key
+/// keeps it, and a reaction with no status is left as it is.
+fn stamp_status_key(reaction: &mut crate::engine::EventReaction, key: &str) {
+    match reaction {
+        crate::engine::EventReaction::Status(update) => {
+            if update.key.is_none() {
+                update.key = Some(key.to_string());
+            }
+        }
+        crate::engine::EventReaction::Multi(items) => {
+            for item in items {
+                stamp_status_key(item, key);
+            }
+        }
+        _ => {}
     }
 }
 

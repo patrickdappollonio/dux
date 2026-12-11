@@ -19,7 +19,7 @@ fn a_token_pasted_as_an_env_name_is_not_written_to_dux_log() {
         path: dir.path().join("dux.log").to_string_lossy().into_owned(),
         ..Default::default()
     };
-    dux_core::logger::init(&logging, &paths);
+    let _ = dux_core::logger::init(&logging, &paths);
     std::fs::write(&paths.config_path, format!("[env]\n\"{token}\" = 1\n")).unwrap();
 
     // The start checks never print it ...

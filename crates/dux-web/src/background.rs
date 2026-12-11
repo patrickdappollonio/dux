@@ -52,6 +52,16 @@ pub struct BackgroundServer {
     log_path: Option<std::path::PathBuf>,
 }
 
+/// The service this serve runs: a background serve announces a config change in
+/// the background server's words, and never in `dux server`'s.
+pub(crate) fn background_service(
+    engine: &Engine,
+    ends: crate::engine_actor::ActorLoopEnds,
+) -> EngineService {
+    EngineService::new(engine, ends, ShutdownEcho::Silent)
+        .serving_as(crate::engine_actor::ServeSurface::Background)
+}
+
 impl std::fmt::Debug for BackgroundServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackgroundServer")
@@ -76,6 +86,73 @@ pub struct HandedOver {
 /// How long a hand-over waits for the control socket's accepted requests to be
 /// answered before the core stops anyway.
 const HAND_OVER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A serve whose web listeners are closed and that stopped accepting on the
+/// control socket, and still owes answers to the requests it already accepted:
+/// [`Retiring::turn`] answers them a turn at a time, and its teardown runs on a
+/// thread of its own, so the thread that draws the screen never waits for either.
+#[derive(Debug)]
+pub struct Retiring {
+    core: Option<BackgroundServer>,
+    /// The core's teardown, once it has answered what it could.
+    teardown: Option<std::thread::JoinHandle<Option<anyhow::Error>>>,
+    /// What the turns have done since [`Self::take_handed`] last took it.
+    handed: HandedOver,
+    deadline: std::time::Instant,
+}
+
+impl Retiring {
+    /// Answer what the retiring serve still owes, one turn's worth; `true` once
+    /// it is gone, every request it accepted answered or [`HAND_OVER_BOUND`]
+    /// passed and the rest cut by its teardown.
+    pub fn turn(&mut self, engine: &mut Engine) -> bool {
+        if let Some(server) = self.core.as_mut() {
+            let answering =
+                !server.core.control_socket_drained() && std::time::Instant::now() < self.deadline;
+            if answering {
+                let mut outcome = server.service(engine);
+                // This core is stopping on purpose, so its loop ending is no news.
+                outcome.stopped = false;
+                self.handed.drained.absorb(outcome);
+            }
+            self.handed
+                .held_unwatched
+                .extend(server.service.drain_held_unwatched());
+            if answering {
+                return false;
+            }
+            if let Some(server) = self.core.take() {
+                self.teardown = Some(server.stop_detached());
+            }
+        }
+        match self.teardown.take() {
+            Some(teardown) if !teardown.is_finished() => {
+                self.teardown = Some(teardown);
+                false
+            }
+            Some(teardown) => {
+                self.handed.error = teardown.join().unwrap_or_else(|_| {
+                    Some(anyhow::anyhow!(
+                        "the background web server's teardown panicked"
+                    ))
+                });
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// What the turns did since this was last asked: a change one of them made,
+    /// the statuses it raised, the warnings it held for the first browser and
+    /// the first listener failure.
+    pub fn take_handed(&mut self) -> HandedOver {
+        HandedOver {
+            drained: std::mem::take(&mut self.handed.drained),
+            held_unwatched: std::mem::take(&mut self.handed.held_unwatched),
+            error: self.handed.error.take(),
+        }
+    }
+}
 
 /// Choose between the live address list and the one captured at start. Only `None`,
 /// the registry saying it could not answer, uses the captured list; an empty list is an answer.
@@ -156,7 +233,7 @@ impl BackgroundServer {
         };
         let publisher = Arc::new(std::sync::OnceLock::new());
         let browsers = Arc::new(AtomicUsize::new(0));
-        let service = EngineService::new(engine, ends, ShutdownEcho::Silent);
+        let service = background_service(engine, ends);
         let core = ServeCore::start(
             handle,
             crate::ServeListeners {
@@ -201,7 +278,7 @@ impl BackgroundServer {
         };
         let (handle, ends) = build_actor_channels(engine);
         let shutdown_flag = handle.shutdown_flag();
-        let service = EngineService::new(engine, ends, ShutdownEcho::Silent);
+        let service = background_service(engine, ends);
         let core = ServeCore::start_control_only(handle, control, &engine.config)?;
         Ok(Some(Self {
             core,
@@ -223,21 +300,31 @@ impl BackgroundServer {
 
     /// Stop serving, first letting the control socket finish accepted requests; any other
     /// request still open after [`HAND_OVER_BOUND`] is cut, while an operation wait answers at once.
-    pub fn hand_over(mut self, engine: &mut Engine) -> HandedOver {
-        self.core.stop_control_socket();
-        let deadline = std::time::Instant::now() + HAND_OVER_BOUND;
-        let mut drained = ServiceOutcome::default();
-        while !self.core.control_socket_drained() && std::time::Instant::now() < deadline {
-            drained.absorb(self.service(engine));
+    pub fn hand_over(self, engine: &mut Engine) -> HandedOver {
+        let mut retiring = self.retire();
+        while !retiring.turn(engine) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        // This core is stopping on purpose, so its loop ending is no news.
-        drained.stopped = false;
-        let held_unwatched = self.service.drain_held_unwatched();
-        HandedOver {
-            drained,
-            held_unwatched,
-            error: self.stop(),
+        retiring.take_handed()
+    }
+
+    /// Close the web listeners, stop accepting on the control socket and hand
+    /// this serve back as a [`Retiring`] one: nothing waits here for the requests
+    /// it already accepted, which [`Retiring::turn`] answers one turn at a time.
+    pub fn retire(self) -> Retiring {
+        self.core.stop_control_socket();
+        // Each web leg drops its listener as soon as it sees this, so the port
+        // is free while the control socket's requests are still being answered.
+        self.core.shutdown.trigger();
+        Retiring {
+            core: Some(self),
+            teardown: None,
+            handed: HandedOver {
+                drained: ServiceOutcome::default(),
+                held_unwatched: Vec::new(),
+                error: None,
+            },
+            deadline: std::time::Instant::now() + HAND_OVER_BOUND,
         }
     }
 
@@ -301,6 +388,16 @@ impl BackgroundServer {
         self.core.stop(&self.shutdown_flag)
     }
 
+    /// [`Self::stop`] on a thread of its own, answering through its handle.
+    fn stop_detached(self) -> std::thread::JoinHandle<Option<anyhow::Error>> {
+        let Self {
+            core,
+            shutdown_flag,
+            ..
+        } = self;
+        std::thread::spawn(move || core.stop(&shutdown_flag))
+    }
+
     /// Do the web layer's share of one reaction the terminal UI drained, before
     /// the terminal UI applies it.
     pub fn on_reaction(&mut self, engine: &mut Engine, reaction: &EventReaction) {
@@ -329,8 +426,8 @@ impl BackgroundServer {
     }
 
     /// How many requests the control socket has begun handling.
-    #[cfg(test)]
-    pub(crate) fn control_requests_started(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn control_requests_started(&self) -> usize {
         self.core.control_requests_started()
     }
 

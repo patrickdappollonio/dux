@@ -165,8 +165,9 @@ struct ProjectWorktreeEntryView {
     branch: Option<String>,
     adoptable: bool,
     reason: Option<String>,
-    /// Whether the worktree holds uncommitted work; the delete confirmation says
-    /// so specifically, because removal is `--force` and there is no trash.
+    /// Whether the worktree may hold uncommitted work: git said it does, or dux
+    /// could not check. The delete confirmation warns on it, because removal is
+    /// `--force` and there is no trash.
     dirty: bool,
     /// The agent holding this worktree; the client resolves its name from its own
     /// spine and points at that agent rather than offering another route to deletion.
@@ -312,7 +313,7 @@ fn classify_managed_worktrees(
         worktree_path: entry.path.to_string_lossy().to_string(),
         branch_name: entry.label,
         branch: entry.branch,
-        dirty: entry.dirty,
+        dirty: entry.dirty.has_uncommitted_work(),
         agent_id: entry.attached_session_id,
     })
     .collect();

@@ -10,6 +10,36 @@ use crate::model::{AgentSession, Project};
 use crate::worker::ProjectWorktreeEntry;
 use crate::worktree_ops::{WorktreeOps, describe_holders};
 
+/// What git said about a worktree's uncommitted work, or that dux could not ask:
+/// a failed read is never reported as a clean worktree, since removal is forced
+/// and there is no trash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DirtyState {
+    /// git answered: nothing is uncommitted.
+    #[default]
+    Clean,
+    /// git answered: there is uncommitted work to lose.
+    Dirty,
+    /// git could not be asked, with its reason, so there may be work to lose.
+    Unchecked(String),
+}
+
+impl DirtyState {
+    /// Whether removing this worktree could lose work: git said so, or could not
+    /// say and the row must not read as clean.
+    pub fn has_uncommitted_work(&self) -> bool {
+        !matches!(self, Self::Clean)
+    }
+
+    /// Why dux could not check, when it could not.
+    pub fn unchecked_reason(&self) -> Option<&str> {
+        match self {
+            Self::Unchecked(reason) => Some(reason),
+            Self::Clean | Self::Dirty => None,
+        }
+    }
+}
+
 /// One row of the worktree manager: a managed worktree of a project, and
 /// everything both surfaces need to render and decide.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,9 +51,10 @@ pub struct ManagedWorktree {
     pub label: String,
     /// The real branch, `None` for a detached worktree.
     pub branch: Option<String>,
-    /// Whether the worktree holds uncommitted work; both surfaces say so in their
-    /// confirmation, because removal is forced and there is no trash.
-    pub dirty: bool,
+    /// What git said about the worktree's uncommitted work; both surfaces treat
+    /// anything but clean as work that goes with it, since removal is forced and
+    /// there is no trash.
+    pub dirty: DirtyState,
     /// The agent holding this worktree, when one does; `Some` means not removable.
     pub attached_session_id: Option<String>,
     /// A removal of this worktree has already begun: listed, labelled, and not
@@ -52,7 +83,7 @@ pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<Ma
             path: entry.path,
             label: entry.branch_name,
             branch: entry.branch,
-            dirty: false,
+            dirty: DirtyState::Clean,
             attached_session_id: entry.existing_session_id,
             being_removed: false,
             busy: None,
@@ -130,7 +161,17 @@ pub fn list_manageable_worktrees_with_busy(
             } else {
                 in_use_by(&entry.path, entry.attached_session_id.as_deref(), busy)
             };
-            entry.dirty = git::worktree_is_dirty(&entry.path).unwrap_or(false);
+            entry.dirty = match git::worktree_is_dirty(&entry.path) {
+                Ok(true) => DirtyState::Dirty,
+                Ok(false) => DirtyState::Clean,
+                Err(err) => {
+                    crate::logger::warn(&format!(
+                        "could not check the worktree at {} for uncommitted changes: {err:#}",
+                        entry.path.display()
+                    ));
+                    DirtyState::Unchecked(git::unpushed_count_failure_reason(&err))
+                }
+            };
             entry
         })
         .collect())
@@ -1031,6 +1072,70 @@ mod tests {
             .status()
             .unwrap()
             .success()
+    }
+
+    /// A worktree whose uncommitted state git cannot read is never listed as
+    /// clean: removal would lose whatever is in it, so it is listed as holding
+    /// work and the reason dux could not check goes to dux.log.
+    #[test]
+    fn a_worktree_git_cannot_check_is_listed_as_holding_uncommitted_work() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, worktree) = real_repo(root.path());
+        // The worktree's own link to the repository goes, so `git status` in it
+        // fails while the project still lists it as a worktree.
+        fs::write(worktree.join(".git"), "not a git directory\n").unwrap();
+        let ops = WorktreeOps::new();
+        let (listed, logged) = crate::logger::capture_for_test(|| {
+            list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+        });
+        let rows = listed.expect("the worktree is still listed");
+        let row = rows
+            .iter()
+            .find(|row| row.path == worktree.canonicalize().unwrap())
+            .expect("the worktree is listed");
+        assert!(
+            row.dirty.has_uncommitted_work(),
+            "an unreadable worktree must never read as clean: {row:?}"
+        );
+        let reason = row.dirty.unchecked_reason().expect("the reason is kept");
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains(reason) && line.contains("free")),
+            "the failure names the worktree in dux.log: {logged:?}"
+        );
+    }
+
+    /// A `git status` that failed with more than one line is reported as one
+    /// line worded the way a failed unpushed count's reason is: git's own
+    /// `fatal:` or `error:` line, never its whole stderr run together.
+    #[test]
+    fn a_worktree_git_cannot_check_reports_gits_one_line() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, worktree) = real_repo(root.path());
+        // Corrupt the worktree's index so `git status` prints an `error:` line
+        // and then a `fatal:` one.
+        let linked = fs::read_to_string(worktree.join(".git")).unwrap();
+        let gitdir = PathBuf::from(linked.trim().trim_start_matches("gitdir: "));
+        fs::write(gitdir.join("index"), vec![0_u8; 200]).unwrap();
+        let ops = WorktreeOps::new();
+        let (listed, logged) = crate::logger::capture_for_test(|| {
+            list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+        });
+        let rows = listed.expect("the worktree is still listed");
+        let row = rows
+            .iter()
+            .find(|row| row.path == worktree.canonicalize().unwrap())
+            .expect("the worktree is listed");
+        let reason = row.dirty.unchecked_reason().expect("the reason is kept");
+        assert_eq!(reason, "error: bad signature 0x00000000");
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("error: bad signature 0x00000000")
+                    && line.contains("fatal:")),
+            "the log keeps git's whole error: {logged:?}"
+        );
     }
 
     #[test]

@@ -1311,6 +1311,21 @@ impl WireStatus {
         self
     }
 
+    /// The engine status this carries, for a deferred command whose own
+    /// reaction says nothing and whose keyed final is what the surfaces show.
+    pub(crate) fn into_update(self) -> StatusUpdate {
+        StatusUpdate {
+            tone: crate::statusline::StatusTone::from_wire(&self.tone),
+            message: self.message,
+            segments: self.segments,
+            ask: self.ask,
+            key: self.key,
+            scope: self.scope,
+            sticky: self.sticky,
+            quiet_on: self.quiet_on,
+        }
+    }
+
     /// Carry an engine status onto the wire unchanged, key, scope and all, for a web-side
     /// producer whose sentence is authored in `dux-core` so both surfaces read the same words.
     pub fn from_update(update: &StatusUpdate) -> Self {
@@ -1571,7 +1586,7 @@ pub(crate) struct ProjectAddResult {
     /// The statuses the add said, as a caller with no op of its own shows them.
     pub statuses: Vec<WireStatus>,
     /// The project at the path and the engine's sentence about it, when the add
-    /// landed or found that project already registered.
+    /// was saved, is still being saved, or found that project already registered.
     pub added: Option<(String, StatusText)>,
 }
 
@@ -1609,6 +1624,22 @@ pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusTex
         Some(status_message.clone())
     } else {
         None
+    }
+}
+
+/// The project a project add created and the engine's sentence about it, in a
+/// bare outcome or beside the busy of a `config.toml` write still running.
+pub(crate) fn added_project(reaction: &EventReaction) -> Option<(String, StatusText)> {
+    match reaction {
+        EventReaction::ProjectPersistenceOutcome(outcome) => match &outcome.view {
+            ProjectPersistenceView::Added {
+                project_id,
+                status_message,
+            } => Some((project_id.clone(), status_message.clone())),
+            _ => None,
+        },
+        EventReaction::Multi(items) => items.iter().find_map(added_project),
+        _ => None,
     }
 }
 
@@ -2860,6 +2891,13 @@ impl Engine {
     /// Written lazily: the queue coalesces toggles and logs a disk failure, with no rollback.
     fn set_changes_pane_visible(&mut self, visibility: PaneVisibility) -> WireStatus {
         let visible = visibility == PaneVisibility::Shown;
+        // The engine decides what the pane's visibility means for its own work,
+        // such as the plain-folder watch, as the terminal UI's toggle does.
+        self.set_changes_pane_visibility(if visible {
+            crate::engine::ChangesPaneVisibility::Shown
+        } else {
+            crate::engine::ChangesPaneVisibility::Hidden
+        });
         // Idempotent: skip the disk write when nothing changes (also blunts a
         // client that spams the toggle).
         if self.config.ui.show_changes_pane == visible {
@@ -2896,6 +2934,18 @@ impl Engine {
                 WebScreen::LacksTheOutcome
             },
         )
+    }
+
+    /// Tell the engine whether a saved setting says the Changes pane is shown,
+    /// when the patch that saved it named the setting.
+    fn follow_changes_pane_visibility(&mut self, visible: Option<bool>) {
+        if let Some(visible) = visible {
+            self.set_changes_pane_visibility(if visible {
+                crate::engine::ChangesPaneVisibility::Shown
+            } else {
+                crate::engine::ChangesPaneVisibility::Hidden
+            });
+        }
     }
 
     /// The config with `apply`'s change, refused while it would change something
@@ -3097,6 +3147,7 @@ impl Engine {
             return Ok(Some(busy));
         }
         self.config = candidate;
+        self.follow_changes_pane_visibility(show_changes_pane);
         if default_changed {
             self.reconcile_missing_providers();
         }
@@ -4578,10 +4629,17 @@ impl Engine {
             .as_ref()
             .and_then(|id| self.pending_web_add_project_ops.get(id))
             .map_or(crate::statusline::StatusScope::All, |op| op.scope().clone());
+        // The persist this add dispatches is the op's own command, so a config
+        // reload that puts it off records the op whose record it ends.
+        let caller_in_dispatch = self.operation_in_dispatch.clone();
+        if let Some(id) = status_op_id {
+            self.operation_in_dispatch = Some(id.clone());
+        }
+        let deferred_before = self.deferred_operations.len();
         let added = self.add_project_without_op(
             ProjectAdd {
                 path,
-                display_name,
+                display_name: display_name.clone(),
                 current_branch,
                 leading_branch,
                 status_message: status_message.clone(),
@@ -4590,25 +4648,48 @@ impl Engine {
             origin,
             status_op_id.as_deref(),
         );
+        self.operation_in_dispatch = caller_in_dispatch;
+        let deferred = status_op_id.as_ref().is_some_and(|id| {
+            self.deferred_operations[deferred_before..]
+                .iter()
+                .any(|deferred| deferred.as_deref() == Some(id.as_str()))
+        });
 
+        // The engine put the command off behind a config reload: the add has not
+        // run, and the reload's drain runs it and resolves the op, which stays
+        // pending meanwhile, so nothing is settled while it waits.
+        if deferred {
+            return Vec::new();
+        }
         // Resolve the add-project op against the same outcome the statuses carry, so the final
         // replaces the busy; with no op registered, fall back to the statuses.
         if let Some(id) = status_op_id
             && let Some(op) = self.pending_web_add_project_ops.remove(id)
         {
-            let outcome = match &added.added {
-                Some((_, success_message)) => crate::engine::WebAddProjectOutcome::Added {
-                    status_message: success_message.clone(),
-                },
+            // No project says the add did not run: a save still being written
+            // answers the added view beside its busy, so the only way here is a
+            // reaction that registered nothing.
+            let resolved = match &added.added {
+                Some((_, success_message)) => {
+                    op.resolve(&crate::engine::WebAddProjectOutcome::Added {
+                        status_message: success_message.clone(),
+                    })
+                }
                 // Surface the same failure text the unkeyed statuses would have shown (the
                 // engine's rolled-back error or the apply error), now keyed to replace the busy.
-                None => crate::engine::WebAddProjectOutcome::AddFailed {
+                None => op.resolve(&crate::engine::WebAddProjectOutcome::AddFailed {
                     message: added.failure(&status_message),
-                },
+                }),
             };
             // The add-project op always resolves to a message, never a clear, so its reaction is
-            // a keyed status that `wire_statuses_from_reaction` renders directly.
-            return wire_statuses_from_reaction(&op.resolve(&outcome).into_reaction());
+            // a keyed status that `wire_statuses_from_reaction` renders directly. A project add
+            // whose config write is still running reports under a key of its own, so that
+            // progress status is kept beside the final rather than replaced by it.
+            let mut resolved = wire_statuses_from_reaction(&resolved.into_reaction());
+            let mut statuses: Vec<WireStatus> = added.statuses;
+            statuses.retain(|status| status.tone == "busy");
+            statuses.append(&mut resolved);
+            return statuses;
         }
         added.statuses
     }
@@ -4661,33 +4742,33 @@ impl Engine {
             }),
             status_op_id: None,
         }) {
-            Ok(EventReaction::ProjectPersistenceOutcome(outcome))
-                if matches!(outcome.view, ProjectPersistenceView::Added { .. }) =>
-            {
-                let ProjectPersistenceView::Added {
-                    status_message: engine_message,
-                    project_id,
-                } = &outcome.view
-                else {
-                    unreachable!("matched as Added above")
-                };
-                if let Some(key) = note_key
-                    && !existing.contains(project_id)
-                {
-                    self.operations.note(
-                        key,
-                        &crate::operations::OperationNotes {
-                            created: vec![project_id.clone()],
-                            ..Default::default()
-                        },
-                    );
+            Ok(reaction) => match added_project(&reaction) {
+                Some((project_id, engine_message)) => {
+                    if let Some(key) = note_key
+                        && !existing.contains(&project_id)
+                    {
+                        self.operations.note(
+                            key,
+                            &crate::operations::OperationNotes {
+                                created: vec![project_id.clone()],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    added = Some((project_id, engine_message.clone()));
+                    let mut statuses = wire_statuses_from_reaction(&reaction);
+                    // A bare added outcome says nothing on its own, so the add
+                    // reports the engine's sentence; one beside the busy of a
+                    // still-running save keeps only that busy.
+                    if statuses.is_empty() {
+                        statuses.push(WireStatus::new("info", engine_message));
+                    }
+                    statuses
                 }
-                added = Some((project_id.clone(), engine_message.clone()));
-                vec![WireStatus::new("info", engine_message.clone())]
-            }
+                None => wire_statuses_from_reaction(&reaction),
+            },
             // A rolled-back add surfaces as an error-toned Status; relay it
             // verbatim so the user learns the add failed and was undone.
-            Ok(reaction) => wire_statuses_from_reaction(&reaction),
             Err(e) => vec![WireStatus::new(
                 "error",
                 format!("{add_failed_prefix}: {e:#}"),
@@ -7641,6 +7722,92 @@ mod tests {
             repeat_status.message.contains("Preferences"),
             "already-hidden message must point at Preferences, got: {}",
             repeat_status.message
+        );
+    }
+
+    /// Hiding the Changes pane from the browser stops the plain-folder watch,
+    /// as the terminal UI's toggle does, and showing it again resumes it.
+    #[test]
+    fn a_web_changes_pane_toggle_stops_and_resumes_the_plain_folder_watch() {
+        let (mut engine, tmp) = test_engine();
+        let created =
+            crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("the folder");
+        let folder = created.path.to_string_lossy().into_owned();
+        let mut session = crate::engine::test_support::sample_standalone_session("otter", &folder);
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: folder,
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), crate::git::FolderRepoStatus::NoRepo);
+        let _ = engine.set_watched_session(Some("otter"));
+        let watched = |engine: &Engine| engine.watched_worktree_path();
+        assert_eq!(watched(&engine).as_deref(), Some(created.path.as_path()));
+        engine
+            .apply_wire(WireCommand::SetChangesPaneVisible { visible: false })
+            .expect("hide the pane");
+        assert_eq!(
+            watched(&engine),
+            None,
+            "hiding stops watching the dux-created plain folder"
+        );
+        engine
+            .apply_wire(WireCommand::SetChangesPaneVisible { visible: true })
+            .expect("show the pane");
+        assert_eq!(
+            watched(&engine).as_deref(),
+            Some(created.path.as_path()),
+            "showing watches it again"
+        );
+    }
+
+    #[test]
+    fn a_settings_change_to_the_changes_pane_stops_and_resumes_the_plain_folder_watch() {
+        let (mut engine, tmp) = test_engine();
+        let created =
+            crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("the folder");
+        let folder = created.path.to_string_lossy().into_owned();
+        let mut session = crate::engine::test_support::sample_standalone_session("otter", &folder);
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: folder,
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), crate::git::FolderRepoStatus::NoRepo);
+        let _ = engine.set_watched_session(Some("otter"));
+        assert_eq!(
+            engine.watched_worktree_path().as_deref(),
+            Some(created.path.as_path())
+        );
+        engine
+            .apply_wire(WireCommand::SetSettings(SettingsPatch {
+                show_changes_pane: Some(false),
+                ..SettingsPatch::default()
+            }))
+            .expect("hide the pane");
+        assert_eq!(
+            engine.watched_worktree_path(),
+            None,
+            "hiding through Preferences stops watching the dux-created plain folder"
+        );
+        engine
+            .apply_wire(WireCommand::SetSettings(SettingsPatch {
+                show_changes_pane: Some(true),
+                ..SettingsPatch::default()
+            }))
+            .expect("show the pane");
+        assert_eq!(
+            engine.watched_worktree_path().as_deref(),
+            Some(created.path.as_path()),
+            "showing through Preferences watches it again"
         );
     }
 
@@ -11930,6 +12097,549 @@ mod tests {
         );
     }
 
+    /// A project add whose config write is still running has added the project:
+    /// it ends as the success it is under the op's key, the op's record lists
+    /// the project it created, and the write's own progress status is kept
+    /// beside it instead of being dropped.
+    #[test]
+    fn finish_web_project_add_keeps_the_success_and_the_still_writing_status() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+        let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
+            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o));
+        let op_id = op.id().to_string();
+        engine.open_operation(&op_id, crate::operations::OperationKind::ProjectAdd);
+        engine.pending_web_add_project_ops.insert(op_id.clone(), op);
+        let status_op_id = Some(op_id.clone());
+
+        let statuses = engine.finish_web_project_add(WebProjectAdd {
+            path: "/p",
+            display_name: "Demo".to_string(),
+            current_branch: "main",
+            leading_branch: "main",
+            status_message: "Checked out \"main\" and added project \"Demo\" to the workspace."
+                .to_string()
+                .into(),
+            add_failed_prefix: "Checked out \"main\" but couldn't add the project",
+            status_op_id: &status_op_id,
+        });
+        drop(held);
+
+        assert_eq!(engine.projects.len(), 1, "the project is added");
+        let final_status = statuses.last().expect("a final status");
+        assert_eq!(final_status.tone, "info", "{statuses:?}");
+        assert_eq!(
+            final_status.key.as_deref(),
+            Some(op_id.as_str()),
+            "the success must be the op's own final: {statuses:?}"
+        );
+        assert!(
+            final_status.message.contains("added project"),
+            "{statuses:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.created,
+            vec![engine.projects[0].id.clone()],
+            "the record must list the project the add created"
+        );
+        assert!(
+            statuses
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "the write's own progress status must be kept: {statuses:?}"
+        );
+    }
+
+    /// Open a reload barrier and put off behind it a web project add of `/p`
+    /// that the connection `scope` asked for; answers the add's op id once
+    /// nothing has been settled or registered.
+    fn defer_a_web_project_add(
+        engine: &mut Engine,
+        scope: crate::statusline::StatusScope,
+    ) -> String {
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op = crate::engine::status_op("Checking out \"main\" before adding the project...")
+            .resolve_in_handler(|o: &crate::engine::WebAddProjectOutcome| add_project_final(o))
+            .with_scope(scope);
+        let op_id = op.id().to_string();
+        engine.open_operation(&op_id, crate::operations::OperationKind::ProjectAdd);
+        engine.pending_web_add_project_ops.insert(op_id.clone(), op);
+        let status_op_id = Some(op_id.clone());
+
+        let statuses = engine.finish_web_project_add(WebProjectAdd {
+            path: "/p",
+            display_name: "Demo".to_string(),
+            current_branch: "main",
+            leading_branch: "main",
+            status_message: "Checked out \"main\" and added project \"Demo\" to the workspace."
+                .to_string()
+                .into(),
+            add_failed_prefix: "Checked out \"main\" but couldn't add the project",
+            status_op_id: &status_op_id,
+        });
+        assert!(
+            statuses.is_empty(),
+            "a deferred add settles nothing while it waits: {statuses:?}"
+        );
+        assert!(
+            engine.projects.is_empty(),
+            "a deferred add registers nothing yet"
+        );
+        op_id
+    }
+
+    /// Let the reload end and drain what it put off; answers what the drain said.
+    /// Other workers' events that arrive first are queued again, unprocessed,
+    /// after the drain.
+    fn drain_the_reload(engine: &mut Engine) -> Vec<WireStatus> {
+        let mut set_aside = Vec::new();
+        let reload = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("the reload's event; set aside: {set_aside:?}"));
+            if matches!(event, crate::worker::WorkerEvent::ConfigReloadReady(_)) {
+                break event;
+            }
+            set_aside.push(event);
+        };
+        let drained = wire_statuses_from_reaction(&engine.process_worker_event(reload));
+        for event in set_aside {
+            engine.worker_tx.send(event).unwrap();
+        }
+        drained
+    }
+
+    /// The one status `drained` says under `op_id`.
+    fn the_final_under<'a>(drained: &'a [WireStatus], op_id: &str) -> &'a WireStatus {
+        let finals: Vec<&WireStatus> = drained
+            .iter()
+            .filter(|status| status.key.as_deref() == Some(op_id))
+            .collect();
+        assert_eq!(
+            finals.len(),
+            1,
+            "the op ends once, under its own key: {drained:?}"
+        );
+        finals[0]
+    }
+
+    /// A deferred web add that fails when the drain runs it, because its config
+    /// write is rolled back or its folder is being removed, ends once as that
+    /// failure under the op's own key, so the browser's busy is replaced.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_that_fails_on_the_drain_ends_as_that_failure() {
+        for (why, needle) in [
+            ("rolled back", "was rolled back"),
+            ("removed", "add a project there"),
+        ] {
+            let (mut engine, _tmp) = test_engine();
+            let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
+            let _removal = (why == "removed").then(|| engine.worktree_ops().announce_removal("/p"));
+            if why == "rolled back" {
+                engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+            }
+
+            let drained = drain_the_reload(&mut engine);
+
+            assert!(engine.projects.is_empty(), "{why}: {drained:?}");
+            let ending = the_final_under(&drained, &op_id);
+            assert_eq!(ending.tone, "error", "{why}: {drained:?}");
+            assert!(ending.message.contains(needle), "{why}: {drained:?}");
+            assert!(
+                !drained
+                    .iter()
+                    .any(|status| status.key.is_none() && status.tone == "error"),
+                "{why}: the failure is said once, under the op's key: {drained:?}"
+            );
+            let record = engine
+                .operations
+                .view(&op_id, std::time::Instant::now())
+                .expect("the op's record");
+            assert_eq!(
+                record.state,
+                crate::operations::OperationState::Failed,
+                "{why}: {record:?}"
+            );
+        }
+    }
+
+    /// A plain add a client asked for under an operation, put off by a reload
+    /// and failing when the drain runs it, ends once as that failure under the
+    /// operation's own key, so the client's busy is replaced, with no unkeyed
+    /// copy of the error beside it.
+    #[test]
+    fn a_followed_project_add_deferred_by_a_reload_that_fails_on_the_drain_ends_under_its_key() {
+        for (why, needle) in [
+            ("rolled back", "was rolled back"),
+            ("removed", "add a project there"),
+        ] {
+            let repo = init_unborn_repo_dir();
+            run_in_repo(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "init"],
+            );
+            let path = std::fs::canonicalize(repo.path()).unwrap();
+            let (mut engine, _tmp) = test_engine();
+            engine
+                .apply(crate::engine::Command::ReloadConfig)
+                .expect("a reload");
+            assert!(engine.reloading, "the reload barrier is open");
+            let op_id = engine
+                .apply_wire_operation(
+                    WireCommand::AddProject {
+                        path: path.to_string_lossy().into_owned(),
+                        name: "Demo".to_string(),
+                        checked: None,
+                    },
+                    crate::operations::OperationKind::ProjectAdd,
+                )
+                .expect("the add is accepted and deferred")
+                .operation_id
+                .expect("an operation id");
+            let _removal =
+                (why == "removed").then(|| engine.worktree_ops().announce_removal(&path));
+            if why == "rolled back" {
+                engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+            }
+
+            let drained = drain_the_reload(&mut engine);
+
+            assert!(engine.projects.is_empty(), "{why}: {drained:?}");
+            let ending = the_final_under(&drained, &op_id);
+            assert_eq!(ending.tone, "error", "{why}: {drained:?}");
+            assert!(ending.message.contains(needle), "{why}: {drained:?}");
+            assert!(
+                !drained
+                    .iter()
+                    .any(|status| status.key.is_none() && status.tone == "error"),
+                "{why}: the failure is said once, under the op's key: {drained:?}"
+            );
+            let record = engine
+                .operations
+                .view(&op_id, std::time::Instant::now())
+                .expect("the op's record");
+            assert_eq!(
+                record.state,
+                crate::operations::OperationState::Failed,
+                "{why}: {record:?}"
+            );
+        }
+    }
+
+    /// A project change a client asked for under an operation, put off by a
+    /// reload and refused with an error when the drain runs it, ends once as
+    /// that error under the operation's own key, with no unkeyed copy.
+    #[test]
+    fn a_followed_project_change_deferred_by_a_reload_that_errs_on_the_drain_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::ReorderProjects {
+                    project_ids: vec!["p1".to_string(), "ghost".to_string()],
+                    expected_project_ids: None,
+                },
+                crate::operations::OperationKind::ProjectMove,
+            )
+            .expect("the change is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "error", "{drained:?}");
+        assert!(
+            ending
+                .message
+                .starts_with("A deferred config change failed after reload: "),
+            "{drained:?}"
+        );
+        assert!(
+            !drained
+                .iter()
+                .any(|status| status.key.is_none() && status.tone == "error"),
+            "the error is said once, under the op's key: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{record:?}"
+        );
+    }
+
+    /// A project removal a client asked for under an operation, put off by a
+    /// reload, ends once as its success under the operation's own key, so the
+    /// client's busy is replaced rather than left beside a second toast.
+    #[test]
+    fn a_followed_project_removal_deferred_by_a_reload_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::RemoveProject {
+                    project_id: "p1".to_string(),
+                },
+                crate::operations::OperationKind::ProjectRemove,
+            )
+            .expect("the removal is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        assert!(engine.projects.is_empty(), "{drained:?}");
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("Removed project"), "{drained:?}");
+        assert!(
+            !drained.iter().any(|status| status.key.is_none()
+                && status.tone == "info"
+                && status.message.contains("Removed project")),
+            "the success is said once, under the op's key: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Succeeded,
+            "{record:?}"
+        );
+    }
+
+    /// A project delete a client asked for under an operation, put off by a
+    /// reload and refused on the drain because the project is already being
+    /// deleted, ends once as that warning under the operation's own key.
+    #[test]
+    fn a_followed_project_delete_deferred_by_a_reload_ends_under_its_key() {
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::Add {
+                    project: crate::engine::test_support::sample_project("p1", "/tmp/p1"),
+                    status_message: "added".to_string().into(),
+                }),
+                status_op_id: None,
+            })
+            .expect("register the project");
+        engine.config_writer.flush();
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_session(
+                "s1", "p1", "feat",
+            ));
+        // The first delete starts a cascade whose worktree removal is still
+        // running, so the project is being deleted from here on.
+        engine
+            .apply(crate::engine::Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1".to_string(),
+            })
+            .expect("the first delete starts");
+        assert!(
+            engine.project_is_being_deleted("p1"),
+            "test premise: the project deletion is still running"
+        );
+        // The removal's worker may finish before the reload's: wait for it and
+        // queue its event ahead of the reload, the order the drain must survive.
+        let removal = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the worktree removal's event");
+        assert!(
+            matches!(
+                removal,
+                crate::worker::WorkerEvent::WorktreeRemoveCompleted { .. }
+            ),
+            "test premise: the cascade removes the worktree first: {removal:?}"
+        );
+        engine.worker_tx.send(removal).unwrap();
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+        let op_id = engine
+            .apply_wire_operation(
+                WireCommand::DeleteProject {
+                    project_id: "p1".to_string(),
+                },
+                crate::operations::OperationKind::ProjectRemove,
+            )
+            .expect("the second delete is accepted and deferred")
+            .operation_id
+            .expect("an operation id");
+
+        let drained = drain_the_reload(&mut engine);
+
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "warning", "{drained:?}");
+        assert!(
+            ending.message.contains("is already being deleted"),
+            "{drained:?}"
+        );
+        assert!(
+            !drained.iter().any(|status| status.key.is_none()
+                && status.tone == "warning"
+                && status.message.contains("is already being deleted")),
+            "the warning is said once, under the op's key: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{record:?}"
+        );
+    }
+
+    /// A deferred web add whose config save is still being written when the
+    /// drain runs it has added the project: it ends once as that success under
+    /// the op's key, its record lists the project, and the save's busy is kept.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_and_still_saving_on_the_drain_ends_as_a_success() {
+        let (mut engine, _tmp) = test_engine();
+        let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+
+        let drained = drain_the_reload(&mut engine);
+        drop(held);
+
+        assert_eq!(engine.projects.len(), 1, "{drained:?}");
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("added project"), "{drained:?}");
+        assert!(
+            drained
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "the save's own progress status is kept: {drained:?}"
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.created,
+            vec![engine.projects[0].id.clone()],
+            "the record lists the project the add created"
+        );
+    }
+
+    /// The ending of a deferred web add goes only to the connection that asked
+    /// for it, as an add that was not put off does.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_ends_on_the_connection_that_asked() {
+        let (mut engine, _tmp) = test_engine();
+        let asker = crate::statusline::StatusScope::Connection("conn-7".to_string());
+        let op_id = defer_a_web_project_add(&mut engine, asker.clone());
+
+        let drained = drain_the_reload(&mut engine);
+
+        assert_eq!(engine.projects.len(), 1, "{drained:?}");
+        assert_eq!(
+            the_final_under(&drained, &op_id).scope,
+            asker,
+            "{drained:?}"
+        );
+    }
+
+    /// A reload barrier puts the add off: nothing is settled while it waits,
+    /// and the drain that runs the add then ends the op once, under its own
+    /// key, as the success it turned out to be, with the project in its record.
+    #[test]
+    fn a_web_project_add_deferred_by_a_reload_ends_once_after_the_drain() {
+        let (mut engine, _tmp) = test_engine();
+        let op_id = defer_a_web_project_add(&mut engine, crate::statusline::StatusScope::All);
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Running,
+            "the op stays unfinished while it waits"
+        );
+
+        let drained = drain_the_reload(&mut engine);
+
+        assert_eq!(
+            engine.projects.len(),
+            1,
+            "the drain ran the add: {drained:?}"
+        );
+        assert!(
+            engine.deferred_commands.is_empty() && engine.deferred_operations.is_empty(),
+            "the drain ran everything it put off"
+        );
+        let ending = the_final_under(&drained, &op_id);
+        assert_eq!(ending.tone, "info", "{drained:?}");
+        assert!(ending.message.contains("added project"), "{drained:?}");
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the op's record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Succeeded,
+            "the op ends as the success it turned out to be: {record:?}"
+        );
+        assert_eq!(
+            record.created,
+            vec![engine.projects[0].id.clone()],
+            "the record lists the project the add created"
+        );
+    }
+
     fn run_in_repo(dir: &std::path::Path, args: &[&str]) {
         assert!(
             crate::git::test_support::git_command()
@@ -12668,6 +13378,164 @@ mod tests {
             assert!(ended[0].message.contains(needle), "{}", ended[0].message);
         }
         assert!(!dest.exists());
+    }
+
+    /// A clone whose project add is still writing its config save has added
+    /// the project: the clone keeps the project, instead of ending as a failure
+    /// saying the add did not say why, and the save's busy reaches the surfaces,
+    /// whether the clone hands its agent to a create or finds the name taken.
+    #[test]
+    fn a_clone_added_while_its_config_save_is_still_writing_keeps_the_project() {
+        for agent in ["agent", "main"] {
+            a_clone_added_while_its_config_save_is_still_writing(agent);
+        }
+    }
+
+    fn a_clone_added_while_its_config_save_is_still_writing(agent: &str) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let remote = crate::git::test_support::bare_remote_with_commit(&root);
+        let (mut engine, _engine_dir) = test_engine();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let dest = root.join("dest-still-writing");
+        let busy = engine
+            .apply_wire(clone_command(&remote, &dest, agent))
+            .expect("dispatch the clone")
+            .status
+            .and_then(|status| status.key)
+            .expect("a keyed busy");
+        let event = next_cloned_event(&mut engine);
+        let reaction = engine.process_worker_event(event);
+        // Held while the add runs, so its config save is still being written
+        // when the clone asks whether the project exists.
+        let held = crate::config_write::ConfigFileLock::acquire(&engine.paths.config_path)
+            .expect("hold the config file");
+        let followup = engine.drive_clone_followup(&reaction);
+        drop(held);
+        let mut statuses = followup.statuses;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !engine.pending_create_ops.is_empty() {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the create settles in time");
+            statuses.extend(wire_statuses_from_reaction(
+                &engine.process_worker_event(event),
+            ));
+        }
+        assert!(
+            engine
+                .projects
+                .iter()
+                .any(|p| p.path == dest.to_string_lossy()),
+            "the clone registers the project"
+        );
+        assert!(
+            !statuses
+                .iter()
+                .any(|s| s.message.contains("the add did not say why")),
+            "{agent}: the clone must not report a failure while its project is registered: {statuses:?}"
+        );
+        assert!(
+            statuses
+                .iter()
+                .any(|s| s.tone == "busy" && s.message.contains("still writing")),
+            "{agent}: the save's own progress status reaches the surfaces: {statuses:?}"
+        );
+        if agent == "main" {
+            assert!(
+                statuses
+                    .iter()
+                    .any(|s| s.key.as_deref() == Some(busy.as_str())
+                        && s.message.contains("already exists")),
+                "the clone ends as kept, the name being taken: {statuses:?}"
+            );
+        } else {
+            assert!(
+                followup.clear_keys.iter().any(|key| key == &busy),
+                "the clone hands its agent to a create instead of ending it: {:?}",
+                followup.clear_keys
+            );
+        }
+    }
+
+    /// A clone that reaches its project add while a config reload is running
+    /// waits for the reload: nothing ends it meanwhile, and once the reload is
+    /// over the project is added once and the clone hands its agent to a
+    /// create, as it does with no reload in the way.
+    #[test]
+    fn a_clone_finished_during_a_config_reload_adds_the_project_and_its_agent_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let remote = crate::git::test_support::bare_remote_with_commit(&root);
+        let (mut engine, _engine_dir) = test_engine();
+        let dest = root.join("dest-during-reload");
+        let busy = engine
+            .apply_wire(clone_command(&remote, &dest, "agent"))
+            .expect("dispatch the clone")
+            .status
+            .and_then(|status| status.key)
+            .expect("a keyed busy");
+        let event = next_cloned_event(&mut engine);
+        let reaction = engine.process_worker_event(event);
+        engine
+            .apply(crate::engine::Command::ReloadConfig)
+            .expect("a reload");
+        assert!(engine.reloading, "the reload barrier is open");
+
+        let mut chain = engine.drive_clone_followup(&reaction);
+        assert!(
+            !chain
+                .statuses
+                .iter()
+                .any(|s| s.key.as_deref() == Some(busy.as_str()) && s.tone != "busy"),
+            "the clone does not end while the reload runs: {:?}",
+            chain.statuses
+        );
+        assert!(engine.projects.is_empty(), "the add waits for the reload");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while engine.sessions.is_empty() || !engine.pending_create_ops.is_empty() {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the clone and its create settle in time");
+            let reaction = engine.process_worker_event(event);
+            let followup = engine.drive_clone_followup(&reaction);
+            chain.statuses.extend(followup.statuses);
+            chain.clear_keys.extend(followup.clear_keys);
+            chain
+                .statuses
+                .extend(wire_statuses_from_reaction(&reaction));
+        }
+
+        assert_eq!(
+            engine
+                .projects
+                .iter()
+                .filter(|p| p.path == dest.to_string_lossy())
+                .count(),
+            1,
+            "the project is added once: {:?}",
+            chain.statuses
+        );
+        assert!(
+            !chain
+                .statuses
+                .iter()
+                .any(|s| s.message.contains("the add did not say why")),
+            "{:?}",
+            chain.statuses
+        );
+        assert!(
+            chain.clear_keys.iter().any(|key| key == &busy),
+            "the clone hands its agent to a create: {:?} {:?}",
+            chain.clear_keys,
+            chain.statuses
+        );
+        assert_eq!(engine.sessions.len(), 1, "{:?}", chain.statuses);
     }
 
     #[test]

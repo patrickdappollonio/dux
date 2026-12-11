@@ -118,7 +118,7 @@ impl Speaker {
         self.say(
             Loudness::Warning,
             OWN_ENTRY_KEY,
-            own_entry_sentence(entry, ip).into(),
+            own_entry_sentence(entry, ip),
             QuietSurfaces::LOUD,
         );
     }
@@ -207,35 +207,47 @@ fn blocked_sentence(entry: &str, failures: u32, path: &str, kept: &BanKept) -> S
     // A range is the IPv6 /64 the failures came from, written whole rather
     // than one address at a time.
     let why = if entry.contains('/') {
-        format!(
-            "dux blocked {entry}, the IPv6 /64 they came from, as one range after {failures} \
-             failed sign-ins from addresses in it."
-        )
+        dux_core::status_text![
+            "dux blocked ",
+            n(entry),
+            format!(
+                ", the IPv6 /64 they came from, as one range after {failures} failed sign-ins \
+                 from addresses in it."
+            ),
+        ]
     } else {
-        format!("dux blocked {entry} after {failures} failed sign-ins.")
+        dux_core::status_text![
+            "dux blocked ",
+            n(entry),
+            format!(" after {failures} failed sign-ins."),
+        ]
     };
     match kept {
         BanKept::InConfig => dux_core::status_text![
-            format!(
-                "{why} It is in blocked_addresses in the [server.auth] section of {path}; if it \
-                 was you, remove it there and reload the config (the web UI's Reload config, "
-            ),
+            why,
+            " It is in blocked_addresses in the [server.auth] section of ",
+            n(path),
+            "; if it was you, remove it there and reload the config (the web UI's Reload config, ",
             q("kill -USR1"),
             " on dux, or any ",
             q("dux config set"),
             ")."
         ],
-        BanKept::ListFull { max } => format!(
-            "{why} blocked_addresses in {path} already has {max} entries \
-             (max_blocked_addresses), so the block was not written there: it holds until dux \
-             restarts."
-        )
-        .into(),
-        BanKept::WriteFailed { error } => format!(
-            "{why} Writing it to blocked_addresses in {path} failed ({error}), so it holds only \
-             until dux restarts."
-        )
-        .into(),
+        BanKept::ListFull { max } => dux_core::status_text![
+            why,
+            " blocked_addresses in ",
+            n(path),
+            format!(
+                " already has {max} entries (max_blocked_addresses), so the block was not written \
+                 there: it holds until dux restarts."
+            ),
+        ],
+        BanKept::WriteFailed { error } => dux_core::status_text![
+            why,
+            " Writing it to blocked_addresses in ",
+            n(path),
+            format!(" failed ({error}), so it holds only until dux restarts."),
+        ],
     }
 }
 
@@ -290,15 +302,15 @@ fn unverified_limit_sentence(ip: IpAddr, why: Unverified, failures: u32, path: &
         ),
     };
     dux_core::status_text![
-        format!(
-            "{failures} failed sign-ins came {came} claiming to be {ip}. dux did not add it to \
-             blocked_addresses because it could not verify that address ("
-        ),
+        format!("{failures} failed sign-ins came {came} claiming to be "),
+        n(ip),
+        ". dux did not add it to blocked_addresses because it could not verify that address (",
         because,
-        format!(
-            "); it keeps slowing those sign-ins down. {trust}, add {ip} to blocked_addresses \
-             in the [server.auth] section of {path} by hand and reload the config."
-        )
+        format!("); it keeps slowing those sign-ins down. {trust}, add "),
+        n(ip),
+        " to blocked_addresses in the [server.auth] section of ",
+        n(path),
+        " by hand and reload the config."
     ]
 }
 
@@ -334,13 +346,16 @@ pub(crate) fn own_entries(entries: &[String], own: &[IpAddr]) -> Vec<(String, Ip
         .collect()
 }
 
-fn own_entry_sentence(entry: &str, ip: IpAddr) -> String {
-    format!(
-        "blocked_addresses in [server.auth] has \"{entry}\", which covers {ip}, an address of \
-         this machine. dux never applies the blocklist to this machine's own addresses or to \
-         loopback (tailscale serve relays every tailnet device through it), so that part of the \
-         entry never refuses anyone."
-    )
+fn own_entry_sentence(entry: &str, ip: IpAddr) -> StatusText {
+    dux_core::status_text![
+        "blocked_addresses in [server.auth] has ",
+        n(entry),
+        ", which covers ",
+        n(ip),
+        ", an address of this machine. dux never applies the blocklist to this machine's own \
+         addresses or to loopback (tailscale serve relays every tailnet device through it), so \
+         that part of the entry never refuses anyone."
+    ]
 }
 
 /// What dux says when a raw TCP forward onto its port appears.
@@ -388,14 +403,32 @@ impl ExposedWarning {
 mod tests {
     use super::*;
 
-    /// The names a sentence carries as chips.
+    /// The names a sentence carries as bare chips, never a command in quotes.
     fn names(text: &StatusText) -> Vec<String> {
         text.segments()
             .expect("built from parts")
             .iter()
             .filter_map(|segment| match segment {
-                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
-                dux_core::prose::ProseSegment::Text(_) => None,
+                dux_core::prose::ProseSegment::Name {
+                    name,
+                    quoted: false,
+                    ..
+                } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Name { quoted: true, .. }
+                | dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The commands a sentence carries as quoted chips.
+    fn commands_in(text: &StatusText) -> Vec<String> {
+        text.segments()
+            .expect("built from parts")
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, quoted: true } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Name { quoted: false, .. }
+                | dux_core::prose::ProseSegment::Text(_) => None,
             })
             .collect()
     }
@@ -427,11 +460,71 @@ mod tests {
             ),
         ] {
             assert!(!text.contains('`'), "{text}");
-            assert_eq!(names(&text), commands, "{text}");
+            assert_eq!(commands_in(&text), commands, "{text}");
             for command in commands {
                 assert!(text.contains(&format!("\"{command}\"")), "{text}");
             }
         }
+    }
+
+    /// The config file's path, a blocked address and a blocked entry are names,
+    /// so the status line and the browser draw them as chips, never as plain
+    /// text or in quote marks.
+    #[test]
+    fn a_warning_names_the_config_path_and_every_address_and_entry_as_a_chip() {
+        let config = "/home/me/.config/dux/config.toml";
+        let entry = "2001:db8:1:2::/64";
+        for (letter, kept) in [
+            ("in config", BanKept::InConfig),
+            ("list full", BanKept::ListFull { max: 3 }),
+            (
+                "write failed",
+                BanKept::WriteFailed {
+                    error: "disk full".into(),
+                },
+            ),
+        ] {
+            let text = blocked_sentence(entry, 5, config, &kept);
+            assert_eq!(names(&text), vec![entry, config], "{letter}: {text}");
+            assert!(
+                !text.contains(&format!("\"{entry}\"")),
+                "{letter}: a blocked entry is never quoted: {text}"
+            );
+        }
+        let unverified = unverified_limit_sentence(
+            "203.0.113.9".parse().unwrap(),
+            Unverified::UnconfirmedProxy,
+            10,
+            config,
+        );
+        let named = names(&unverified);
+        assert!(
+            named.iter().any(|name| name == "203.0.113.9"),
+            "the address it refused to write is a chip: {unverified}"
+        );
+        assert_eq!(
+            named
+                .iter()
+                .filter(|name| name.as_str() == "203.0.113.9")
+                .count(),
+            2,
+            "both mentions of the address are chips: {unverified}"
+        );
+        assert!(
+            named.iter().any(|name| name == config),
+            "so is the config file's path: {unverified}"
+        );
+        // A single address, never a range, is a chip in a blocked warning too.
+        let single = "203.0.113.7";
+        let blocked = blocked_sentence(single, 3, config, &BanKept::InConfig);
+        assert_eq!(names(&blocked), vec![single, config], "{blocked}");
+        assert!(
+            !blocked.contains(&format!("\"{single}\"")),
+            "a blocked address is never quoted: {blocked}"
+        );
+        let own = own_entry_sentence("192.0.2.0/24", "192.0.2.10".parse().unwrap());
+        assert_eq!(names(&own), vec!["192.0.2.0/24", "192.0.2.10"], "{own}");
+        assert!(!own.contains('"'), "a blocked entry is never quoted: {own}");
     }
 
     #[test]

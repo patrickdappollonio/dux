@@ -80,13 +80,19 @@ async fn list_startup_logs(
     match state.engine.session_startup_log_context(id.clone()).await {
         Err(unanswered) => unanswered.into_response(),
         Ok(None) => unknown_session(),
-        Ok(Some((paths, project_id))) => {
+        Ok(Some((paths, Some(project_id)))) => {
             let scope = StartupCommandLogScope::Agent {
                 project_id,
                 session_id: id,
             };
             listed_logs(paths, scope).await
         }
+        // A standalone agent has no project and so no startup command to log.
+        Ok(Some((_, None))) => Json(StartupLogsReply {
+            entries: Vec::new(),
+            selected: None,
+        })
+        .into_response(),
     }
 }
 
@@ -146,13 +152,15 @@ async fn read_startup_log(
     match state.engine.session_startup_log_context(id.clone()).await {
         Err(unanswered) => unanswered.into_response(),
         Ok(None) => unknown_session(),
-        Ok(Some((paths, project_id))) => {
+        Ok(Some((paths, Some(project_id)))) => {
             let scope = StartupCommandLogScope::Agent {
                 project_id,
                 session_id: id,
             };
             named_log(paths, scope, query.name).await
         }
+        // A standalone agent has no project and so no startup command to log.
+        Ok(Some((_, None))) => unknown_startup_log(&query.name),
     }
 }
 
@@ -689,6 +697,53 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         // Drain the body so the response is fully consumed.
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// A standalone agent runs in a folder of the user's, so it has no project and
+    /// no startup-command logs. Asking for them answers an empty list (and for one
+    /// file, that the log is not there), never that the agent is not there.
+    #[tokio::test]
+    async fn a_standalone_agents_logs_are_empty_without_calling_the_agent_missing() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let mut standalone = crate::test_support::sample_agent("standalone");
+        standalone.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(tmp.path().to_string_lossy().into_owned()),
+        );
+        engine.sessions.push(standalone);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        let (status, _headers, body) =
+            get_answer(app.clone(), "/api/v1/sessions/standalone/startup-logs").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entries"], serde_json::json!([]));
+        assert_eq!(body["selected"], serde_json::Value::Null);
+
+        let (status, headers, body) = get_answer(
+            app.clone(),
+            "/api/v1/sessions/standalone/startup-logs/content?name=run.log",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(
+            header_str(&headers, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("startup-log"),
+            "the answer is about the log, not about the agent"
+        );
+
+        // An id that matches no agent still answers as it did.
+        let (status, headers, _body) =
+            get_answer(app.clone(), "/api/v1/sessions/ghost/startup-logs").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            header_str(&headers, dux_core::answer::SUBJECT_HEADER),
+            Some("session")
+        );
     }
 
     /// A read failure must not hand the client the absolute path it failed on.

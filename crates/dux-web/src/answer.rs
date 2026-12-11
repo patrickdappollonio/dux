@@ -218,23 +218,19 @@ impl IntoResponse for Answer {
         if let Some(seconds) = self.retry_after {
             headers.push((header::RETRY_AFTER, seconds.to_string()));
         }
-        // A row another device drives is answered with its one sentence alone,
-        // which the browser shows as it is.
-        let mut response = if self.reason == Reason::Driven {
-            (status, self.message).into_response()
-        } else {
-            let mut body = serde_json::Map::new();
-            body.insert("error".to_string(), self.reason.token().into());
-            body.insert("message".to_string(), self.message.into());
-            if let Some(segments) = self.segments {
-                body.insert(
-                    "segments".to_string(),
-                    serde_json::to_value(segments).unwrap_or_default(),
-                );
-            }
-            body.extend(self.data);
-            (status, axum::Json(body)).into_response()
-        };
+        // Every answer carries its reason in `error` and its sentence in `message`,
+        // with the parts the sentence names in `segments`.
+        let mut body = serde_json::Map::new();
+        body.insert("error".to_string(), self.reason.token().into());
+        body.insert("message".to_string(), self.message.into());
+        if let Some(segments) = self.segments {
+            body.insert(
+                "segments".to_string(),
+                serde_json::to_value(segments).unwrap_or_default(),
+            );
+        }
+        body.extend(self.data);
+        let mut response = (status, axum::Json(body)).into_response();
         for (name, value) in headers {
             match HeaderValue::from_str(&value) {
                 Ok(value) => {
@@ -598,20 +594,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_driven_answer_is_one_plain_sentence() {
+    async fn a_driven_answer_uses_the_one_body_shape() {
         let (status, headers, body) = read(
-            Answer::new(Reason::Driven, "This agent is being driven from a phone.")
-                .done([DonePart::Title]),
+            Answer::prose(
+                Reason::Driven,
+                Prose::new()
+                    .text("This agent is being driven from ")
+                    .name("Chrome on Linux")
+                    .text("."),
+            )
+            .done([DonePart::Title]),
         )
         .await;
         assert_eq!(status, StatusCode::LOCKED);
         assert_eq!(header(&headers, REASON_HEADER), Some("driven"));
         assert_eq!(header(&headers, DONE_HEADER), Some("title"));
-        assert!(
-            header(&headers, "content-type").is_some_and(|kind| kind.starts_with("text/plain")),
-            "{headers:?}"
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("the JSON body");
+        assert_eq!(body["error"], "driven");
+        assert_eq!(
+            body["message"],
+            "This agent is being driven from Chrome on Linux."
         );
-        assert_eq!(body, b"This agent is being driven from a phone.");
+        assert_eq!(
+            body["segments"],
+            serde_json::json!([
+                "This agent is being driven from ",
+                { "name": "Chrome on Linux", "quoted": false },
+                "."
+            ])
+        );
     }
 
     #[tokio::test]

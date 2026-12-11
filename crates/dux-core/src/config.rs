@@ -178,6 +178,7 @@ pub struct Defaults {
     /// The global fallback provider for new agents in projects with no override.
     pub provider: String,
     /// The directory the project browser opens in.
+    #[serde(default, deserialize_with = "deserialize_blank_as_none")]
     pub start_directory: Option<String>,
     /// The folder dux creates new standalone agents' folders in. Unset or
     /// empty means the `agents` folder inside dux's own folder.
@@ -2139,13 +2140,10 @@ impl Default for ServerConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            // These must stay equal to the `UiConfig` literal inside
-            // `Config::default()`. `[ui]` carries `#[serde(default)]`, so a config
-            // whose `[ui]` table omits a width fills it from here, while a fresh
-            // install writes the value the canonical template renders from
-            // `Config::default()`. When the two disagree the same setting has two
-            // defaults depending on how the user arrived, and `dux config diff`
-            // reports a width the user never wrote as changed.
+            // The one list of `[ui]` defaults. `[ui]` carries `#[serde(default)]`,
+            // so a config whose `[ui]` table omits a width fills it from here, and
+            // `Config::default()` takes the values a fresh install writes from the
+            // same place.
             left_width_pct: 20,
             right_width_pct: 23,
             terminal_dock_pct: 50,
@@ -2932,49 +2930,7 @@ impl Default for Config {
             startup_command_terminal: StartupCommandTerminalConfig::default(),
             logging: LoggingConfig::default(),
             projects: Vec::new(),
-            ui: UiConfig {
-                left_width_pct: 20,
-                right_width_pct: 23,
-                terminal_dock_pct: 50,
-                empty_project_separator_min_projects: 5,
-                staged_pane_height_pct: 50,
-                commit_pane_height_pct: 40,
-                agent_scrollback_lines: 10_000,
-                agent_tabs_max: DEFAULT_AGENT_TABS_MAX,
-                status_clear_seconds: 6,
-                branch_sync_interval: 30,
-                show_diff_line_numbers: false,
-                diff_tab_width: 4,
-                github_integration: true,
-                pr_poll_interval_seconds: DEFAULT_PR_POLL_INTERVAL_SECONDS,
-                pr_poll_inactive_interval_seconds: DEFAULT_PR_POLL_INACTIVE_INTERVAL_SECONDS,
-                pr_history_branches_per_cycle: DEFAULT_PR_HISTORY_BRANCHES_PER_CYCLE,
-                pr_settled_recheck_seconds: DEFAULT_PR_SETTLED_RECHECK_SECONDS,
-                github_probe_interval_secs: DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS,
-                copy_on_select: true,
-                terminal_font_family: String::new(),
-                terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
-                compose_bar: ComposeBarMode::Auto.as_str().to_string(),
-                mobile_accessory_bar: true,
-                upload_directory: DEFAULT_UPLOAD_DIRECTORY.to_string(),
-                upload_write_gitignore: true,
-                upload_pasted_text_chars: DEFAULT_UPLOAD_PASTED_TEXT_CHARS,
-                attention_grace_seconds: 3,
-                auto_reopen_agents: false,
-                show_changes_pane: true,
-                always_show_tab_strip: false,
-                tab_reaches_agent: false,
-                extended_keys: ExtendedKeysMode::Auto.as_str().to_string(),
-                attention_indicator: true,
-                attention_on_bell: true,
-                disable_automated_welcome_screen: false,
-                disable_release_notes: false,
-                pr_banner_position: "top".to_string(),
-                hide_finished_pull_requests: false,
-                agent_sort: "active".to_string(),
-                theme: crate::theme::DEFAULT_THEME_NAME.to_string(),
-                nerd_font_icons: false,
-            },
+            ui: UiConfig::default(),
             capabilities: CapabilitiesConfig::default(),
             editor: EditorConfig::default(),
             cli: CliConfig::default(),
@@ -4965,8 +4921,9 @@ pub fn start_check(config: &Config) -> Result<()> {
 }
 
 /// The problems with `config`'s log files at `paths`: `[logging] path` or `[server]
-/// log_path` naming a file dux keeps for itself, which the log would be written into.
-/// Both surfaces refuse to start, and to reload, with any of them.
+/// log_path` naming a file dux keeps for itself, or the other log's file, which the
+/// log would be written into. Both surfaces refuse to start, and to reload, with any
+/// of them.
 pub(crate) fn log_path_problems(config: &Config, paths: &DuxPaths) -> Vec<StartProblem> {
     use crate::config_auth::Problem;
     // A file as the system finds it: through every link when it exists, else
@@ -4997,22 +4954,31 @@ pub(crate) fn log_path_problems(config: &Config, paths: &DuxPaths) -> Vec<StartP
         crate::client::remotes::remotes_path(&paths.root),
         resolve_control_socket(&paths.root, &config.server.control_socket),
     ];
-    let dux_log = [
-        paths.root.join("dux.log"),
-        crate::logger::resolve_log_path(&config.logging, paths),
-    ];
+    let dux_log = paths.root.join("dux.log");
+    let logging = crate::logger::resolve_log_path(&config.logging, paths);
+    let server_log = crate::logger::resolve_server_log_path(&config.server, paths);
+    // The logging path may name the dux log's own file, so the server log's file
+    // counts as the other's only when it is not that, and it is then the logging
+    // path that is named: the server log's file is where a written logging path
+    // would move the dux log.
+    let mut logging_forbidden = own.to_vec();
+    if identity(&server_log) != identity(&dux_log) {
+        logging_forbidden.push(server_log.clone());
+    }
+    let mut server_forbidden = own.to_vec();
+    server_forbidden.push(dux_log);
     let logs = [
         (
             ["logging", "path"],
             "[logging] path",
-            crate::logger::resolve_log_path(&config.logging, paths),
-            &own[..],
+            logging,
+            logging_forbidden.as_slice(),
         ),
         (
             ["server", "log_path"],
             "[server] log_path",
-            crate::logger::resolve_server_log_path(&config.server, paths),
-            &[&own[..], &dux_log[..]].concat()[..],
+            server_log,
+            server_forbidden.as_slice(),
         ),
     ];
     let mut problems = Vec::new();
@@ -7185,6 +7151,12 @@ mod tests {
                 "server",
                 "ctl.sock".to_string(),
                 Some(("[server] log_path", "ctl.sock")),
+            ),
+            // The server log's own file, which the logging path would replace.
+            (
+                "logging",
+                "server.log".to_string(),
+                Some(("[logging] path", "server.log")),
             ),
             ("logging", "dux.log".to_string(), None),
             ("logging", String::new(), None),
@@ -9391,6 +9363,20 @@ mod agent_tabs_cap_tests {
             effective_pr_poll_inactive_interval_seconds(MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS),
             MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS,
             "the ceiling itself is allowed"
+        );
+    }
+
+    /// One list of `[ui]` defaults: a fresh install writes the values
+    /// `UiConfig::default()` holds, and a config whose `[ui]` omits a key reads
+    /// the same ones. `Config::default()`'s `[ui]` is compared by value, so a
+    /// second default list that disagrees with it is caught however it is
+    /// written.
+    #[test]
+    fn a_ui_default_comes_from_ui_config_default_alone() {
+        assert_eq!(
+            Config::default().ui,
+            UiConfig::default(),
+            "Config::default() must hold the same [ui] as UiConfig::default()"
         );
     }
 

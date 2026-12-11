@@ -32,7 +32,7 @@ use super::{
     BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode, CloneProjectFocus,
     ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmNonDefaultBranchFocus,
     CpuWindow, DeleteAgentFocus, DeleteAgentTarget, DeleteWorktreeFocus, DiffRowCache,
-    FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
+    DiscardFileFate, FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
     KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind, LeftItem, Listing,
     MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus,
     OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget,
@@ -46,7 +46,7 @@ use crate::config::MacroSurface;
 use crate::git;
 use crate::keybindings::{Action, HintContext};
 use crate::model::{AgentSession, ChangedFile, CompanionTerminalStatus, Project, SessionSurface};
-use crate::numeric::{u64_to_f64, u128_to_u64_wrapping, usize_to_u16_wrapping};
+use crate::numeric::{u32_to_usize, u64_to_f64, u128_to_u64_wrapping, usize_to_u16_wrapping};
 use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::theme::Theme;
@@ -342,8 +342,46 @@ struct PrCloneLayout {
     question_lines: Vec<Line<'static>>,
     /// Whether the review-copy box shows.
     has_box: bool,
+    /// The folder check's answer, wrapped to the form's width.
+    status_lines: Vec<Line<'static>>,
     /// Every row's height, top to bottom.
     rows: [u16; 17],
+}
+
+impl PrCloneLayout {
+    /// The rows the form draws, its frame included.
+    fn height(&self) -> u16 {
+        self.rows.iter().sum::<u16>().saturating_add(2)
+    }
+
+    /// Drop the offer's opening prose, then the title-and-branch line, then the
+    /// blank gaps between the controls, then the fields' top and bottom
+    /// borders: on a terminal too short for the whole form the fields' input
+    /// rows, the buttons and the folder check's answer keep their rows.
+    fn fit(&mut self, available: u16) {
+        if self.height() <= available {
+            return;
+        }
+        self.body.clear();
+        self.rows[0] = 0;
+        self.rows[1] = 0;
+        if self.height() <= available {
+            return;
+        }
+        self.facts_lines.clear();
+        self.rows[2] = 0;
+        if self.height() <= available {
+            return;
+        }
+        for row in [4, 9, 11, 15] {
+            self.rows[row] = 0;
+        }
+        if self.height() <= available {
+            return;
+        }
+        self.rows[6] = 1;
+        self.rows[8] = 1;
+    }
 }
 
 /// The plain clone form's rows inside its frame: the labelled fields, a
@@ -424,18 +462,19 @@ fn render_macro_body_lines(frame: &mut Frame<'_>, text_inner: Rect, input: &Text
 }
 
 /// Paint the fullscreen startup log's visible rows from `scroll` down, in the search
-/// style where the row matches `query` and inside a live selection.
+/// style where the row matches `query` and inside a live selection, whose row 0
+/// is log row `base`.
 fn paint_startup_log_rows(
     frame: &mut Frame<'_>,
     term_area: Rect,
-    (lines, scroll): (&[String], u16),
+    (lines, scroll): (&[String], u32),
     query: &str,
     theme: &Theme,
-    selection: Option<&crate::app::TerminalSelection>,
+    (selection, base): (Option<&crate::app::TerminalSelection>, u32),
 ) {
     for (row, line) in lines
         .iter()
-        .skip(usize::from(scroll))
+        .skip(u32_to_usize(scroll))
         .take(usize::from(term_area.height))
         .enumerate()
     {
@@ -449,9 +488,11 @@ fn paint_startup_log_rows(
             if col >= term_area.width {
                 break;
             }
+            let log_row = scroll.saturating_add(u32::from(usize_to_u16_wrapping(row)));
             let selected = selection.is_some_and(|selection| {
                 selection.anchor != selection.end
-                    && selection.contains(scroll + usize_to_u16_wrapping(row), col)
+                    && crate::app::input::startup_log_selection_row(base, log_row)
+                        .is_some_and(|row| selection.contains(row, col))
             });
             let style = if selected {
                 theme.selection_style()
@@ -1388,21 +1429,7 @@ fn checkout_default_label(default_branch: &str) -> Prose {
 /// The delete-agent branch checkbox label, naming every branch it would delete; a
 /// drifted agent gives up two branches, so the label names two.
 pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
-    let mut label = Prose::new();
-    match branches {
-        [] => {}
-        [branch] => label = dux_core::delete_agent_prose::current_branch_label_prose(branch),
-        _ => {
-            label.push_text("Also delete the branches ");
-            for (index, branch) in branches.iter().enumerate() {
-                if index > 0 {
-                    label.push_text(" and ");
-                }
-                label.push_name(*branch);
-            }
-        }
-    }
-    label
+    dux_core::leftover_folders::branch_checkbox_label_prose(branches)
 }
 
 /// The sentence saying the branch was never dux's to delete, `None` for one dux
@@ -1508,6 +1535,11 @@ pub(super) const DELETE_WORKTREE_DIRTY: &str = "This worktree has uncommitted ch
 /// checkbox is otherwise unexplained.
 pub(super) const DELETE_WORKTREE_DETACHED: &str = "This worktree is not on a branch, so there is no branch to keep or delete. Only \
      the working directory is removed.";
+
+/// A worktree dux could not check: removal is forced, so it is listed as
+/// possibly holding work, and git's reason follows this lead.
+pub(super) const DELETE_WORKTREE_UNCHECKED: &str =
+    "dux could not check this worktree for uncommitted changes, so some may go with it: ";
 
 #[cfg(test)]
 pub(super) fn delete_worktree_branch_line(
@@ -2279,9 +2311,6 @@ impl App {
         self.render_files(frame, right);
         self.render_footer(frame, footer);
         self.render_overlay(frame);
-        // Last, with this frame's rects recorded: startup-log surfaces index text
-        // wrapped at one width, so a width change retires them before a key can act.
-        self.reconcile_startup_log_wrap_width();
     }
 
     fn render_header(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -3448,6 +3477,9 @@ impl App {
     }
 
     fn render_diff(&mut self, frame: &mut Frame<'_>, area: Rect, focused: FocusState) {
+        // A visible diff means no agent's tab strip is drawn, so the pills a
+        // previous frame recorded are not on screen and must not take a click.
+        self.agent_tab_regions.clear();
         let (lines, scroll, gutter_width) = match &self.center_mode {
             CenterMode::Diff {
                 lines,
@@ -5226,10 +5258,21 @@ impl App {
             let block = self.themed_block("", focused);
             let unstaged_rows = self.changes_row_count(RightSection::Unstaged);
             let total = unstaged_rows + self.changes_row_count(RightSection::Staged);
+            // The rail is the two sections laid end to end, so the cursor's
+            // place in it is its own section's index shifted past the unstaged
+            // rows, as `selected_changes_row` reads that index.
+            let rail_index = match self.right_section {
+                RightSection::Staged => {
+                    (unstaged_rows + self.files_index).min(total.saturating_sub(1))
+                }
+                RightSection::Unstaged | RightSection::CommitInput => {
+                    self.files_index.min(total.saturating_sub(1))
+                }
+            };
             // The rail is one status glyph per row, but a row is still a row: slice to
             // the visible window exactly as the full pane does.
             let viewport = usize::from(block.inner(area).height);
-            let window_start = list_window_start(total, Some(self.files_index), viewport);
+            let window_start = list_window_start(total, Some(rail_index), viewport);
             let window_end = window_start.saturating_add(viewport).min(total);
             let rows: Vec<_> = self
                 .changes_rows_window(
@@ -5257,8 +5300,8 @@ impl App {
                     )))
                 })
                 .collect();
-            let mut state = ListState::default()
-                .with_selected(Some(self.files_index.saturating_sub(window_start)));
+            let mut state =
+                ListState::default().with_selected(Some(rail_index.saturating_sub(window_start)));
             StatefulWidget::render(
                 List::new(items)
                     .block(block)
@@ -5458,7 +5501,7 @@ impl App {
     }
 
     fn render_changes_rows(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         list_area: Rect,
         section: RightSection,
@@ -5475,7 +5518,7 @@ impl App {
         // files would otherwise allocate and measure every row on every frame.
         let selected = is_active_section.then_some(self.files_index);
         let viewport = usize::from(list_area.height);
-        let window_start = list_window_start(row_count, selected, viewport);
+        let window_start = self.advance_changes_window(section, selected, row_count, viewport);
         let window_end = window_start.saturating_add(viewport).min(row_count);
         let items = self
             .changes_rows_window(section, window_start, window_end)
@@ -5533,6 +5576,35 @@ impl App {
                 .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
         );
         StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+    }
+
+    /// The first row a changes list draws: the window it drew last frame, moved
+    /// only as far as the selection on screen needs, so a click above the
+    /// selection selects the row aimed at instead of scrolling it away.
+    fn advance_changes_window(
+        &mut self,
+        section: RightSection,
+        selected: Option<usize>,
+        row_count: usize,
+        viewport: usize,
+    ) -> usize {
+        let start = match section {
+            RightSection::Staged => &mut self.staged_window_start,
+            _ => &mut self.unstaged_window_start,
+        };
+        if viewport == 0 || row_count == 0 {
+            *start = 0;
+            return 0;
+        }
+        if let Some(selected) = selected.map(|index| index.min(row_count - 1)) {
+            if selected < *start {
+                *start = selected;
+            } else if selected >= start.saturating_add(viewport) {
+                *start = selected + 1 - viewport;
+            }
+        }
+        *start = (*start).min(row_count.saturating_sub(viewport));
+        *start
     }
 
     fn render_empty_plain_folder_card(&mut self, frame: &mut Frame<'_>, list_area: Rect) {
@@ -5602,15 +5674,31 @@ impl App {
     }
 
     /// The changes list's `/` search row, ruled off from the rows under it.
-    fn render_files_search_row(&self, frame: &mut Frame<'_>, area: Rect) {
-        let query = format!("/ {}", self.files_search.text);
-        Paragraph::new(query)
-            .block(
-                Block::default()
-                    .borders(Borders::BOTTOM)
-                    .border_style(Style::default().fg(self.theme.border_normal)),
-            )
-            .render(area, frame.buffer_mut());
+    fn render_files_search_row(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        // The field's own row inside the two-row area, whose second row is the
+        // frame's bottom border; the shared renderer pads it with the "/ " prefix.
+        let text_area = Rect { height: 1, ..area };
+        self.mouse_layout.files_search = Some(text_area);
+        let focused = if self.files_search_active {
+            FocusState::Focused
+        } else {
+            FocusState::Unfocused
+        };
+        Paragraph::new(render_single_line_field(
+            "/ ",
+            &self.files_search.text,
+            self.files_search.cursor,
+            self.theme.input_cursor_fg,
+            self.theme.input_cursor_bg,
+            focused,
+            text_area.width,
+        ))
+        .block(
+            Block::default()
+                .borders(Borders::BOTTOM)
+                .border_style(Style::default().fg(self.theme.border_normal)),
+        )
+        .render(area, frame.buffer_mut());
     }
 
     /// One file or folder row of the changes list: its status, its place in the
@@ -7705,7 +7793,7 @@ impl App {
         // Dirtiness and the holding agent appear here because the web's list
         // carries both; the two managers show the same facts.
         let mut suffix_spans = Vec::new();
-        if entry.dirty {
+        if entry.dirty.has_uncommitted_work() {
             suffix_spans.push(Span::styled(
                 "  uncommitted changes",
                 Style::default().fg(self.theme.warning_fg),
@@ -8110,7 +8198,15 @@ impl App {
                 Style::default().fg(self.theme.warning_fg),
             ),
         ]));
-        if prompt.dirty {
+        if let Some(reason) = prompt.dirty.unchecked_reason() {
+            body_lines.push(Line::from(Span::styled(
+                format!(
+                    " {DELETE_WORKTREE_UNCHECKED}{}.",
+                    reason.trim_end_matches('.')
+                ),
+                Style::default().fg(self.theme.warning_fg),
+            )));
+        } else if prompt.dirty.has_uncommitted_work() {
             body_lines.push(Line::from(Span::styled(
                 format!(" {DELETE_WORKTREE_DIRTY}"),
                 Style::default().fg(self.theme.warning_fg),
@@ -9178,13 +9274,25 @@ impl App {
             return;
         };
         let targets = confirm_prompt.target_ids.len();
-        let (agent_count, terminal_count) = confirm_prompt.target_ids.iter().fold(
-            (0usize, 0usize),
-            |(agents, terminals), target_id| match target_id {
-                RuntimeTargetId::Agent(_) | RuntimeTargetId::Tab(_) => (agents + 1, terminals),
-                RuntimeTargetId::Terminal(_) => (agents, terminals + 1),
-            },
-        );
+        // A tab is a provider session inside its agent, so killing one costs
+        // that agent, exactly as the agent's own row does: the count is of
+        // agents, never of the tabs picked inside them.
+        let mut agents: Vec<String> = Vec::new();
+        let mut terminal_count = 0usize;
+        for target_id in &confirm_prompt.target_ids {
+            match target_id {
+                RuntimeTargetId::Agent(session_id) => agents.push(session_id.clone()),
+                RuntimeTargetId::Tab(tab_id) => agents.push(
+                    self.engine
+                        .owning_session_for_tab(tab_id)
+                        .unwrap_or_else(|| tab_id.clone()),
+                ),
+                RuntimeTargetId::Terminal(_) => terminal_count += 1,
+            }
+        }
+        agents.sort_unstable();
+        agents.dedup();
+        let agent_count = agents.len();
         let mut summary = Vec::new();
         if agent_count > 0 {
             summary.push(count_of(agent_count, "agent"));
@@ -10144,6 +10252,7 @@ impl App {
             file_path,
             kind,
             plain_folder,
+            fate,
             focus,
         } = &self.prompt
         else {
@@ -10153,7 +10262,7 @@ impl App {
         let lines = if plain_folder {
             self.plain_folder_discard_body(file_path, kind)
         } else {
-            self.discard_file_body(file_path, kind)
+            self.discard_file_body(file_path, kind, *fate)
         };
         let deletes_folder = !plain_folder && *kind != dux_core::model::ChangedFileKind::File;
         let (cancel, act) = confirm_focus_buttons(
@@ -10215,10 +10324,23 @@ impl App {
         lines
     }
 
+    /// What a single file's discard does to it, in the dialog's words.
+    fn discard_file_note(fate: DiscardFileFate) -> &'static str {
+        match fate {
+            DiscardFileFate::Delete => {
+                " A file git does not track will be permanently DELETED from disk."
+            }
+            DiscardFileFate::Restore => {
+                " A tracked file will be restored to its last committed state."
+            }
+        }
+    }
+
     fn discard_file_body(
         &self,
         file_path: &str,
         kind: &dux_core::model::ChangedFileKind,
+        fate: DiscardFileFate,
     ) -> Vec<Line<'static>> {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
@@ -10262,9 +10384,13 @@ impl App {
         let mut bare_note: Option<Line<'static>> = None;
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
-            dux_core::model::ChangedFileKind::File
-            | dux_core::model::ChangedFileKind::Symlink
-            | dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
+                // A file's discard is a delete of an untracked file or a
+                // restore of a tracked one, so the dialog names the one that
+                // will happen to this file.
+                notes.push(Self::discard_file_note(fate).to_string());
+            }
+            dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
                 if contents.nested_repositories > 0 {
                     notes.push(format!(
@@ -10612,27 +10738,8 @@ impl App {
         else {
             return;
         };
-        let location_label = match location {
-            crate::git::BranchLocation::Local => "local",
-            crate::git::BranchLocation::Remote => "remote",
-        };
-        let mut lines = vec![Line::from("")];
-        lines.push(Line::from(vec![
-            Span::raw(" A "),
-            Span::raw(location_label),
-            Span::raw(" branch named "),
-            name_chip(branch_name, &self.theme),
-        ]));
-        lines.push(Line::from(" already exists."));
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            " A new worktree will be created using this branch,",
-            Style::default().fg(self.theme.warning_fg),
-        )));
-        lines.push(Line::from(Span::styled(
-            " allowing you to continue working on it.",
-            Style::default().fg(self.theme.warning_fg),
-        )));
+        let body = dux_core::use_existing_branch_prose::attach_body_prose(branch_name, *location);
+        let lines = self.prose_body(&body);
         // "Use Existing" reuses a branch that already exists and is not
         // destructive, so it shares the Confirm kind with Cancel.
         let (cancel, act) = confirm_focus_buttons(
@@ -10900,7 +11007,9 @@ impl App {
         let checkbox = Checkbox::new(checkbox_label)
             .checked(CheckMark::from(*randomize_name))
             .state(checkbox_state);
-        let checkbox_height = checkbox.height_at(inner_width).saturating_add(1);
+        let hint_rows =
+            u16::try_from(self.clone_pet_name_hint_lines(inner_width).len()).unwrap_or(u16::MAX);
+        let checkbox_height = checkbox.height_at(inner_width).saturating_add(hint_rows);
         let area = self.centered_modal_exact(dialog_width, 17 + checkbox_height, frame.area());
         let inner = self
             .open_modal_frame(frame, "Clone a Repository", area)
@@ -10947,19 +11056,13 @@ impl App {
             *focus,
         );
 
-        let (checkbox_rect, _) = self.render_overlay_checkbox(
+        let checkbox_rect = self.render_wrapped_checkbox_hint(
             frame,
             checkbox_area,
             checkbox_label,
             CheckMark::from(*randomize_name),
             checkbox_state,
-            Some(Line::from(Span::styled(
-                format!(
-                    "{}Fills the name with a fresh pet-tool name",
-                    Checkbox::indent()
-                ),
-                Style::default().fg(self.theme.hint_desc_fg),
-            ))),
+            self.clone_pet_name_hint_lines(checkbox_area.width),
         );
 
         Paragraph::new(self.clone_project_hints(*focus, hint_area.width))
@@ -10986,8 +11089,15 @@ impl App {
         input: &TextInput,
         focused: FocusState,
     ) -> Rect {
+        // A field given fewer rows than its ring keeps its input row between
+        // the side edges.
+        let borders = if area.height < 3 {
+            Borders::LEFT | Borders::RIGHT
+        } else {
+            Borders::ALL
+        };
         let block = Block::default()
-            .borders(Borders::ALL)
+            .borders(borders)
             .border_set(border::ROUNDED)
             .border_style(self.theme.overlay_field_border_style(focused));
         let text_rect = block.inner(area);
@@ -11058,15 +11168,19 @@ impl App {
         };
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
-        let hint_style = Style::default().fg(self.theme.hint_desc_fg);
         let label_style = Style::default().fg(self.theme.input_label_fg);
+        let mut layout = self.pr_clone_layout(form, &agent_name.text, inner_width);
+        // The form must fit above the key-hint bar and status line: the offer's
+        // prose yields so the controls and the folder check's answer stay whole.
+        layout.fit(self.dim_overlay_area(frame.area()).height);
         let PrCloneLayout {
             body,
             facts_lines,
             question_lines,
             has_box,
+            status_lines,
             rows,
-        } = self.pr_clone_layout(form, &agent_name.text, inner_width);
+        } = layout;
         let review_label = PR_REVIEW_COPY_LABEL;
         let height = rows.iter().sum::<u16>().saturating_add(2);
         let area = self.centered_modal_exact(dialog_width, height, frame.area());
@@ -11130,9 +11244,7 @@ impl App {
             .has_projects
             .then(|| self.render_choose_existing_button(frame, areas[13], *focus));
 
-        if let Some(status) = self.pr_clone_status(form, hint_style) {
-            Paragraph::new(Line::from(status)).render(areas[14], frame.buffer_mut());
-        }
+        Paragraph::new(status_lines).render(areas[14], frame.buffer_mut());
 
         Paragraph::new(self.pr_clone_hints(form, *focus, areas[16].width))
             .render(areas[16], frame.buffer_mut());
@@ -11211,6 +11323,10 @@ impl App {
         };
         let body_height = u16::try_from(body.len()).unwrap_or(u16::MAX);
         let facts_height = u16::try_from(facts_lines.len()).unwrap_or(u16::MAX);
+        let status_lines = self.pr_clone_status_lines(form, hint_style, inner_width);
+        // The row keeps its height when there is nothing to say, so the form
+        // never moves under the pointer.
+        let status_height = u16::try_from(status_lines.len()).unwrap_or(u16::MAX).max(1);
 
         let rows = [
             body_height,            // 0 body
@@ -11227,7 +11343,7 @@ impl App {
             box_gap,                // 11 gap
             review_checkbox_height, // 12 box
             choose_height,          // 13 gap and button
-            1,                      // 14 form error or checking
+            status_height,          // 14 form error or checking
             1,                      // 15 gap
             1,                      // 16 hints
         ];
@@ -11236,6 +11352,7 @@ impl App {
             facts_lines,
             question_lines,
             has_box,
+            status_lines,
             rows,
         }
     }
@@ -11248,11 +11365,12 @@ impl App {
     ) -> Rect {
         let choose_label = PR_CHOOSE_EXISTING_LABEL;
         let width = button_width_for(choose_label).min(area.width);
+        let height = BUTTON_HEIGHT.min(area.height);
         let button = Rect {
             x: area.x + area.width.saturating_sub(width) / 2,
-            y: area.y + 1,
+            y: area.bottom() - height,
             width,
-            height: BUTTON_HEIGHT,
+            height,
         };
         Button::new(choose_label)
             .kind(ButtonKind::Confirm)
@@ -11269,14 +11387,32 @@ impl App {
         button
     }
 
-    fn pr_clone_status(&self, form: &PullRequestClone, hint_style: Style) -> Option<Span<'static>> {
+    /// The folder check's answer: its refusal, or that a check is out, wrapped
+    /// to the form's width so a long sentence keeps the clause at its end.
+    fn pr_clone_status_lines(
+        &self,
+        form: &PullRequestClone,
+        hint_style: Style,
+        inner_width: u16,
+    ) -> Vec<Line<'static>> {
         match (&form.error, form.checking) {
-            (Some(error), _) => Some(Span::styled(
-                format!(" {error}"),
-                Style::default().fg(self.theme.status_error_fg),
-            )),
-            (None, true) => Some(Span::styled(" Checking the folder\u{2026}", hint_style)),
-            (None, false) => None,
+            (Some(error), _) => {
+                let fallback = dux_core::prose::Prose::new().text(error.message());
+                let prose = error.prose().unwrap_or(&fallback);
+                self.hanging_prose_lines(
+                    prose,
+                    Style::default().fg(self.theme.status_error_fg),
+                    " ",
+                    inner_width,
+                )
+            }
+            (None, true) => self.hanging_prose_lines(
+                &Prose::new().text("Checking the folder\u{2026}"),
+                hint_style,
+                " ",
+                inner_width,
+            ),
+            (None, false) => Vec::new(),
         }
     }
 
@@ -11394,6 +11530,9 @@ impl App {
         // the dialog is cut with an ellipsis, not wrapped.
         let visible_h = usize::from(log_area.height);
         let total = lines.len();
+        // A wheel notch leaves the bottom from the log's top row, which is the
+        // row count less the height it shows.
+        self.overlay_layout.active = OverlayMouseLayout::DebugInput { log: log_area };
         let max_offset = total.saturating_sub(visible_h);
         let offset = usize::from(*scroll_offset).min(max_offset);
 
@@ -11558,7 +11697,6 @@ impl App {
             return;
         };
         let (lead, agent) = self.attach_pull_request_lead(session_id);
-        let has_own_repo = self.attach_pull_request_has_own_repo(session_id);
         let PromptState::AttachPullRequestInput { input, .. } = &self.prompt else {
             return;
         };
@@ -11580,11 +11718,7 @@ impl App {
             .areas(inner);
 
         let hint = Style::default().fg(self.theme.hint_desc_fg);
-        let prompt_label = if has_own_repo {
-            " Enter a PR URL, owner/repo#123, #123, or 123:"
-        } else {
-            " Enter a PR URL or owner/repo#123:"
-        };
+        let prompt_label = format!(" {}", self.attach_pull_request_instruction(session_id));
         let labels = vec![
             Line::from(vec![
                 Span::styled(format!(" {lead}"), hint),
@@ -11670,28 +11804,32 @@ impl App {
                 let folder_path = PathBuf::from(folder);
                 let default_name = dux_core::git::standalone_agent_title("", &folder_path);
                 let folder_label = dux_core::home_path::shorten_home(&folder_path);
+                let input_label = Prose::new()
+                    .text("Name this agent (optional, defaults to ")
+                    .name(default_name)
+                    .text("):");
+                let runs_in = Prose::new().text("It runs in ").name(folder_label);
+                let kept = Prose::new().text("dux never creates, moves or removes that folder.");
+                let mut below = self.hanging_prose_lines(
+                    &runs_in,
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    " ",
+                    inner_width,
+                );
+                below.extend(self.hanging_prose_lines(
+                    &kept,
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    " ",
+                    inner_width,
+                ));
                 (
-                    vec![
-                        Line::from(vec![
-                            Span::styled(
-                                " Name this agent (optional, defaults to ",
-                                Style::default().fg(self.theme.input_label_fg),
-                            ),
-                            name_chip(&default_name, &self.theme),
-                            Span::styled("):", Style::default().fg(self.theme.input_label_fg)),
-                        ]),
-                        labelled_name(
-                            " It runs in ",
-                            &folder_label,
-                            Style::default().fg(self.theme.hint_desc_fg),
-                            &self.theme,
-                        ),
-                        Line::from(Span::styled(
-                            " dux never creates, moves or removes that folder.",
-                            Style::default().fg(self.theme.hint_desc_fg),
-                        )),
-                    ],
-                    Vec::new(),
+                    self.hanging_prose_lines(
+                        &input_label,
+                        Style::default().fg(self.theme.input_label_fg),
+                        " ",
+                        inner_width,
+                    ),
+                    below,
                 )
             }
         }
@@ -11709,8 +11847,10 @@ impl App {
             return;
         };
         let new_folder = *folder == crate::app::StandaloneFolder::New;
-        // The modal is 64 wide; its border takes one column each side.
-        let inner_width = 62;
+        // The modal asks for 64 columns, and is clamped to the screen when that
+        // is narrower; its border takes one column each side.
+        let dialog_width = 64.min(frame.area().width.max(1));
+        let inner_width = dialog_width.saturating_sub(2);
         let (above, below) = self.standalone_name_lines(folder, input.text.trim(), inner_width);
         let button_focused = *focus == crate::app::NameStandaloneAgentFocus::UseExistingFolder;
         let checkbox_state = CheckboxState::of(
@@ -11722,9 +11862,7 @@ impl App {
         // The pet name box with its hint and a blank row above it, as in the
         // project's name dialog.
         let checkbox_height = if new_folder {
-            Checkbox::new(PET_NAME_LABEL)
-                .height_at(inner_width)
-                .saturating_add(2)
+            self.pet_name_checkbox_height(inner_width).saturating_add(1)
         } else {
             0
         };
@@ -11736,7 +11874,7 @@ impl App {
             .saturating_add(action_height)
             .saturating_add(3);
         self.render_dim_overlay(frame);
-        let area = self.centered_modal_exact(64, height, frame.area());
+        let area = self.centered_modal_exact(dialog_width, height, frame.area());
         self.clear_overlay_area(frame, area);
 
         let outer = self.themed_overlay_block(if new_folder {
@@ -12216,7 +12354,8 @@ impl App {
         let list = PickerList::new(items, selected_visual, empty)
             .block(list_block)
             .render(frame, list_area, &self.theme);
-        let body_inner = self.render_startup_log_output(frame, body_area, prompt);
+        let close_focused = prompt.focus == StartupCommandLogFocus::Close;
+        let body_inner = self.render_startup_log_output(frame, body_area);
 
         let close_width = 16;
         let close_area = Rect {
@@ -12230,7 +12369,7 @@ impl App {
             .state(button_state_for(
                 ButtonPressedTarget::StartupCommandLogsClose,
                 self.pressed_button,
-                if prompt.focus == StartupCommandLogFocus::Close {
+                if close_focused {
                     ButtonState::Focused
                 } else {
                     ButtonState::Normal
@@ -12381,12 +12520,7 @@ impl App {
 
     /// The selected run's output, scrolled to the prompt's offset, with the selection
     /// painted and the scroll indicator in its right border; returns its inner rect.
-    fn render_startup_log_output(
-        &self,
-        frame: &mut Frame<'_>,
-        body_area: Rect,
-        prompt: &crate::app::StartupCommandLogPrompt,
-    ) -> Rect {
+    fn render_startup_log_output(&mut self, frame: &mut Frame<'_>, body_area: Rect) -> Rect {
         let body_block = Block::default()
             .title(" Output ")
             .borders(Borders::ALL)
@@ -12395,15 +12529,27 @@ impl App {
             .style(Style::default().bg(self.theme.overlay_bg));
         let body_inner = body_block.inner(body_area);
         body_block.render(body_area, frame.buffer_mut());
-        let content_lines =
-            crate::app::input::startup_command_log_visual_lines(&prompt.content, body_inner.width);
-        let max_scroll = u16::try_from(content_lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(body_inner.height);
+        // A selection and a scroll offset index rows at one width, and this
+        // frame paints the rows it keeps, so they are worked out before it.
+        self.reconcile_startup_command_log_width(body_inner);
+        let PromptState::StartupCommandLogs(prompt) = &self.prompt else {
+            return body_inner;
+        };
+        let content_lines = crate::app::startup_log_rows(
+            &prompt.content,
+            &prompt.wrapped,
+            prompt.wrap_width,
+            body_inner.width,
+        );
+        let max_scroll = u32::try_from(content_lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(body_inner.height));
         let scroll_offset = prompt.scroll_offset.min(max_scroll);
+        // The reconcile above dropped a selection stamped at another width.
+        let selection = self.startup_log_selection.as_ref();
         for (display_row, line) in content_lines
             .iter()
-            .skip(usize::from(scroll_offset))
+            .skip(u32_to_usize(scroll_offset))
             .take(usize::from(body_inner.height))
             .enumerate()
         {
@@ -12413,16 +12559,16 @@ impl App {
                     break;
                 }
                 let x = body_inner.x + display_col;
-                let selected = self
-                    .startup_log_selection
-                    .as_ref()
-                    .is_some_and(|selection| {
-                        selection.anchor != selection.end
-                            && selection.contains(
-                                scroll_offset + usize_to_u16_wrapping(display_row),
-                                display_col,
-                            )
-                    });
+                let log_row =
+                    scroll_offset.saturating_add(u32::from(usize_to_u16_wrapping(display_row)));
+                let selected = selection.is_some_and(|selection| {
+                    selection.anchor != selection.end
+                        && crate::app::input::startup_log_selection_row(
+                            self.startup_log_selection_base,
+                            log_row,
+                        )
+                        .is_some_and(|row| selection.contains(row, display_col))
+                });
                 let style = if selected {
                     self.theme.selection_style()
                 } else {
@@ -12438,7 +12584,7 @@ impl App {
             frame,
             body_area,
             body_inner,
-            usize::from(scroll_offset),
+            u32_to_usize(scroll_offset),
             usize::from(body_inner.height),
             content_lines.len(),
             &self.theme,
@@ -13307,27 +13453,22 @@ impl App {
     fn name_new_agent_heights(&self, inner_width: u16) -> NameNewAgentHeights {
         let PromptState::NameNewAgent {
             request,
-            randomize_name,
             review_copy,
-            focus,
             ..
         } = &self.prompt
         else {
             return NameNewAgentHeights::default();
         };
-        let randomize_checkbox = Checkbox::new(PET_NAME_LABEL)
-            .checked(CheckMark::from(*randomize_name))
-            .state(CheckboxState::of(
-                *focus,
-                NameNewAgentFocus::RandomizedNameCheckbox,
-            ));
-        let randomize_checkbox_height = randomize_checkbox.height_at(inner_width).saturating_add(1);
+        let randomize_checkbox_height = self.pet_name_checkbox_height(inner_width);
         // Only fresh project agents expose the copy checkbox: forks
         // always copy and the other flows never do.
         let show_copy_checkbox = matches!(request, CreateAgentRequest::NewProject { .. });
         let copy_checkbox_height = if show_copy_checkbox {
-            let copy_checkbox = Checkbox::new(NAME_NEW_AGENT_COPY_LABEL);
-            copy_checkbox.height_at(inner_width).saturating_add(1)
+            let hint = self.copy_changes_hint_lines(inner_width);
+            let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
+            Checkbox::new(NAME_NEW_AGENT_COPY_LABEL)
+                .height_at(inner_width)
+                .saturating_add(hint_rows)
         } else {
             0
         };
@@ -13362,21 +13503,87 @@ impl App {
         mark: CheckMark,
         state: CheckboxState,
     ) -> Rect {
-        let (rect, _) = self.render_overlay_checkbox(
+        self.render_wrapped_checkbox_hint(
             frame,
             area,
             PET_NAME_LABEL,
             mark,
             state,
-            Some(Line::from(Span::styled(
-                format!(
-                    "{}Fills this prompt with a fresh pet-tool name",
-                    Checkbox::indent()
-                ),
-                Style::default().fg(self.theme.hint_desc_fg),
-            ))),
-        );
-        rect
+            self.pet_name_hint_lines(area.width),
+        )
+    }
+
+    /// A checkbox whose hint wraps rather than ending at the dialog's edge,
+    /// where a narrow terminal would cut it with no mark. The hint is clipped
+    /// to the rows the box was given, so a short dialog never paints over the
+    /// control below it, and its rows stay part of the box's click target.
+    fn render_wrapped_checkbox_hint(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        label: &str,
+        mark: CheckMark,
+        state: CheckboxState,
+        hint: Vec<Line<'static>>,
+    ) -> Rect {
+        let (_, box_height) = self.render_overlay_checkbox(frame, area, label, mark, state, None);
+        let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
+        let bounds = area.intersection(frame.area());
+        let hint_area = Rect {
+            y: area.y.saturating_add(box_height),
+            height: hint_rows,
+            ..area
+        }
+        .intersection(bounds);
+        if !hint_area.is_empty() {
+            Paragraph::new(hint).render(hint_area, frame.buffer_mut());
+        }
+        Rect {
+            height: box_height.saturating_add(hint_rows),
+            ..area
+        }
+        .intersection(bounds)
+    }
+
+    /// The pet-name box and its wrapped hint at `width`, without the blank row
+    /// a dialog may put above it.
+    fn pet_name_checkbox_height(&self, width: u16) -> u16 {
+        let hint = u16::try_from(self.pet_name_hint_lines(width).len()).unwrap_or(u16::MAX);
+        Checkbox::new(PET_NAME_LABEL)
+            .height_at(width)
+            .saturating_add(hint)
+    }
+
+    /// The pet-name box's hint, wrapped to `width` and indented under its label.
+    fn pet_name_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Fills this prompt with a fresh pet-tool name"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
+    }
+
+    /// The copy-changes box's hint, wrapped to `width` and indented under its
+    /// label.
+    fn copy_changes_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Requires the checkout to be on the same commit"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
+    }
+
+    /// The clone form's pet-name hint, wrapped to `width` and indented under
+    /// its label.
+    fn clone_pet_name_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.hanging_prose_lines(
+            &Prose::new().text("Fills the name with a fresh pet-tool name"),
+            Style::default().fg(self.theme.hint_desc_fg),
+            Checkbox::indent(),
+            width,
+        )
     }
 
     /// The name-new-agent dialog's boxes: the random name box, the copy box for a
@@ -13412,21 +13619,14 @@ impl App {
         );
 
         let copy_checkbox_rect = if show_copy_checkbox {
-            let (rect, _) = self.render_overlay_checkbox(
+            Some(self.render_wrapped_checkbox_hint(
                 frame,
                 copy_checkbox_area,
                 NAME_NEW_AGENT_COPY_LABEL,
                 CheckMark::from(*copy_changes),
                 CheckboxState::of(*focus, NameNewAgentFocus::CopyChangesCheckbox),
-                Some(Line::from(Span::styled(
-                    format!(
-                        "{}Requires the checkout to be on the same commit",
-                        Checkbox::indent()
-                    ),
-                    Style::default().fg(self.theme.hint_desc_fg),
-                ))),
-            );
-            Some(rect)
+                self.copy_changes_hint_lines(copy_checkbox_area.width),
+            ))
         } else {
             None
         };
@@ -14410,25 +14610,42 @@ impl App {
             .constraints([Constraint::Min(1), Constraint::Length(2)])
             .areas(inner);
         self.mouse_layout.focused_term = Some(term_area);
+        // The view and the rows this frame paints are both indices into text
+        // wrapped at one width, so they are reconciled before the paint.
+        self.reconcile_startup_log_viewer_width(term_area);
 
         let Some(viewer) = &mut self.startup_log_viewer else {
             return;
         };
-        let lines =
-            crate::app::input::startup_command_log_visual_lines(&viewer.content, term_area.width);
-        let max_scroll = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(term_area.height);
+        let max_scroll = {
+            let lines = crate::app::startup_log_rows(
+                &viewer.content,
+                &viewer.wrapped,
+                viewer.wrap_width,
+                term_area.width,
+            );
+            u32::try_from(lines.len())
+                .unwrap_or(u32::MAX)
+                .saturating_sub(u32::from(term_area.height))
+        };
         viewer.scroll_offset = viewer.scroll_offset.min(max_scroll);
         let query = viewer.search.text.trim().to_lowercase();
+        // The reconcile above dropped a selection stamped at another width.
+        let selection = self.startup_log_selection.as_ref();
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            term_area.width,
+        );
 
         paint_startup_log_rows(
             frame,
             term_area,
-            (&lines, viewer.scroll_offset),
+            (lines.as_ref(), viewer.scroll_offset),
             &query,
             &self.theme,
-            self.terminal_selection.as_ref(),
+            (selection, self.startup_log_selection_base),
         );
 
         // The marker sits in the right border column: the log paints cell by cell, so
@@ -14439,7 +14656,7 @@ impl App {
             frame,
             area,
             term_area,
-            usize::from(drawn_scroll),
+            u32_to_usize(drawn_scroll),
             usize::from(term_area.height),
             total_rows,
             self.theme.hint_key_fg,
@@ -16002,8 +16219,9 @@ mod tests {
     }
     use super::*;
     use crate::app::{
-        AgentInfoPrompt, ConfirmDeleteWorktreePrompt, ManageWorktreesPrompt, ReviewCopyQuestion,
-        SearchableList, StartupCommandLogPrompt, StartupLogViewer,
+        AgentInfoPrompt, ConfirmDeleteWorktreePrompt, ConfirmKillRunningPrompt, KillRunningAction,
+        ManageWorktreesPrompt, ReviewCopyQuestion, SearchableList, StartupCommandLogPrompt,
+        StartupLogViewer,
     };
     use crate::keybindings::{RuntimeBindings, text_field_owns_key};
     use crate::numeric::usize_to_i64;
@@ -16015,7 +16233,8 @@ mod tests {
 
     use crate::app::test_support::{
         agent_provider_prompt, default_bindings, default_provider_prompt, enter_scroll_mode,
-        project_default_provider_prompt, test_app, wait_for_agent_cursor, wait_for_parsed_output,
+        project_default_provider_prompt, screen, test_app, wait_for_agent_cursor,
+        wait_for_parsed_output,
     };
     use crate::model::{CompanionTerminal, SessionSurface};
     use crate::pty::PtyClient;
@@ -16283,6 +16502,58 @@ mod tests {
         assert!(
             cut.chars().all(|ch| ch != '\u{fffd}'),
             "no character was split: {cut:?}"
+        );
+    }
+
+    /// The first notch of the wheel above the log's bottom shows the rows just
+    /// above it, and the next entry brings the newest row back on screen.
+    #[test]
+    fn the_input_debugger_s_first_wheel_notch_up_scrolls_back_from_the_bottom() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        fn top_log_row(screen: &[String]) -> usize {
+            screen
+                .iter()
+                .find_map(|row| {
+                    let at = row.find("row ")?;
+                    row[at + 4..at + 7].parse().ok()
+                })
+                .unwrap_or_else(|| panic!("the log drew a row: {screen:#?}"))
+        }
+
+        let total = 200;
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::DebugInput {
+            lines: (0..total)
+                .map(|index| Line::raw(format!("row {index:03}")))
+                .collect(),
+            scroll_offset: u16::try_from(total).expect("the log fits"),
+        };
+        let bottom = debugger_screen(&mut app);
+        assert!(
+            bottom.iter().any(|row| row.contains("row 199")),
+            "{bottom:#?}"
+        );
+        let before = top_log_row(&bottom);
+
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 40,
+            row: 15,
+            modifiers: KeyModifiers::NONE,
+        });
+        let scrolled = debugger_screen(&mut app);
+        assert_eq!(
+            top_log_row(&scrolled),
+            before - 3,
+            "the first notch leaves the bottom: {scrolled:#?}"
+        );
+
+        app.record_debug_paste(1);
+        let newest = debugger_screen(&mut app);
+        assert!(
+            newest.iter().any(|row| row.contains("Paste")),
+            "a new row brings the row just logged back on screen: {newest:#?}"
         );
     }
 
@@ -25609,6 +25880,23 @@ mod tests {
             .collect()
     }
 
+    /// The words inside the topmost modal's border ring, joined across the rows
+    /// the prose wraps to, so a test can look for a sentence it says.
+    fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        (modal.y + 1..modal.bottom().saturating_sub(1))
+            .flat_map(|y| {
+                let row: String = (modal.x + 1..modal.right().saturating_sub(1))
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                row.split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
     fn the_help_overlay_bottom_is_reachable_at_a_narrow_width() {
         use ratatui::Terminal;
@@ -26150,14 +26438,14 @@ mod tests {
         // A terminal roomy enough that the whole help page fits unwrapped: with
         // nothing off-screen there is nothing to point at, and a marker would be
         // a lie.
-        let (app, buf) = help_frame((200, 200), 0);
+        let (app, buf) = help_frame((200, 220), 0);
         assert!(
             app.last_help_lines <= app.last_help_height,
             "fixture must actually fit: {} lines in {} rows",
             app.last_help_lines,
             app.last_help_height
         );
-        let (_, _, border_column) = help_rects(Rect::new(0, 0, 200, 200));
+        let (_, _, border_column) = help_rects(Rect::new(0, 0, 200, 220));
         assert_eq!(marker_in(&buf, border_column), None);
     }
 
@@ -26821,6 +27109,722 @@ mod tests {
         assert!(rows.contains("OK"), "the OK button must survive:\n{rows}");
     }
 
+    /// Discarding one file says what happens to that file, as the browser says
+    /// it: a file git does not track is deleted from disk and a tracked one is
+    /// restored to its last committed state, so the dialog never reads as an
+    /// ordinary discard that might hide an unrecoverable delete, and never says
+    /// both at once.
+    #[test]
+    fn the_discard_of_one_file_says_what_will_happen_to_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let words = |app: &mut App, status: &str| {
+            app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+                status: status.to_string(),
+                path: "notes.md".to_string(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                diff_excluded: false,
+                renamed_from: None,
+                kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
+            }];
+            app.right_section = RightSection::Unstaged;
+            app.files_index = 0;
+            app.confirm_discard_selected_file();
+            assert!(
+                matches!(app.prompt, PromptState::ConfirmDiscardFile { .. }),
+                "the discard asks first"
+            );
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            // The words inside the border ring: the prose wraps, so they are
+            // joined across rows before a sentence is looked for.
+            modal_words(app, buf)
+        };
+        for status in ["??", "?"] {
+            let untracked = words(&mut app, status);
+            assert!(
+                untracked.contains("will be permanently DELETED from disk"),
+                "an untracked file's delete must be named ({status:?}):\n{untracked}"
+            );
+            assert!(
+                !untracked.contains("restored to its last committed state"),
+                "an untracked file is never restored ({status:?}):\n{untracked}"
+            );
+        }
+        let tracked = words(&mut app, " M");
+        assert!(
+            tracked.contains("will be restored to its last committed state"),
+            "a tracked file's restore must be named:\n{tracked}"
+        );
+        assert!(
+            !tracked.contains("DELETED from disk"),
+            "a tracked file is never deleted:\n{tracked}"
+        );
+    }
+
+    /// The sentence comes from the prompt that shows it: a confirmation for a
+    /// tracked file says restore even when the confirmation before it was for
+    /// an untracked file, so no earlier dialog decides this one's words.
+    #[test]
+    fn the_discard_sentence_comes_from_the_prompt_that_opened_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+            status: "??".to_string(),
+            path: "notes.md".to_string(),
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }];
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.confirm_discard_selected_file();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let untracked = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            untracked.contains("will be permanently DELETED from disk"),
+            "the untracked file's delete must be named:\n{untracked}"
+        );
+
+        // A tracked file's confirmation, built without going back through the
+        // earlier one's state.
+        app.prompt = PromptState::ConfirmDiscardFile {
+            file_path: "notes.md".to_string(),
+            kind: dux_core::model::ChangedFileKind::File,
+            plain_folder: false,
+            fate: DiscardFileFate::Restore,
+            focus: ConfirmFocus::Cancel,
+        };
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let tracked = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            tracked.contains("will be restored to its last committed state"),
+            "the tracked file's restore must be named:\n{tracked}"
+        );
+        assert!(
+            !tracked.contains("DELETED from disk"),
+            "the earlier untracked file must not decide this sentence:\n{tracked}"
+        );
+    }
+
+    /// The kill confirmation's Affected line counts agents, not their tabs: two
+    /// extra tabs of one agent are one agent, and an agent with one of its own
+    /// tabs is one agent too.
+    #[test]
+    fn the_kill_confirmation_counts_agents_not_their_tabs() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        for tab_id in ["tab-1", "tab-2"] {
+            app.engine.agent_tabs.insert(
+                TabId::new(tab_id),
+                dux_core::model::AgentTab {
+                    id: tab_id.to_string(),
+                    session_id: session_id.clone(),
+                    provider: dux_core::model::ProviderKind::new("codex"),
+                    sort_order: 1,
+                    created_at: chrono::Utc::now(),
+                },
+            );
+        }
+        let kill_prompt = |target_ids: Vec<RuntimeTargetId>| {
+            PromptState::ConfirmKillRunning(ConfirmKillRunningPrompt {
+                attached: Vec::new(),
+                previous: KillRunningPrompt {
+                    runtimes: Vec::new(),
+                    list: SearchableList::new(),
+                    selected_ids: std::collections::HashSet::new(),
+                    focus: KillRunningFocus::List,
+                },
+                action: KillRunningAction::Selected,
+                target_ids,
+                focus: ConfirmFocus::Cancel,
+            })
+        };
+        let cases = [
+            (
+                "two tabs of one agent",
+                vec![
+                    RuntimeTargetId::Tab("tab-1".to_string()),
+                    RuntimeTargetId::Tab("tab-2".to_string()),
+                ],
+            ),
+            (
+                "an agent and one of its tabs",
+                vec![
+                    RuntimeTargetId::Agent(session_id.clone()),
+                    RuntimeTargetId::Tab("tab-1".to_string()),
+                ],
+            ),
+        ];
+        for (name, target_ids) in cases {
+            app.prompt = kill_prompt(target_ids);
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let text = modal_words(&app, terminal.backend().buffer());
+            let buf = terminal.backend().buffer();
+            let modal = app.overlay_layout.frame.get().expect("modal");
+            let affected = (modal.y + 1..modal.bottom().saturating_sub(1))
+                .map(|y| {
+                    (modal.x + 1..modal.right().saturating_sub(1))
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("Affected:"))
+                .expect("the Affected line")
+                .trim()
+                .to_string();
+            assert_eq!(
+                affected, "Affected: 1 agent",
+                "{name} is one agent:\n{text}"
+            );
+        }
+    }
+
+    /// The Use Existing Branch dialog explains the act with dux's own sentence,
+    /// the one the browser's dialog prints, so both surfaces say the same thing
+    /// about what attaching to a branch does.
+    #[test]
+    fn the_use_existing_branch_dialog_says_the_shared_sentence() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for location in [
+            crate::git::BranchLocation::Local,
+            crate::git::BranchLocation::Remote,
+        ] {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            app.prompt = PromptState::ConfirmUseExistingBranch {
+                request: dux_core::worker::CreateAgentRequest::NewProject {
+                    project,
+                    custom_name: None,
+                    use_existing_branch: true,
+                    pull_before_create: false,
+                    copy_uncommitted_changes: false,
+                    cloned: None,
+                },
+                branch_name: "fix-auth".to_string(),
+                location,
+                focus: ConfirmFocus::Cancel,
+            };
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let text = modal_words(&app, terminal.backend().buffer());
+            let shared =
+                dux_core::use_existing_branch_prose::attach_body_prose("fix-auth", location);
+            let shared = on_screen(&shared)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                text.contains(&shared),
+                "{location:?}: the dialog must print dux's sentence:\n{text}\nexpected:\n{shared}"
+            );
+        }
+    }
+
+    /// The folder check's refusal is one sentence, longer than the form's row,
+    /// whose last clause says what to do next: it wraps onto more rows instead
+    /// of being cut off at the dialog's edge with no mark.
+    #[test]
+    fn a_long_folder_check_error_in_the_pull_request_form_is_shown_whole() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let confirm_key = app.bindings.label_for(Action::Confirm);
+        let refusal = format!(
+            "The folder you picked holds a checkout of a different repository, so dux cannot \
+             tell whether this pull request's copy is already there. Choose an empty folder, or \
+             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
+             {confirm_key} to check the folder again.",
+            "github.com/acme/widget"
+        );
+        app.prompt = PromptState::CloneProject {
+            address: TextInput::new(),
+            destination: TextInput::new(),
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv/mine"),
+            agent_name: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Destination,
+            pull_request: Some(Box::new(crate::app::PullRequestClone {
+                offer: dux_core::pr_reference::PullRequestCloneFacts {
+                    address: "github.com/acme/widget.git".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/widget".to_string(),
+                    number: 3,
+                    title: "Add the auth check".to_string(),
+                    state: "OPEN".to_string(),
+                    head_branch: "fix-auth".to_string(),
+                    head_oid: None,
+                    review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                },
+                reference: "acme/widget#3".to_string(),
+                incomplete_summary: None,
+                has_projects: false,
+                folder: crate::app::PrFolder::Free,
+                review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                review_copy_agreed: false,
+                checked_review: None,
+                edits: 0,
+                checking: false,
+                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                error: Some(refusal.into()),
+            })),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains(&format!("Press {confirm_key} to check the folder again.")),
+            "the closing instruction must be readable:\n{text}"
+        );
+    }
+
+    /// The states the review-copy part of the pull-request form can be in, with
+    /// the agent name that asks each one and the rows its question wraps to on
+    /// an 80-column form.
+    fn review_copy_outlooks() -> [(
+        &'static str,
+        dux_core::status_text::ReviewCopyOutlook,
+        TextInput,
+        usize,
+    ); 4] {
+        use dux_core::prose::ProseSegment;
+        use dux_core::status_text::ReviewCopyOutlook;
+
+        let name = |name: &str, quoted: bool| ProseSegment::Name {
+            name: name.to_string(),
+            quoted,
+        };
+        let text = |text: &str| ProseSegment::Text(text.to_string());
+        [
+            (
+                "not needed",
+                ReviewCopyOutlook::NotNeeded,
+                TextInput::with_text("fix-auth".to_string()),
+                0,
+            ),
+            (
+                "needed",
+                ReviewCopyOutlook::Needed {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    copy_branch: "fix-auth-review".to_string(),
+                    warning: vec![
+                        ProseSegment::Text(
+                            "The branch fix-auth is busy elsewhere, so the review copy would \
+                             be made on a new branch. The copy is a full checkout, so dux \
+                             needs your agreement before it starts one, and it keeps the \
+                             original branch untouched either way."
+                                .to_string(),
+                        ),
+                        ProseSegment::Name {
+                            name: "fix-auth-review".to_string(),
+                            quoted: true,
+                        },
+                    ],
+                },
+                TextInput::with_text("fix-auth".to_string()),
+                4,
+            ),
+            (
+                "needed, five rows",
+                ReviewCopyOutlook::Needed {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    copy_branch: "fix-auth-review".to_string(),
+                    warning: vec![
+                        text("Branch "),
+                        name("feature/add-the-auth-check-to-login", true),
+                        text(" is checked out in the project folder "),
+                        name("~/src/widget", true),
+                        text(". Creating this agent from PR "),
+                        name("#3", false),
+                        text(" needs a separate review copy on "),
+                        name("feature/add-the-auth-check-to-login-review", true),
+                        text(", and pushes from this agent would land on "),
+                        name("feature/add-the-auth-check-to-login-review", true),
+                        text(", not on the pull request."),
+                    ],
+                },
+                TextInput::with_text("fix-auth".to_string()),
+                5,
+            ),
+            (
+                "no free name",
+                ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-auth".to_string(),
+                    message: vec![ProseSegment::Text(
+                        "Every name a review copy could take for the branch fix-auth is \
+                         already used by another agent in this project, so type another \
+                         name for the agent before dux can copy the branch and start it."
+                            .to_string(),
+                    )],
+                },
+                TextInput::with_text("fix-auth".to_string()),
+                3,
+            ),
+        ]
+    }
+
+    /// The words of the review-copy question `outlook` asks, segment by segment.
+    fn outlook_question_words(outlook: &dux_core::status_text::ReviewCopyOutlook) -> Vec<String> {
+        use dux_core::prose::ProseSegment;
+        use dux_core::status_text::ReviewCopyOutlook;
+
+        match outlook {
+            ReviewCopyOutlook::Needed { warning, .. }
+            | ReviewCopyOutlook::NoFreeName {
+                message: warning, ..
+            } => warning
+                .iter()
+                .map(|segment| match segment {
+                    ProseSegment::Text(text) => text.clone(),
+                    ProseSegment::Name { name, .. } => name.clone(),
+                })
+                .collect(),
+            ReviewCopyOutlook::NotNeeded | ReviewCopyOutlook::Unknown => Vec::new(),
+        }
+    }
+
+    /// The pull-request form for a free folder `/srv/mine` with projects
+    /// present, in `outlook`'s review-copy state, showing `refusal`.
+    fn pr_form_with_projects(
+        outlook: dux_core::status_text::ReviewCopyOutlook,
+        agent_name: TextInput,
+        refusal: &str,
+    ) -> PromptState {
+        let mut destination = TextInput::new();
+        destination.set_text("/srv/mine".to_string());
+        PromptState::CloneProject {
+            address: TextInput::new(),
+            destination,
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv/mine"),
+            agent_name,
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Destination,
+            pull_request: Some(Box::new(crate::app::PullRequestClone {
+                offer: dux_core::pr_reference::PullRequestCloneFacts {
+                    address: "github.com/acme/widget.git".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "acme/widget".to_string(),
+                    number: 3,
+                    title: "Add the auth check".to_string(),
+                    state: "OPEN".to_string(),
+                    head_branch: "fix-auth".to_string(),
+                    head_oid: None,
+                    review_copy: outlook.clone(),
+                },
+                reference: "acme/widget#3".to_string(),
+                incomplete_summary: None,
+                has_projects: true,
+                folder: crate::app::PrFolder::Free,
+                review_copy: outlook,
+                review_copy_agreed: false,
+                checked_review: None,
+                edits: 0,
+                checking: false,
+                check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                error: Some(refusal.to_string().into()),
+            })),
+        }
+    }
+
+    /// The text drawn inside `rect`, one space between rows so a word the
+    /// renderer wrapped across them still reads whole.
+    fn rect_text(buf: &ratatui::buffer::Buffer, rect: Rect) -> String {
+        (rect.y..rect.bottom())
+            .map(|y| {
+                (rect.x..rect.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The drawn pull-request form's controls sit whole inside `inner`: each
+    /// field's own row shows what it holds, the review-copy box shows its own
+    /// label when the form asks that question, and no rectangle reaches outside.
+    fn assert_pr_form_controls_inside(
+        app: &App,
+        buf: &ratatui::buffer::Buffer,
+        inner: Rect,
+        context: &str,
+    ) {
+        let PromptState::CloneProject {
+            pull_request: Some(form),
+            agent_name,
+            destination,
+            ..
+        } = &app.prompt
+        else {
+            panic!("the pull-request form is open");
+        };
+        let needs_box = matches!(
+            form.review_copy,
+            dux_core::status_text::ReviewCopyOutlook::Needed { .. }
+        );
+        let OverlayMouseLayout::CloneProject {
+            destination: destination_rect,
+            agent_name: agent_name_rect,
+            review_copy_checkbox,
+            choose_existing,
+            ..
+        } = &app.overlay_layout.active
+        else {
+            panic!("the pull-request form publishes its layout");
+        };
+        // A control is drawn whole inside the form, not just at its top-left.
+        let inside = |rect: Rect| rect.height > 0 && inner.intersection(rect) == rect;
+        for (field, rect, held) in [
+            ("folder", *destination_rect, destination.text.as_str()),
+            ("name", *agent_name_rect, agent_name.text.as_str()),
+        ] {
+            assert!(
+                rect.height == 1 && inside(rect),
+                "the {field} field keeps its input row {context}"
+            );
+            assert!(
+                rect_text(buf, rect).contains(held),
+                "the {field} field's own row must show {held:?} {context}"
+            );
+        }
+        assert_eq!(
+            review_copy_checkbox.is_some(),
+            needs_box,
+            "the review-copy box is drawn exactly when it is asked {context}"
+        );
+        if let Some(checkbox) = review_copy_checkbox {
+            assert!(
+                inside(checkbox.rect),
+                "the review-copy box is drawn whole {context}"
+            );
+            assert!(
+                rect_text(buf, checkbox.rect).contains(PR_REVIEW_COPY_LABEL),
+                "the review-copy box's own label must be on screen {context}"
+            );
+        }
+        let button = choose_existing.expect("the choose-existing button is drawn");
+        assert!(
+            inside(button) && button.height == BUTTON_HEIGHT,
+            "the choose-existing button is drawn whole inside the form {context}"
+        );
+    }
+
+    /// The same refusal on an 80 by 24 terminal, with projects present so the
+    /// "choose an existing project" button takes rows too: in every state of the
+    /// review-copy part each field keeps its input row, every control and the
+    /// key hints are drawn, and the question and the error are readable to
+    /// their ends, all above the app's hint bar and status line.
+    #[test]
+    fn a_long_folder_check_error_on_a_short_terminal_is_shown_whole() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let confirm_key = app.bindings.label_for(Action::Confirm);
+        let refusal = format!(
+            "The folder you picked holds a checkout of a different repository, so dux cannot \
+             tell whether this pull request's copy is already there. Choose an empty folder, or \
+             one that is a checkout of {}. The folder check stopped unexpectedly. Press \
+             {confirm_key} to check the folder again.",
+            "github.com/acme/widget"
+        );
+        let outlooks = review_copy_outlooks();
+        for (state, outlook, agent_name, question_rows) in outlooks {
+            let question_words = outlook_question_words(&outlook);
+            app.prompt = pr_form_with_projects(outlook, agent_name, &refusal);
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render frame");
+            let buf = terminal.backend().buffer();
+            let screen = buffer_rows(buf).join("\n");
+            let text = modal_words(&app, buf);
+            let modal = app.overlay_layout.frame.get().expect("modal");
+            let inner = Rect {
+                x: modal.x + 1,
+                y: modal.y + 1,
+                width: modal.width.saturating_sub(2),
+                height: modal.height.saturating_sub(2),
+            };
+            let PromptState::CloneProject {
+                pull_request: Some(form),
+                agent_name,
+                ..
+            } = &app.prompt
+            else {
+                panic!("the pull-request form is open");
+            };
+            let layout = app.pr_clone_layout(form, &agent_name.text, 78);
+            assert_eq!(
+                layout.question_lines.len(),
+                question_rows,
+                "the fixture's question wraps to {question_rows} rows ({state}):\n{screen}"
+            );
+            assert_eq!(
+                layout.status_lines.len(),
+                4,
+                "the fixture's error wraps to four rows ({state}):\n{screen}"
+            );
+            let context = format!("({state}):\n{screen}");
+            assert_pr_form_controls_inside(&app, buf, inner, &context);
+            assert!(
+                text.contains(PR_CHOOSE_EXISTING_LABEL),
+                "the choose-existing button shows its label {context}"
+            );
+            let hint_row: String = (inner.x..inner.right())
+                .map(|x| buf[(x, inner.bottom() - 1)].symbol())
+                .collect();
+            assert!(
+                hint_row.contains("cancel"),
+                "the form's last row is its key hints ({state}):\n{screen}"
+            );
+            for words in &question_words {
+                let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    text.contains(&words),
+                    "the review-copy question is readable to its end ({state}), missing \
+                     {words:?}:\n{screen}"
+                );
+            }
+            assert!(
+                text.contains(&refusal.split_whitespace().collect::<Vec<_>>().join(" ")),
+                "the folder-check error is readable to its end on 80 by 24 ({state}):\n{screen}"
+            );
+            assert!(
+                modal.bottom() <= app.dim_overlay_area(buf.area).bottom(),
+                "the form stays above the hint bar and status line ({state}):\n{screen}"
+            );
+        }
+    }
+
+    /// A terminal too short for the whole form squeezes the rows the "choose an
+    /// existing project" button gets: it draws inside them, never over the
+    /// rows below.
+    #[test]
+    fn the_choose_existing_button_stays_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let app = test_app(default_bindings());
+        for height in 0..=1 + BUTTON_HEIGHT {
+            let area = Rect::new(0, 1, 80, height);
+            let mut terminal = Terminal::new(TestBackend::new(80, 8)).expect("terminal");
+            let mut button = Rect::default();
+            terminal
+                .draw(|frame| {
+                    button = app.render_choose_existing_button(
+                        frame,
+                        area,
+                        CloneProjectFocus::Destination,
+                    );
+                })
+                .expect("render frame");
+            let rows = buffer_rows(terminal.backend().buffer());
+            let outside: Vec<&String> = rows
+                .iter()
+                .zip(0u16..)
+                .filter(|(_, y)| !(area.top()..area.bottom()).contains(y))
+                .map(|(row, _)| row)
+                .filter(|row| !row.trim().is_empty())
+                .collect();
+            assert!(
+                outside.is_empty() && area.intersection(button) == button,
+                "a button given {height} rows draws outside them at {button:?}:\n{}",
+                rows.join("\n")
+            );
+        }
+    }
+
+    /// The Recover button is unavailable until the box is ticked, and it stays a
+    /// focus stop: with the focus on it the dialog still shows which control has
+    /// focus, so the ring is drawn while the label is dimmed.
+    #[test]
+    fn the_unavailable_recover_button_still_shows_the_focus_ring() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::ConfigReloadFailed {
+            error: "bad toml".to_string(),
+            recover_old_config: false,
+            focus: ConfigReloadFailedFocus::Apply,
+            scroll: 0,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let OverlayMouseLayout::ConfigReloadFailed {
+            close_button,
+            apply_button,
+            ..
+        } = app.overlay_layout.active
+        else {
+            panic!("the dialog publishes both its buttons");
+        };
+        assert_eq!(
+            buf[(apply_button.x, apply_button.y)].fg,
+            app.theme.button_confirm_border,
+            "the focused Recover button keeps its focus ring"
+        );
+        assert_eq!(
+            buf[(close_button.x, close_button.y)].fg,
+            app.theme.border_normal,
+            "the button without focus has no ring"
+        );
+        let label: Vec<(String, Color, Modifier)> = (apply_button.x + 1
+            ..apply_button.right().saturating_sub(1))
+            .map(|x| {
+                let cell = &buf[(x, apply_button.y + 1)];
+                (cell.symbol().to_string(), cell.fg, cell.modifier)
+            })
+            .filter(|(symbol, ..)| symbol != " ")
+            .collect();
+        assert!(!label.is_empty(), "the label is drawn");
+        for (symbol, fg, modifier) in &label {
+            assert_eq!(*fg, app.theme.hint_dim_desc_fg, "{symbol:?} is dimmed");
+            assert!(!modifier.contains(Modifier::BOLD), "{symbol:?} is not bold");
+        }
+    }
+
     #[test]
     fn the_error_dialog_marker_never_covers_a_full_width_message_line() {
         // The message is rendered with a leading space in a 66-column content
@@ -26997,7 +28001,7 @@ mod tests {
     fn startup_log_frame(
         size: (u16, u16),
         rows: usize,
-        scroll: u16,
+        scroll: u32,
         width: LogLineWidth,
     ) -> (App, ratatui::buffer::Buffer) {
         use ratatui::Terminal;
@@ -27025,6 +28029,7 @@ mod tests {
             content,
             scroll_offset: scroll,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: crate::app::text_input::TextInput::new(),
             searching: false,
             return_to: None,
@@ -27065,7 +28070,7 @@ mod tests {
         );
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↓"));
 
-        let max = usize_to_u16_wrapping(rows) - content.height;
+        let max = u32::try_from(rows).unwrap_or(u32::MAX) - u32::from(content.height);
         let (_, buf) = startup_log_frame((100, 30), rows, max / 2, LogLineWidth::Short);
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↕"));
 
@@ -27089,6 +28094,76 @@ mod tests {
         let (content, border_column) = startup_log_rects(&app, frame);
         assert!(content.height > 3, "fixture must fit");
         assert_eq!(marker_in(&buf, border_column), None);
+    }
+
+    /// A log longer than 65,535 wrapped rows reaches its last line: the jump to
+    /// the bottom lands on the log's last page, not on the last page of its
+    /// first 65,535 rows.
+    #[test]
+    fn a_log_past_the_u16_rows_jumps_to_its_last_line_in_the_fullscreen_view() {
+        let rows = 70_000;
+        let (mut app, _) = startup_log_frame((120, 40), rows, 0, LogLineWidth::Short);
+
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))
+            .expect("the jump to the bottom");
+
+        let shown = rendered_screen(&mut app);
+        assert!(
+            shown.contains(&format!("log line {}", rows - 1)),
+            "the jump must land on the log's last line: {shown}"
+        );
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        let height = u32::from(
+            app.mouse_layout
+                .focused_term
+                .expect("the log body was laid out")
+                .height,
+        );
+        assert_eq!(
+            viewer.scroll_offset,
+            u32::try_from(rows).expect("the log fits in a u32") - height,
+            "the jump lands on the last page of the whole log",
+        );
+    }
+
+    /// The same log in the dialog: paging down reaches the last line, so a page
+    /// key never stops at the last page of the log's first 65,535 rows.
+    #[test]
+    fn a_log_past_the_u16_rows_scrolls_to_its_last_line_in_the_dialog() {
+        let rows = 70_000;
+        let (mut app, _) = startup_command_logs_frame((120, 40), rows, 0);
+
+        // Paging until the body stops moving: a log this long takes many pages,
+        // and the loop must end on its own either way.
+        for _ in 0..=rows {
+            let PromptState::StartupCommandLogs(before) = &app.prompt else {
+                panic!("expected the startup-log picker");
+            };
+            let before = before.scroll_offset;
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .expect("the page key");
+            let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+                panic!("expected the startup-log picker");
+            };
+            if prompt.scroll_offset == before {
+                break;
+            }
+        }
+
+        let shown = rendered_screen(&mut app);
+        assert!(
+            shown.contains(&format!("output line {}", rows - 1)),
+            "paging must reach the log's last line: {shown}"
+        );
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        let (body, _) = startup_command_logs_rects(&app);
+        assert_eq!(
+            prompt.scroll_offset,
+            u32::try_from(rows).expect("the log fits in a u32") - u32::from(body.height),
+            "paging stops on the log's last page",
+        );
     }
 
     #[test]
@@ -27134,12 +28209,563 @@ mod tests {
         );
     }
 
+    /// A startup-log frame draws the rows kept for the log instead of wrapping
+    /// the whole log again: a log can be megabytes long, so its rows are worked
+    /// out again only when the text or the width changes.
+    #[test]
+    fn the_fullscreen_startup_log_frame_draws_the_rows_kept_for_it() {
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+
+        let first = rendered_screen(&mut app);
+        assert!(first.contains("two"), "the log is drawn: {first}");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        assert!(
+            !viewer.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        viewer.wrapped = vec!["a kept row".to_string()];
+
+        let second = rendered_screen(&mut app);
+        assert!(
+            second.contains("a kept row"),
+            "the next frame draws the kept rows: {second}"
+        );
+        assert!(
+            !second.contains("two"),
+            "and works nothing out again: {second}"
+        );
+    }
+
+    /// The picker's frame draws the rows kept for its output, and a replaced
+    /// run is wrapped as itself rather than drawn as the rows kept for the run
+    /// before it.
+    #[test]
+    fn the_startup_log_picker_frame_draws_the_rows_kept_for_its_output() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "my-proj".to_string(),
+            entries: vec![dux_core::startup::StartupCommandLogEntry {
+                path: std::path::PathBuf::from("/tmp/startup.log"),
+                display_name: "startup.log".to_string(),
+                modified_at: None,
+            }],
+            selected: 0,
+            filter: crate::app::text_input::TextInput::new(),
+            searching: false,
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+
+        let first = rendered_screen(&mut app);
+        assert!(first.contains("two"), "the output is drawn: {first}");
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            !prompt.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        prompt.wrapped = vec!["a kept row".to_string()];
+
+        let second = rendered_screen(&mut app);
+        assert!(
+            second.contains("a kept row"),
+            "the next frame draws the kept rows: {second}"
+        );
+        assert!(
+            !second.contains("two"),
+            "and works nothing out again: {second}"
+        );
+
+        app.apply_startup_command_log_content(
+            std::path::Path::new("/tmp/startup.log"),
+            Ok("fresh output".to_string()),
+        );
+        let third = rendered_screen(&mut app);
+        assert!(
+            third.contains("fresh output"),
+            "the new output is wrapped and drawn: {third}"
+        );
+        assert!(
+            !third.contains("a kept row"),
+            "the rows kept for the old text are gone: {third}"
+        );
+    }
+
+    /// A resize seen through a drawn frame still moves the view to the search
+    /// match, as applying the width change without a frame does: the frame must
+    /// rebase the match before it clamps the offset for the new width.
+    #[test]
+    fn a_startup_log_resize_seen_through_a_frame_moves_the_view_to_the_match() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // A long prefix before the needle: the needle's visual row moves from
+        // well down the log at the narrow width to near its top at the wide one.
+        let prefix = "x".repeat(400);
+        let tail = (0..20)
+            .map(|index| format!("tail {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let content = format!("{prefix}\nneedle line\n{tail}");
+
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: content.clone(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+
+        let mut narrow = Terminal::new(TestBackend::new(40, 12)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let narrow_body = app.mouse_layout.focused_term.expect("the log body");
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        let narrow_offset = app
+            .startup_log_viewer
+            .as_ref()
+            .expect("viewer")
+            .scroll_offset;
+        assert_eq!(
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width)
+                [u32_to_usize(narrow_offset)],
+            "needle line",
+            "test premise: the search parked the view on the match at the narrow width"
+        );
+
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let wide_body = app.mouse_layout.focused_term.expect("the log body");
+        let wide_lines =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        let wide_match = wide_lines
+            .iter()
+            .position(|line| line == "needle line")
+            .and_then(|index| u32::try_from(index).ok())
+            .expect("the match at the wide width");
+        let wide_max_scroll = u32::try_from(wide_lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(wide_body.height));
+        assert!(
+            narrow_offset > wide_max_scroll,
+            "test premise: the new width must leave less room to scroll ({narrow_offset} > \
+             {wide_max_scroll}) or nothing clamps the match's old row"
+        );
+
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.scroll_offset, wide_match,
+            "the view must still name the match once the width changed"
+        );
+        let shown = screen(wide.backend().buffer());
+        assert!(
+            shown.contains("needle line"),
+            "the frame draws the match: {shown}"
+        );
+    }
+
+    /// A startup-log viewer opened with `content` in its own modal.
+    fn startup_log_viewer_app(content: &str) -> App {
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: content.to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app
+    }
+
+    /// A scroll key scrolls the rows the frame kept for the log instead of
+    /// wrapping the log again.
+    #[test]
+    fn a_startup_log_scroll_key_draws_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = startup_log_viewer_app("one\ntwo\nthree");
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        assert!(
+            !viewer.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        // More rows than the body shows, so a scroll has somewhere to go and
+        // the drawn rows name which rows were read.
+        viewer.wrapped = (0..40).map(|n| format!("the kept row {n}")).collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the scrolled frame");
+        let shown = screen(terminal.backend().buffer());
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            1,
+            "the scroll key moved one kept row"
+        );
+        assert!(
+            shown.contains("the kept row 1") && !shown.contains("the kept row 0"),
+            "the scrolled frame draws the rows it kept: {shown}"
+        );
+        assert!(
+            !shown.contains("two"),
+            "and wraps nothing of the log again: {shown}"
+        );
+    }
+
+    /// A startup-log picker opened on one run with `content` as its output.
+    fn startup_log_picker_app(content: &str) -> App {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "my-proj".to_string(),
+            entries: vec![dux_core::startup::StartupCommandLogEntry {
+                path: std::path::PathBuf::from("/tmp/startup.log"),
+                display_name: "startup.log".to_string(),
+                modified_at: None,
+            }],
+            selected: 0,
+            filter: crate::app::text_input::TextInput::new(),
+            searching: false,
+            content: content.to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        app
+    }
+
+    /// The picker's scroll key scrolls the rows the frame kept for its output
+    /// instead of wrapping the output again.
+    #[test]
+    fn a_startup_log_picker_scroll_key_draws_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = startup_log_picker_app("one\ntwo\nthree");
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let (body, _) = startup_command_logs_rects(&app);
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            !prompt.wrapped.is_empty(),
+            "the frame keeps the rows it wrapped"
+        );
+        // Twice the rows the body shows, so a page down has a page to go and
+        // the drawn rows name which rows were read; the log itself fits.
+        let kept = usize::from(body.height) * 2;
+        prompt.wrapped = (0..kept).map(|n| format!("kept row {n:03}")).collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+            .unwrap();
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.scroll_offset,
+            u32::from(body.height),
+            "the scroll key moved a page of kept rows"
+        );
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the scrolled frame");
+        let shown = screen(terminal.backend().buffer());
+        assert!(
+            shown.contains(&format!("kept row {:03}", body.height))
+                && !shown.contains("kept row 000"),
+            "the scrolled frame draws the rows it kept: {shown}"
+        );
+        assert!(
+            !shown.contains("two"),
+            "and wraps nothing of the output again: {shown}"
+        );
+    }
+
+    /// The search scrolls through the rows the frame kept for the log, not
+    /// through a fresh wrap of it.
+    #[test]
+    fn a_startup_log_search_scrolls_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // The log's match sits at row 5; the kept rows put it at row 7 and the
+        // view starts at row 3, so the offset says which rows the search read
+        // and that it moved the view at all.
+        let content = (0..10)
+            .map(|n| {
+                if n == 5 {
+                    "needle line".to_string()
+                } else {
+                    format!("line {n}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = startup_log_viewer_app(&content);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the frame");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        viewer.wrapped = (0..12)
+            .map(|n| {
+                if n == 7 {
+                    "needle here".to_string()
+                } else {
+                    format!("other row {n}")
+                }
+            })
+            .collect();
+        viewer.scroll_offset = 3;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            7,
+            "the search moved the view to the match in the kept rows, not in a fresh wrap"
+        );
+    }
+
+    /// A width change wraps the log at the new width and keeps those rows
+    /// rather than drawing the rows kept for the old width.
+    #[test]
+    fn a_startup_log_width_change_draws_the_rows_for_the_new_width() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let content = "x".repeat(100);
+        let mut app = startup_log_viewer_app(&content);
+        let mut narrow = Terminal::new(TestBackend::new(40, 12)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let narrow_body = app.mouse_layout.focused_term.expect("the log body");
+        assert!(
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width).len()
+                > 1,
+            "test premise: the log wraps into more than one row at the narrow width"
+        );
+
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let wide_body = app.mouse_layout.focused_term.expect("the log body");
+        let wide_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.wrapped.len(),
+            wide_rows.len(),
+            "the frame keeps the rows the new width wraps the log into"
+        );
+        assert_eq!(viewer.wrap_width, wide_body.width);
+        let buf = wide.backend().buffer();
+        let drawn_rows = (wide_body.y..wide_body.y + wide_body.height)
+            .filter(|&y| {
+                (wide_body.x..wide_body.x + wide_body.width).any(|x| buf[(x, y)].symbol() == "x")
+            })
+            .count();
+        assert_eq!(
+            drawn_rows,
+            wide_rows.len(),
+            "the frame draws one row per wrapped row, not the old width's rows"
+        );
+    }
+
+    /// How many times drawing one frame of `app` on `terminal` wraps a startup log.
+    fn startup_log_wraps_in_a_frame(
+        app: &mut App,
+        terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> usize {
+        crate::app::input::STARTUP_LOG_WRAPS.with(|wraps| wraps.set(0));
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        crate::app::input::STARTUP_LOG_WRAPS.with(std::cell::Cell::get)
+    }
+
+    /// Opening a log, replacing its text and a resize each cost the frame that
+    /// follows one wrap of the log, in the picker and in the fullscreen viewer,
+    /// and a frame with nothing changed costs none: a log can be megabytes long.
+    #[test]
+    fn a_startup_log_frame_wraps_the_log_once_after_it_opens_changes_or_resizes() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut wide = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        let mut narrow = Terminal::new(TestBackend::new(90, 40)).expect("terminal");
+
+        let mut app = startup_log_picker_app("one\ntwo\nthree");
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after the picker opens wraps its output once"
+        );
+        let (wide_body, _) = startup_command_logs_rects(&app);
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            0,
+            "a frame with nothing changed wraps nothing"
+        );
+        app.apply_startup_command_log_content(
+            std::path::Path::new("/tmp/startup.log"),
+            Ok("fresh output\nand more".to_string()),
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after the output is replaced wraps it once"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            1,
+            "the frame after a resize wraps the output once"
+        );
+        let (narrow_body, _) = startup_command_logs_rects(&app);
+        assert_ne!(
+            wide_body.width, narrow_body.width,
+            "test premise: the resize changes the output's width"
+        );
+
+        app.promote_startup_command_log_to_fullscreen();
+        assert!(
+            app.startup_log_viewer.is_some(),
+            "test premise: the run opened fullscreen"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            1,
+            "the frame after the viewer opens wraps the log once"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut narrow),
+            0,
+            "a frame with nothing changed wraps nothing"
+        );
+        assert_eq!(
+            startup_log_wraps_in_a_frame(&mut app, &mut wide),
+            1,
+            "the frame after a resize wraps the log once"
+        );
+    }
+
+    /// The picker, drawn after a width change, wraps its output at the new
+    /// width and keeps those rows rather than drawing the old width's rows.
+    #[test]
+    fn a_startup_log_picker_width_change_draws_the_rows_for_the_new_width() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let content = "x".repeat(300);
+        let mut app = startup_log_picker_app(&content);
+        let mut narrow = Terminal::new(TestBackend::new(60, 30)).expect("terminal");
+        narrow
+            .draw(|frame| app.render(frame))
+            .expect("render the narrow frame");
+        let (narrow_body, _) = startup_command_logs_rects(&app);
+
+        let mut wide = Terminal::new(TestBackend::new(160, 40)).expect("terminal");
+        wide.draw(|frame| app.render(frame))
+            .expect("render the wide frame");
+        let (wide_body, _) = startup_command_logs_rects(&app);
+        let narrow_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width);
+        let wide_rows =
+            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+        assert_ne!(
+            narrow_rows.len(),
+            wide_rows.len(),
+            "test premise: the two widths wrap the output into different row counts"
+        );
+
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.wrapped, wide_rows,
+            "the frame keeps the rows the new width wraps the output into"
+        );
+        assert_eq!(prompt.wrap_width, wide_body.width);
+        let buf = wide.backend().buffer();
+        let drawn_rows = (wide_body.y..wide_body.y + wide_body.height)
+            .filter(|&y| {
+                (wide_body.x..wide_body.x + wide_body.width).any(|x| buf[(x, y)].symbol() == "x")
+            })
+            .count();
+        assert_eq!(
+            drawn_rows,
+            wide_rows.len(),
+            "the frame draws one row per wrapped row, not the old width's rows"
+        );
+    }
+
     /// Open the Startup Command Logs overlay with `rows` lines of output and
     /// `scroll` applied to the Output body.
     fn startup_command_logs_frame(
         size: (u16, u16),
         rows: usize,
-        scroll: u16,
+        scroll: u32,
     ) -> (App, ratatui::buffer::Buffer) {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
@@ -27163,6 +28789,7 @@ mod tests {
             content,
             scroll_offset: scroll,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).expect("terminal");
@@ -27196,7 +28823,7 @@ mod tests {
         );
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↓"));
 
-        let max = usize_to_u16_wrapping(rows) - body.height;
+        let max = u32::try_from(rows).unwrap_or(u32::MAX) - u32::from(body.height);
         let (_, buf) = startup_command_logs_frame((120, 34), rows, max / 2);
         assert_eq!(marker_in(&buf, border_column).as_deref(), Some("↕"));
 
@@ -27878,6 +29505,7 @@ mod tests {
                 content: String::new(),
                 scroll_offset: 0,
                 wrap_width: 0,
+                wrapped: Vec::new(),
                 focus: StartupCommandLogFocus::List,
             })
         };
@@ -28658,6 +30286,210 @@ mod tests {
         );
     }
 
+    /// The standalone name modal wraps its prose to the width it is drawn at, so
+    /// on a terminal narrower than 64 columns nothing is cut at the right border
+    /// with its tail lost.
+    #[test]
+    fn the_standalone_name_modal_wraps_to_the_width_it_is_drawn_at() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::Picked("/dux-tests/ada/notes".to_string()),
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(50, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        assert_eq!(modal.width, 50, "the dialog is clamped to the screen");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("dux never creates, moves or removes that folder."),
+            "the last sentence must be whole on a 50-column screen:\n{text}"
+        );
+        assert!(
+            text.contains("It runs in /dux-tests/ada/notes"),
+            "the folder's prose must be whole too:\n{text}"
+        );
+    }
+
+    /// The new-folder step wraps the same way: its prose is drawn to the width
+    /// the dialog gets on a 50-column screen, with nothing cut at the border.
+    #[test]
+    fn the_new_folder_standalone_name_modal_wraps_to_the_width_it_is_drawn_at() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::New,
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(50, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        assert_eq!(modal.width, 50, "the dialog is clamped to the screen");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("dux creates the folder."),
+            "the last sentence must be whole on a 50-column screen:\n{text}"
+        );
+        assert!(
+            text.contains("Fills this prompt with a fresh pet-tool name"),
+            "the pet-name hint must not be cut at the dialog's edge:\n{text}"
+        );
+        assert!(
+            text.contains("The agent runs in "),
+            "the folder's prose must be whole too:\n{text}"
+        );
+    }
+
+    /// The copy-changes box's hint wraps to the dialog's width and stays in
+    /// the rows the box was given, instead of ending at its border.
+    #[test]
+    fn the_copy_changes_hint_wraps_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = name_new_agent_prompt(&app);
+        let mut terminal = Terminal::new(TestBackend::new(44, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("on the same commit"),
+            "the copy-changes hint must be whole at 44 columns:\n{text}"
+        );
+    }
+
+    /// The clone form's pet-name hint wraps to the form's width and stays in
+    /// the rows the box was given, instead of ending at its border.
+    #[test]
+    fn the_clone_form_pet_name_hint_wraps_inside_its_rows() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::CloneProject {
+            address: TextInput::new(),
+            destination: TextInput::with_text("/srv/mine".to_string()),
+            destination_edited: true,
+            start_folder: std::path::PathBuf::from("/srv"),
+            agent_name: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: CloneProjectFocus::Address,
+            pull_request: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(40, 30)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let text = modal_words(&app, terminal.backend().buffer());
+        assert!(
+            text.contains("fresh pet-tool name"),
+            "the pet-name hint must be whole at 40 columns:\n{text}"
+        );
+    }
+
+    /// The pet-name hint is clipped to the rows the dialog gave its box, so a
+    /// short dialog never writes the wrapped hint over the control or border
+    /// below it.
+    #[test]
+    fn the_pet_name_hint_stays_inside_the_rows_the_dialog_gives_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let app = test_app(default_bindings());
+        let mut terminal = Terminal::new(TestBackend::new(30, 12)).expect("terminal");
+        let area = Rect::new(2, 1, 20, 3);
+        terminal
+            .draw(|frame| {
+                for y in 0..12 {
+                    for x in 0..30 {
+                        frame.buffer_mut()[(x, y)].set_symbol("X");
+                    }
+                }
+                app.render_pet_name_checkbox(
+                    frame,
+                    area,
+                    CheckMark::Unchecked,
+                    CheckboxState::Normal,
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        for y in area.bottom()..12 {
+            for x in 0..30 {
+                assert_eq!(
+                    buf[(x, y)].symbol(),
+                    "X",
+                    "the hint wrote over row {y}, below the rows the box was given"
+                );
+            }
+        }
+    }
+
+    /// A click on a hint row toggles the pet-name box: the box publishes the
+    /// hint's rows as its own click target, as it did before the hint wrapped.
+    #[test]
+    fn a_click_on_the_pet_name_hint_toggles_the_box() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: crate::app::StandaloneFolder::New,
+            input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let OverlayMouseLayout::NameStandaloneAgent {
+            checkbox: Some(checkbox),
+            ..
+        } = app.overlay_layout.active
+        else {
+            panic!("the dialog publishes its pet-name box");
+        };
+        let box_height = Checkbox::new(PET_NAME_LABEL).height_at(checkbox.rect.width);
+        let hint_row = checkbox.rect.y + box_height;
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: checkbox.rect.x + 1,
+            row: hint_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(
+            matches!(
+                app.prompt,
+                PromptState::NameStandaloneAgent {
+                    randomize_name: true,
+                    ..
+                }
+            ),
+            "a click on the hint's row must tick the box at row {hint_row}"
+        );
+    }
+
     /// The new-folder step's footer keeps its move-focus hint whichever control
     /// has focus: it is the only way from the button back to the field.
     #[test]
@@ -29251,40 +31083,41 @@ mod tests {
         assert!(title.contains("Edit Macro:  greet "), "got {title:?}");
     }
 
+    /// A removal confirmation for a worktree in `state`, as the manager opens it.
+    fn removal_confirmation(
+        app: &App,
+        branch: Option<&str>,
+        state: crate::app::test_support::WorktreeState,
+        branch_removal: dux_core::worktree_manager::BranchRemoval,
+    ) -> PromptState {
+        let project = app.engine.projects[0].clone();
+        PromptState::ConfirmDeleteWorktree(Box::new(ConfirmDeleteWorktreePrompt {
+            previous: ManageWorktreesPrompt {
+                return_to: None,
+                project: project.clone(),
+                entries: Vec::new(),
+                leftovers: Vec::new(),
+                loading: false,
+                selected: None,
+                error: None,
+            },
+            project,
+            path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
+            label: branch.unwrap_or("detached 1a2b3c4").to_string(),
+            branch: branch.map(str::to_string),
+            dirty: state,
+            delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
+            focus: super::DeleteWorktreeFocus::Cancel,
+        }))
+    }
+
     /// The worktree manager's removal confirmation says what the web dialog
     /// says: forcible removal, the uncommitted-work sentence when dirty, and
     /// what happens to the branch, with the checkbox naming it.
     #[test]
     fn the_worktree_removal_dialog_warns_and_names_the_branch() {
-        fn confirm(
-            app: &App,
-            branch: Option<&str>,
-            state: crate::app::test_support::WorktreeState,
-            branch_removal: dux_core::worktree_manager::BranchRemoval,
-        ) -> PromptState {
-            let project = app.engine.projects[0].clone();
-            PromptState::ConfirmDeleteWorktree(Box::new(ConfirmDeleteWorktreePrompt {
-                previous: ManageWorktreesPrompt {
-                    return_to: None,
-                    project: project.clone(),
-                    entries: Vec::new(),
-                    leftovers: Vec::new(),
-                    loading: false,
-                    selected: None,
-                    error: None,
-                },
-                project,
-                path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
-                label: branch.unwrap_or("detached 1a2b3c4").to_string(),
-                branch: branch.map(str::to_string),
-                dirty: state == crate::app::test_support::WorktreeState::Dirty,
-                delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
-                focus: super::DeleteWorktreeFocus::Cancel,
-            }))
-        }
-
         let mut app = test_app(default_bindings());
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             Some("free"),
             crate::app::test_support::WorktreeState::Clean,
@@ -29314,7 +31147,7 @@ mod tests {
             "a clean worktree gets no dirty sentence:\n{screen}"
         );
 
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             Some("free"),
             crate::app::test_support::WorktreeState::Dirty,
@@ -29334,7 +31167,7 @@ mod tests {
             "with the checkbox off the branch survives, and the copy says so:\n{screen}"
         );
 
-        app.prompt = confirm(
+        app.prompt = removal_confirmation(
             &app,
             None,
             crate::app::test_support::WorktreeState::Clean,
@@ -29358,6 +31191,35 @@ mod tests {
         assert!(
             screen.contains("so there is no branch"),
             "spelling out that there is no choice to make (the sentence wraps):\n{screen}"
+        );
+    }
+
+    /// A worktree whose uncommitted state git could not read says dux could not
+    /// check it, with the reason, rather than claiming it has uncommitted work.
+    #[test]
+    fn the_worktree_removal_dialog_says_when_it_could_not_check() {
+        let mut app = test_app(default_bindings());
+        app.prompt = removal_confirmation(
+            &app,
+            Some("free"),
+            crate::app::test_support::WorktreeState::Unchecked(
+                "git status failed for /tmp/worktrees/demo/free: fatal: not a git repository"
+                    .to_string(),
+            ),
+            dux_core::worktree_manager::BranchRemoval::Delete,
+        );
+        let screen = rendered_screen(&mut app);
+        assert!(
+            screen.contains("could not check this worktree"),
+            "an unchecked worktree says dux could not check it:\n{screen}"
+        );
+        assert!(
+            screen.contains("not a git repository"),
+            "and gives the reason it could not:\n{screen}"
+        );
+        assert!(
+            !screen.contains("This worktree has uncommitted changes"),
+            "it never claims to have checked:\n{screen}"
         );
     }
 
@@ -29541,6 +31403,41 @@ mod tests {
         assert!(
             screen.contains(other.trim_end_matches(" spike ").trim_end()),
             "the rendered other-branches label must be the helper's:\n{screen}"
+        );
+    }
+
+    /// A left-over folder that kept three branches labels its box with commas
+    /// and one "and", each branch a chip.
+    #[test]
+    fn the_left_over_folder_branch_box_lists_three_branches_with_commas() {
+        use dux_core::prose::ProseSegment;
+
+        let prose = super::delete_agent_branch_checkbox_prose(&["a", "b", "c"]);
+        assert_eq!(
+            prose.plain(),
+            "Also delete the branches a, b and c",
+            "{prose:?}"
+        );
+        assert_eq!(
+            prose.segments(),
+            &[
+                ProseSegment::Text("Also delete the branches ".to_string()),
+                ProseSegment::Name {
+                    name: "a".to_string(),
+                    quoted: false,
+                },
+                ProseSegment::Text(", ".to_string()),
+                ProseSegment::Name {
+                    name: "b".to_string(),
+                    quoted: false,
+                },
+                ProseSegment::Text(" and ".to_string()),
+                ProseSegment::Name {
+                    name: "c".to_string(),
+                    quoted: false,
+                },
+            ],
+            "{prose:?}"
         );
     }
 
@@ -30241,6 +32138,188 @@ mod tests {
             buffer[(stats_end, row)].bg,
             app.theme.selection_bg,
             "the stats cells carry the selection background"
+        );
+    }
+
+    /// A focused changes list with `main` typed in its search row, the caret two
+    /// cells into the query.
+    fn files_search_app() -> App {
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
+            path: "notes.md".to_string(),
+            status: "M".to_string(),
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }];
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.panes.right_hidden = false;
+        app.files_search_active = true;
+        app.files_search.set_text("main".to_string());
+        app.files_search.cursor = 2;
+        app
+    }
+
+    /// The changes list's search row is a field like the others: its caret is
+    /// painted where typing will land.
+    #[test]
+    fn the_files_search_row_shows_its_caret_where_typing_lands() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = files_search_app();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+
+        let row = (0..buffer.area.height)
+            .find(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, *y)].symbol())
+                    .collect();
+                line.contains("/ main")
+            })
+            .expect("the search row renders its query");
+        let text_start = (0..buffer.area.width)
+            .find(|x| buffer[(*x, row)].symbol() == "m")
+            .expect("the query starts on the row");
+        let caret: Vec<u16> = (0..buffer.area.width)
+            .filter(|x| buffer[(*x, row)].style().bg == Some(app.theme.input_cursor_bg))
+            .collect();
+        assert_eq!(caret.len(), 1, "the row draws exactly one caret: {caret:?}");
+        assert_eq!(
+            caret[0],
+            text_start + 2,
+            "the caret must sit after the two typed cells of \"main\""
+        );
+    }
+
+    /// A click in the search row puts the caret where the user aimed, and
+    /// engages the row so typing lands there.
+    #[test]
+    fn a_click_on_the_files_search_row_places_the_caret() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = files_search_app();
+        // The row keeps its query, but is no longer the one taking typing.
+        app.files_search_active = false;
+        app.files_search.cursor = 0;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let rect = app
+            .mouse_layout
+            .files_search
+            .expect("the search row publishes its rect");
+
+        // Four cells into the text, past "main", is the end of the query.
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 2 + 4,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert_eq!(app.files_search.cursor, 4, "the click put the caret there");
+        assert!(
+            app.files_search_active,
+            "a click in the field is a request to type in it"
+        );
+    }
+
+    /// A changed file for the collapsed rail: `status` is its glyph.
+    fn rail_file(path: &str, status: &str) -> dux_core::model::ChangedFile {
+        dux_core::model::ChangedFile {
+            path: path.to_string(),
+            status: status.to_string(),
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
+        }
+    }
+
+    /// The collapsed rail's glyphs wearing the selection background, left to
+    /// right, as drawn in the right pane's three columns.
+    fn rail_selected(app: &App, buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        let width = usize::from(buffer.area.width);
+        buffer
+            .content()
+            .iter()
+            .enumerate()
+            .filter(|(index, cell)| {
+                cell.bg == app.theme.selection_bg && index % width >= width.saturating_sub(3)
+            })
+            .map(|(_, cell)| cell.symbol().to_string())
+            .collect()
+    }
+
+    /// The collapsed rail stacks the unstaged rows and the staged rows into one
+    /// list, so a cursor on a staged file highlights that staged row, not the
+    /// unstaged row with the same index.
+    #[test]
+    fn the_collapsed_rail_highlights_the_staged_row_under_the_cursor() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Staged;
+        app.panes.right_collapsed = true;
+        app.engine.unstaged_files = ["a.rs", "b.rs", "c.rs"]
+            .into_iter()
+            .map(|path| rail_file(path, "u"))
+            .collect();
+        app.engine.staged_files = vec![rail_file("staged.rs", "S")];
+        app.files_index = 0;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        assert_eq!(
+            rail_selected(&app, terminal.backend().buffer()),
+            vec!["S".to_string()],
+            "only the staged row the cursor is on is highlighted"
+        );
+    }
+
+    /// A staged row past the fold is scrolled into the rail, not left off screen
+    /// behind the unstaged rows that come before it in the one list.
+    #[test]
+    fn the_collapsed_rail_scrolls_to_a_staged_row_past_the_folded_rows() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Staged;
+        app.panes.right_collapsed = true;
+        app.engine.unstaged_files = (0..60)
+            .map(|index| rail_file(&format!("u{index}.rs"), "u"))
+            .collect();
+        app.engine.staged_files = vec![rail_file("staged.rs", "S")];
+        app.files_index = 0;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        assert_eq!(
+            rail_selected(&app, terminal.backend().buffer()),
+            vec!["S".to_string()],
+            "the rail scrolled to the staged row the cursor is on"
         );
     }
 

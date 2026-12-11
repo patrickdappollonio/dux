@@ -1123,9 +1123,7 @@ impl CreatePlanContext<'_> {
                 worktree_path,
                 branch_name,
                 custom_name,
-            } => {
-                Some(self.plan_existing_worktree(&project, worktree_path, branch_name, custom_name))
-            }
+            } => self.plan_existing_worktree(&project, worktree_path, branch_name, custom_name),
             CreateAgentRequest::ForkExternalWorktree {
                 project,
                 source_worktree_path,
@@ -2425,9 +2423,35 @@ impl CreatePlanContext<'_> {
         &self,
         project: &crate::model::Project,
         worktree_path: PathBuf,
-        branch_name: String,
+        _requested_branch: String,
         custom_name: Option<String>,
-    ) -> ManagedCreatePlan {
+    ) -> Option<ManagedCreatePlan> {
+        // The branch is what the worktree has checked out, never the name the
+        // surface sent: a listing's `detached <sha>` row label is not a branch,
+        // and a detached worktree has none to name an agent after.
+        let branch_name = match git::current_branch_opt(&worktree_path) {
+            Ok(Some(branch_name)) => branch_name,
+            Ok(None) => {
+                self.send_unnamed_failure(crate::status_text::StatusText::from(
+                    crate::route_checks::no_branch_checked_out_prose(
+                        &worktree_path.to_string_lossy(),
+                    ),
+                ));
+                return None;
+            }
+            Err(error) => {
+                logger::error(&format!(
+                    "failed to read the branch of {}: {error}",
+                    worktree_path.display()
+                ));
+                self.send_unnamed_failure(crate::status_text![
+                    "Failed to inspect worktree ",
+                    q(worktree_path.display()),
+                    format!(": {error}")
+                ]);
+                return None;
+            }
+        };
         let agent_name = custom_name.clone().unwrap_or_else(|| branch_name.clone());
         let resolved_provider =
             crate::config::resolve_provider(self.config, &project.default_provider);
@@ -2447,7 +2471,7 @@ impl CreatePlanContext<'_> {
             q(project.name),
             "."
         ];
-        ManagedCreatePlan {
+        Some(ManagedCreatePlan {
             project: project.clone(),
             resolved_provider,
             source_branch: branch_name.clone(),
@@ -2466,7 +2490,7 @@ impl CreatePlanContext<'_> {
             // predates the agent and is not dux's to delete.
             branch_provenance: BranchProvenance::Adopted,
             moved_forward: None,
-        }
+        })
     }
 
     fn plan_external_worktree(
@@ -4615,6 +4639,64 @@ mod tests {
         assert_eq!(session.title.as_deref(), Some("external-agent"));
         assert_eq!(session.branch_name().unwrap(), "external-agent");
         assert_eq!(session.initial_branch().unwrap(), "external-agent");
+    }
+
+    /// A worktree whose HEAD is detached has no branch to name an agent
+    /// after: the create refuses it with the no-branch sentence, whatever
+    /// branch name the request carried, and no agent is created.
+    #[test]
+    fn a_create_in_a_worktree_with_no_branch_checked_out_is_refused() {
+        let repo = init_test_repo();
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("agent-one");
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = crate::git::test_support::git_command()
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        };
+        let spelled = worktree.to_str().expect("a utf-8 path");
+        run_git(
+            repo.path(),
+            &["worktree", "add", "-q", "-b", "agent-one", spelled],
+        );
+        run_git(&worktree, &["checkout", "-q", "--detach"]);
+
+        let run = drive_create_job_run(
+            repo.path(),
+            CreateAgentRequest::ExistingManagedWorktree {
+                project: test_project(repo.path()),
+                worktree_path: worktree.clone(),
+                branch_name: "detached deadbee".to_string(),
+                custom_name: Some("agent-one".to_string()),
+            },
+        );
+        let failure = run.failure.expect("a worktree with no branch is refused");
+        assert!(failure.contains(spelled), "{failure}");
+        assert!(failure.contains("no branch checked out"), "{failure}");
+        assert!(
+            failure.contains("Check out a branch in it, then try again"),
+            "{failure}"
+        );
+        assert!(run.session.is_none(), "no agent is created: {failure}");
+        assert_eq!(run.failure_name, None, "nothing names an agent: {failure}");
+
+        // On a branch, the create takes the branch the worktree has, not the
+        // name the request carried, so no agent is named after a non-branch.
+        run_git(&worktree, &["checkout", "-q", "agent-one"]);
+        let session = drive_create_job(
+            repo.path(),
+            CreateAgentRequest::ExistingManagedWorktree {
+                project: test_project(repo.path()),
+                worktree_path: worktree.clone(),
+                branch_name: "detached deadbee".to_string(),
+                custom_name: None,
+            },
+        );
+        assert_eq!(session.branch_name(), Some("agent-one"));
+        assert_eq!(session.initial_branch(), Some("agent-one"));
     }
 
     #[test]

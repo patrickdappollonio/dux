@@ -639,7 +639,7 @@ pub(crate) enum Landing {
 /// Why [`check_landing`] refused a write.
 pub(crate) enum LandingError {
     /// Another device drives an agent whose folder a target lands in.
-    Driven(String),
+    Driven(dux_core::engine::RowDriven),
     /// The blocking check task failed to finish.
     TaskFailed(tokio::task::JoinError),
 }
@@ -680,14 +680,14 @@ pub(crate) async fn check_landing(
                 Landing::Taking => folders.refusal_touching(path),
                 Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
             }
-            .map(ToString::to_string)
+            .cloned()
         });
         (folders, refusal)
     })
     .await;
     match result {
         Ok((folders, None)) => Ok(folders),
-        Ok((_, Some(sentence))) => Err(LandingError::Driven(sentence)),
+        Ok((_, Some(driven))) => Err(LandingError::Driven(driven)),
         Err(e) => Err(LandingError::TaskFailed(e)),
     }
 }
@@ -750,7 +750,7 @@ pub(crate) async fn acquire_target_holds(
 
 fn answered_landing_error(err: LandingError) -> RouteRejection {
     match err {
-        LandingError::Driven(sentence) => crate::row_asker::driven_refusal(&sentence),
+        LandingError::Driven(driven) => crate::row_asker::driven_prose_refusal(&driven.prose()),
         LandingError::TaskFailed(e) => {
             crate::answer::task_failed("check where the write lands", &e)
                 .into_response()
@@ -873,12 +873,12 @@ pub(crate) async fn refuse_destructive_landing_answered(
                     .as_deref()
                     .and_then(|dest| folders.refusal_touching(dest))
             })
-            .map(ToString::to_string)
+            .cloned()
     })
     .await;
     match refusal {
         Ok(None) => Ok(()),
-        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
+        Ok(Some(driven)) => Err(crate::row_asker::driven_prose_refusal(&driven.prose())),
         Err(e) => Err(answered_landing_error(LandingError::TaskFailed(e))),
     }
 }
@@ -2035,5 +2035,88 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["error"], "invalid");
+    }
+
+    /// The `423` for a change to a row another device drives, and for a write
+    /// that lands in a driven folder, draws the driving device and the agent as
+    /// chips, as the engine's sentence builds them.
+    #[tokio::test]
+    async fn a_driven_refusal_keeps_the_driver_and_the_agent_as_chips() {
+        use dux_core::engine::RowChange;
+        use dux_core::prose::ProseSegment;
+        use dux_core::pty_owners::{ResizeIntent, RowKey};
+
+        const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                              Chrome/140.0 Safari/537.36";
+
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("worktrees")).unwrap();
+        std::fs::create_dir_all(root.join("s1")).unwrap();
+        {
+            let store =
+                dux_core::storage::SessionStore::open(&root.join("sessions.sqlite3")).unwrap();
+            let mut agent = crate::test_support::sample_agent("s1");
+            if let dux_core::model::AgentWorkspace::Managed(managed) = &mut agent.workspace {
+                managed.worktree_path = root.join("s1").to_string_lossy().into_owned();
+            }
+            store.create_session(&agent).unwrap();
+        }
+        let engine = crate::test_support::unstarted_test_engine(&root);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let owners = handle.pty_input_owners();
+        owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+        owners.claim_for_resize(
+            "s1-slot",
+            7,
+            ResizeIntent::TakeOver {
+                expected_owner: None,
+            },
+            Some(CHROME),
+            |_| {},
+        );
+
+        let read = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::LOCKED);
+            assert_eq!(
+                response.headers()[dux_core::answer::REASON_HEADER],
+                "driven"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let segments: Vec<ProseSegment> =
+                serde_json::from_value(body["segments"].clone()).expect("the sentence's parts");
+            assert_eq!(
+                dux_core::prose::Prose::from_segments(segments.clone()).plain(),
+                body["message"].as_str().expect("a message"),
+                "the chips spell the sentence the answer says: {body}"
+            );
+            segments
+        };
+        let chip = |segments: &[ProseSegment], name: &str| {
+            segments.iter().any(
+                |segment| matches!(segment, ProseSegment::Name { name: spelled, .. } if spelled == name),
+            )
+        };
+
+        let named = handle
+            .admit_write(RowChange::Agent("s1".to_string()))
+            .await
+            .expect_err("another device drives the row");
+        let segments = read(named.into_response()).await;
+        assert!(chip(&segments, "Chrome on Linux"), "{segments:?}");
+
+        let folders = handle
+            .admit_write(RowChange::NoRow)
+            .await
+            .expect("a write that names no row is admitted");
+        let driven = check_landing(folders, vec![root.join("s1").join("f.txt")], Landing::At)
+            .await
+            .expect_err("a target lands in the agent's folder");
+        let segments = read(answered_landing_error(driven).into_response()).await;
+        assert!(chip(&segments, "Chrome on Linux"), "{segments:?}");
+        assert!(chip(&segments, "s1-title"), "{segments:?}");
     }
 }

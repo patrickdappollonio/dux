@@ -19,7 +19,7 @@ type Continuation = Box<dyn FnOnce(&mut App) + Send>;
 pub(crate) enum UiJobEnd {
     Answered,
     /// The work stopped before answering, with the sentence that says so.
-    Stopped(String),
+    Stopped(StatusText),
     /// The terminal UI handed the engine to the web server before the work answered.
     HandedOver,
 }
@@ -88,11 +88,22 @@ pub(crate) fn fail_next_quiet_spawn() {
     FAIL_NEXT_QUIET_SPAWN.with(|fail| fail.set(true));
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_UI_JOB_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next job started on this thread end as one whose work panicked.
+#[cfg(test)]
+pub(crate) fn fail_next_ui_job_worker() {
+    FAIL_NEXT_UI_JOB_WORKER.with(|fail| fail.set(true));
+}
+
 /// A job's two sentences: the busy shown while it runs, and what is said if
 /// the worker stops before answering.
 pub(crate) struct UiJob {
     pub(crate) busy: StatusText,
-    pub(crate) stopped: String,
+    pub(crate) stopped: StatusText,
 }
 
 /// A job's continuation, held where both the worker and a failed spawn can
@@ -130,10 +141,16 @@ impl App {
         let then: Then<C> = Arc::new(Mutex::new(Some(then)));
         let worker_then = Arc::clone(&then);
         let tx = self.ui_jobs.tx.clone();
+        #[cfg(test)]
+        let injected_panic = FAIL_NEXT_UI_JOB_WORKER.with(|fail| fail.replace(false));
         let spawned = thread::Builder::new()
             .name("dux-ui-job".into())
             .spawn(move || {
-                let answer = std::panic::catch_unwind(AssertUnwindSafe(work));
+                let answer = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    assert!(!injected_panic, "injected test panic");
+                    work()
+                }));
                 let continuation: Continuation = Box::new(move |app: &mut App| {
                     let answer = match answer {
                         Ok(answer) => {
@@ -157,7 +174,7 @@ impl App {
             dux_core::logger::error(&format!("could not start a ui job worker: {err}"));
             self.finish_ui_job(
                 id,
-                &UiJobEnd::Stopped(format!("Could not start a background worker: {err}")),
+                &UiJobEnd::Stopped(format!("Could not start a background worker: {err}").into()),
             );
             if let Some(then) = take_then(&then) {
                 then(self, None);
@@ -279,7 +296,7 @@ mod tests {
         app.spawn_ui_job(
             UiJob {
                 busy: "Working\u{2026}".into(),
-                stopped: "stopped".to_string(),
+                stopped: "stopped".into(),
             },
             move || {
                 gate.recv().expect("released");
@@ -307,7 +324,7 @@ mod tests {
         app.spawn_ui_job(
             UiJob {
                 busy: "Working\u{2026}".into(),
-                stopped: "stopped".to_string(),
+                stopped: "stopped".into(),
             },
             move || {
                 let _ = gate.recv();
@@ -340,7 +357,11 @@ mod tests {
         app.spawn_ui_job(
             UiJob {
                 busy: "Working\u{2026}".into(),
-                stopped: "dux could not finish the work.".to_string(),
+                stopped: dux_core::status_text![
+                    "dux could not finish the work for project ",
+                    q("demo"),
+                    "; dux.log has the details."
+                ],
             },
             || -> i32 { panic!("boom") },
             move |_: &mut App, answer: Option<i32>| {
@@ -351,6 +372,23 @@ mod tests {
         drain_until_idle(&mut app);
         assert!(told.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(app.status.tone(), StatusTone::Error);
-        assert_eq!(app.status.text(), "dux could not finish the work.");
+        assert_eq!(
+            app.status.text(),
+            "dux could not finish the work for project \"demo\"; dux.log has the details."
+        );
+        let (_, _, stopped) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the stopped sentence is on the line");
+        assert!(
+            stopped.segments().is_some_and(|segments| segments.contains(
+                &dux_core::prose::ProseSegment::Name {
+                    name: "demo".to_string(),
+                    quoted: true,
+                }
+            )),
+            "the project the job stopped for is a chip: {:?}",
+            stopped.segments()
+        );
     }
 }

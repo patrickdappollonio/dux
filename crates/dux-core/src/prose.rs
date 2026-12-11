@@ -309,6 +309,11 @@ mod tests {
                     crate::leftover_folders::LeftBy::Manager
                 },
             ),
+            "leftover_branch_checkbox_label" => {
+                let branches = strings(&args["branches"]);
+                let branches: Vec<&str> = branches.iter().map(String::as_str).collect();
+                crate::leftover_folders::branch_checkbox_label_prose(&branches)
+            }
             "leftover_branch_fate" => {
                 let branches = strings(&args["branches"]);
                 let branches: Vec<&str> = branches.iter().map(String::as_str).collect();
@@ -655,6 +660,14 @@ mod tests {
                 &s("folder"),
                 &s("repository"),
                 s("number").parse().expect("number"),
+            ),
+            "use_existing_branch_body" => crate::use_existing_branch_prose::attach_body_prose(
+                &s("branch"),
+                match s("location").as_str() {
+                    "local" => crate::git::BranchLocation::Local,
+                    "remote" => crate::git::BranchLocation::Remote,
+                    other => panic!("no such branch location: {other}"),
+                },
             ),
             plain if plain.starts_with("plain_discard_") => build_plain_discard(plain, args),
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {

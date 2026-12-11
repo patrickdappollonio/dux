@@ -873,7 +873,7 @@ impl App {
         if std::mem::take(&mut self.reload_listener_changes.tailscale) {
             let problem = outcome
                 .failed()
-                .then(|| String::from(outcome.report(mode).message));
+                .then(|| outcome.report(mode).message.to_string());
             self.engine
                 .operations
                 .listener_change_done(problem, std::time::Instant::now());
@@ -1536,16 +1536,19 @@ pub(crate) mod tests {
         );
     }
 
-    /// A reload whose apply fails still adopts the new config, so the routes
-    /// answer on the caps that are actually in force: the new ones.
+    /// A reload lands even where its project list had to be rebuilt from the
+    /// reloaded config alone, so the routes answer on the caps that are in force:
+    /// the new ones. A config path nothing can be written to changes nothing,
+    /// because the apply writes no file.
     #[test]
-    fn a_reload_whose_apply_fails_hands_the_seam_the_adopted_config() {
+    fn a_reload_whose_projects_are_rebuilt_hands_the_seam_the_new_config() {
         let mut app = test_app(default_bindings());
         let (companion, recorded) = FakeCompanion::serving();
         app.engine.config.server.serve_while_tui = true;
         app.companion = Some(companion);
-        // Persisting the reloaded projects writes here, and a path under a
-        // directory that does not exist fails the apply after validation passed.
+        // The reload worker's own list is absent here, as it is when a project
+        // changed while the reload ran; a path under a directory that does not
+        // exist would fail an apply that wrote the file.
         app.engine.paths.config_path = app
             .engine
             .paths
@@ -1564,8 +1567,8 @@ pub(crate) mod tests {
         let (tone, message) = app.status.most_recent_tui().expect("a status");
         assert_eq!(
             tone,
-            crate::app::StatusTone::Error,
-            "the apply must be what failed, not something upstream: {message}"
+            crate::app::StatusTone::Info,
+            "the apply must land where it writes no file: {message}"
         );
         let applied = recorded
             .lock()
@@ -3799,7 +3802,7 @@ pub(crate) mod tests {
 
         let mut reloaded = app.engine.config.clone();
         reloaded.server.tailscale = "no".to_string();
-        app.apply_reloaded_config(reloaded).expect("reload applies");
+        app.apply_reloaded_config(reloaded);
 
         assert_eq!(
             recorded.lock().unwrap().tailscale_modes,
@@ -3821,7 +3824,7 @@ pub(crate) mod tests {
         // The same mode, retyped. Stopping and starting the listener for this
         // would be churn the user did not ask for.
         reloaded.server.tailscale = "  AUTO ".to_string();
-        app.apply_reloaded_config(reloaded).expect("reload applies");
+        app.apply_reloaded_config(reloaded);
 
         assert!(
             recorded.lock().unwrap().tailscale_modes.is_empty(),

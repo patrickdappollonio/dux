@@ -1430,11 +1430,15 @@ async fn put_providers_delete_respects_row_driver_guard() {
         .expect("PUT delete mytool");
     assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
     let locked_body = resp.text().await.expect("locked text");
+    let locked_body: serde_json::Value =
+        serde_json::from_str(&locked_body).expect("the driven answer's JSON body");
     assert!(
-        locked_body.starts_with(
-            "This would also change the agent \"driven-agent\", which is being driven from Firefox"
-        ),
-        "every route answers 423 with the plain sentence: {locked_body}"
+        locked_body["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(
+                "This would also change the agent \"driven-agent\", which is being driven from Firefox"
+            )),
+        "every route answers 423 with the engine's sentence: {locked_body}"
     );
 
     let mut delete_unused = save_payload_from_get(&initial);

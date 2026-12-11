@@ -982,8 +982,8 @@ fn find_pr<'a>(agent: &'a Agent, query: &str) -> Result<&'a Pr, CliError> {
         [] => Err(CliError::new(
             Exit::Failed,
             format!(
-                "agent {agent_name} has no pull request {shown}; dux agents prs ls {agent_name} \
-                 lists them"
+                "agent {agent_name} has no pull request {shown}; dux agents prs ls {} lists them",
+                agent.id
             ),
         )),
         many => {
@@ -1068,7 +1068,7 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
         let _ = writeln!(
             out,
             "In your own order (dux agents prs sort {} auto goes back).",
-            agent.name()
+            agent.id
         );
     }
     Ok(out)
@@ -2173,7 +2173,11 @@ fn post_for_answer<T: serde::de::DeserializeOwned>(
     {
         return Err(CliError::new(
             Exit::Refused,
-            super::connect::reply_sentence(&reply),
+            if client.remote_name().is_some() {
+                super::connect::reply_sentence(&reply)
+            } else {
+                super::connect::local_reply_sentence(&reply)
+            },
         ));
     }
     Err(client.refusal(&reply))
@@ -2390,16 +2394,15 @@ fn plan_in_project(
     } = ask;
     // Rerunning with the folder the first run used is how a review copy is agreed to afterwards,
     // so the project's own folder is not a different folder.
-    let own_folder = path.is_some_and(|path| {
-        let Ok(typed) = output::path_for_target(path, client.remote_name(), cwd) else {
-            return false;
-        };
-        projects(client).is_ok_and(|all| {
-            all.iter().any(|p| {
+    let own_folder = match path {
+        Some(path) => {
+            let typed = output::path_for_target(path, client.remote_name(), cwd)?;
+            projects(client)?.iter().any(|p| {
                 p.id == project.id && crate::project_browser::same_directory(&p.path, &typed)
             })
-        })
-    });
+        }
+        None => false,
+    };
     if let Some(path) = path.filter(|_| !own_folder) {
         return Err(CliError::new(
             Exit::Refused,
@@ -3234,8 +3237,8 @@ pub fn agents_startup_rerun(
             Exit::Failed,
             format!(
                 "Project {0} has no startup command, so there is nothing to run again. Set one \
-                 with \"dux projects set {0} --startup-command <command>\".",
-                project.name
+                 with \"dux projects set {1} --startup-command <command>\".",
+                project.name, project.id
             ),
         ));
     }
@@ -3789,8 +3792,8 @@ pub fn prs_detach(client: &Client, query: &str, reference: &str) -> Result<Plann
             Exit::Usage,
             format!(
                 "{label} on {name} was found by dux, not attached; hide it instead (dux agents \
-                 prs hide {name} {})",
-                pr.url
+                 prs hide {} {})",
+                agent.id, pr.url
             ),
         ));
     }
@@ -3817,8 +3820,8 @@ pub fn prs_hide(client: &Client, query: &str, reference: &str) -> Result<Planned
             Exit::Usage,
             format!(
                 "{label} on {name} was attached, not found by dux; detach it instead (dux agents \
-                 prs detach {name} {})",
-                pr.url
+                 prs detach {} {})",
+                agent.id, pr.url
             ),
         ));
     }
@@ -5516,6 +5519,102 @@ mod pull_request_anywhere_tests {
         );
     }
 
+    /// A project list git cannot read, and a relative `--path` for another
+    /// machine, are said as what failed instead of as a folder that is already
+    /// a checkout.
+    #[test]
+    fn an_unread_project_list_or_relative_path_is_said_instead_of_already_a_checkout() {
+        let resolve = resolve_reply(r#"[{"id":"p1","name":"app"}]"#, None, None);
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let for_unix = resolve.clone();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/pull-requests/resolve" => Reply::json(200, &for_unix),
+            "/api/v1/projects" => {
+                Reply::json(500, r#"{"message":"The project list could not be read."}"#)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let add = |path: &str| {
+            agents_add(
+                &client,
+                NewAgent::PullRequestAnywhere {
+                    reference: "octo/other#5".to_string(),
+                    path: Some(path.to_string()),
+                    review_copy: ReviewCopy::NotAgreed,
+                },
+                None,
+                Path::new("/"),
+            )
+            .unwrap_err()
+        };
+        let refused = add("/x");
+        assert!(
+            refused
+                .message
+                .contains("The project list could not be read"),
+            "{}",
+            refused.message
+        );
+
+        let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+            "/api/v1/auth/status" => Reply::json(
+                200,
+                r#"{"password_set":false,"required_here":false,"signed_in":true}"#,
+            ),
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/pull-requests/resolve" => Reply::json(200, &resolve),
+            "/api/v1/projects" => {
+                Reply::json(200, r#"[{"id":"p1","name":"app","path":"/src/app"}]"#)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let remote = crate::client::remotes::Remote {
+            url: format!("http://{addr}"),
+            insecure: true,
+            token: None,
+            instance: None,
+        };
+        let remote_client = connect(
+            &Target::Remote {
+                name: "work".to_string(),
+                remote,
+            },
+            Path::new("/nonexistent/dux.lock"),
+        )
+        .unwrap();
+        let refused = agents_add(
+            &remote_client,
+            NewAgent::PullRequestAnywhere {
+                reference: "octo/other#5".to_string(),
+                path: Some("x".to_string()),
+                review_copy: ReviewCopy::NotAgreed,
+            },
+            None,
+            Path::new("/"),
+        )
+        .unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused.message.contains("x is a relative path"),
+            "{}",
+            refused.message
+        );
+    }
+
     #[test]
     fn a_typed_name_skips_the_review_copy_rules_and_no_free_name_refuses() {
         let needed = dux(free(NEEDED), FREE_FOLDER);
@@ -6474,8 +6573,7 @@ mod pull_request_tests {
         assert_eq!(
             elsewhere.message,
             "agent store-tab-rows has no pull request \
-             https://ghe.example/acme/api/pull/77#issuecomment-1; dux agents prs ls \
-             store-tab-rows lists them"
+             https://ghe.example/acme/api/pull/77#issuecomment-1; dux agents prs ls a1 lists them"
         );
 
         let two = url_of("#77").unwrap_err();
@@ -6490,8 +6588,22 @@ mod pull_request_tests {
         assert_eq!(none.exit, Exit::Failed);
         assert_eq!(
             none.message,
-            "agent store-tab-rows has no pull request #9; dux agents prs ls store-tab-rows lists \
-             them"
+            "agent store-tab-rows has no pull request #9; dux agents prs ls a1 lists them"
+        );
+    }
+
+    /// The command a refusal points at works whatever the agent's name holds,
+    /// as the sort, detach and hide hints' commands do.
+    #[test]
+    fn a_refusals_command_names_the_agent_by_id() {
+        let dux = reads();
+        let mut agent = find_agent(&dux.client, "a1").unwrap();
+        agent.title = Some("store tab rows".to_string());
+        let error = find_pr(&agent, "9").unwrap_err();
+        assert_eq!(error.exit, Exit::Failed);
+        assert_eq!(
+            error.message,
+            "agent store tab rows has no pull request #9; dux agents prs ls a1 lists them"
         );
     }
 
@@ -6532,7 +6644,7 @@ mod pull_request_tests {
         );
         assert_eq!(
             lines[7],
-            "In your own order (dux agents prs sort store-tab-rows auto goes back)."
+            "In your own order (dux agents prs sort a1 auto goes back)."
         );
 
         let json: Value =
@@ -6673,14 +6785,14 @@ mod pull_request_tests {
         assert_eq!(
             detach.message,
             "#418 on store-tab-rows was found by dux, not attached; hide it instead (dux agents \
-             prs hide store-tab-rows https://github.com/octo/hello/pull/418)"
+             prs hide a1 https://github.com/octo/hello/pull/418)"
         );
         let hide = prs_hide(&dux.client, "a1", "acme/api#77").unwrap_err();
         assert_eq!(hide.exit, Exit::Usage);
         assert_eq!(
             hide.message,
             "acme/api#77 on store-tab-rows was attached, not found by dux; detach it instead (dux \
-             agents prs detach store-tab-rows https://github.com/acme/api/pull/77)"
+             agents prs detach a1 https://github.com/acme/api/pull/77)"
         );
         let ambiguous = prs_hide(&dux.client, "a1", "77").unwrap_err();
         assert_eq!(ambiguous.exit, Exit::Usage);
@@ -9486,7 +9598,7 @@ mod repair_tests {
                 agents_startup_rerun(c, "plain", IfAttached::Refuse).unwrap_err(),
                 Exit::Failed,
                 "Project bare has no startup command, so there is nothing to run again. Set one \
-                 with \"dux projects set bare --startup-command <command>\"."
+                 with \"dux projects set p2 --startup-command <command>\"."
                     .to_string(),
             ),
             (

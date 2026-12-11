@@ -198,7 +198,7 @@ fn managed(name: &str, branch: &str) -> dux_core::worktree_manager::ManagedWorkt
         path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
         label: branch.to_string(),
         branch: Some(branch.to_string()),
-        dirty: false,
+        dirty: dux_core::worktree_manager::DirtyState::Clean,
         attached_session_id: None,
         being_removed: false,
         busy: None,
@@ -764,6 +764,7 @@ fn the_startup_log_picker_draws_and_wraps_wide_glyphs_by_their_width() {
         content: content.clone(),
         scroll_offset: 0,
         wrap_width: 0,
+        wrapped: Vec::new(),
         focus: StartupCommandLogFocus::List,
     });
     for (w, h) in [(120, 40), (80, 24)] {
@@ -788,6 +789,7 @@ fn the_startup_log_viewer_draws_and_wraps_wide_glyphs_by_their_width() {
         content: content.clone(),
         scroll_offset: 0,
         wrap_width: 0,
+        wrapped: Vec::new(),
         search: TextInput::new(),
         searching: false,
         return_to: None,

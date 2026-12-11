@@ -174,7 +174,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       ok: false,
       status: 423,
       text: async () => drivenUrls.get(u),
-      headers: { get: () => null },
+      headers: { get: (name: string) => (name === "x-dux-reason" ? "driven" : null) },
     } as unknown as Response
   }
   if (u.endsWith("/kill")) {
@@ -670,6 +670,43 @@ describe("store companion-terminal lifecycle", () => {
     expect(await stopAllSaid(mod)).toBe(
       `Nothing was stopped. Left running: agent agentx with its 1 terminal. ${DRIVEN}`,
     )
+  })
+
+  it("stopAllRunning keeps the driving device in the server's sentence as a chip", async () => {
+    spineBody = {
+      projects: [{ id: "p1", name: "Repo" }],
+      sessions: [
+        { id: "s1", project_id: "p1", title: "agentx", status: "active", tabs: [{ id: "a1" }] },
+      ],
+      terminals: [],
+      sidebar: { groups: [] },
+    }
+    const sentence =
+      "This agent is being driven from Firefox on Linux right now, and only the device driving it can change it, so dux did not make the change. Take it over on this device first, then try again."
+    drivenUrls.set(
+      "/api/v1/sessions/s1/kill",
+      JSON.stringify({
+        error: "driven",
+        message: sentence,
+        segments: [
+          "This agent is being driven from ",
+          { name: "Firefox on Linux", quoted: false },
+          " right now, and only the device driving it can change it, so dux did not make the change. Take it over on this device first, then try again.",
+        ],
+      }),
+    )
+    const mod = await loadStore()
+    await mod.stopAllRunning()
+    expect(warned).toHaveBeenCalledOnce()
+    const { proseText } = await import("./prose")
+    const prose = warned.mock.calls[0][0] as import("./prose").Prose
+    expect(proseText(prose)).toBe(
+      `Nothing was stopped. Left running: agent agentx. ${sentence}`,
+    )
+    const chips = prose.flatMap((segment) =>
+      typeof segment === "string" ? [] : [segment.name],
+    )
+    expect(chips).toEqual(["agentx", "Firefox on Linux"])
   })
 
   it("stopAllRunning counts a stopped agent once and leaves only its refused terminals", async () => {

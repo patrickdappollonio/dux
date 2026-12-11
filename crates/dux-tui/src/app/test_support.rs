@@ -42,12 +42,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tempfile::tempdir;
 
-/// Whether a worktree a test builds has uncommitted changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WorktreeState {
-    Dirty,
-    Clean,
-}
+/// Whether a worktree a test builds has uncommitted changes, or was never
+/// checked: the manager's own three answers.
+pub(crate) use dux_core::worktree_manager::DirtyState as WorktreeState;
 
 pub(crate) fn default_bindings() -> RuntimeBindings {
     RuntimeBindings::new(|action| {
@@ -378,6 +375,8 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         last_dock_strip: None,
         right_section: RightSection::Unstaged,
         files_index: 0,
+        unstaged_window_start: 0,
+        staged_window_start: 0,
         files_search: TextInput::new(),
         files_search_active: false,
         commit_input: TextInput::new()
@@ -412,6 +411,10 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         diff_wrap_ask: None,
         pr_clone_awaiting: None,
         notes_fetch_rx: None,
+        notes_fetch_key: None,
+        // Nothing listens on port 1, so a fetch a test starts fails at once
+        // instead of asking GitHub.
+        release_notes_api_base: "http://127.0.0.1:1",
         deferred_first_load_notes: None,
         notes_fetch_explicit_request: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,
@@ -511,6 +514,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         last_link_open: None,
         url_opener: crate::app::default_url_opener(),
         startup_log_selection: None,
+        startup_log_selection_base: 0,
         pending_server_flip: None,
         drawn_ptys: Vec::new(),
         published_ptys: None,
@@ -524,6 +528,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pending_persist_ops: std::collections::HashMap::new(),
         pending_worktree_ops: std::collections::HashMap::new(),
         pending_pr_lookup_ops: std::collections::HashMap::new(),
+        pending_pr_lookup_op: crate::app::PrLookupWait::Nothing,
         pending_pr_reference: None,
         pending_pr_reference_op: None,
         dispatched_pr_lookups: Vec::new(),
@@ -533,6 +538,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pending_changed_files_refresh: None,
         pending_server_flip_op: None,
         pending_config_reload_op: None,
+        project_list_reload: crate::app::ProjectListReload::NotAsked,
         pending_branch_listing: None,
         agent_filter: None,
         test_scratch_dirs: tmp.into(),

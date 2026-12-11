@@ -350,6 +350,13 @@ pub enum Action {
     /// Open the release notes for the running version on demand (fetching if uncached),
     /// even when `[ui] disable_release_notes` suppresses automatic display.
     ShowReleaseNotes,
+    // Web server screen
+    /// The status screen shown while the terminal UI serves the web: stop
+    /// serving and go back to dux.
+    ServerScreenReturn,
+    /// The status screen shown while the terminal UI serves the web: stop
+    /// serving and quit dux.
+    ServerScreenQuit,
     // Manual reordering
     /// Move the selected agent up one position (switches sorting to manual).
     MoveAgentUp,
@@ -368,6 +375,10 @@ pub enum Action {
     /// Move the selected terminal to the bottom (switches sorting to manual).
     MoveTerminalBottom,
 }
+
+/// The help and config-file section for the actions only the web server's
+/// status screen answers (`server_screen_return`, `server_screen_quit`).
+pub const WEB_SERVER_SCREEN_SECTION: &str = "Web server screen";
 
 impl Action {
     /// The `snake_case` config key for this action.
@@ -525,6 +536,8 @@ impl Action {
             Action::OpenAgentInfo => "open_agent_info",
             Action::ShowWelcomeScreen => "show_welcome_screen",
             Action::ShowReleaseNotes => "show_release_notes",
+            Action::ServerScreenReturn => "server_screen_return",
+            Action::ServerScreenQuit => "server_screen_quit",
             Action::MoveAgentUp => "move_agent_up",
             Action::MoveAgentDown => "move_agent_down",
             Action::MoveAgentTop => "move_agent_top",
@@ -838,6 +851,10 @@ impl Action {
             }
             Action::ShowWelcomeScreen => "Open the dux welcome screen.",
             Action::ShowReleaseNotes => "Open the release notes for the running dux version.",
+            Action::ServerScreenReturn => {
+                "Stop the web server and return to dux from its status screen."
+            }
+            Action::ServerScreenQuit => "Stop the web server and quit dux from its status screen.",
             Action::MoveAgentUp => {
                 "Move the selected agent up one position (switches sorting to manual)."
             }
@@ -955,6 +972,9 @@ impl Action {
             | Action::MoveTerminalDown
             | Action::MoveTerminalTop
             | Action::MoveTerminalBottom => None,
+            Action::ServerScreenReturn | Action::ServerScreenQuit => {
+                Some(WEB_SERVER_SCREEN_SECTION)
+            }
             Action::OpenMacroBar
             | Action::OpenCurrentPullRequest
             | Action::NextPullRequest

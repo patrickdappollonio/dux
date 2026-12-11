@@ -35,24 +35,41 @@ struct Logger {
 }
 
 /// Opens the log file the config names and installs the process-wide logger, with its level,
-/// rotation and panic hook; a file that cannot be opened leaves logging off.
-pub fn init(config: &LoggingConfig, paths: &DuxPaths) {
+/// rotation and panic hook; a file that cannot be opened leaves logging off and is said
+/// on stderr. Returns that sentence too, so the terminal UI's status line holds it.
+pub fn init(config: &LoggingConfig, paths: &DuxPaths) -> Option<String> {
     let path = resolve_log_path(config, paths);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     set_level(&config.level);
     set_rotation(config);
-    if let Ok(log) = RotatingLog::open(path.clone(), Arc::clone(&ROTATION)) {
-        let _ = LOGGER.set(Logger { log });
-        info(&format!("logger initialized at {}", path.display()));
-        install_panic_hook();
-    }
+    let failure = match RotatingLog::open(path.clone(), Arc::clone(&ROTATION)) {
+        Ok(log) => {
+            let _ = LOGGER.set(Logger { log });
+            info(&format!("logger initialized at {}", path.display()));
+            None
+        }
+        Err(err) => {
+            let message = format!(
+                "dux could not open its log at {}: {err}. It runs without logging; change \
+                 [logging] path to somewhere dux can write, then start dux again.",
+                path.display()
+            );
+            let _ = writeln!(std::io::stderr(), "{message}");
+            Some(message)
+        }
+    };
+    // Installed whatever the open did: a panic still reaches stderr through the
+    // previous hook, with or without a log to write to.
+    install_panic_hook();
+    failure
 }
 
 /// Route every panic through the log file before the default hook prints it to
 /// stderr; the engine's own thread would otherwise lose the message, and the
-/// previous hook still runs. Installed once, only with a log file.
+/// previous hook still runs. Installed once, whatever opening the log did: a panic
+/// after a log dux could not open still goes through it.
 fn install_panic_hook() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
@@ -283,9 +300,24 @@ struct RotatingLog {
 /// `path` with a symbolic link at it resolved, which is how a log's writer
 /// names the file it really opens.
 fn resolve_link(path: PathBuf) -> PathBuf {
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(&path).unwrap_or(path),
-        _ => path,
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return path;
+    };
+    if !meta.file_type().is_symlink() {
+        return path;
+    }
+    if let Ok(target) = fs::canonicalize(&path) {
+        return target;
+    }
+    // A link whose target does not exist yet has no canonical form: the file
+    // opening it creates is the target it names, beside the link.
+    match fs::read_link(&path) {
+        Ok(target) if target.is_absolute() => target,
+        Ok(target) => match path.parent() {
+            Some(parent) => parent.join(target),
+            None => path,
+        },
+        Err(_) => path,
     }
 }
 
@@ -378,9 +410,13 @@ impl RotatingLog {
         let (mut positions, temps) = self.scan();
 
         // A temporary left by a killed process is dead weight and its name is
-        // reused, so it goes now rather than blocking the next gzip.
-        for temp in temps {
-            let _ = fs::remove_file(temp);
+        // reused, so it goes now rather than blocking the next gzip. While this
+        // process's own compression is running, its file is at that name too:
+        // only a rotation with no compression running can tell the two apart.
+        if !state.compressing {
+            for temp in temps {
+                let _ = fs::remove_file(temp);
+            }
         }
 
         // Everything at or above `keep` is past the end, which also cleans up
@@ -906,6 +942,113 @@ mod tests {
         fs::write(&path, "old\n").unwrap();
         drop(open_log_file(&path).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
+    }
+
+    /// Runs only when the parent test asks for it, in a process of its own:
+    /// it stands in for a dux whose configured log path cannot be opened.
+    #[test]
+    #[ignore = "a helper the parent test runs in a process of its own"]
+    fn helper_init_with_a_log_that_cannot_be_opened() {
+        let Ok(dir) = std::env::var("DUX_UNOPENABLE_LOG_DIR") else {
+            return;
+        };
+        let root = PathBuf::from(dir);
+        let paths = DuxPaths {
+            root: root.clone(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        // A regular file where the log's folder would be: neither the folder
+        // nor the log beneath it can be created, for any caller.
+        let blocker = root.join("not-a-folder");
+        fs::write(&blocker, "not a folder").unwrap();
+        let config = LoggingConfig {
+            path: blocker.join("dux.log").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+
+        // What the caller can say itself, like the TUI's status line.
+        let reported = init(&config, &paths).unwrap_or_default();
+        fs::write(root.join("reported"), reported).unwrap();
+
+        // A panic after the log could not be opened still goes through dux's
+        // hook, which is observed here through the capture rather than a log.
+        let ((), lines) = capture_for_test(|| {
+            let _ = std::panic::catch_unwind(|| panic!("a panic with no log"));
+        });
+        fs::write(root.join("panicked"), lines.join("\n")).unwrap();
+
+        // Reached only when a log dux cannot open still leaves it running.
+        fs::write(root.join("after-init"), "yes").unwrap();
+    }
+
+    /// A log dux cannot open must not stop it: the user is told, on stderr,
+    /// which path could not be opened and why, and dux starts without it.
+    #[test]
+    fn an_unopenable_log_is_reported_and_dux_still_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(exe)
+            .args([
+                "logger::tests::helper_init_with_a_log_that_cannot_be_opened",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("DUX_UNOPENABLE_LOG_DIR", dir.path())
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(
+            stderr.contains("could not open its log at"),
+            "the failure was not reported: {stderr}"
+        );
+        assert!(stderr.contains("not-a-folder"), "{stderr}");
+        assert!(
+            stderr.contains("os error"),
+            "the reason is missing: {stderr}"
+        );
+        assert!(
+            dir.path().join("after-init").exists(),
+            "dux did not start without the log: {stderr}"
+        );
+        let reported = fs::read_to_string(dir.path().join("reported")).unwrap();
+        assert!(reported.contains("not-a-folder"), "{reported}");
+        assert!(reported.contains("os error"), "{reported}");
+    }
+
+    /// A panic after a log dux could not open still goes through dux's hook: it
+    /// is installed whatever the open did, so the panic is dux's line, not only
+    /// the default hook's.
+    #[test]
+    fn a_panic_after_a_log_that_could_not_open_goes_through_the_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(exe)
+            .args([
+                "logger::tests::helper_init_with_a_log_that_cannot_be_opened",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("DUX_UNOPENABLE_LOG_DIR", dir.path())
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "the helper did not finish: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let panicked = fs::read_to_string(dir.path().join("panicked")).unwrap();
+        assert!(panicked.contains("panicked at"), "{panicked}");
+        assert!(panicked.contains("a panic with no log"), "{panicked}");
     }
 
     /// The rotation tests drive a [`RotatingLog`] directly rather than the
@@ -1480,6 +1623,33 @@ mod tests {
             assert_eq!(names_in(dir.path()), expected);
         }
 
+        /// A temporary of this process's own gzip is at its name while a
+        /// rotation runs: deleting it makes the gzip's rename fail and leaves
+        /// the copy uncompressed for no reason.
+        #[test]
+        fn a_rotation_keeps_the_temporary_a_running_compression_writes() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_in(dir.path(), compressed(8, 3));
+            let live = dir
+                .path()
+                .join(format!("dux.log.1.gz.{}.tmp", std::process::id()));
+            fs::write(&live, "half a gzip").unwrap();
+
+            {
+                let mut state = lock_state(&log.state);
+                // Set while `spawn_compression` runs, for as long as its gzip
+                // is writing the temporary.
+                state.compressing = true;
+                log.rotate(&mut state, compressed(8, 3));
+            }
+
+            assert!(
+                live.exists(),
+                "the temporary a running compression was writing was deleted"
+            );
+            assert_eq!(fs::read_to_string(&live).unwrap(), "half a gzip");
+        }
+
         /// Rotation reads the directory once instead of probing every position
         /// up to `keep`, so what a rotation costs follows the number of copies
         /// that exist rather than the setting.
@@ -1594,6 +1764,35 @@ mod tests {
                 server_log_file(&server, &paths),
                 fs::canonicalize(&target).unwrap()
             );
+        }
+
+        /// A symlinked `logging.path` whose target does not exist yet names the
+        /// file the open creates, so the copies stay beside it and the link
+        /// keeps naming the file the writer uses.
+        #[test]
+        fn a_symlinked_path_whose_target_does_not_exist_yet_rotates_beside_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("logs");
+            fs::create_dir(&real).unwrap();
+            let target = real.join("dux.log");
+            let link = dir.path().join("dux.log");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            let log = RotatingLog::open(link.clone(), Arc::new(RotationCell::new(settings(8, 3))))
+                .unwrap();
+            log.write_line("line one\n");
+            log.write_line("line two\n");
+
+            assert!(
+                link.symlink_metadata().unwrap().file_type().is_symlink(),
+                "the link itself must still be a link"
+            );
+            assert_eq!(
+                fs::read_to_string(real.join("dux.log.1")).unwrap(),
+                "line one\n",
+                "the copy must land beside the target"
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "line two\n");
         }
 
         /// A panic in one writer must not stop the log: the state it left behind

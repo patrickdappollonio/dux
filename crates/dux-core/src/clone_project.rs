@@ -156,6 +156,9 @@ pub struct Clones {
     pub processes: CloneProcesses,
     /// Extra variables for every clone's git, empty outside tests.
     pub(crate) git_env: Vec<(String, String)>,
+    /// Clones ready to become projects while a config reload runs, handed
+    /// back to the surfaces as cloned once the reload ends.
+    pub(crate) after_reload: Vec<ClonedProject>,
 }
 
 /// A request that passed the checks the engine thread runs.
@@ -1144,35 +1147,24 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
         return Err(CloneOutcome::Failed(said));
     }
     keep_env_config(dest, &job.git_env);
-    match crate::git::repo_commit_state(dest) {
-        crate::git::CommitState::Born => {}
-        _ if crate::git::has_remote_tracking_refs(dest) => {
-            return Err(CloneOutcome::Kept(crate::status_text![
-                "Cloned ",
-                n(address),
-                " into ",
-                n(dest.display()),
-                ", but its default branch could not be checked out, so dux did not add it as \
-                 a project. The clone is still there: check a branch out in it, then use Add \
-                 project."
-            ]));
-        }
-        _ => {
-            return Err(CloneOutcome::Kept(crate::status_text![
-                "Cloned ",
-                n(address),
-                " into ",
-                n(dest.display()),
-                ", but the repository has no commits yet, so dux did not add it as a project. \
-                 The clone is still there: use Add project on it, which offers to create a \
-                 first commit."
-            ]));
-        }
+    if let Some(outcome) = keep_unaddable_clone(dest, &address) {
+        return Err(outcome);
     }
-    let branch = crate::git::current_branch_opt(dest)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let branch = match crate::git::current_branch_opt(dest) {
+        Ok(checked_out) => checked_out.unwrap_or_default(),
+        Err(error) => {
+            return Err(CloneOutcome::Kept(crate::status_text![
+                "Cloned ",
+                n(address),
+                " into ",
+                n(dest.display()),
+                format!(
+                    ", but git could not read the branch it checked out ({error:#}), so dux did \
+                     not add it as a project. The clone is still there: use Add project on it."
+                )
+            ]));
+        }
+    };
     let leading_branch =
         project_base_for_add(dest, Some(&branch), DefaultCheckout::StayOnCurrent).into_branch();
     // A pull request's create decides for itself what to do with a branch of
@@ -1190,6 +1182,42 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
         name_taken,
         pull_request,
     })
+}
+
+/// Why a clone is kept rather than added: git could not read its history, its
+/// default branch was not checked out, or it has no commits yet.
+fn keep_unaddable_clone(dest: &Path, address: &str) -> Option<CloneOutcome> {
+    match crate::git::repo_commit_state(dest) {
+        crate::git::CommitState::Born => None,
+        crate::git::CommitState::Indeterminate => Some(CloneOutcome::Kept(crate::status_text![
+            "Cloned ",
+            n(address),
+            " into ",
+            n(dest.display()),
+            ", but git could not read its history, so dux did not add it as a project. \
+                 The clone is still there: use Add project on it."
+        ])),
+        crate::git::CommitState::Unborn if crate::git::has_remote_tracking_refs(dest) => {
+            Some(CloneOutcome::Kept(crate::status_text![
+                "Cloned ",
+                n(address),
+                " into ",
+                n(dest.display()),
+                ", but its default branch could not be checked out, so dux did not add it as \
+                 a project. The clone is still there: check a branch out in it, then use Add \
+                 project."
+            ]))
+        }
+        crate::git::CommitState::Unborn => Some(CloneOutcome::Kept(crate::status_text![
+            "Cloned ",
+            n(address),
+            " into ",
+            n(dest.display()),
+            ", but the repository has no commits yet, so dux did not add it as a project. \
+             The clone is still there: use Add project on it, which offers to create a \
+             first commit."
+        ])),
+    }
 }
 
 /// The add half of the worker, in place of the claim and the clone: the folder
@@ -1848,6 +1876,62 @@ mod tests {
         let claim = claim_destination(&users).expect("an empty folder is used as is");
         claim.release_unused();
         assert!(users.is_dir(), "a folder dux did not make was removed");
+    }
+
+    /// A clone of a repository git cannot read the history of (its default
+    /// branch does not exist, and nothing was fetched) is kept and said as
+    /// that, never as a repository with no commits yet.
+    #[test]
+    fn a_clone_git_cannot_read_the_history_of_is_kept_and_said_as_that() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let remote = crate::git::test_support::bare_remote_with_commit(&root);
+        // The clone's post-checkout hook leaves a HEAD git cannot read and
+        // removes the fetched remote refs, the state a broken clone can leave.
+        let hooks = root.join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\nprintf 'not a branch\\n' > .git/HEAD\nrm -rf .git/refs/remotes\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&hook, perms).unwrap();
+        let dest = root.join("dest");
+        let job = CloneJob {
+            status_op_id: "op".to_string(),
+            url: remote.to_string_lossy().into_owned(),
+            destination: dest.clone(),
+            agent_name: "agent".to_string(),
+            stall: std::time::Duration::from_secs(60),
+            processes: crate::git::CloneProcesses::default(),
+            pull_request: None,
+            repository_key: None,
+            mode: CloneMode::Clone,
+            git_env: vec![
+                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "core.hooksPath".to_string()),
+                (
+                    "GIT_CONFIG_VALUE_0".to_string(),
+                    hooks.display().to_string(),
+                ),
+            ],
+        };
+        let CloneOutcome::Kept(said) = clone_and_inspect(&job).unwrap_err() else {
+            panic!("the clone is not kept");
+        };
+        let text = said.message();
+        assert!(text.contains("could not read its history"), "{text}");
+        assert!(text.contains("still there"), "{text}");
+        assert!(text.contains("Add project"), "{text}");
+        assert!(!text.contains("no commits yet"), "{text}");
+        assert!(
+            !text.contains("default branch could not be checked out"),
+            "{text}"
+        );
+        assert!(dest.join(".git").exists(), "the clone is kept");
     }
 
     /// A working copy in `root`, named `name`, with one commit on `branch` and

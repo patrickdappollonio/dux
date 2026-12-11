@@ -30,7 +30,7 @@ use crate::answer::{Answer, from_io_at, task_failed};
 use crate::rest_common::{
     DuxQuery, HoldPathsError, RouteRejection, acquire_path_holds, id_within_bound,
 };
-use crate::server::AppState;
+use crate::server::{AppState, InputHolder};
 
 /// Query parameters of a file-drop upload; the bytes are the raw request body, one file
 /// per request, which is what the paste rule wants (a path is one attachment only as one token).
@@ -178,20 +178,28 @@ async fn drop_pty(state: &AppState, query: &DropQuery) -> Result<String, RouteRe
 /// who cannot paste before the file is written; a tree drop is skipped, since it pastes
 /// nothing. Asked before the body and again after it, because a takeover can happen mid-upload.
 fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Response> {
-    if query.dir.is_none()
-        && let Some(conn) = query.conn
-        && state.input_held_by_someone_else(pty, conn)
-    {
-        return Some(
-            Answer::new(
-                Reason::Driven,
-                "another device is driving this terminal, so the path could not be pasted. \
-                 Take over input and drop the file again.",
-            )
-            .into_response(),
-        );
+    if query.dir.is_some() {
+        return None;
     }
-    None
+    let holder = state.input_held_elsewhere(pty, query.conn?)?;
+    let answer = match holder {
+        InputHolder::Named(device) => Answer::prose(
+            Reason::Driven,
+            Prose::new()
+                .text("this terminal is being driven from ")
+                .name(device)
+                .text(
+                    " right now, so the path could not be pasted. Take over input and drop the \
+                     file again.",
+                ),
+        ),
+        InputHolder::Unnamed => Answer::new(
+            Reason::Driven,
+            "another device is driving this terminal, so the path could not be pasted. \
+             Take over input and drop the file again.",
+        ),
+    };
+    Some(answer.into_response())
 }
 
 /// Lowercase the opening character so a standalone refusal reads as a clause after
@@ -202,6 +210,15 @@ fn lowercase_lead(text: &str) -> String {
         Some(first) => first.to_lowercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// [`lowercase_lead`] for a sentence with names, which stay chips.
+fn lowercase_lead_prose(prose: &dux_core::prose::Prose) -> dux_core::prose::Prose {
+    let mut segments = prose.segments().to_vec();
+    if let Some(dux_core::prose::ProseSegment::Text(first)) = segments.first_mut() {
+        *first = lowercase_lead(first);
+    }
+    dux_core::prose::Prose::from_segments(segments)
 }
 
 fn drop_hold_refusal_answer(refused: &dux_core::worktree_ops::HoldRefused, what: &str) -> Answer {
@@ -235,7 +252,8 @@ async fn admit_drop(
     {
         Ok(folders) => Ok(folders),
         Err(refusal) => {
-            crate::row_asker::RowAsker::current().amend_refusal(lowercase_lead);
+            crate::row_asker::RowAsker::current()
+                .amend_refusal(|prose| lowercase_lead_prose(&prose));
             Err(refusal)
         }
     }
@@ -347,7 +365,7 @@ fn body_refusal(err: &ReadDropBodyError, max_bytes: usize) -> Response {
 
 enum DropBlockingError {
     Dir(DropDirError),
-    Driven(String),
+    Driven(dux_core::engine::RowDriven),
     Held(dux_core::worktree_ops::HoldRefused),
     Save(DropSaveError),
 }
@@ -360,6 +378,16 @@ fn drop_dir_error_answer(err: &DropDirError, dir_field: Option<&str>) -> Answer 
                 err,
                 Subject::Folder,
                 "open the destination folder",
+                folder_label.as_deref(),
+                dir_field,
+            )
+        }
+        DropDirError::Create { folder, err } => {
+            let folder_label = Some(dux_core::home_path::shorten_home(folder));
+            from_io_at(
+                err,
+                Subject::Folder,
+                "create the destination folder",
                 folder_label.as_deref(),
                 dir_field,
             )
@@ -507,8 +535,9 @@ fn unsaved_drop_response(
 ) -> Response {
     match err {
         DropBlockingError::Dir(err) => drop_dir_error_answer(err, dir_field).into_response(),
-        DropBlockingError::Driven(sentence) => {
-            crate::row_asker::driven_refusal(&lowercase_lead(sentence)).into_response()
+        DropBlockingError::Driven(driven) => {
+            crate::row_asker::driven_prose_refusal(&lowercase_lead_prose(&driven.prose()))
+                .into_response()
         }
         DropBlockingError::Held(refused) => {
             drop_hold_refusal_answer(refused, "save the dropped file").into_response()
@@ -616,7 +645,7 @@ async fn upload_dropped_file(State(state): State<AppState>, request: Request) ->
         // Judged by where it lands: a shell can stand inside the folder of an
         // agent another device drives.
         if let Some(driven) = driven_folders.refusal_inside(dir.path()) {
-            return Err(DropBlockingError::Driven(driven.to_string()));
+            return Err(DropBlockingError::Driven(driven.clone()));
         }
         // Hold the folder the file actually lands in too, whatever pane it came from: a
         // shell can stand inside an agent's worktree that is being removed.
@@ -2059,7 +2088,7 @@ mod tests {
             // Somebody ELSE owns input on this agent's PTY.
             world.state.give_input_to("s1-slot", 7);
             assert!(
-                world.state.input_held_by_someone_else("s1-slot", 99),
+                world.state.input_held_elsewhere("s1-slot", 99).is_some(),
                 "the fixture must actually put input in another connection's hands"
             );
 
@@ -2897,6 +2926,18 @@ mod tests {
             .unwrap_or(text)
     }
 
+    /// The names `body` carries as chips, in order.
+    fn drop_name_chips(body: &serde_json::Value) -> Vec<String> {
+        body["segments"]
+            .as_array()
+            .map_or_else(Vec::new, |segments| {
+                segments
+                    .iter()
+                    .filter_map(|segment| segment["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+    }
+
     async fn assert_route_drop_refusals_are_clauses() {
         let (_tmp, _wt, off_app) = router_with_limits(0, 4);
         let resp = off_app
@@ -2968,6 +3009,13 @@ mod tests {
                 DropDirError::Io {
                     folder: Some(std::path::PathBuf::from("/tmp/blocked")),
                     err: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+                },
+            ),
+            (
+                "dir create",
+                DropDirError::Create {
+                    folder: std::path::PathBuf::from("/tmp/blocked/uploads"),
+                    err: std::io::Error::new(std::io::ErrorKind::InvalidFilename, "too long"),
                 },
             ),
             (
@@ -3054,9 +3102,11 @@ mod tests {
         let blocking_cases = vec![
             (
                 "blocking driven",
-                DropBlockingError::Driven(
-                    "This agent is being driven from Firefox on Linux right now.".to_string(),
-                ),
+                DropBlockingError::Driven(dux_core::engine::RowDriven {
+                    row: dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+                    driver: Some("Firefox on Linux".to_string()),
+                    reach: dux_core::engine::Reach::Inside("s1".to_string()),
+                }),
             ),
             (
                 "blocking held removal",
@@ -3203,8 +3253,166 @@ mod tests {
             header(&resp, dux_core::answer::REASON_HEADER),
             Some("driven")
         );
-        let msg = extract_drop_message(resp).await;
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert_eq!(body["error"], "driven");
         assert!(msg.contains("Safari on macOS"), "got: {msg}");
         assert_drop_clause("device-driven drop", &msg);
+        assert_eq!(drop_name_chips(&body), vec!["Safari on macOS"], "{body}");
+    }
+
+    /// The file-drop route's courtesy check. It is NOT the protection (the
+    /// socket's own write gate is), so its only job is turning "your file was
+    /// saved and then silently not pasted" into a refusal a viewer can act on.
+    /// It must therefore match `may_write`'s answer exactly, including the case
+    /// that is easy to get backwards: an UNOWNED pty is not denied, because the
+    /// first write claims it.
+    #[tokio::test]
+    async fn the_file_drop_courtesy_check_matches_the_real_write_gate() {
+        let world = drop_world().await;
+        let owners = world.handle.pty_input_owners();
+        let pty = "term-1";
+        let driver = owners.next_conn_id();
+        let viewer = owners.next_conn_id();
+
+        let denied = |conn: u64| world.state.input_held_elsewhere(pty, conn).is_some();
+
+        assert!(
+            !denied(viewer),
+            "an unowned pty must not be denied: the first write claims it, which \
+             is exactly what may_write does"
+        );
+
+        world.state.give_input_to(pty, driver);
+        assert!(!denied(driver), "the owner is never denied");
+        assert!(
+            denied(viewer),
+            "a viewer whose device is not driving must be told before a file is \
+             written, not after"
+        );
+
+        let _ = owners.release(pty, driver);
+        assert!(
+            !denied(viewer),
+            "once the driver disconnects the pty is unowned again"
+        );
+    }
+
+    /// A drop from a browser that names its connection, onto a terminal whose
+    /// input another device holds, is answered with the one driven body, naming
+    /// that device as a chip when it said which it is.
+    #[tokio::test]
+    async fn a_drop_onto_a_terminal_held_elsewhere_names_the_holder_in_the_driven_body() {
+        let world = drop_world().await;
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            42,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+             (KHTML, like Gecko) Version/17.1 Safari/605.1.15",
+        );
+        let resp = world
+            .app
+            .clone()
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&conn=99",
+                b"x".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("driven")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "driven", "{body}");
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert_drop_clause("held by a named device", &msg);
+        assert!(msg.contains("Take over input"), "got: {msg}");
+        assert_eq!(drop_name_chips(&body), vec!["Safari on macOS"], "{body}");
+
+        let world = drop_world().await;
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            7,
+            "   ",
+        );
+        let resp = world
+            .app
+            .clone()
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&conn=99",
+                b"x".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "driven", "{body}");
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert!(msg.starts_with("another device is driving"), "got: {msg}");
+        assert!(drop_name_chips(&body).is_empty(), "{body}");
+    }
+
+    /// A drop into a terminal standing in the folder of an agent another device
+    /// drives is refused with the engine's sentence, its agent and driver as chips.
+    #[tokio::test]
+    async fn a_drop_inside_a_driven_agents_folder_names_the_agent_and_the_driver_as_chips() {
+        let world = drop_world().await;
+        let terminal = world.create_terminal("/api/v1/terminals").await;
+        world.cd(&terminal, &world.wt.clone()).await;
+        let driver_page =
+            dux_core::pty_owners::PageId::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let pty_conn = 42u64;
+        world
+            .handle
+            .attachments()
+            .attach_terminal(
+                None,
+                "driver-conn",
+                dux_core::attachments::ConnectionFacts {
+                    surface: dux_core::attachments::Surface::Browser,
+                    device: Some("Safari on macOS".to_string()),
+                    address: None,
+                    verified: true,
+                    events: false,
+                    browser: None,
+                },
+                dux_core::attachments::Target {
+                    kind: dux_core::attachments::TargetKind::Tab,
+                    id: "s1-slot".to_string(),
+                    agent: Some("s1".to_string()),
+                },
+                dux_core::attachments::TerminalSocket {
+                    heard: dux_core::attachments::Heard::now(),
+                    pty_conn,
+                    page: Some(driver_page),
+                },
+            )
+            .unwrap();
+        world.state.drive_row(
+            "s1-slot",
+            dux_core::pty_owners::RowKey::Agent("s1".to_string()),
+            pty_conn,
+            "Safari on macOS",
+        );
+
+        let resp = world.drop_on(&terminal, "shot.png").await;
+        assert_eq!(resp.status(), StatusCode::LOCKED);
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("driven")
+        );
+        let body = body_json(resp).await;
+        let msg = body["message"].as_str().expect("the sentence").to_string();
+        assert_eq!(body["error"], "driven");
+        assert_drop_clause("driven-folder drop", &msg);
+        assert_eq!(
+            drop_name_chips(&body),
+            vec!["feat", "Safari on macOS"],
+            "{body}"
+        );
     }
 }

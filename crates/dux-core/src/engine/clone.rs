@@ -536,8 +536,17 @@ impl Engine {
 
     /// Add a ready clone as a project and dispatch its agent create, ending the
     /// clone's operation: handed off to the create, whose final the user sees, or
-    /// kept, saying what is done and what is missing.
+    /// kept, saying what is done and what is missing. While a config reload
+    /// runs, the clone waits for it and nothing ends yet.
     pub fn finish_clone(&mut self, done: &ClonedProject) -> EventReaction {
+        if self.hold_clone_for_reload(done) {
+            return EventReaction::Nothing;
+        }
+        self.add_cloned_project(done)
+    }
+
+    /// [`Self::finish_clone`] with no config reload in the way.
+    fn add_cloned_project(&mut self, done: &ClonedProject) -> EventReaction {
         let Some((op_id, pending)) = done
             .status_op_id
             .as_ref()
@@ -584,6 +593,15 @@ impl Engine {
                 .resolve(&CloneOutcome::Kept(kept))
                 .into_reaction();
         };
+        // A config save still being written reports under a key of its own.
+        let still_saving = added
+            .statuses
+            .into_iter()
+            .filter(|status| {
+                crate::statusline::StatusTone::from_wire(&status.tone)
+                    == crate::statusline::StatusTone::Busy
+            })
+            .map(|status| EventReaction::Status(status.into_update()));
         let agent = &done.agent_name;
         let cloned = crate::clone_project::ClonedFor {
             address: address.clone(),
@@ -606,10 +624,10 @@ impl Engine {
                  use New agent, which offers to attach to that branch."
                     .into(),
             );
-            return EventReaction::Multi(vec![
-                EventReaction::RebuildLeftItems,
-                pending.op.resolve(&kept).into_reaction(),
-            ]);
+            let mut reactions = vec![EventReaction::RebuildLeftItems];
+            reactions.extend(still_saving);
+            reactions.push(pending.op.resolve(&kept).into_reaction());
+            return EventReaction::Multi(reactions);
         }
         let (request, busy_message) =
             clone_agent_request(done, &project, pending.review_copy.clone(), &cloned);
@@ -627,13 +645,48 @@ impl Engine {
         let created = self.last_created_op_id.take();
         let ending =
             self.end_clone_with_create(&op_id, pending, &project.id, created, dispatched, &cloned);
-        let mut reactions = vec![EventReaction::RebuildLeftItems, ending];
+        let mut reactions = vec![EventReaction::RebuildLeftItems];
+        reactions.extend(still_saving);
+        reactions.push(ending);
         // Only after the project exists: a guess about a project that was not
         // added is no use to anyone.
         if let Some(warning) = leading_branch_guess_warning(done, &project) {
             reactions.push(EventReaction::Status(warning.with_scope(scope)));
         }
         EventReaction::Multi(reactions)
+    }
+
+    /// Hold a clone that would become a project while a config reload runs,
+    /// the folder still held, and answer whether it was held. Its add would be
+    /// put off behind the reload with nothing to say how it ends.
+    fn hold_clone_for_reload(&mut self, done: &ClonedProject) -> bool {
+        let held = self.reloading
+            && done
+                .status_op_id
+                .as_ref()
+                .is_some_and(|id| self.clones.pending.contains_key(id));
+        if held {
+            self.mark_in_flight(InFlightKey::Clone(done.path.clone()));
+            self.clones.after_reload.push(done.clone());
+        }
+        held
+    }
+
+    /// Hand the clones a config reload held back to the surfaces again, as
+    /// their workers did, so each follows on as a clone with no reload would.
+    pub(crate) fn resume_clones_after_reload(&mut self) {
+        for done in std::mem::take(&mut self.clones.after_reload) {
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::RepositoryCloned {
+                    status_op_id: done.status_op_id,
+                    path: done.path,
+                    agent_name: done.agent_name,
+                    repository_key: done.repository_key,
+                    mode: done.mode,
+                    result: Ok(done.cloned),
+                });
+        }
     }
 
     /// End a clone's operation once its agent create was dispatched: handed

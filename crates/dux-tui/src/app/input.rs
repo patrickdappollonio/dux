@@ -4,7 +4,7 @@ use super::components::{ButtonPressedTarget, FocusStep, PressedButton, next_focu
 use super::modal::{
     ModalKeyStep, binding_lookup_is_suppressed, click_target, focus_move_step, modal_key_step,
 };
-use super::pty_ownership::PtyWrite;
+use super::pty_ownership::{PtyDriver, PtyWrite};
 use super::row_card::changes_agent_row;
 use super::*;
 use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
@@ -278,6 +278,8 @@ enum MouseTarget {
     StagedFile(Option<usize>),
     CommitChrome,
     CommitText,
+    /// The changes list's search row: a click puts the caret in the field.
+    FilesSearch,
 }
 
 /// The two halves of the standalone picker that can hold the keys.
@@ -973,9 +975,18 @@ fn sgr_button_code(button: MouseButton) -> u16 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has wrapped a startup log, so a test can tell
+    /// one wrap per frame from several.
+    pub(crate) static STARTUP_LOG_WRAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec<String> {
     use unicode_segmentation::UnicodeSegmentation;
 
+    #[cfg(test)]
+    STARTUP_LOG_WRAPS.with(|wraps| wraps.set(wraps.get() + 1));
     if width == 0 {
         return Vec::new();
     }
@@ -1004,6 +1015,14 @@ pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec
     lines
 }
 
+/// The selection row that names wrapped log row `log_row`, for a startup-log
+/// selection whose row 0 is `base`; `None` for a row it cannot name.
+pub(crate) fn startup_log_selection_row(base: u32, log_row: u32) -> Option<u16> {
+    log_row
+        .checked_sub(base)
+        .and_then(|row| u16::try_from(row).ok())
+}
+
 /// The glyphs of one wrapped startup-log row with their start columns. This is
 /// the one place the log's columns are decided, for drawing and selection copy.
 pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
@@ -1020,13 +1039,19 @@ pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
         .collect()
 }
 
-fn startup_command_log_max_scroll(content: &str, body: Option<Rect>) -> u16 {
+fn startup_command_log_max_scroll(prompt: &StartupCommandLogPrompt, body: Option<Rect>) -> u32 {
     let Some(body) = body else {
-        return u16::MAX;
+        return u32::MAX;
     };
-    u16::try_from(startup_command_log_visual_lines(content, body.width).len())
-        .unwrap_or(u16::MAX)
-        .saturating_sub(body.height)
+    let lines = crate::app::startup_log_rows(
+        &prompt.content,
+        &prompt.wrapped,
+        prompt.wrap_width,
+        body.width,
+    );
+    u32::try_from(lines.len())
+        .unwrap_or(u32::MAX)
+        .saturating_sub(u32::from(body.height))
 }
 
 fn scroll_startup_command_log(
@@ -1037,10 +1062,12 @@ fn scroll_startup_command_log(
     if delta >= 0 {
         prompt.scroll_offset = prompt
             .scroll_offset
-            .saturating_add(delta.cast_unsigned())
-            .min(startup_command_log_max_scroll(&prompt.content, body));
+            .saturating_add(u32::from(delta.cast_unsigned()))
+            .min(startup_command_log_max_scroll(prompt, body));
     } else {
-        prompt.scroll_offset = prompt.scroll_offset.saturating_sub(delta.unsigned_abs());
+        prompt.scroll_offset = prompt
+            .scroll_offset
+            .saturating_sub(u32::from(delta.unsigned_abs()));
     }
 }
 
@@ -1067,7 +1094,14 @@ impl App {
     /// The one quit path, the first-load modal's `Ctrl-c` included: confirm while anything
     /// runs or anybody else is attached here, else quit. Returns whether the loop exits.
     pub(crate) fn begin_quit(&mut self) -> bool {
-        let agent_count = self.engine.providers.len();
+        // A tab is a provider session inside its agent, so three live tabs of
+        // one agent are one running agent to quit.
+        let agent_count = self
+            .engine
+            .sessions
+            .iter()
+            .filter(|session| self.engine.live_tab_count(&session.id) > 0)
+            .count();
         let terminal_count = self.running_companion_terminal_count();
         let attached = self.engine.attached_elsewhere();
         if agent_count + terminal_count > 0 || !attached.is_empty() {
@@ -2041,7 +2075,7 @@ impl App {
         if self.agent_filter.is_some() && self.focus == FocusPane::Left {
             if let Some(input) = self.agent_filter.as_mut() {
                 input.insert_str(text);
-                self.rebuild_left_items();
+                self.rebuild_left_items_for_filter();
             }
             return;
         }
@@ -2305,7 +2339,7 @@ impl App {
         if let Some(id) = self.part_pty_id(part) {
             self.scroll_mode.remove(&id);
         }
-        self.note_selection_survives_own_scroll();
+        self.note_selection_survives_own_scroll(part);
     }
 
     fn set_pty_scrollback_max(&mut self) {
@@ -2330,7 +2364,7 @@ impl App {
         } else {
             self.scroll_mode.remove(&id);
         }
-        self.note_selection_survives_own_scroll();
+        self.note_selection_survives_own_scroll(self.focused_part());
     }
 
     /// Whether the selected terminal surface is in scroll mode, which is what
@@ -2447,30 +2481,39 @@ impl App {
         }
     }
 
-    /// Re-stamp the selection against the grid dux's own scroll produced, so that
-    /// scroll does not read as drift. See [`Self::drop_drifted_selection`].
-    fn note_selection_survives_own_scroll(&mut self) {
-        if self.terminal_selection.is_none() {
+    /// Re-stamp the selection against the grid dux's own scroll of `part`
+    /// produced, so that scroll does not read as drift. A selection in the
+    /// other part was not moved by this scroll, so it keeps the origin it was
+    /// stamped with and the drift check sees what the output did to it. See
+    /// [`Self::drop_drifted_selection`].
+    pub(crate) fn note_selection_survives_own_scroll(&mut self, part: CenterPart) {
+        if self.terminal_selection.as_ref().map(|sel| sel.part) != Some(part) {
             return;
         }
         // Consume the rebuild this scroll caused, then adopt its generation.
-        self.refresh_snapshot_buf();
-        let generation = self.part_snapshots.get(self.focused_part()).generation;
+        self.refresh_part_snapshot(part);
+        let generation = self.part_snapshots.get(part).generation;
         if let Some(sel) = &mut self.terminal_selection {
             sel.origin.grid_generation = generation;
         }
     }
 
-    fn startup_log_viewer_max_scroll(&self) -> u16 {
+    fn startup_log_viewer_max_scroll(&self) -> u32 {
         let Some(viewer) = &self.startup_log_viewer else {
             return 0;
         };
         let Some(area) = self.mouse_layout.focused_term else {
             return 0;
         };
-        u16::try_from(startup_command_log_visual_lines(&viewer.content, area.width).len())
-            .unwrap_or(u16::MAX)
-            .saturating_sub(area.height)
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            area.width,
+        );
+        u32::try_from(lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(area.height))
     }
 
     fn scroll_startup_log_viewer(&mut self, delta: i16) {
@@ -2481,80 +2524,80 @@ impl App {
         if delta >= 0 {
             viewer.scroll_offset = viewer
                 .scroll_offset
-                .saturating_add(delta.cast_unsigned())
+                .saturating_add(u32::from(delta.cast_unsigned()))
                 .min(max_scroll);
         } else {
-            viewer.scroll_offset = viewer.scroll_offset.saturating_sub(delta.unsigned_abs());
+            viewer.scroll_offset = viewer
+                .scroll_offset
+                .saturating_sub(u32::from(delta.unsigned_abs()));
         }
     }
 
-    /// Retire startup-log state that only made sense at its computed width, once
-    /// per frame after layout: a width change makes every wrapped index name
-    /// different text, so the selection is dropped and the search's offset is rebased.
-    pub(crate) fn reconcile_startup_log_wrap_width(&mut self) {
-        if matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog)
-            && let Some(area) = self.mouse_layout.focused_term
-            && let Some(viewer) = self.startup_log_viewer.as_ref()
-        {
-            let width = area.width;
-            if viewer.wrap_width == width {
-                return;
-            }
-            let known = viewer.wrap_width != 0;
-            let old_width = viewer.wrap_width;
-            let query = viewer.search.text.trim().to_lowercase();
-            let lines = startup_command_log_visual_lines(&viewer.content, width);
-            let max_scroll = u16::try_from(lines.len())
-                .unwrap_or(u16::MAX)
-                .saturating_sub(area.height);
-            // Rebase only while the offset is still the search's: anywhere else
-            // the user scrolled away, and a resize clamps rather than snapping back.
-            let offset_is_the_searchs = known
-                && !query.is_empty()
-                && startup_command_log_visual_lines(&viewer.content, old_width)
-                    .iter()
-                    .position(|line| line.to_lowercase().contains(&query))
-                    .and_then(|index| u16::try_from(index).ok())
-                    .is_some_and(|old_index| old_index == viewer.scroll_offset);
-            let rebased = if offset_is_the_searchs {
-                lines
-                    .iter()
-                    .position(|line| line.to_lowercase().contains(&query))
-                    .and_then(|index| u16::try_from(index).ok())
-            } else {
-                None
-            };
-            if let Some(viewer) = self.startup_log_viewer.as_mut() {
-                viewer.wrap_width = width;
-                if !known {
-                    return;
-                }
-                viewer.scroll_offset = rebased.unwrap_or(viewer.scroll_offset).min(max_scroll);
-            }
-            self.terminal_selection = None;
-            return;
-        }
-
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
+    /// Keep the fullscreen startup log's wrapped rows at `area`'s width, and
+    /// retire index state that only made sense at the old width: a width change
+    /// makes every wrapped index name different text, so the selection is
+    /// dropped and the search's offset is rebased.
+    pub(crate) fn reconcile_startup_log_viewer_width(&mut self, area: Rect) {
+        let Some(viewer) = self.startup_log_viewer.as_mut() else {
             return;
         };
+        if viewer.wrap_width == area.width && !viewer.wrapped.is_empty() {
+            return;
+        }
+        let known = viewer.wrap_width != 0;
+        let query = viewer.search.text.trim().to_lowercase();
+        // The rows kept from the old width still name the search's old offset.
+        let offset_is_the_searchs = known
+            && !query.is_empty()
+            && viewer
+                .wrapped
+                .iter()
+                .position(|line| line.to_lowercase().contains(&query))
+                .and_then(|index| u32::try_from(index).ok())
+                .is_some_and(|old_index| old_index == viewer.scroll_offset);
+        let lines = startup_command_log_visual_lines(&viewer.content, area.width);
+        let max_scroll = u32::try_from(lines.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(area.height));
+        // Rebase only while the offset is still the search's: anywhere else
+        // the user scrolled away, and a resize clamps rather than snapping back.
+        let rebased = if offset_is_the_searchs {
+            lines
+                .iter()
+                .position(|line| line.to_lowercase().contains(&query))
+                .and_then(|index| u32::try_from(index).ok())
+        } else {
+            None
+        };
+        viewer.wrapped = lines;
+        viewer.wrap_width = area.width;
+        if !known {
+            return;
+        }
+        viewer.scroll_offset = rebased.unwrap_or(viewer.scroll_offset).min(max_scroll);
+        self.startup_log_selection = None;
+    }
+
+    /// Keep the picker's wrapped rows at `body`'s width, and clamp a scroll
+    /// offset that named rows at the old width.
+    pub(crate) fn reconcile_startup_command_log_width(&mut self, body: Rect) {
         let PromptState::StartupCommandLogs(prompt) = &mut self.prompt else {
             return;
         };
-        if prompt.wrap_width == body.width {
+        if prompt.wrap_width == body.width && !prompt.wrapped.is_empty() {
             return;
         }
         let known = prompt.wrap_width != 0;
+        prompt.wrapped = startup_command_log_visual_lines(&prompt.content, body.width);
         prompt.wrap_width = body.width;
         if !known {
             return;
         }
         // The picker's filter searches RUNS, not the body text, so there is no
         // logical match to rebase onto here; clamping is all this half can do.
-        let max_scroll =
-            u16::try_from(startup_command_log_visual_lines(&prompt.content, body.width).len())
-                .unwrap_or(u16::MAX)
-                .saturating_sub(body.height);
+        let max_scroll = u32::try_from(prompt.wrapped.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(u32::from(body.height));
         prompt.scroll_offset = prompt.scroll_offset.min(max_scroll);
         self.startup_log_selection = None;
     }
@@ -2571,11 +2614,17 @@ impl App {
         let Some(width) = self.mouse_layout.focused_term.map(|area| area.width) else {
             return;
         };
-        if let Some(index) = startup_command_log_visual_lines(&viewer.content, width)
+        let lines = crate::app::startup_log_rows(
+            &viewer.content,
+            &viewer.wrapped,
+            viewer.wrap_width,
+            width,
+        );
+        if let Some(index) = lines
             .iter()
             .position(|line| line.to_lowercase().contains(&query))
         {
-            viewer.scroll_offset = u16::try_from(index).unwrap_or(u16::MAX);
+            viewer.scroll_offset = u32::try_from(index).unwrap_or(u32::MAX);
         } else {
             self.set_info("No startup command log search matches.");
         }
@@ -2822,6 +2871,29 @@ impl App {
         }
     }
 
+    /// Say a macro was not sent because another device drives this terminal,
+    /// naming it when it gave dux a name, with the key that takes the row back.
+    fn warn_macro_not_sent_elsewhere(&mut self, name: &str, device: Option<String>) {
+        let device =
+            device.unwrap_or_else(|| crate::app::pty_ownership::UNNAMED_DEVICE.to_string());
+        self.set_warning(dux_core::status_text![
+            "Did not send macro ",
+            q(name),
+            format!(": {device} is driving this terminal, so keystrokes from here are not reaching it. Press Take over on the card covering it first.")
+        ]);
+    }
+
+    /// Say a macro was not sent because nobody drives this terminal yet, with
+    /// the key that takes the row.
+    fn warn_macro_not_sent_free(&mut self, name: &str) {
+        self.set_warning(dux_core::status_text![
+            "Did not send macro ",
+            q(name),
+            ": nothing is driving this terminal yet, so keystrokes from here are not \
+             reaching it. Press Take over on the card covering it first."
+        ]);
+    }
+
     fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
@@ -2847,28 +2919,51 @@ impl App {
                     // ownership gate; a refusal must say what happened, not claim it sent.
                     match self.focused_pty_takeover_card() {
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Elsewhere { device }) => {
-                            let device = device.unwrap_or_else(|| {
-                                crate::app::pty_ownership::UNNAMED_DEVICE.to_string()
-                            });
-                            self.set_warning(format!(
-                                "Did not send macro \"{name}\": {device} is driving this \
-                                 terminal, so keystrokes from here are not reaching it. Press \
-                                 Take over on the card covering it first."
-                            ));
+                            self.warn_macro_not_sent_elsewhere(&name, device);
                         }
                         // Nobody is driving it, so nothing was taken away, but the
                         // macro still went nowhere; claiming it was sent would be a lie.
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Free) => {
-                            self.set_warning(format!(
-                                "Did not send macro \"{name}\": nothing is driving this terminal \
-                                 yet, so keystrokes from here are not reaching it. Press Take \
-                                 over on the card covering it first."
-                            ));
+                            self.warn_macro_not_sent_free(&name);
                         }
-                        None => {
-                            let _ = self.write_into_focused_pty(&payload);
-                            self.set_info(format!("Sent macro \"{name}\"."));
-                        }
+                        None => match self.write_into_focused_pty_as(&payload) {
+                            PtyWrite::Queued => {
+                                self.set_info(dux_core::status_text!["Sent macro ", q(&name), "."]);
+                            }
+                            // The write went nowhere, so claiming it was sent
+                            // would be a lie; say which way it failed and what
+                            // to do next.
+                            PtyWrite::Dropped => self.set_warning(dux_core::status_text![
+                                "Did not send macro ",
+                                q(&name),
+                                ": the terminal's write queue is full, so dux dropped it. Wait \
+                                 for the program to read what is queued, then send the macro again."
+                            ]),
+                            PtyWrite::Refused => {
+                                // A take-over can land between the card read
+                                // above and this write, and the card's pass-long
+                                // answer still says this surface drives the row;
+                                // the registry is the live answer. With nothing
+                                // serving there is no registry, and `pty_driver`
+                                // answers `Free` for every row.
+                                let driver = self
+                                    .selected_terminal_surface_id()
+                                    .filter(|_| self.pty_ownership().is_some())
+                                    .map(|pty_id| self.pty_driver(&pty_id));
+                                match driver {
+                                    Some(PtyDriver::Elsewhere { device }) => {
+                                        self.warn_macro_not_sent_elsewhere(&name, device);
+                                    }
+                                    Some(PtyDriver::Free) => self.warn_macro_not_sent_free(&name),
+                                    _ => self.set_warning(dux_core::status_text![
+                                        "Did not send macro ",
+                                        q(&name),
+                                        ": nothing is running in this terminal to receive it. \
+                                         Start it, then send the macro again."
+                                    ]),
+                                }
+                            }
+                        },
                     }
                 }
                 self.close_macro_bar();
@@ -3073,12 +3168,20 @@ impl App {
         }
         let plain_folder = self.selected_session_is_plain_folder();
         let (file_path, kind) = (file.path.clone(), file.kind.clone());
-        // Capture only the path; the tracked/untracked branch is re-derived from
-        // live git status at confirm time.
+        // An untracked file is deleted from disk, a tracked one restored; the
+        // dialog says which, from the row's status ("??" for an untracked
+        // file, "?" for one inside an untracked folder). The status is read
+        // again when the discard runs.
+        let fate = if matches!(file.status.trim(), "?" | "??") {
+            DiscardFileFate::Delete
+        } else {
+            DiscardFileFate::Restore
+        };
         self.prompt = PromptState::ConfirmDiscardFile {
             file_path,
             kind,
             plain_folder,
+            fate,
             focus: ConfirmFocus::Cancel,
         };
     }
@@ -5923,11 +6026,7 @@ impl App {
         };
         match modal_key_step(action, key, crate::app::modal::TextFieldFocus::Field) {
             // Back to the Pull requests modal it was opened from, as it was.
-            ModalKeyStep::Close => {
-                if let PromptState::AttachPullRequestInput { back, .. } = &self.prompt {
-                    self.prompt = PromptState::PullRequests(back.clone());
-                }
-            }
+            ModalKeyStep::Close => self.close_attach_pull_request_prompt(),
             ModalKeyStep::Confirm => self.confirm_attach_pull_request_input(),
             ModalKeyStep::MoveFocus(_) | ModalKeyStep::ActivateFocus => {}
             ModalKeyStep::FallThroughToField => {
@@ -6076,48 +6175,78 @@ impl App {
         Some(false)
     }
 
-    fn create_agent_request_message(request: &CreateAgentRequest, name: &str) -> String {
+    fn create_agent_request_message(
+        request: &CreateAgentRequest,
+        name: &str,
+    ) -> dux_core::status_text::StatusText {
         match request {
-            CreateAgentRequest::NewProject { project, .. } => format!(
-                "Creating a new agent worktree \"{name}\" for project \"{}\" and launching a fresh session...",
-                project.name
-            ),
+            CreateAgentRequest::NewProject { project, .. } => dux_core::status_text![
+                "Creating a new agent worktree ",
+                q(name),
+                " for project ",
+                q(&project.name),
+                " and launching a fresh session..."
+            ],
             CreateAgentRequest::PullRequest {
                 project, number, ..
-            } => format!(
-                "Creating a new agent worktree \"{name}\" from PR #{number} for project \"{}\" and launching a fresh session...",
-                project.name
-            ),
-            CreateAgentRequest::Standalone { folder, .. } => format!(
-                "Creating a standalone agent \"{name}\" in \"{}\"...",
-                dux_core::home_path::shorten_home(folder)
-            ),
-            CreateAgentRequest::StandaloneInNewFolder { root, .. } => format!(
-                "Creating the folder \"{}\" and a standalone agent \"{name}\" in it...",
-                dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
-                    root, name
-                ))
-            ),
-            CreateAgentRequest::ForkSession { source_label, .. } => format!(
-                "Forking agent \"{source_label}\" as \"{name}\" by cloning its current worktree contents into a fresh session...",
-            ),
+            } => dux_core::status_text![
+                "Creating a new agent worktree ",
+                q(name),
+                " from ",
+                n(format!("PR #{number}")),
+                " for project ",
+                q(&project.name),
+                " and launching a fresh session..."
+            ],
+            CreateAgentRequest::Standalone { folder, .. } => dux_core::status_text![
+                "Creating a standalone agent ",
+                q(name),
+                " in ",
+                q(dux_core::home_path::shorten_home(folder)),
+                "..."
+            ],
+            CreateAgentRequest::StandaloneInNewFolder { root, .. } => dux_core::status_text![
+                "Creating the folder ",
+                q(dux_core::home_path::shorten_home(
+                    &dux_core::agent_folders::folder_path_for(root, name)
+                )),
+                " and a standalone agent ",
+                q(name),
+                " in it..."
+            ],
+            CreateAgentRequest::ForkSession { source_label, .. } => dux_core::status_text![
+                "Forking agent ",
+                q(source_label),
+                " as ",
+                q(name),
+                " by cloning its current worktree contents into a fresh session..."
+            ],
             CreateAgentRequest::ExistingManagedWorktree {
                 project,
                 worktree_path,
                 ..
-            } => format!(
-                "Starting agent \"{name}\" in existing worktree {} for project \"{}\"...",
-                worktree_path.display(),
-                project.name
-            ),
+            } => dux_core::status_text![
+                "Starting agent ",
+                q(name),
+                " in existing worktree ",
+                n(worktree_path.display()),
+                " for project ",
+                q(&project.name),
+                "..."
+            ],
             CreateAgentRequest::ForkExternalWorktree {
                 project,
                 source_label,
                 ..
-            } => format!(
-                "Copying external worktree \"{source_label}\" into a managed worktree \"{name}\" for project \"{}\"...",
-                project.name
-            ),
+            } => dux_core::status_text![
+                "Copying external worktree ",
+                q(source_label),
+                " into a managed worktree ",
+                q(name),
+                " for project ",
+                q(&project.name),
+                "..."
+            ],
         }
     }
 
@@ -6128,7 +6257,6 @@ impl App {
         };
         if name.is_empty() {
             self.set_error("Agent name cannot be empty.");
-            self.prompt = PromptState::None;
             return Ok(());
         }
         if !git::is_valid_agent_name(&name) {
@@ -6192,10 +6320,11 @@ impl App {
                         q(name.clone()),
                         " already exists\u{2026}"
                     ],
-                    stopped: format!(
-                        "dux could not check whether a branch named \"{name}\" already exists, \
-                         so the agent was not created; dux.log has the details."
-                    ),
+                    stopped: dux_core::status_text![
+                        "dux could not check whether a branch named ",
+                        q(&name),
+                        " already exists, so the agent was not created; dux.log has the details."
+                    ],
                 },
                 move || git::create_agent_branch_preflight(&repo_path, &branch),
                 move |app: &mut App, plan: Option<git::CreateAgentBranchPlan>| {
@@ -6224,22 +6353,30 @@ impl App {
         // while git was asked, and the create follows what is in force.
         if let CreateAgentRequest::NewProject { project, .. } = &mut request {
             let Some(current) = self.engine.projects.iter().find(|p| p.id == project.id) else {
-                self.set_error(format!(
-                    "Agent \"{name}\" was not created: project \"{}\" is no longer in the \
-                     workspace.",
-                    project.name
-                ));
+                self.set_error(dux_core::status_text![
+                    "Agent ",
+                    q(&name),
+                    " was not created: project ",
+                    q(&project.name),
+                    " is no longer in the workspace."
+                ]);
                 return;
             };
             *project = current.clone();
         }
         if let git::CreateAgentBranchPlan::ExistingBranch { location } = plan {
             if let Some(blocker) = self.job_dialog_blocker() {
-                self.set_warning(format!(
-                    "Agent \"{name}\" was not created: a branch with that name already exists, \
-                     and attaching to it needs your confirmation, which was not asked because \
-                     {blocker}. Create the agent again to be asked."
-                ));
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "Agent ",
+                        q(&name),
+                        " was not created: a branch with that name already exists, \
+                         and attaching to it needs your confirmation, which was not asked because ",
+                        blocker,
+                        ". Create the agent again to be asked."
+                    ],
+                );
                 return;
             }
             set_create_agent_request_custom_name(&mut request, name.clone());
@@ -7092,9 +7229,7 @@ impl App {
             return;
         }
         if text.is_empty() {
-            self.set_warning(format!(
-                "Macro \"{name}\" has no text yet, so nothing was saved."
-            ));
+            self.warn_macro_has_no_text(&name);
             return;
         }
 
@@ -7105,9 +7240,7 @@ impl App {
             .iter()
             .any(|(n, _, _)| *n == name && old_id.as_deref() != Some(n.as_str()));
         if taken {
-            self.set_warning(format!(
-                "Name \"{name}\" is already in use. Choose another."
-            ));
+            self.warn_macro_name_taken(&name);
             return;
         }
         if self
@@ -7171,16 +7304,38 @@ impl App {
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
         match saved {
-            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" saved.")),
-            WaitedSave::NotSaved(err) => self.set_error(format!(
-                "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            )),
+            WaitedSave::Saved => {
+                self.set_info(dux_core::status_text!["Macro ", q(&name), " saved."]);
+            }
+            WaitedSave::NotSaved(err) => self.set_error(dux_core::status_text![
+                "Macro ",
+                q(&name),
+                format!(" is active this session, but saving to config failed: {err}")
+            ]),
             WaitedSave::StillWriting(busy) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
             }
             WaitedSave::InTheWay(_) => {}
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+    }
+
+    /// Refuse a macro save that has no body, naming the macro.
+    fn warn_macro_has_no_text(&mut self, name: &str) {
+        self.set_warning(dux_core::status_text![
+            "Macro ",
+            q(name),
+            " has no text yet, so nothing was saved."
+        ]);
+    }
+
+    /// Refuse a macro save whose name another macro already uses.
+    fn warn_macro_name_taken(&mut self, name: &str) {
+        self.set_warning(dux_core::status_text![
+            "Name ",
+            q(name),
+            " is already in use. Choose another."
+        ]);
     }
 
     /// Save `candidate`, whose macros the editor changed, unless a macro save
@@ -7272,10 +7427,14 @@ impl App {
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
         match saved {
-            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" deleted.")),
-            WaitedSave::NotSaved(err) => self.set_error(format!(
-                "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            )),
+            WaitedSave::Saved => {
+                self.set_info(dux_core::status_text!["Macro ", q(&name), " deleted."]);
+            }
+            WaitedSave::NotSaved(err) => self.set_error(dux_core::status_text![
+                "Macro ",
+                q(&name),
+                format!(" is removed for this session, but saving to config failed: {err}")
+            ]),
             WaitedSave::StillWriting(busy) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
             }
@@ -7628,7 +7787,8 @@ impl App {
             ),
             OverlayMouseLayout::None
             | OverlayMouseLayout::Help
-            | OverlayMouseLayout::ResourceMonitor { .. } => None,
+            | OverlayMouseLayout::ResourceMonitor { .. }
+            | OverlayMouseLayout::DebugInput { .. } => None,
             OverlayMouseLayout::StartupCommandLogs {
                 input,
                 list,
@@ -8158,21 +8318,35 @@ impl App {
         Some(MouseTarget::LeftRow(index))
     }
 
+    /// The changes row drawn at `row` inside `area`: a scrolled list draws only a
+    /// window of its rows, so the offset from the area's top is the window's, not
+    /// the list's first rows.
+    fn changes_row_at(&self, section: RightSection, area: Rect, row: u16) -> Option<usize> {
+        let rows = self.changes_row_count(section);
+        let start = match section {
+            RightSection::Staged => self.staged_window_start,
+            _ => self.unstaged_window_start,
+        };
+        let index = start.saturating_add(usize::from(row.saturating_sub(area.y)));
+        (index < rows).then_some(index)
+    }
+
     fn files_mouse_target(&self, column: u16, row: u16) -> Option<MouseTarget> {
+        if let Some(area) = self.mouse_layout.files_search
+            && contains_point(area, column, row)
+        {
+            return Some(MouseTarget::FilesSearch);
+        }
         if let Some(area) = self.mouse_layout.unstaged_list
             && contains_point(area, column, row)
         {
-            let index = usize::from(row.saturating_sub(area.y));
-            let rows = self.changes_row_count(RightSection::Unstaged);
-            let file_index = (index < rows).then_some(index);
+            let file_index = self.changes_row_at(RightSection::Unstaged, area, row);
             return Some(MouseTarget::UnstagedFile(file_index));
         }
         if let Some(area) = self.mouse_layout.staged_list
             && contains_point(area, column, row)
         {
-            let index = usize::from(row.saturating_sub(area.y));
-            let rows = self.changes_row_count(RightSection::Staged);
-            let file_index = (index < rows).then_some(index);
+            let file_index = self.changes_row_at(RightSection::Staged, area, row);
             return Some(MouseTarget::StagedFile(file_index));
         }
         if let Some(area) = self.mouse_layout.commit_area
@@ -8597,9 +8771,12 @@ impl App {
         };
         if !enabled {
             if matches!(action, KillRunningFooterAction::Selected) {
-                self.set_info(
-                    "Select one or more runtimes before using Kill Selected. Press Space to mark the highlighted row.",
-                );
+                // The mark key is the one the bindings hold, since the list's
+                // footer names the same key it tells the user to press.
+                self.set_info(format!(
+                    "Select one or more runtimes before using Kill Selected. Press {} to mark the highlighted row.",
+                    self.bindings.label_for(Action::ToggleMarked),
+                ));
             }
             return;
         }
@@ -8824,11 +9001,17 @@ impl App {
         };
         if !entry.is_pickable() {
             let reason = entry.pick_refusal().unwrap_or("it is not available");
-            self.set_warning(format!(
-                "Project \"{}\" cannot be picked here: {reason}. Pick another project, or \
-                 browse to a folder below.",
-                entry.name
-            ));
+            self.set_status_text(
+                StatusTone::Warning,
+                dux_core::status_text![
+                    "Project ",
+                    q(&entry.name),
+                    format!(
+                        " cannot be picked here: {reason}. Pick another project, or browse to a \
+                         folder below."
+                    )
+                ],
+            );
             return;
         }
         let new_dir = PathBuf::from(&entry.path);
@@ -8993,7 +9176,7 @@ impl App {
         let prefix_lower = prefix.to_lowercase();
         let mut candidates: Vec<String> = read
             .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+            .filter(|entry| entry.path().is_dir())
             .filter(|entry| {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 !name.starts_with('.') && name.starts_with(&prefix_lower)
@@ -9370,6 +9553,16 @@ impl App {
                 custom_name: Some(entry.display_name()),
             }
         } else {
+            // A detached managed worktree has no branch to name the agent
+            // after: the list's "detached <sha>" stand-in is a row label, not a
+            // branch. Refuse with the engine's sentence, which its own create
+            // step would otherwise only say after the name is typed.
+            if entry.branch.is_none() {
+                self.set_error(dux_core::route_checks::no_branch_checked_out_prose(
+                    &entry.path.to_string_lossy(),
+                ));
+                return;
+            }
             let managed_root = self.engine.paths.worktrees_root.join(&project.name);
             let default_name = entry
                 .path
@@ -9978,10 +10171,9 @@ impl App {
             }
         };
         self.prompt = PromptState::None;
-        let requested = confirm_prompt.target_ids.len();
-        let (agents, terminals) = self.kill_runtime_targets(&confirm_prompt.target_ids);
+        let (agents, terminals, already_gone) =
+            self.kill_runtime_targets(&confirm_prompt.target_ids);
         let killed = agents + terminals;
-        let already_gone = requested.saturating_sub(killed);
         if killed == 0 {
             self.set_warning(
                 "The selected agents or terminals were already gone, so there was nothing left to kill. Refresh Kill Running if you want to review the current runtime list.",
@@ -10203,10 +10395,13 @@ impl App {
         let msg = match &request {
             CreateAgentRequest::NewProject { project, .. }
             | CreateAgentRequest::PullRequest { project, .. } => {
-                format!(
-                    "Attaching to existing branch \"{branch_name}\" for project \"{}\" and launching a fresh session...",
-                    project.name
-                )
+                dux_core::status_text![
+                    "Attaching to existing branch ",
+                    q(&branch_name),
+                    " for project ",
+                    q(&project.name),
+                    " and launching a fresh session..."
+                ]
             }
             // Unreachable: only the two arms above raise the existing-branch
             // confirmation, and a standalone create makes no branch.
@@ -10793,7 +10988,15 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                *scroll_offset = scroll_offset.saturating_sub(3);
+                // At the bottom the offset names the pinned sentinel, so the
+                // notch starts from the log's top row rather than one past it.
+                let bottom = match self.overlay_layout.active {
+                    OverlayMouseLayout::DebugInput { log } => {
+                        usize_to_u16_wrapping(lines.len().saturating_sub(usize::from(log.height)))
+                    }
+                    _ => usize_to_u16_wrapping(lines.len()),
+                };
+                *scroll_offset = (*scroll_offset).min(bottom).saturating_sub(wheel_lines());
                 return Some(false);
             }
             MouseEventKind::ScrollDown => {
@@ -11813,6 +12016,21 @@ impl App {
             .set_cursor_from_display_pos(display_row, display_col);
     }
 
+    /// Land the caret in the changes list's search row. The renderer pads it
+    /// with the two-cell `"/ "` prefix.
+    fn set_files_search_cursor_from_mouse(&mut self, column: u16) {
+        let Some(text_area) = self.mouse_layout.files_search else {
+            return;
+        };
+        self.files_search.cursor = cursor_from_single_line_click(
+            &self.files_search.text,
+            self.files_search.cursor,
+            text_area,
+            2,
+            column,
+        );
+    }
+
     fn scroll_commit_input(&mut self, direction: ScrollDirection) {
         let delta = if direction == ScrollDirection::Down {
             wheel_lines::<isize>()
@@ -11989,7 +12207,7 @@ impl App {
     /// so the tail of a multi-click gesture cannot open it again.
     fn open_link_from_grid(&mut self, uri: String, column: u16, row: u16) {
         self.last_link_open = Some((Instant::now(), column, row));
-        let success = format!("Opened {uri} in your default browser.");
+        let success = dux_core::status_text!["Opened ", n(&uri), " in your default browser."];
         self.open_url_in_browser(uri, success);
     }
 
@@ -12491,21 +12709,21 @@ impl App {
             | MouseEventKind::Up(MouseButton::Left)
                 if inside_log
                     || self
-                        .terminal_selection
+                        .startup_log_selection
                         .as_ref()
                         .is_some_and(|selection| selection.dragging) =>
             {
-                self.handle_terminal_selection_mouse(mouse);
+                self.handle_startup_log_selection_mouse(mouse);
             }
             MouseEventKind::Down(MouseButton::Left) if !inside_log => {
                 self.close_top_overlay();
             }
             MouseEventKind::ScrollDown if inside_log => {
-                self.terminal_selection = None;
+                self.startup_log_selection = None;
                 self.scroll_startup_log_viewer(wheel_lines::<i16>());
             }
             MouseEventKind::ScrollUp if inside_log => {
-                self.terminal_selection = None;
+                self.startup_log_selection = None;
                 self.scroll_startup_log_viewer(-wheel_lines::<i16>());
             }
             _ => {}
@@ -12605,6 +12823,13 @@ impl App {
                     }
                 }
             }
+            MouseTarget::FilesSearch => {
+                self.focus = FocusPane::Files;
+                self.input_target = InputTarget::None;
+                self.fullscreen_overlay = FullscreenOverlay::None;
+                self.files_search_active = true;
+                self.set_files_search_cursor_from_mouse(mouse.column);
+            }
             MouseTarget::CommitChrome => {
                 self.set_file_selection(RightSection::CommitInput, None);
             }
@@ -12665,6 +12890,9 @@ impl App {
     /// and a lost focus retire it, since the release may never arrive.
     pub(crate) fn end_terminal_selection_drag(&mut self) {
         if let Some(selection) = self.terminal_selection.as_mut() {
+            selection.dragging = false;
+        }
+        if let Some(selection) = self.startup_log_selection.as_mut() {
             selection.dragging = false;
         }
     }
@@ -13140,36 +13368,46 @@ impl App {
         assemble_selection_text(&selected, start.row, start.col, end.row)
     }
 
-    fn screen_to_startup_log_grid(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
+    /// Where the startup log's body was drawn and how far it is scrolled, in
+    /// wrapped rows: the promoted picker's body, or the fullscreen viewer's
+    /// while it is up.
+    fn startup_log_geometry(&self) -> Option<(Rect, u32)> {
+        if let (
+            PromptState::StartupCommandLogs(prompt),
+            OverlayMouseLayout::StartupCommandLogs { body, .. },
+        ) = (&self.prompt, self.overlay_layout.active)
+        {
+            return Some((body, prompt.scroll_offset));
+        }
+        if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return None;
-        };
-        let (col, row) = relative_point(body, screen_col, screen_row)?;
-        let scroll_offset = match &self.prompt {
-            PromptState::StartupCommandLogs(prompt) => prompt.scroll_offset,
-            _ => 0,
-        };
-        Some(TermGridPos {
-            row: scroll_offset.saturating_add(row),
-            col,
-        })
+        }
+        let body = self.mouse_layout.focused_term?;
+        let viewer = self.startup_log_viewer.as_ref()?;
+        Some((body, viewer.scroll_offset))
     }
 
+    /// The wrapped log row and column under a screen point inside the body.
+    fn screen_to_startup_log_row(&self, screen_col: u16, screen_row: u16) -> Option<(u32, u16)> {
+        let (body, scroll_offset) = self.startup_log_geometry()?;
+        let (col, row) = relative_point(body, screen_col, screen_row)?;
+        Some((scroll_offset.saturating_add(u32::from(row)), col))
+    }
+
+    /// The selection point under a screen point, clamped into the body, counted
+    /// from `startup_log_selection_base`.
     fn screen_to_startup_log_grid_clamped(
         &self,
         screen_col: u16,
         screen_row: u16,
     ) -> Option<TermGridPos> {
-        let OverlayMouseLayout::StartupCommandLogs { body, .. } = self.overlay_layout.active else {
-            return None;
-        };
-        let scroll_offset = match &self.prompt {
-            PromptState::StartupCommandLogs(prompt) => prompt.scroll_offset,
-            _ => 0,
-        };
+        let (body, scroll_offset) = self.startup_log_geometry()?;
         let (col, row) = relative_point_clamped(body, screen_col, screen_row);
+        let log_row = scroll_offset
+            .saturating_add(u32::from(row))
+            .saturating_sub(self.startup_log_selection_base);
         Some(TermGridPos {
-            row: scroll_offset.saturating_add(row),
+            row: u16::try_from(log_row).unwrap_or(u16::MAX),
             col,
         })
     }
@@ -13177,7 +13415,18 @@ impl App {
     fn handle_startup_log_selection_mouse(&mut self, mouse_ev: MouseEvent) -> bool {
         match mouse_ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(pos) = self.screen_to_startup_log_grid(mouse_ev.column, mouse_ev.row) {
+                if let Some((log_row, col)) =
+                    self.screen_to_startup_log_row(mouse_ev.column, mouse_ev.row)
+                {
+                    // The anchor sits mid-range, so a drag can reach as far
+                    // above it as below.
+                    self.startup_log_selection_base =
+                        log_row.saturating_sub(u32::from(u16::MAX / 2));
+                    let pos = TermGridPos {
+                        row: startup_log_selection_row(self.startup_log_selection_base, log_row)
+                            .unwrap_or(u16::MAX),
+                        col,
+                    };
                     self.startup_log_selection = Some(TerminalSelection {
                         anchor: pos,
                         end: pos,
@@ -13219,38 +13468,53 @@ impl App {
     }
 
     fn copy_startup_log_selection(&mut self) {
-        let (sel, content, width) = match (
+        let Some(sel) = self.startup_log_selection.clone() else {
+            return;
+        };
+        let Some(text) = self.startup_log_selection_text(&sel) else {
+            return;
+        };
+        if !text.is_empty() {
+            self.copy_to_clipboard(&text, "Startup command log text copied to clipboard.");
+        }
+    }
+
+    /// The text `sel` covers, read from the rows the log's surface kept when
+    /// they are at the width the selection was stamped at.
+    fn startup_log_selection_text(&self, sel: &TerminalSelection) -> Option<String> {
+        let (content, kept, wrap_width, width) = match (
             self.fullscreen_overlay,
             &self.startup_log_viewer,
             self.mouse_layout.focused_term,
             &self.prompt,
             self.overlay_layout.active,
         ) {
-            (FullscreenOverlay::StartupLog, Some(viewer), Some(body), _, _) => {
-                let Some(sel) = self.terminal_selection.clone() else {
-                    return;
-                };
-                (sel, viewer.content.clone(), body.width)
-            }
+            (FullscreenOverlay::StartupLog, Some(viewer), Some(body), _, _) => (
+                viewer.content.as_str(),
+                viewer.wrapped.as_slice(),
+                viewer.wrap_width,
+                body.width,
+            ),
             (
                 _,
                 _,
                 _,
                 PromptState::StartupCommandLogs(prompt),
                 OverlayMouseLayout::StartupCommandLogs { body, .. },
-            ) => {
-                let Some(sel) = self.startup_log_selection.clone() else {
-                    return;
-                };
-                (sel, prompt.content.clone(), body.width)
-            }
-            _ => return,
+            ) => (
+                prompt.content.as_str(),
+                prompt.wrapped.as_slice(),
+                prompt.wrap_width,
+                body.width,
+            ),
+            _ => return None,
         };
-        let lines = startup_command_log_visual_lines(&content, width);
+        let lines = crate::app::startup_log_rows(content, kept, wrap_width, width);
         let (start, end) = sel.ordered();
         let mut selected = Vec::new();
+        let base = crate::numeric::u32_to_usize(self.startup_log_selection_base);
         for row in start.row..=end.row {
-            let Some(line) = lines.get(usize::from(row)) else {
+            let Some(line) = lines.get(base + usize::from(row)) else {
                 continue;
             };
             let start_col = if row == start.row { start.col } else { 0 };
@@ -13270,10 +13534,7 @@ impl App {
                 .collect::<String>();
             selected.push(text.trim_end().to_string());
         }
-        let text = selected.join("\n");
-        if !text.is_empty() {
-            self.copy_to_clipboard(&text, "Startup command log text copied to clipboard.");
-        }
+        Some(selected.join("\n"))
     }
 
     /// Reset all state associated with interactive mode and show a status message.
@@ -13487,7 +13748,7 @@ mod tests {
         startup_command_log_visual_lines,
     };
     use crate::app::{ConfirmAnswer, ConfirmFocus};
-    use crate::numeric::usize_to_u16_wrapping;
+    use crate::numeric::{u32_to_usize, usize_to_u16_wrapping};
     use dux_core::worker::ReviewCopyConsent;
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
@@ -14848,6 +15109,27 @@ mod tests {
         drain_until_with_timeout(app, what, std::time::Duration::from_secs(10), done);
     }
 
+    /// Drain worker events one at a time until `done` holds, or panic with
+    /// `what` after ten seconds. One at a time because a dispatched busy is
+    /// followed on the channel by its worker's final: draining both would read
+    /// the final and never see the busy this looks for.
+    fn drain_worker_events_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done(app) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}; status: {:?}",
+                app.status.text()
+            );
+            if !app.drain_one_worker_event() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
     #[test]
     #[should_panic(expected = "timed out waiting for a condition that never holds")]
     fn drain_until_panics_naming_what_it_waited_for_on_timeout() {
@@ -15420,6 +15702,7 @@ not_a_real_action = ["x"]
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         }
     }
@@ -15610,6 +15893,23 @@ not_a_real_action = ["x"]
             selected_ids: std::collections::HashSet::new(),
             focus,
         })
+    }
+
+    /// The kill list's sentence names the key bound to marking a row, so a
+    /// rebound mark key is the one it tells the user to press.
+    #[test]
+    fn the_kill_list_sentence_names_the_bound_mark_key() {
+        let mut keys = crate::config::KeysConfig::default();
+        keys.bindings
+            .insert("toggle_marked".to_string(), vec!["x".to_string()]);
+        let mut app = test_app(RuntimeBindings::from_keys_config(&keys));
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Selected));
+        app.execute_kill_running_footer_action(KillRunningFooterAction::Selected);
+        assert_eq!(
+            app.status.text(),
+            "Select one or more runtimes before using Kill Selected. Press x to mark the highlighted row."
+        );
     }
 
     fn init_git_repo_with_modified_file(
@@ -16155,6 +16455,23 @@ not_a_real_action = ["x"]
         assert!(matches!(app.prompt, PromptState::None));
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(app.status.text().contains("No agent session selected"));
+    }
+
+    /// A rename with nothing selected says what to do next, in the words the
+    /// agent info refusal uses.
+    #[test]
+    fn open_rename_session_without_selection_says_what_to_select() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+
+        app.open_rename_session();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            app.status.text(),
+            "No agent session selected. Select an agent to rename it."
+        );
     }
 
     #[test]
@@ -17137,6 +17454,64 @@ not_a_real_action = ["x"]
             )
         );
         assert_eq!(app.engine.sessions[0].title.as_deref(), Some("shiny"));
+    }
+
+    /// An empty name cannot confirm a new agent either: the dialog stays up
+    /// with the request, the pet-name setting, the copy-changes choice and the
+    /// answered review-copy question, and the status line says what is wrong.
+    #[test]
+    fn an_empty_create_agent_name_keeps_the_dialog_and_what_was_entered() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::ForkSession {
+                project: app.engine.projects[0].clone(),
+                source_session: Box::new(app.engine.sessions[0].clone()),
+                source_label: "agent-branch".to_string(),
+                custom_name: None,
+            },
+            input: TextInput::with_text(String::new()),
+            randomize_name: true,
+            randomized_name: Some("pet-name".to_string()),
+            copy_changes: true,
+            review_copy: Some(crate::app::ReviewCopyQuestion {
+                warned: "diverged:pr-head-review".to_string(),
+                warning: dux_core::prose::Prose::new()
+                    .text("Pushes from this agent would land on ")
+                    .name("pr-head-review")
+                    .text(", not on the pull request."),
+                agreed: true,
+            }),
+            focus: NameNewAgentFocus::Input,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        let PromptState::NameNewAgent {
+            request,
+            input,
+            randomize_name,
+            randomized_name,
+            copy_changes,
+            review_copy,
+            ..
+        } = &app.prompt
+        else {
+            panic!("the dialog must stay open, got {:?}", app.prompt);
+        };
+        assert!(
+            matches!(request, CreateAgentRequest::ForkSession { .. }),
+            "the fork request must survive the refusal"
+        );
+        assert_eq!(input.text, "", "the field keeps what was typed");
+        assert!(*randomize_name);
+        assert_eq!(randomized_name.as_deref(), Some("pet-name"));
+        assert!(*copy_changes);
+        assert_eq!(
+            review_copy.as_ref().map(|question| question.agreed),
+            Some(true)
+        );
+        assert_eq!(app.status.text(), "Agent name cannot be empty.");
     }
 
     /// Any refusal keeps the dialog open with the name as typed, so it can be
@@ -18249,6 +18624,52 @@ not_a_real_action = ["x"]
 
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Warning);
         assert!(app.status.text().contains("already gone"));
+    }
+
+    /// Two tabs of one agent are one agent to kill: the result sentence counts
+    /// the agent once, as the confirmation before it did.
+    #[test]
+    fn killing_two_tabs_of_one_agent_counts_the_agent_once() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        let worktree = std::path::PathBuf::from(
+            &app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        app.engine
+            .providers
+            .insert(TabId::new(slot_tab), spawn_test_provider(&worktree));
+        insert_extra_tab(&mut app, &session_id, "tab-1");
+        app.engine
+            .providers
+            .insert(TabId::new("tab-1"), spawn_test_provider(&worktree));
+
+        let targets = vec![
+            RuntimeTargetId::Agent(session_id.clone()),
+            RuntimeTargetId::Tab("tab-1".to_string()),
+        ];
+        app.prompt = PromptState::ConfirmKillRunning(ConfirmKillRunningPrompt {
+            attached: Vec::new(),
+            previous: KillRunningPrompt {
+                runtimes: Vec::new(),
+                list: SearchableList::new(),
+                selected_ids: targets.iter().cloned().collect(),
+                focus: KillRunningFocus::Footer(KillRunningFooterAction::Selected),
+            },
+            action: KillRunningAction::Selected,
+            target_ids: targets,
+            focus: ConfirmFocus::Confirm,
+        });
+
+        app.resolve_confirm_kill_running(ConfirmAnswer::Confirm);
+
+        assert_eq!(
+            app.status.text(),
+            "Killed 1 agent. In-progress CLI work was stopped, but the worktree files are \
+             still available for review or relaunch."
+        );
     }
 
     #[test]
@@ -19393,6 +19814,61 @@ not_a_real_action = ["x"]
         }
     }
 
+    /// A worktree with a detached HEAD is refused with the engine's own
+    /// sentence, so no agent is named after the list's "detached <sha>" label.
+    #[test]
+    fn selecting_a_detached_worktree_is_refused_with_the_engines_sentence() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree_path = app
+            .engine
+            .paths
+            .worktrees_root
+            .join("demo")
+            .join("detached");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path.clone(),
+                branch_name: "detached 1234abc".to_string(),
+                branch: None,
+                is_managed_by_dux: true,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_eq!(
+            app.status.text(),
+            dux_core::route_checks::no_branch_checked_out_prose(&worktree_path.to_string_lossy())
+                .plain()
+        );
+        let (_, _, refusal) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal status");
+        let segments = refusal
+            .segments()
+            .expect("the refusal must keep the engine's prose");
+        assert!(
+            segments.contains(&dux_core::prose::ProseSegment::Name {
+                name: worktree_path.to_string_lossy().into_owned(),
+                quoted: false,
+            }),
+            "the worktree must be drawn as a name chip: {segments:?}"
+        );
+        assert!(
+            matches!(app.prompt, PromptState::PickProjectWorktree(_)),
+            "the picker stays open, with no agent named after the stand-in"
+        );
+    }
+
     #[test]
     fn managed_worktree_default_name_overrides_randomized_default() {
         let mut app = test_app(default_bindings());
@@ -19998,6 +20474,35 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// A copy that outlasts the busy timeout keeps saying it is copying: its
+    /// operation is still running, so it must not be replaced by the warning
+    /// that says it timed out.
+    #[test]
+    fn a_copy_still_at_work_past_the_busy_timeout_keeps_saying_it_is_copying() {
+        let mut app = test_app(default_bindings());
+        // The answer is never drained, so the copy stays at work for the test.
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+        app.copy_to_clipboard("selected text", "Terminal text copied to clipboard.");
+        let copying = app.status.text();
+        assert!(
+            copying.contains("Copying to the clipboard"),
+            "the copy starts as a busy: {copying}"
+        );
+
+        app.status.tick(
+            std::time::Instant::now() + dux_core::statusline::BUSY_TIMEOUT * 2,
+            dux_core::statusline::BUSY_TIMEOUT,
+        );
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Busy,
+            "a copy at work must not read as a timeout: {}",
+            app.status.text()
+        );
+        assert_eq!(app.status.text(), copying);
+    }
+
     #[test]
     fn copy_path_failure_sets_error_status() {
         let mut app = test_app(default_bindings());
@@ -20307,6 +20812,264 @@ not_a_real_action = ["x"]
         assert_eq!(app.focus, FocusPane::Files);
         assert_eq!(app.right_section, RightSection::Staged);
         assert_eq!(app.files_index, 1);
+    }
+
+    /// A scrolled changes list draws a window of its rows, so a click selects
+    /// the file drawn under it rather than the one at the same offset from the
+    /// list's first row.
+    #[test]
+    fn a_scrolled_changes_list_selects_the_file_drawn_under_the_click() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        let files = || {
+            (0..20)
+                .map(|index| changed_file(&format!("{index}.txt"), "M", 1, 0))
+                .collect::<Vec<_>>()
+        };
+        app.engine.unstaged_files = files();
+        app.engine.staged_files = files();
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 10;
+        // Six rows, scrolled so the selected tenth file is the window's bottom row.
+        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
+        app.mouse_layout.staged_list = Some(Rect::new(78, 10, 21, 6));
+        app.unstaged_window_start = 5;
+        app.staged_window_start = 5;
+
+        assert_eq!(
+            app.mouse_target(79, 6),
+            Some(MouseTarget::UnstagedFile(Some(10)))
+        );
+        assert_eq!(
+            app.mouse_target(79, 1),
+            Some(MouseTarget::UnstagedFile(Some(5)))
+        );
+
+        app.right_section = RightSection::Staged;
+        assert_eq!(
+            app.mouse_target(79, 15),
+            Some(MouseTarget::StagedFile(Some(10)))
+        );
+    }
+
+    /// The file index a changes row draws: its `f<index>.txt` name in the pane.
+    fn drawn_changes_file(row: &str) -> Option<usize> {
+        let end = row.find(".txt")?;
+        row[..end]
+            .rsplit(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .filter(|digits| !digits.is_empty())?
+            .parse()
+            .ok()
+    }
+
+    /// The drawn rect of `section`'s list in the last frame.
+    fn drawn_changes_list(app: &App, section: RightSection) -> Rect {
+        match section {
+            RightSection::Staged => app.mouse_layout.staged_list,
+            _ => app.mouse_layout.unstaged_list,
+        }
+        .unwrap_or_else(|| panic!("the {section:?} list is drawn"))
+    }
+
+    /// `section`'s files.
+    fn changes_section_files(app: &App, section: RightSection) -> &[crate::model::ChangedFile] {
+        match section {
+            RightSection::Staged => &app.engine.staged_files,
+            _ => &app.engine.unstaged_files,
+        }
+    }
+
+    /// An app whose `section` lists 60 files with the last selected, drawn once:
+    /// answers the list's rect, the row one below its top, and the file index
+    /// that row draws. Fails unless the frame shows the list scrolled down to
+    /// the selected last file.
+    fn a_scrolled_changes_list(section: RightSection) -> (App, Rect, u16, usize) {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = section;
+        let files = (0..60)
+            .map(|index| changed_file(&format!("f{index}.txt"), "M", 1, 0))
+            .collect();
+        match section {
+            RightSection::Staged => app.engine.staged_files = files,
+            _ => app.engine.unstaged_files = files,
+        }
+        app.files_index = 59;
+
+        let painted = screen(&render_at(&mut app, 120, 40));
+        let list = drawn_changes_list(&app, section);
+        let drawn_at = |y: u16| {
+            let row = painted.lines().nth(usize::from(y)).unwrap_or_default();
+            drawn_changes_file(row)
+                .unwrap_or_else(|| panic!("{section:?}: row {y} draws a file name; got: {row}"))
+        };
+        assert!(
+            drawn_at(list.y) > 0,
+            "{section:?}: the list is scrolled down from its first file"
+        );
+        assert!(
+            (list.y..list.y + list.height).any(|y| drawn_at(y) == 59),
+            "{section:?}: the selected last file is drawn"
+        );
+        let y = list.y + 1;
+        let drawn = drawn_at(y);
+        assert!(
+            drawn < 59,
+            "{section:?}: the clicked row is above the selected last file"
+        );
+        (app, list, y, drawn)
+    }
+
+    /// A click on a row above the selection of a scrolled changes list selects
+    /// the file drawn there without scrolling the rows under the pointer, and the
+    /// keys still scroll the window far enough to keep the selected row on screen.
+    /// Rendered rather than reasoned about: the row under the pointer has to be
+    /// the one the frame buffer shows there.
+    #[test]
+    fn a_click_on_a_scrolled_changes_row_leaves_the_rows_where_they_are() {
+        for section in [RightSection::Unstaged, RightSection::Staged] {
+            let (mut app, list, y, drawn) = a_scrolled_changes_list(section);
+
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+            assert_eq!(app.right_section, section);
+            assert_eq!(
+                changes_section_files(&app, section)[app.files_index].path,
+                format!("f{drawn}.txt"),
+                "{section:?}: the click selects the file drawn on that row"
+            );
+            let after_rows = screen(&render_at(&mut app, 120, 40));
+            let row = after_rows.lines().nth(usize::from(y)).unwrap_or_default();
+            assert!(
+                row.contains(&format!("f{drawn}.txt")),
+                "{section:?}: the click leaves the rows where they were; row {y} now draws: {row}"
+            );
+
+            for _ in 0..3 {
+                app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+                    .unwrap();
+            }
+            let moved_rows = screen(&render_at(&mut app, 120, 40));
+            let list = drawn_changes_list(&app, section);
+            let selected = changes_section_files(&app, section)[app.files_index]
+                .path
+                .clone();
+            let visible = moved_rows
+                .lines()
+                .skip(usize::from(list.y))
+                .take(usize::from(list.height));
+            assert!(
+                visible.clone().any(|row| row.contains(&selected)),
+                "{section:?}: the keys keep {selected} on screen, which now draws: {visible:?}"
+            );
+        }
+    }
+
+    /// After another agent is selected, both of its changes lists draw from
+    /// their first file, whether the pane was shown or hidden during the switch.
+    #[test]
+    fn another_agents_changes_lists_start_at_their_top() {
+        let files = |prefix: &str| {
+            (0..60)
+                .map(|index| changed_file(&format!("{prefix}{index}.txt"), "M", 1, 0))
+                .collect::<Vec<_>>()
+        };
+        let first_drawn = |app: &App, rows: &str, section: RightSection| {
+            let list = match section {
+                RightSection::Staged => app.mouse_layout.staged_list,
+                _ => app.mouse_layout.unstaged_list,
+            }
+            .expect("the list is drawn");
+            let row = rows.lines().nth(usize::from(list.y)).unwrap_or_default();
+            drawn_changes_file(row)
+                .unwrap_or_else(|| panic!("{section:?}'s first row draws a file; got: {row}"))
+        };
+        for hidden in [false, true] {
+            let mut app = test_app(default_bindings());
+            let mut second = app.engine.sessions[0].clone();
+            second.id = "session-2".to_string();
+            app.engine.sessions.push(second);
+            app.rebuild_left_items();
+            app.selected_left = 1;
+            app.engine.unstaged_files = files("f");
+            app.engine.staged_files = files("f");
+            app.focus = FocusPane::Files;
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                app.right_section = section;
+                app.files_index = 59;
+                let rows = screen(&render_at(&mut app, 120, 40));
+                assert!(
+                    first_drawn(&app, &rows, section) > 0,
+                    "test premise: {section:?} is scrolled down"
+                );
+            }
+
+            app.focus = FocusPane::Left;
+            app.panes.right_hidden = hidden;
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+            assert_eq!(
+                app.selected_session().map(|session| session.id.as_str()),
+                Some("session-2"),
+                "test premise: the other agent is selected"
+            );
+            app.engine.unstaged_files = files("g");
+            app.engine.staged_files = files("g");
+            if hidden {
+                render_at(&mut app, 120, 40);
+                app.panes.right_hidden = false;
+            }
+
+            let rows = screen(&render_at(&mut app, 120, 40));
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                assert_eq!(
+                    first_drawn(&app, &rows, section),
+                    0,
+                    "hidden during the switch: {hidden}; {section:?} starts at its top"
+                );
+            }
+        }
+    }
+
+    /// Double-clicking a row of a scrolled changes list opens the diff of the
+    /// file drawn there, even when the row is above the selected one and a
+    /// frame is drawn between the two clicks.
+    #[test]
+    fn mouse_double_click_on_a_scrolled_changes_row_opens_the_drawn_file() {
+        for section in [RightSection::Unstaged, RightSection::Staged] {
+            let (mut app, list, y, drawn) = a_scrolled_changes_list(section);
+            let drawn_path = format!("f{drawn}.txt");
+            init_git_repo_with_modified_file(&app, &drawn_path, "one\n", "two\n");
+
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+            render_at(&mut app, 120, 40);
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+
+            let CenterMode::Diff { rel_path, .. } = &app.center_mode else {
+                panic!(
+                    "{section:?}: a double click opens the diff, got {:?}",
+                    app.center_mode
+                );
+            };
+            assert_eq!(
+                rel_path, &drawn_path,
+                "{section:?}: the diff is for the file drawn under the click"
+            );
+        }
     }
 
     #[test]
@@ -21544,6 +22307,13 @@ not_a_real_action = ["x"]
             app.pending_link_click.is_none(),
             "the release spends the record"
         );
+
+        let message = wait_for_status(&mut app, "Opened ");
+        assert!(
+            status_chip_names(&app, "the opened link")
+                .contains(&"https://example.com/pr/1".to_string()),
+            "the address is a chip: {message}"
+        );
     }
 
     /// A press on a link and a release somewhere else is a drag, not a click,
@@ -22183,6 +22953,33 @@ not_a_real_action = ["x"]
                 && message.contains("no such file or directory")
                 && message.contains("open it by hand"),
             "the failure must name the address, the error and the way out; got {message:?}"
+        );
+        assert!(
+            status_chip_names(&app, "the failed open")
+                .contains(&"https://example.com/pr/1".to_string()),
+            "the address the user must copy by hand is a chip: {message:?}"
+        );
+    }
+
+    /// Opening a pull request in the browser names the address while it opens
+    /// and the pull request once it has opened, each as a chip.
+    #[test]
+    fn a_pull_request_opened_in_the_browser_draws_its_names_as_chips() {
+        let mut app = test_app(default_bindings());
+        let _opened = recording_opener(&mut app);
+        let url = install_pr_banner(&mut app);
+        app.open_current_pr_in_browser();
+        assert!(
+            status_chip_names(&app, "the opening busy").contains(&url),
+            "{}",
+            app.status.text()
+        );
+        let _ = wait_for_status(&mut app, "Opened PR");
+        assert!(
+            status_chip_names(&app, "the opened pull request")
+                .contains(&"owner/repo#42".to_string()),
+            "{}",
+            app.status.text()
         );
     }
 
@@ -23296,6 +24093,143 @@ not_a_real_action = ["x"]
         );
     }
 
+    /// The selection names the part it lives in, so the re-stamp after dux's own
+    /// scroll has to read THAT part's counter, not the focused one's.
+    #[test]
+    fn an_own_scroll_restamps_the_selection_in_the_part_it_lives_in() {
+        let mut app = app_with_saturated_scrollback();
+        // A dock terminal holds the keyboard while the selection stays in the
+        // agent above it.
+        let dock_id = "dock-terminal".to_string();
+        app.engine.companion_terminals.insert(
+            dock_id.clone(),
+            dux_core::model::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Standalone,
+                label: "shell".to_string(),
+                foreground_cmd: None,
+                client: PtyClient::spawn(
+                    "sh",
+                    &["-c".to_string(), "sleep 5".to_string()],
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    5,
+                )
+                .expect("spawn dock pty"),
+                sort_order: 0,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        app.session_surface = SessionSurface::Terminal;
+        app.active_terminal_id = Some(dock_id);
+        app.refresh_snapshot_buf();
+        assert_ne!(
+            app.part_snapshots.main.generation, app.part_snapshots.dock.generation,
+            "test premise: the two parts must stand at different counters"
+        );
+
+        // dux resets the agent's scroll, which the selection lives in, while the
+        // keyboard is on the dock.
+        app.reset_part_scrollback(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        let selection = app.terminal_selection.as_ref().unwrap_or_else(|| {
+            panic!("the agent's own reset must keep the selection in the agent")
+        });
+        assert_eq!(selection.part, crate::app::CenterPart::Main);
+        assert_eq!(
+            selection.origin.grid_generation, app.part_snapshots.main.generation,
+            "the re-stamp must adopt the agent's counter, not the dock's"
+        );
+    }
+
+    /// A dock terminal holding the keyboard, so a scroll of the dock is a scroll
+    /// of a part a selection in the agent above it does not live in.
+    fn attach_dock_terminal(app: &mut App) -> String {
+        let dock_id = "dock-terminal".to_string();
+        app.engine.companion_terminals.insert(
+            dock_id.clone(),
+            dux_core::model::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Standalone,
+                label: "shell".to_string(),
+                foreground_cmd: None,
+                client: PtyClient::spawn(
+                    "sh",
+                    &["-c".to_string(), "sleep 5".to_string()],
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    5,
+                )
+                .expect("spawn dock pty"),
+                sort_order: 0,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        app.session_surface = SessionSurface::Terminal;
+        app.active_terminal_id = Some(dock_id.clone());
+        dock_id
+    }
+
+    /// The re-stamp is scoped to the part that scrolled: a selection in the
+    /// OTHER part whose text has moved under it is the drift check's to drop, so
+    /// a snap of one part must not keep it alive.
+    #[test]
+    fn a_snap_of_the_other_part_leaves_a_drifted_selection_to_be_dropped() {
+        let mut app = app_with_saturated_scrollback();
+        // The output moves the text under the agent's selection.
+        feed_until_row_present(&mut app, "M00\nM01\nM02\n", "M02");
+        let dock = attach_dock_terminal(&mut app);
+        assert_eq!(
+            app.focused_part(),
+            crate::app::CenterPart::Dock,
+            "test premise: the surface whose scroll follows holds the keyboard"
+        );
+
+        // dux snaps the dock to its live edge, not the part the selection is in.
+        app.reset_part_scrollback(crate::app::CenterPart::Dock);
+        app.refresh_part_snapshot(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        assert!(
+            app.terminal_selection.is_none(),
+            "the dock's own scroll must not keep a selection the agent's output \
+             moved under, and it still named {:?}",
+            app.terminal_selection_text()
+        );
+        assert!(app.engine.companion_terminals.contains_key(&dock));
+    }
+
+    /// A wheel over the part without focus scrolls that part, so its selection
+    /// has to be re-stamped against the frame the wheel produced, or the next
+    /// drift check retires a selection the user never disturbed.
+    #[test]
+    fn a_wheel_over_the_unfocused_part_keeps_its_own_selection() {
+        let mut app = app_with_saturated_scrollback();
+        attach_dock_terminal(&mut app);
+        assert_eq!(app.focused_part(), crate::app::CenterPart::Dock);
+        // The layout the render publishes while the dock holds the keyboard: the
+        // agent's grid is the part without it.
+        app.mouse_layout.focused_term = Some(Rect::new(21, 1, 55, 8));
+        app.mouse_layout.other_term = Some(Rect::new(21, 10, 55, 9));
+        let over = app.mouse_layout.other_term.expect("the agent's grid");
+        assert!(
+            app.scroll_part_under(over.x + 1, over.y + 1, crate::app::ScrollDirection::Up),
+            "the wheel lands on the part without focus"
+        );
+        app.refresh_part_snapshot(crate::app::CenterPart::Main);
+        app.drop_drifted_selection();
+
+        let selection = app.terminal_selection.as_ref().unwrap_or_else(|| {
+            panic!("the agent's own wheel must keep the selection in the agent")
+        });
+        assert_eq!(selection.part, crate::app::CenterPart::Main);
+        assert_eq!(
+            selection.origin.grid_generation, app.part_snapshots.main.generation,
+            "the re-stamp must adopt the agent's counter"
+        );
+    }
+
     /// The drag endpoint is written while the button is still DOWN, so output
     /// that arrives mid-drag slides the grid under it. `anchor` and `origin`
     /// are stamped in the frame the mouse went down in, and the endpoint has to
@@ -23652,6 +24586,117 @@ not_a_real_action = ["x"]
     // `install_mouse_layout`. The synthetic fixture records no tab regions at
     // all and hand-picks divider columns, so it cannot reproduce the bug:
     // the stale rects only exist because a real frame recorded them.
+
+    /// A tab strip an agent row drew leaves no clickable rects once a project
+    /// terminal row is selected: a click where the pills used to be reaches the
+    /// terminal's pane instead of being swallowed.
+    #[test]
+    fn a_terminal_row_takes_the_clicks_an_agent_s_tab_strip_left_behind() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        seed_input_tab(&mut app, &session_id, "tab-2", "claude", 1);
+        app.center_mode = CenterMode::Agent;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        let (_, pills) = app
+            .agent_tab_regions
+            .first()
+            .cloned()
+            .expect("the agent's strip is drawn");
+        assert!(
+            !pills.is_empty() && pills.width > 0,
+            "test premise: the agent's strip published a pill"
+        );
+
+        app.engine
+            .create_standalone_terminal(24, 80)
+            .expect("a standalone terminal");
+        app.rebuild_left_items();
+        let row = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Terminal(_)))
+            .expect("the terminal's row");
+        app.select_left_agent_item(row);
+        draw_frame(&mut app, &mut terminal);
+        assert!(
+            app.agent_tab_regions.is_empty(),
+            "a terminal row draws no agent tabs, so no pill stays clickable"
+        );
+
+        let term = app
+            .mouse_layout
+            .focused_term
+            .expect("the terminal row draws its grid");
+        assert_eq!(
+            pills.y + 1,
+            term.y,
+            "test premise: the stale pill row is the terminal's top border, \
+             {pills:?} {term:?}"
+        );
+        let column = pills.x + pills.width / 2;
+        app.focus = FocusPane::Left;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            column,
+            pills.y,
+        ));
+
+        assert_eq!(
+            app.focus,
+            FocusPane::Center,
+            "the click reaches the terminal's pane rather than a pill that is no longer drawn"
+        );
+        assert!(app.tab_drag.is_none(), "no pill drag starts under it");
+    }
+
+    /// A tab strip an agent row drew leaves no clickable rects once the centre
+    /// pane shows a diff: a click where the pills used to be neither switches
+    /// the hidden agent's tab nor starts a tab drag.
+    #[test]
+    fn a_diff_in_the_centre_pane_takes_the_clicks_an_agent_s_tab_strip_left_behind() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        seed_input_tab(&mut app, &session_id, "tab-2", "claude", 1);
+        app.center_mode = CenterMode::Agent;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        let focused = app.focused_tab_id(&session_id);
+        let (other_tab, pills) = app
+            .agent_tab_regions
+            .iter()
+            .find(|(tab_id, _)| *tab_id != focused)
+            .cloned()
+            .expect("the agent's strip draws the other tab's pill");
+        assert!(pills.width > 0, "test premise: the pill has cells");
+
+        app.center_mode = CenterMode::Diff {
+            lines: std::sync::Arc::new(Vec::new()),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: "/tmp/worktree".to_string(),
+            rel_path: "notes.md".to_string(),
+        };
+        draw_frame(&mut app, &mut terminal);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            pills.x + 1,
+            pills.y,
+        ));
+
+        assert_eq!(
+            app.focused_tab_id(&session_id),
+            focused,
+            "a click where {other_tab}'s pill was must not switch the hidden agent's tab"
+        );
+        assert!(app.tab_drag.is_none(), "no pill drag starts under it");
+        assert!(
+            app.agent_tab_regions.is_empty(),
+            "a diff draws no tab strip, so no pill stays clickable"
+        );
+    }
 
     /// Draw the whole widget tree so every mouse-geometry registry
     /// (`mouse_layout`, `agent_tab_regions`) holds the rects a real frame
@@ -25648,6 +26693,320 @@ not_a_real_action = ["x"]
         assert_eq!(custom_name.as_deref(), Some("feattxt.exe"));
     }
 
+    /// A resolved pull request for `project`, as `gh` reports it.
+    fn resolved_pull_request(
+        project: &dux_core::model::Project,
+        number: u64,
+        head: &str,
+    ) -> ResolvedPullRequest {
+        ResolvedPullRequest {
+            project: project.clone(),
+            host: "github.com".to_string(),
+            owner_repo: "octocat/Hello-World".to_string(),
+            number,
+            title: "Fix issue".to_string(),
+            state: "OPEN".to_string(),
+            head_ref_name: head.to_string(),
+            custom_name: None,
+            review_copy: ReviewCopyConsent::default(),
+            ask_id: None,
+            project_remote: None,
+        }
+    }
+
+    /// A lookup that answers after the user asked for another one opens nothing:
+    /// only the answer to the lookup still awaited is theirs to act on.
+    #[test]
+    fn a_stale_pull_request_lookup_does_not_open_its_prompt() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let first = register_pr_lookup_op(&mut app, &project.name);
+        register_pr_lookup_op(&mut app, &project.name);
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(resolved_pull_request(&project, 41, "feature/first")),
+                status_op_id: Some(first),
+            })
+            .expect("send the stale resolution");
+        app.drain_events();
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the stale lookup must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// An earlier lookup that answers after the later one already answered
+    /// still opens nothing, whether the later one failed or its prompt was
+    /// opened and closed.
+    #[test]
+    fn an_earlier_lookup_answering_after_the_later_one_opens_nothing() {
+        let endings: [(&str, bool); 2] = [
+            ("the later lookup failed", false),
+            ("the later lookup's prompt was closed", true),
+        ];
+        for (what, later_succeeds) in endings {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            let earlier = register_pr_lookup_op(&mut app, &project.name);
+            let later = register_pr_lookup_op(&mut app, &project.name);
+
+            let later_result = if later_succeeds {
+                Ok(resolved_pull_request(&project, 43, "feature/later"))
+            } else {
+                Err("gh pr view failed".into())
+            };
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: later_result,
+                    status_op_id: Some(later),
+                })
+                .expect("send the later answer");
+            app.drain_events();
+            if later_succeeds {
+                assert!(
+                    matches!(app.prompt, PromptState::NameNewAgent { .. }),
+                    "test premise: the later lookup opened its prompt, got {:?}",
+                    app.prompt
+                );
+                app.handle_key(key(KeyCode::Esc)).expect("close the prompt");
+            }
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "test premise: nothing is open when {what}, got {:?}",
+                app.prompt
+            );
+
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: Ok(resolved_pull_request(&project, 41, "feature/earlier")),
+                    status_op_id: Some(earlier),
+                })
+                .expect("send the earlier answer");
+            app.drain_events();
+
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "the earlier lookup must not open its prompt after {what}, got {:?}",
+                app.prompt
+            );
+        }
+    }
+
+    /// A lookup that answers after the user opened another dialog leaves that
+    /// dialog alone: the prompt is not theirs to open over any more.
+    #[test]
+    fn a_lookup_that_answers_over_a_dialog_leaves_it_alone() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+        app.prompt = PromptState::Command {
+            input: TextInput::with_text("help".to_string()),
+            selected: 0,
+        };
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(resolved_pull_request(&project, 42, "feature/second")),
+                status_op_id: Some(op_id),
+            })
+            .expect("send the resolution");
+        app.drain_events();
+
+        assert!(
+            matches!(app.prompt, PromptState::Command { .. }),
+            "the dialog the user opened must stay, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// A lookup that answers after the user started another one by pasting a
+    /// link opens nothing: they stopped waiting for the first when they pasted.
+    #[test]
+    fn a_lookup_that_answers_after_a_link_lookup_started_opens_nothing() {
+        let mut app = test_app(default_bindings());
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+
+        // The user pastes a link while that lookup is still out, which starts a
+        // lookup of its own.
+        app.open_new_agent_from_pr_prompt();
+        reference_first_modal(&mut app, "acme/widget#1");
+        app.confirm_pull_request_input();
+        assert!(
+            app.pending_pr_reference_op.is_some(),
+            "test premise: the paste started a lookup"
+        );
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the paste closed the modal"
+        );
+
+        // The older lookup's answer lands, carrying its own key.
+        app.apply_reaction(dux_core::engine::EventReaction::OpenNewAgentPromptForPr {
+            pr: Box::new(resolved_pull_request(&project, 42, "feature/second")),
+            status_op_id: Some(op_id),
+        });
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the lookup the user walked away from must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// A lookup by link that ends without starting a project lookup leaves
+    /// nothing behind: a later answer to a lookup this screen did not start
+    /// still opens its prompt.
+    #[test]
+    fn a_link_lookup_that_ends_leaves_a_later_foreign_answer_free_to_open() {
+        type EndLinkLookup = fn(&mut App);
+        let endings: [(&str, EndLinkLookup); 2] = [
+            ("was invalidated", |app| {
+                app.invalidate_pull_request_resolution();
+            }),
+            ("failed", |app| {
+                // Restamped so the real resolution worker's own reply is stale
+                // and cannot race this one.
+                app.pending_pr_reference_op = Some("generation-1".to_string());
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestReferenceResolved {
+                        raw_input: "acme/widget#1".to_string(),
+                        repository: "acme/widget".to_string(),
+                        result: Err("gh api failed".to_string()),
+                        offer: None,
+                        clone_unavailable: None,
+                        status_op_id: Some("generation-1".to_string()),
+                    })
+                    .expect("queue the failure");
+                app.drain_events();
+            }),
+        ];
+        let answers: [(&str, Option<&str>); 2] = [
+            ("an answer with no id", None),
+            ("an answer from the browser", Some("op-from-the-browser")),
+        ];
+        for (ending, end) in endings {
+            for (answer, status_op_id) in answers {
+                let mut app = test_app(default_bindings());
+                app.engine.github_integration_enabled = true;
+                app.engine.gh_status = dux_core::model::GhStatus::Available;
+                let project = app.engine.projects[0].clone();
+                app.open_new_agent_from_pr_prompt();
+                reference_first_modal(&mut app, "acme/widget#1");
+                app.confirm_pull_request_input();
+                assert!(
+                    app.pending_pr_reference_op.is_some(),
+                    "test premise: the paste started a lookup"
+                );
+                end(&mut app);
+                assert!(
+                    app.pending_pr_reference_op.is_none(),
+                    "test premise: the link lookup {ending}"
+                );
+                assert!(
+                    matches!(app.prompt, PromptState::None),
+                    "test premise: nothing is open once the link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestResolved {
+                        result: Ok(resolved_pull_request(&project, 42, "feature/later")),
+                        status_op_id: status_op_id.map(str::to_string),
+                    })
+                    .expect("send the later answer");
+                app.drain_events();
+
+                assert!(
+                    matches!(app.prompt, PromptState::NameNewAgent { .. }),
+                    "{answer} must open its prompt after a link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+            }
+        }
+    }
+
+    /// A lookup that answers over the help overlay, the macro bar or a
+    /// full-screen view leaves it alone: the prompt is not theirs to open.
+    #[test]
+    fn a_lookup_that_answers_over_an_overlay_leaves_it_alone() {
+        type OpenOverlay = fn(&mut App);
+        let overlays: [(&str, OpenOverlay); 3] = [
+            ("the help overlay", |app| app.help_scroll = Some(0)),
+            ("the macro bar", |app| {
+                app.macro_bar = Some(crate::app::MacroBarState {
+                    input: TextInput::new(),
+                    selected: 0,
+                    previous_input_target: InputTarget::None,
+                });
+            }),
+            ("a full-screen view", |app| {
+                app.fullscreen_overlay = crate::app::FullscreenOverlay::Terminal;
+            }),
+        ];
+        for (what, open) in overlays {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            let op_id = register_pr_lookup_op(&mut app, &project.name);
+            open(&mut app);
+
+            app.engine
+                .worker_tx
+                .send(WorkerEvent::PullRequestResolved {
+                    result: Ok(resolved_pull_request(&project, 42, "feature/second")),
+                    status_op_id: Some(op_id),
+                })
+                .expect("send the resolution");
+            app.drain_events();
+
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "the answer must not open its prompt over {what}, got {:?}",
+                app.prompt
+            );
+        }
+    }
+
+    /// The record of the lookup this screen started last is spent once its own
+    /// answer has been handled, so it never outlives what it describes.
+    #[test]
+    fn the_lookup_an_answer_belongs_to_is_forgotten_once_handled() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+        assert_eq!(
+            app.pending_pr_lookup_op,
+            crate::app::PrLookupWait::ThisScreen(op_id.clone())
+        );
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Err("gh pr view failed".into()),
+                status_op_id: Some(op_id),
+            })
+            .expect("send the failure");
+        app.drain_events();
+
+        assert_eq!(
+            app.pending_pr_lookup_op,
+            crate::app::PrLookupWait::Nothing,
+            "the lookup that answered must not stay the one awaited: {:?}",
+            app.pending_pr_lookup_op
+        );
+    }
+
     /// Registers a PR-lookup op the way `dispatch_pull_request_lookup` does,
     /// without spawning the real `gh` worker.
     fn register_pr_lookup_op(app: &mut App, project_name: &str) -> String {
@@ -25660,6 +27019,7 @@ not_a_real_action = ["x"]
         let pending = op.pending_status();
         let op_id = op.id().to_string();
         app.pending_pr_lookup_ops.insert(op_id.clone(), op);
+        app.pending_pr_lookup_op = crate::app::PrLookupWait::ThisScreen(op_id.clone());
         app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         op_id
     }
@@ -26944,7 +28304,7 @@ cyan = "#00ffff"
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: name.to_string(),
             branch: Some(name.to_string()),
-            dirty: false,
+            dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
             busy: None,
@@ -27263,6 +28623,42 @@ cyan = "#00ffff"
                 "Shift-Tab should move focus to Quit"
             ),
             other => panic!("expected quit confirmation, got {other:?}"),
+        }
+    }
+
+    /// The quit confirmation counts running agents, not their tabs: one agent
+    /// with three live tabs is one agent.
+    #[test]
+    fn the_quit_prompt_counts_one_agent_however_many_tabs_it_lives_in() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::PathBuf::from(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        let (command, args) = ("/bin/sh", vec!["-c".to_string(), "sleep 5".to_string()]);
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        for tab_id in ["tab-1", "tab-2"] {
+            insert_extra_tab(&mut app, &session_id, tab_id);
+        }
+        for tab_id in [slot_tab, "tab-1".to_string(), "tab-2".to_string()] {
+            let provider = PtyClient::spawn(command, &args, &worktree, 24, 80, 1_000)
+                .expect("spawn test agent");
+            app.engine.providers.insert(TabId::new(tab_id), provider);
+        }
+
+        let should_quit = app
+            .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .expect("handle quit");
+
+        assert!(!should_quit);
+        match &app.prompt {
+            PromptState::ConfirmQuit { agent_count, .. } => assert_eq!(
+                *agent_count, 1,
+                "three live tabs of one agent are one running agent"
+            ),
+            other => panic!("the quit confirmation did not open: {other:?}"),
         }
     }
 
@@ -27649,6 +29045,22 @@ cyan = "#00ffff"
             }
             other => panic!("expected new-agent-tab picker prompt, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn change_agent_provider_picker_opens_on_the_agents_current_provider() {
+        let mut app = test_app(default_bindings());
+        // The session runs codex, which is not the first provider the config
+        // lists, so opening on the first entry would offer a change the user
+        // never asked for.
+        app.open_change_agent_provider_prompt();
+
+        let PromptState::ChangeAgentProvider(prompt) = &app.prompt else {
+            panic!("expected the change-agent-provider picker");
+        };
+        let chosen = &prompt.options[prompt.selected];
+        assert!(chosen.is_current, "the picker opens on a current provider");
+        assert_eq!(chosen.provider.as_str(), "codex");
     }
 
     #[test]
@@ -29177,6 +30589,29 @@ cyan = "#00ffff"
         crate::app::test_support::finish_ui_jobs(app);
     }
 
+    /// Completion offers the folders the browser's own list shows, so a folder
+    /// reached through a symbolic link can be completed as well as browsed to.
+    #[test]
+    fn path_completion_offers_a_symlinked_folder_the_browser_lists() {
+        let root = tempfile::tempdir().expect("root");
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink to a directory");
+        let typed = format!("{}/", root.path().display());
+
+        let candidates = App::path_editor_completion_candidates(&typed);
+
+        assert!(
+            candidates.contains(&format!("{}/", link.display())),
+            "the symlinked folder must be offered like the real one, got {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&format!("{}/", target.display())),
+            "the real folder beside it must still be offered, got {candidates:?}"
+        );
+    }
+
     /// A typed path is the same choice as a navigated one: in a browser opened
     /// to run a standalone agent it asks for the agent's name, and never adds
     /// the folder as a project (whose validator would refuse a plain folder
@@ -29748,6 +31183,46 @@ cyan = "#00ffff"
         assert!(app.selected_session().is_none());
     }
 
+    /// A pasted query must land the cursor where typing it does: the row the
+    /// paste hides hands the cursor on, so the agent keys keep acting on an agent.
+    #[test]
+    fn paste_into_the_agent_filter_leaves_the_cursor_on_a_row() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        let project_id = app.engine.projects[0].id.clone();
+        app.engine.sessions.clear();
+        for branch in ["api", "web"] {
+            app.engine.sessions.push(filter_test_session(
+                &format!("session-{branch}"),
+                branch,
+                &project_id,
+                now,
+            ));
+        }
+        app.rebuild_left_items();
+        app.focus = FocusPane::Left;
+        app.open_agent_filter();
+        app.reselect_left_session("session-web");
+
+        app.handle_paste("api");
+
+        assert_eq!(
+            filtered_branches(&app),
+            vec!["api".to_string()],
+            "the query must hide the row the cursor was on"
+        );
+        assert!(
+            app.selected_left < app.left_rows.len(),
+            "the cursor must land on a row that still exists, got {} of {}",
+            app.selected_left,
+            app.left_rows.len()
+        );
+        assert!(
+            app.selected_session().is_some(),
+            "the agent keys must still have an agent to act on"
+        );
+    }
+
     /// The journey, keyboard only: the user opens the sidebar filter and types a
     /// query only a TERMINAL matches. The result has to be reachable and
     /// openable, and the query has to stay editable while the cursor is on it.
@@ -29859,6 +31334,7 @@ cyan = "#00ffff"
             file_path: "src/main.rs".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Confirm,
         };
         install_confirm_discard_overlay(&mut app);
@@ -31054,6 +32530,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31095,6 +32572,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31183,6 +32661,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31225,15 +32704,17 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
         });
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 4));
+        let area = Rect::new(0, 0, 20, 4);
+        app.mouse_layout.focused_term = Some(area);
 
         // First reconcile only records the width; nothing has been stamped yet.
-        app.reconcile_startup_log_wrap_width();
+        app.reconcile_startup_log_viewer_width(area);
         assert_eq!(
             app.startup_log_viewer.as_ref().expect("viewer").wrap_width,
             20
@@ -31254,18 +32735,18 @@ cyan = "#00ffff"
             startup_command_log_visual_lines(
                 &app.startup_log_viewer.as_ref().expect("viewer").content,
                 20
-            )[usize::from(narrow_offset)],
+            )[u32_to_usize(narrow_offset)],
             "needle line",
             "test premise: the recorded offset names the match at this width"
         );
 
-        app.terminal_selection = Some(TerminalSelection {
+        app.startup_log_selection = Some(TerminalSelection {
             anchor: TermGridPos {
-                row: narrow_offset,
+                row: u16::try_from(narrow_offset).expect("a row of the grid"),
                 col: 0,
             },
             end: TermGridPos {
-                row: narrow_offset,
+                row: u16::try_from(narrow_offset).expect("a row of the grid"),
                 col: 5,
             },
             dragging: false,
@@ -31273,13 +32754,14 @@ cyan = "#00ffff"
             part: crate::app::CenterPart::Main,
         });
 
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 80, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(viewer.wrap_width, 80);
         assert!(
-            app.terminal_selection.is_none(),
+            app.startup_log_selection.is_none(),
             "a stamped selection must be dropped when the wrap width moves"
         );
         assert_ne!(
@@ -31288,7 +32770,7 @@ cyan = "#00ffff"
         );
         assert_eq!(
             startup_command_log_visual_lines(&viewer.content, 80)
-                [usize::from(viewer.scroll_offset)],
+                [u32_to_usize(viewer.scroll_offset)],
             "needle line",
             "the search offset must still name the match, not the text that \
              rewrapped into its old row"
@@ -31315,13 +32797,15 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
         });
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 20, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 20, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .unwrap();
@@ -31338,7 +32822,7 @@ cyan = "#00ffff"
             startup_command_log_visual_lines(
                 &app.startup_log_viewer.as_ref().expect("viewer").content,
                 20
-            )[usize::from(search_offset)],
+            )[u32_to_usize(search_offset)],
             "needle line",
             "test premise: the search must have parked the view on the match"
         );
@@ -31350,13 +32834,14 @@ cyan = "#00ffff"
             .expect("viewer")
             .scroll_offset = 32;
 
-        app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 4));
-        app.reconcile_startup_log_wrap_width();
+        let area = Rect::new(0, 0, 80, 4);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
 
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         let wide_lines = startup_command_log_visual_lines(&viewer.content, 80);
-        let wide_max_scroll = u16::try_from(wide_lines.len())
-            .unwrap_or(u16::MAX)
+        let wide_max_scroll = u32::try_from(wide_lines.len())
+            .unwrap_or(u32::MAX)
             .saturating_sub(4);
         assert_eq!(
             viewer.scroll_offset, wide_max_scroll,
@@ -31367,7 +32852,7 @@ cyan = "#00ffff"
             .position(|line| line == "needle line")
             .expect("match at the wide width");
         assert_ne!(
-            usize::from(viewer.scroll_offset),
+            u32_to_usize(viewer.scroll_offset),
             wide_match,
             "test premise: the clamped offset must differ from the match's row \
              or this proves nothing"
@@ -31396,6 +32881,7 @@ cyan = "#00ffff"
             content,
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         let layout = |body: Rect| OverlayMouseLayout::StartupCommandLogs {
@@ -31406,10 +32892,11 @@ cyan = "#00ffff"
             offset: 0,
             close_button: Rect::new(0, 20, 10, 1),
         };
-        app.overlay_layout.active = layout(Rect::new(0, 4, 20, 10));
+        let body = Rect::new(0, 4, 20, 10);
+        app.overlay_layout.active = layout(body);
 
         // First reconcile only records the width; nothing has been stamped yet.
-        app.reconcile_startup_log_wrap_width();
+        app.reconcile_startup_command_log_width(body);
         let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
             panic!("prompt must survive the reconcile");
         };
@@ -31426,8 +32913,9 @@ cyan = "#00ffff"
             part: crate::app::CenterPart::Main,
         });
 
-        app.overlay_layout.active = layout(Rect::new(0, 4, 80, 10));
-        app.reconcile_startup_log_wrap_width();
+        let body = Rect::new(0, 4, 80, 10);
+        app.overlay_layout.active = layout(body);
+        app.reconcile_startup_command_log_width(body);
 
         let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
             panic!("prompt must survive the reconcile");
@@ -31441,6 +32929,213 @@ cyan = "#00ffff"
             app.startup_log_selection.is_none(),
             "a stamped body selection must be dropped when the wrap width moves"
         );
+    }
+
+    /// The FULLSCREEN half of the same rule: the viewer's body selection is an
+    /// index into text wrapped at the body's width, so a width change drops it
+    /// just as the picker drops its own.
+    #[test]
+    fn a_startup_log_fullscreen_width_change_drops_the_body_selection() {
+        // Lines long enough that rewrapping genuinely changes the visual line
+        // count: 30 columns wrap into two rows at width 20 and one at width 80.
+        let content = (0..40)
+            .map(|_| "y".repeat(30))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content,
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        let area = Rect::new(0, 0, 20, 6);
+        app.mouse_layout.focused_term = Some(area);
+
+        // First reconcile only records the width; nothing has been stamped yet.
+        app.reconcile_startup_log_viewer_width(area);
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(viewer.wrap_width, 20);
+
+        // A selection recorded against the narrow wrap.
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 35, col: 0 },
+            end: TermGridPos { row: 36, col: 5 },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+
+        let area = Rect::new(0, 0, 80, 6);
+        app.mouse_layout.focused_term = Some(area);
+        app.reconcile_startup_log_viewer_width(area);
+
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(viewer.wrap_width, 80);
+        assert!(
+            app.startup_log_selection.is_none(),
+            "a stamped body selection must be dropped when the wrap width moves"
+        );
+    }
+
+    /// Whether any cell of `area` in `buffer` wears the selection background.
+    fn startup_log_highlighted(app: &App, buffer: &ratatui::buffer::Buffer, area: Rect) -> bool {
+        (area.y..area.y + area.height).any(|y| {
+            (area.x..area.x + area.width).any(|x| buffer[(x, y)].bg == app.theme.selection_bg)
+        })
+    }
+
+    /// The selection a startup-log test stamps over the body's first three rows.
+    fn startup_log_test_selection() -> TerminalSelection {
+        TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos { row: 2, col: 5 },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        }
+    }
+
+    /// The first frame drawn after a resize of the fullscreen startup log shows
+    /// no highlight from a selection made at the old width.
+    #[test]
+    fn a_resized_fullscreen_startup_log_draws_no_highlight_from_the_old_width() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 24);
+        app.startup_log_selection = Some(startup_log_test_selection());
+        let before = render_at(&mut app, 120, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(
+            startup_log_highlighted(&app, &before, body),
+            "test premise: the selection is drawn before the resize"
+        );
+
+        let after = render_at(&mut app, 100, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(
+            !startup_log_highlighted(&app, &after, body),
+            "the first frame at the new width draws no old highlight"
+        );
+    }
+
+    /// The picker's output body follows the same rule as the fullscreen log.
+    #[test]
+    fn a_resized_startup_log_picker_draws_no_highlight_from_the_old_width() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        let body = |app: &App| match app.overlay_layout.active {
+            OverlayMouseLayout::StartupCommandLogs { body, .. } => body,
+            ref other => panic!("the picker's layout, got {other:?}"),
+        };
+        render_at(&mut app, 120, 30);
+        app.startup_log_selection = Some(startup_log_test_selection());
+        let before = render_at(&mut app, 120, 30);
+        assert!(
+            startup_log_highlighted(&app, &before, body(&app)),
+            "test premise: the selection is drawn before the resize"
+        );
+
+        let after = render_at(&mut app, 100, 30);
+        assert!(
+            !startup_log_highlighted(&app, &after, body(&app)),
+            "the first frame at the new width draws no old highlight"
+        );
+    }
+
+    /// Losing the host's focus mid-drag ends the fullscreen startup log's drag,
+    /// since the release lands on whatever window took the focus: the next click
+    /// is a fresh one, and outside the log it closes the overlay.
+    #[test]
+    fn a_host_focus_loss_ends_a_fullscreen_startup_log_drag() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..10)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 24);
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + 3,
+            body.y + 1,
+        ));
+        assert!(
+            app.startup_log_selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging)
+        );
+
+        app.handle_terminal_event(ratatui::crossterm::event::Event::FocusLost);
+
+        assert!(
+            !app.startup_log_selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging),
+            "a lost focus ends the drag, since its release lands elsewhere"
+        );
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "a click outside the log closes it once the drag is over"
+        );
+        assert!(app.startup_log_viewer.is_none());
     }
 
     #[test]
@@ -31457,6 +33152,7 @@ cyan = "#00ffff"
             content: "first line\nsecond line".to_string(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -31498,6 +33194,619 @@ cyan = "#00ffff"
         assert_eq!(
             app.status.text(),
             "Startup command log text copied to clipboard."
+        );
+    }
+
+    /// A drag in the fullscreen startup log that is scrolled down highlights
+    /// and copies the lines under the pointer, not the log's first lines.
+    #[test]
+    fn startup_log_fullscreen_drag_while_scrolled_copies_the_drawn_lines() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 10,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        // Highlighted on screen, not only copied: the drag covers line 10 to
+        // line 12, so those drawn rows wear the selection background and the
+        // rows below them do not.
+        let highlighted = render_at(&mut app, 120, 24);
+        for row in 0..usize::from(body.height) {
+            let line = 10 + row;
+            let y = body.y + u16::try_from(row).expect("a drawn row fits");
+            assert_eq!(
+                highlighted[(body.x, y)].bg == app.theme.selection_bg,
+                (10..=12).contains(&line),
+                "row {y} draws line {line}, highlighted only inside the drag"
+            );
+        }
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "line 10\nline 11\nline 12",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Lines past the 65,535th wrapped row of a long startup log, the first
+    /// drawn at `scroll`.
+    const PAST_THE_U16_ROWS: (usize, u32) = (70_000, 69_000);
+
+    fn long_startup_log(prefix: &str) -> String {
+        (0..PAST_THE_U16_ROWS.0)
+            .map(|i| format!("{prefix} {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Drag over the first three rows drawn in `body`, checking that exactly
+    /// those rows are highlighted, then release, which copies them.
+    fn drag_over_the_first_three_drawn_rows(app: &mut App, body: Rect) {
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        let highlighted = render_at(app, 120, 40);
+        for row in 0..body.height {
+            assert_eq!(
+                highlighted[(body.x, body.y + row)].bg == app.theme.selection_bg,
+                row <= 2,
+                "drawn row {row} is highlighted only inside the drag"
+            );
+        }
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(app, "startup command log clipboard copy status", |app| {
+            app.status.text() == "Startup command log text copied to clipboard."
+        });
+    }
+
+    /// In the fullscreen startup log scrolled past its 65,535th row, a drag
+    /// highlights and copies the lines drawn under it.
+    #[test]
+    fn a_drag_in_the_fullscreen_log_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "log line 69000\nlog line 69001\nlog line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// The same drag in the startup-log dialog's output body.
+    #[test]
+    fn a_drag_in_the_log_dialog_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: long_startup_log("output line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        render_at(&mut app, 120, 40);
+        let OverlayMouseLayout::StartupCommandLogs { body, .. } = app.overlay_layout.active else {
+            panic!("expected the startup command logs layout");
+        };
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "output line 69000\noutput line 69001\noutput line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Paging down the fullscreen startup log a page at a time reaches the last
+    /// line of a log longer than 65,535 wrapped rows.
+    #[test]
+    fn paging_the_fullscreen_log_past_the_u16_rows_reaches_its_last_line() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+
+        // Paging until the view stops moving: the loop ends on its own either way.
+        for _ in 0..=PAST_THE_U16_ROWS.0 {
+            let before = app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset;
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .expect("the page key");
+            if app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset
+                == before
+            {
+                break;
+            }
+        }
+
+        let drawn = render_at(&mut app, 120, 40);
+        let shown = (0..drawn.area.height)
+            .map(|y| {
+                (0..drawn.area.width)
+                    .map(|x| drawn[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shown.contains(&format!("log line {}", PAST_THE_U16_ROWS.0 - 1)),
+            "paging must reach the log's last line: {shown}"
+        );
+    }
+
+    /// Copying a selection copies the rows the frame kept for the log when they
+    /// are at the selection's width, and that is the text a fresh wrap gives.
+    #[test]
+    fn copying_a_startup_log_selection_uses_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: "first line\nsecond line".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+        let viewer = app.startup_log_viewer.as_ref().expect("viewer");
+        assert_eq!(
+            viewer.wrapped,
+            vec!["first line".to_string(), "second line".to_string()],
+            "test premise: the frame kept the log's own rows"
+        );
+
+        // A selection over the first row, so the copied text is that row.
+        let selection = TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        };
+        app.startup_log_selection = Some(selection.clone());
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "first line",
+            "the kept rows say the same text a fresh wrap would"
+        );
+
+        // Rows kept at the same width are the ones the copy reads: a fresh wrap
+        // of the log would name the first line instead.
+        app.startup_log_viewer.as_mut().expect("viewer").wrapped =
+            vec!["kept first".to_string(), "kept second".to_string()];
+        app.startup_log_selection = Some(selection);
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "kept first",
+            "the copy read the rows kept at the selection's width"
+        );
+
+        // With no rows kept, the copy wraps the log as it always has.
+        app.startup_log_viewer.as_mut().expect("viewer").wrapped = Vec::new();
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "first line",
+            "a copy with nothing kept still wraps the log itself"
+        );
+    }
+
+    /// Rows kept at another width name other text, so a scroll key, the search
+    /// and a copy wrap the log at the body's width instead of reading them.
+    #[test]
+    fn rows_kept_for_another_width_are_not_read_by_a_scroll_key_the_search_or_a_copy() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        // The log fits the body and its match sits at row 5; the rows kept at
+        // the other width overflow it and put a match at row 0.
+        let content = (0..10)
+            .map(|n| {
+                if n == 5 {
+                    "needle line".to_string()
+                } else {
+                    format!("line {n}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content,
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+        assert!(body.height > 10, "test premise: the log fits the body");
+        let viewer = app.startup_log_viewer.as_mut().expect("viewer");
+        viewer.wrap_width = body.width + 1;
+        viewer.wrapped = std::iter::once("kept needle row".to_string())
+            .chain((1..40).map(|n| format!("kept row {n}")))
+            .collect();
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            0,
+            "the scroll key measured the log at the body's width, which fits"
+        );
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in "needle".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+        assert_eq!(
+            app.startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset,
+            5,
+            "the search found the match in the log at the body's width"
+        );
+
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "line 0",
+            "the copy read the log at the body's width"
+        );
+    }
+
+    /// Copying a selection in the picker's output copies the rows the frame
+    /// kept for it when they are at the body's width.
+    #[test]
+    fn copying_a_startup_log_picker_selection_uses_the_rows_kept_for_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: "first line\nsecond line".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let OverlayMouseLayout::StartupCommandLogs { body, .. } = app.overlay_layout.active else {
+            panic!("expected the startup command logs layout");
+        };
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert_eq!(
+            prompt.wrap_width, body.width,
+            "test premise: the frame kept rows at the body's width"
+        );
+        prompt.wrapped = vec!["kept first".to_string(), "kept second".to_string()];
+
+        app.startup_log_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos {
+                row: 0,
+                col: body.width.saturating_sub(1),
+            },
+            dragging: false,
+            origin: SelectionOrigin::default(),
+            part: crate::app::CenterPart::Main,
+        });
+        app.copy_startup_log_selection();
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "kept first",
+            "the picker's copy read the rows kept at the body's width"
+        );
+    }
+
+    /// Selecting another run drops the rows kept for the run before it, so the
+    /// frame wraps the new run as itself instead of drawing those rows.
+    #[test]
+    fn selecting_another_startup_log_run_drops_the_rows_kept_for_the_old_one() {
+        let mut app = test_app(default_bindings());
+        let log_dir = crate::startup::agent_log_dir(&app.engine.paths, "project-1", "session-1");
+        std::fs::create_dir_all(&log_dir).expect("log dir");
+        let newest = log_dir.join("20260515T020000Z-new.log");
+        let older = log_dir.join("20260515T010000Z-old.log");
+        std::fs::write(&newest, "one\ntwo\nthree").expect("newer log");
+        std::fs::write(&older, "older output").expect("older log");
+        let entry = |path: &std::path::Path| dux_core::startup::StartupCommandLogEntry {
+            path: path.to_path_buf(),
+            display_name: path
+                .file_name()
+                .expect("the log's file name")
+                .to_string_lossy()
+                .into_owned(),
+            modified_at: None,
+        };
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: vec![entry(&newest), entry(&older)],
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+
+        let first = screen(&render_at(&mut app, 120, 24));
+        assert!(first.contains("two"), "the output is drawn: {first}");
+        let PromptState::StartupCommandLogs(prompt) = &mut app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        prompt.wrapped = vec!["the kept row of the first run".to_string()];
+
+        app.select_startup_command_log(1);
+        let PromptState::StartupCommandLogs(prompt) = &app.prompt else {
+            panic!("expected the startup-log picker");
+        };
+        assert!(
+            prompt.wrapped.is_empty(),
+            "selecting another run drops the rows kept for the run before it"
+        );
+
+        drain_until(&mut app, "the older run's output to load", |app| {
+            matches!(
+                &app.prompt,
+                PromptState::StartupCommandLogs(prompt) if prompt.content == "older output"
+            )
+        });
+        let second = screen(&render_at(&mut app, 120, 24));
+        assert!(
+            second.contains("older output"),
+            "the new run is wrapped and drawn: {second}"
+        );
+        assert!(
+            !second.contains("the kept row of the first run"),
+            "the rows kept for the run before it are gone: {second}"
         );
     }
 
@@ -31583,7 +33892,7 @@ cyan = "#00ffff"
                 crate::app::PrFolder,
                 Option<dux_core::status_text::ReviewCopyOutlook>,
             ),
-            String,
+            dux_core::status_text::StatusText,
         >,
     ) {
         let (_, destination, name, _) = clone_prompt_fields(app);
@@ -32038,7 +34347,7 @@ cyan = "#00ffff"
         apply_pr_answer(
             &mut app,
             crate::app::pr_clone::PrFolderCheck::Submit,
-            Err("That folder is taken.".to_string()),
+            Err("That folder is taken.".into()),
         );
         assert_eq!(
             pr_form(&app).error.as_deref(),
@@ -32220,9 +34529,59 @@ cyan = "#00ffff"
         assert!(app.pr_clone_check_rx.is_some(), "another name goes ahead");
     }
 
+    #[test]
+    fn the_no_free_review_copy_name_refusal_draws_its_names_as_chips() {
+        use dux_core::prose::ProseSegment;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-docs".to_string(),
+                    message: dux_core::prose::Prose::new()
+                        .text("Every review name for ")
+                        .quoted("fix-docs")
+                        .text(" is taken.")
+                        .into_segments(),
+                },
+            ),
+        );
+        tap(&mut app, KeyCode::Enter);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal is on the status line");
+        let prose = status_text
+            .prose()
+            .expect("the refusal keeps its prose segments");
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "fix-docs".into(),
+                quoted: true,
+            }),
+            "the name is a chip, not a quoted word: {:?}",
+            prose.segments()
+        );
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "the status line draws the name in the chip, not in straight quotes: {rendered}"
+        );
+    }
+
     /// A review-copy ask for the pull request of `pr_offer`, as the server
-    /// puts it on a final: with a project when a clone or add left one behind
-    /// without an agent, and without one when it refused before making any.
+    /// puts it on a final: naming the project a clone or add left behind
+    /// without an agent when it made one, and naming none when it refused
+    /// before making any.
     fn pr_review_copy_final(
         key: &str,
         project_id: Option<String>,
@@ -32473,6 +34832,96 @@ cyan = "#00ffff"
             Ok((crate::app::PrFolder::Free, None)),
         );
         assert_eq!(app.status.text(), "Type a name for the agent, or cancel.");
+    }
+
+    /// A folder check whose worker dies leaves no check out, so a later edit
+    /// keeps the sentence that says the check stopped rather than claiming the
+    /// form changed under a check that no longer exists.
+    #[test]
+    fn a_folder_check_that_dies_is_not_still_out_for_the_next_edit() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        // The press went out for its check, and the worker owns the only sender.
+        let (tx, rx) = std::sync::mpsc::channel::<crate::app::PrCloneFolderAnswer>();
+        app.pr_clone_check_rx = Some(rx);
+        pr_form_mut(&mut app).checking = true;
+        pr_form_mut(&mut app).check_purpose = crate::app::pr_clone::PrFolderCheck::Submit;
+        drop(tx);
+
+        app.drain_pr_clone_folder_check();
+        let stopped = pr_form(&app).error.as_deref().map(str::to_string);
+        assert!(
+            stopped
+                .as_deref()
+                .is_some_and(|sentence| sentence.contains("stopped unexpectedly")),
+            "the line must say the check stopped, got {stopped:?}"
+        );
+
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Name);
+
+        assert_eq!(
+            pr_form(&app).error.as_deref(),
+            stopped.as_deref(),
+            "no check is out, so the sentence about the stopped one stays"
+        );
+    }
+
+    #[test]
+    fn a_refused_pr_clone_destination_draws_the_path_as_a_chip() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+        if let PromptState::CloneProject { destination, .. } = &mut app.prompt {
+            destination.set_text("widget".to_string());
+        }
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Folder);
+        app.spawn_pr_clone_folder_check(crate::app::pr_clone::PrFolderCheck::Submit);
+        settle_pr_clone_check(&mut app);
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 50)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render app");
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..50)
+            .map(|y| (0..140).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("\"widget\""),
+            "the refusal must not quote the path:\n{joined}"
+        );
+
+        let theme = &app.theme;
+        let needle: Vec<char> = " widget ".chars().collect();
+        let len = u16::try_from(needle.len()).expect("needle fits");
+        let mut found = false;
+        for y in 0..50u16 {
+            for x in 0..140u16.saturating_sub(len) {
+                let matches_text = needle.iter().enumerate().all(|(i, c)| {
+                    buf[(x + u16::try_from(i).expect("index fits"), y)].symbol() == c.to_string()
+                });
+                if matches_text
+                    && (x..x + len).all(|cx| {
+                        let cell = &buf[(cx, y)];
+                        cell.fg == theme.overlay_bg && cell.bg == theme.text_fg
+                    })
+                {
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "the path must be drawn as a chip:\n{joined}");
     }
 
     #[test]
@@ -34528,9 +36977,7 @@ cyan = "#00ffff"
         assert_eq!(started.extended_keys, crate::keybindings::ExtendedKeys::Off);
         let mut reloaded = started.engine.config.clone();
         reloaded.ui.extended_keys = "auto".to_string();
-        started
-            .apply_reloaded_config(reloaded)
-            .expect("reload applies");
+        started.apply_reloaded_config(reloaded);
         assert_eq!(started.extended_keys, crate::keybindings::ExtendedKeys::Off);
         assert_eq!(
             started.host_keys.mode,
@@ -39460,7 +41907,7 @@ cyan = "#00ffff"
             "a live extra tab should be a killable runtime"
         );
 
-        let (agents, _terminals) =
+        let (agents, _terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Tab(tab_id.clone())]);
         assert_eq!(agents, 1, "killing the extra tab counts as an agent kill");
         assert!(
@@ -41121,7 +43568,7 @@ cyan = "#00ffff"
         );
     }
 
-    fn viewer_state(app: &App) -> (bool, String, u16) {
+    fn viewer_state(app: &App) -> (bool, String, u32) {
         let viewer = app
             .startup_log_viewer
             .as_ref()
@@ -41145,6 +43592,7 @@ cyan = "#00ffff"
                 .join("\n"),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: None,
@@ -41289,6 +43737,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
 
@@ -42278,6 +44727,7 @@ cyan = "#00ffff"
             content: String::new(),
             scroll_offset: 0,
             wrap_width: 0,
+            wrapped: Vec::new(),
             focus: StartupCommandLogFocus::List,
         });
         render_once(&mut app);
@@ -42881,6 +45331,7 @@ cyan = "#00ffff"
             file_path: "a.txt".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
@@ -43034,6 +45485,672 @@ cyan = "#00ffff"
         assert!(
             app.status.text().contains("GitHub integration"),
             "{}",
+            app.status.text()
+        );
+    }
+
+    /// The names the status on the line carries as chips, panicking when it
+    /// carries none because it was flattened into a plain string.
+    fn status_chip_names(app: &App, context: &str) -> Vec<String> {
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .unwrap_or_else(|| panic!("{context}: no status on the line"));
+        let prose = status_text.prose().unwrap_or_else(|| {
+            panic!(
+                "{context}: status was built from a flattened string: {:?}",
+                status_text.message()
+            )
+        });
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The names a status text carries as chips.
+    fn status_text_chip_names(status: &dux_core::status_text::StatusText) -> Vec<String> {
+        let prose = status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()));
+        prose
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The macro editor names the macro it saves, deletes or fails to save as a
+    /// chip.
+    #[test]
+    fn macro_statuses_draw_the_macro_as_a_chip() {
+        // 1. Macro saved.
+        let mut app = app_with_two_macros();
+        open_macro_editor_on_body(&mut app);
+        type_chars(&mut app, " there");
+        app.handle_key(key(KeyCode::Esc)).expect("leave edit mode");
+        set_macro_focus(&mut app, MacroEditFocus::Save);
+        app.handle_key(key(KeyCode::Enter)).expect("activate Save");
+        assert!(
+            status_chip_names(&app, "macro saved").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. Macro deleted.
+        let mut app = app_with_two_macros();
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert!(
+            status_chip_names(&app, "macro deleted").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 3. A save and a delete the config write refuses: the macro is still
+        // named, so the failure carries it too. The config file is a folder, so
+        // the write cannot land.
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        open_macro_editor_on_body(&mut app);
+        type_chars(&mut app, " again");
+        app.handle_key(key(KeyCode::Esc)).expect("leave edit mode");
+        set_macro_focus(&mut app, MacroEditFocus::Save);
+        app.handle_key(key(KeyCode::Enter)).expect("activate Save");
+        assert!(
+            status_chip_names(&app, "macro save failed").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert!(
+            status_chip_names(&app, "macro delete failed").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// Put one macro in the config and open the macro bar on it.
+    fn macro_bar_on_one(app: &mut App, name: &str) {
+        app.engine.config.macros.entries.clear();
+        app.engine.config.macros.entries.insert(
+            name.to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+            },
+        );
+        app.input_target = InputTarget::Agent;
+        app.session_surface = SessionSurface::Agent;
+        app.macro_bar = Some(MacroBarState {
+            input: TextInput::new(),
+            selected: 0,
+            previous_input_target: InputTarget::Agent,
+        });
+    }
+
+    /// Assert the macro bar's sentence names "greet" as a chip.
+    fn assert_macro_as_a_chip(app: &App, context: &str) {
+        assert!(
+            status_chip_names(app, context).contains(&"greet".to_string()),
+            "{context}: {}",
+            app.status.text()
+        );
+    }
+
+    /// A macro picked from the macro bar names itself as a chip whether it was
+    /// sent or one of the four ways it was not.
+    #[test]
+    fn macro_bar_statuses_draw_the_macro_as_a_chip() {
+        // 1. Sent: a live program takes the write.
+        let mut app = test_app(default_bindings());
+        install_cat_pty(&mut app);
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert_eq!(app.status.message(), "Sent macro \"greet\".");
+        assert_macro_as_a_chip(&app, "macro sent");
+
+        // 2. Nothing is running in the terminal to receive it.
+        let mut app = test_app(default_bindings());
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("nothing is running in this terminal"),
+            "{}",
+            app.status.text()
+        );
+        assert_macro_as_a_chip(&app, "macro stopped");
+
+        // 3. Nobody is driving the terminal yet.
+        let (mut app, _recorded, _seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("cat");
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("nothing is driving this terminal yet"),
+            "{}",
+            app.status.text()
+        );
+        assert_macro_as_a_chip(&app, "macro free");
+
+        // 4. Another device drives the terminal.
+        let (mut app, _recorded, seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("cat");
+        let browser = seat.owners.next_conn_id();
+        seat.owners
+            .claim_for_resize(
+                "session-1-slot",
+                browser,
+                dux_core::pty_owners::ResizeIntent::TakeOver {
+                    expected_owner: None,
+                },
+                Some("Chrome"),
+                |_| {},
+            )
+            .epoch
+            .expect("the browser took the row");
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status
+                .text()
+                .contains("Chrome is driving this terminal"),
+            "{}",
+            app.status.text()
+        );
+        assert_macro_as_a_chip(&app, "macro elsewhere");
+
+        // 5. The terminal's write queue is full: a program that reads nothing
+        // fills it for good once a wait frees no room in it.
+        let mut app = test_app(default_bindings());
+        let client = PtyClient::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "stty raw -echo; printf '\\033[?2004hready'; while :; do sleep 1; done".to_string(),
+            ],
+            std::path::Path::new("."),
+            5,
+            80,
+            100,
+        )
+        .expect("spawn a program that reads nothing");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !client.has_bracketed_paste() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program never said ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program's write queue never stayed full"
+            );
+            while client.enqueue_bytes(b"q") {}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !client.enqueue_bytes(b"q") {
+                break;
+            }
+        }
+        app.engine.providers.insert(
+            TabId::new(app.engine.sessions[0].slot_tab_id().to_string()),
+            client,
+        );
+        macro_bar_on_one(&mut app, "greet");
+        app.handle_macro_bar_key(key(KeyCode::Enter));
+        assert!(
+            app.status.text().contains("write queue is full"),
+            "{}",
+            app.status.text()
+        );
+        assert_macro_as_a_chip(&app, "macro dropped");
+    }
+
+    /// The macro editor's two refusals name the macro as a chip.
+    #[test]
+    fn macro_editor_refusals_draw_the_macro_as_a_chip() {
+        // 1. The macro has no text yet.
+        let mut app = app_with_two_macros();
+        open_macro_editor_on_body(&mut app);
+        if let PromptState::EditMacros {
+            editing: Some(state),
+            ..
+        } = &mut app.prompt
+        {
+            state.text_input.set_text(String::new());
+        }
+        app.save_macro_edit();
+        assert!(
+            status_chip_names(&app, "macro with no text").contains(&"greet".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // 2. The name another macro already uses.
+        let mut app = app_with_two_macros();
+        open_macro_editor(&mut app);
+        if let PromptState::EditMacros {
+            editing: Some(state),
+            ..
+        } = &mut app.prompt
+        {
+            state.name_input.set_text("farewell".to_string());
+        }
+        app.save_macro_edit();
+        assert!(
+            status_chip_names(&app, "macro name in use").contains(&"farewell".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A macro delete the config write refused says the macro is gone for this
+    /// session and the save failed, not that it somehow stayed active.
+    #[test]
+    fn a_macro_delete_the_config_refuses_says_the_macro_is_gone_but_unsaved() {
+        let mut app = app_with_two_macros();
+        let config_path = app.engine.paths.config_path.clone();
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).expect("a folder in the config's place");
+        app.prompt = PromptState::EditMacros {
+            entries: vec![(
+                "greet".to_string(),
+                "hello".to_string(),
+                crate::config::MacroSurface::Agent,
+            )],
+            selected: 0,
+            editing: None,
+            pending_delete: Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: ConfirmFocus::Confirm,
+            }),
+        };
+        app.resolve_confirm_delete_macro(ConfirmAnswer::Confirm);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let text = app.status.text();
+        assert!(
+            text.contains("is removed for this session"),
+            "the sentence must say the macro is gone: {text}"
+        );
+        assert!(
+            text.contains("saving to config failed"),
+            "the sentence must say the save failed: {text}"
+        );
+        assert!(
+            !text.contains("active this session"),
+            "the macro is not active anywhere: {text}"
+        );
+        let cause = text
+            .split_once("saving to config failed: ")
+            .expect("the cause follows the colon")
+            .1;
+        assert!(
+            cause.contains("config.toml"),
+            "the sentence keeps the cause the save reported: {text}"
+        );
+    }
+
+    /// The project picker names the project it cannot use as a chip.
+    #[test]
+    fn picker_statuses_draw_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        app.open_standalone_agent_browser();
+        if let PromptState::BrowseProjects {
+            project_chooser, ..
+        } = &mut app.prompt
+        {
+            project_chooser.entries = vec![crate::app::ProjectChooserEntry {
+                id: "project-1".to_string(),
+                name: "demo".to_string(),
+                path: "/tmp/demo".to_string(),
+                shown_folder: "/tmp/demo".to_string(),
+                agent_count: 0,
+                path_missing: true,
+                base_branch: None,
+                orphaned: false,
+                shortcut: Some(dux_core::standalone_shortcuts::ShortcutCheck::Failed),
+            }];
+            project_chooser.focused = true;
+        }
+        app.pick_standalone_chooser_entry();
+        assert!(
+            status_chip_names(&app, "picker refusal").contains(&"demo".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// Every name a create request carries that its busy sentence must draw as
+    /// a chip, under the agent name "feature".
+    fn create_request_chip_names(request: &CreateAgentRequest) -> Vec<String> {
+        match request {
+            CreateAgentRequest::NewProject { project, .. } => {
+                vec!["feature".to_string(), project.name.clone()]
+            }
+            CreateAgentRequest::PullRequest {
+                project, number, ..
+            } => vec![
+                "feature".to_string(),
+                format!("PR #{number}"),
+                project.name.clone(),
+            ],
+            CreateAgentRequest::Standalone { folder, .. } => vec![
+                "feature".to_string(),
+                dux_core::home_path::shorten_home(folder),
+            ],
+            CreateAgentRequest::StandaloneInNewFolder { root, .. } => vec![
+                "feature".to_string(),
+                dux_core::home_path::shorten_home(&dux_core::agent_folders::folder_path_for(
+                    root, "feature",
+                )),
+            ],
+            CreateAgentRequest::ForkSession { source_label, .. } => {
+                vec!["feature".to_string(), source_label.clone()]
+            }
+            CreateAgentRequest::ExistingManagedWorktree {
+                project,
+                worktree_path,
+                ..
+            } => vec![
+                "feature".to_string(),
+                worktree_path.display().to_string(),
+                project.name.clone(),
+            ],
+            CreateAgentRequest::ForkExternalWorktree {
+                project,
+                source_label,
+                ..
+            } => vec![
+                "feature".to_string(),
+                source_label.clone(),
+                project.name.clone(),
+            ],
+        }
+    }
+
+    /// One create of every kind, for the busy-sentence test below.
+    fn every_create_request() -> Vec<CreateAgentRequest> {
+        let app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let session = app.engine.sessions[0].clone();
+        let provider = ProviderKind::from_str("codex");
+        let folder = std::path::PathBuf::from("/tmp/demo");
+        vec![
+            CreateAgentRequest::NewProject {
+                project: project.clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            CreateAgentRequest::PullRequest {
+                project: project.clone(),
+                host: "github.com".to_string(),
+                owner_repo: "octo/hello".to_string(),
+                number: 42,
+                title: "Fix".to_string(),
+                state: "OPEN".to_string(),
+                head_branch: "pr-head".to_string(),
+                custom_name: None,
+                use_existing_branch: false,
+                review_copy: ReviewCopyConsent::default(),
+                ask_id: None,
+                agents: Vec::new(),
+                cloned: None,
+            },
+            CreateAgentRequest::Standalone {
+                folder: folder.clone(),
+                title: "feature".to_string(),
+                provider: provider.clone(),
+            },
+            CreateAgentRequest::StandaloneInNewFolder {
+                root: folder.clone(),
+                title: "feature".to_string(),
+                provider,
+            },
+            CreateAgentRequest::ForkSession {
+                project: project.clone(),
+                source_session: Box::new(session),
+                source_label: "source".to_string(),
+                custom_name: None,
+            },
+            CreateAgentRequest::ExistingManagedWorktree {
+                project: project.clone(),
+                worktree_path: folder.clone(),
+                branch_name: "source".to_string(),
+                custom_name: None,
+            },
+            CreateAgentRequest::ForkExternalWorktree {
+                project,
+                source_worktree_path: folder,
+                source_label: "source".to_string(),
+                source_branch: "source".to_string(),
+                custom_name: None,
+            },
+        ]
+    }
+
+    /// The refusals a create meets before it starts, and every busy sentence it
+    /// shows, name the agent and project as chips.
+    #[test]
+    fn create_statuses_draw_agent_and_project_names_as_chips() {
+        // The project the create was for is gone.
+        let mut app = test_app(default_bindings());
+        let mut gone = app.engine.projects[0].clone();
+        gone.id = "project-gone".to_string();
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: gone,
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::Fresh,
+        );
+        assert!(
+            status_chip_names(&app, "create for a gone project").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::MacroText;
+        app.continue_create_agent_after_preflight(
+            CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            "feature".to_string(),
+            dux_core::git::CreateAgentBranchPlan::ExistingBranch {
+                location: dux_core::git::BranchLocation::Local,
+            },
+        );
+        assert!(
+            status_chip_names(&app, "existing branch create").contains(&"feature".to_string()),
+            "{}",
+            app.status.text()
+        );
+
+        // Every busy sentence a create shows names every name its request
+        // carries: the agent, the project, the source agent, the folder and the
+        // pull request.
+        for request in every_create_request() {
+            let busy = App::create_agent_request_message(&request, "feature");
+            assert!(
+                busy.segments().is_some(),
+                "busy was built from a flattened string: {:?}",
+                busy.message()
+            );
+            let names = status_text_chip_names(&busy);
+            for expected in create_request_chip_names(&request) {
+                assert!(
+                    names.contains(&expected),
+                    "{expected:?} must be a chip in {busy:?}"
+                );
+            }
+        }
+
+        // The busy keeps every chip it carries from the dispatch to the line.
+        let mut app = test_app(default_bindings());
+        let request = CreateAgentRequest::NewProject {
+            project: app.engine.projects[0].clone(),
+            custom_name: Some("feature".to_string()),
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        };
+        let busy = App::create_agent_request_message(&request, "feature");
+        app.dispatch_create_agent_request(request, busy.clone())
+            .expect("dispatch the create");
+        drain_worker_events_until(&mut app, "the dispatched busy", |app| {
+            app.status.text().contains("Creating a new agent worktree")
+        });
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the dispatched busy is on the line");
+        assert!(
+            shown.message().contains("Creating a new agent worktree"),
+            "{}",
+            shown.message()
+        );
+        let busy_names = status_text_chip_names(&busy);
+        let shown_names = status_text_chip_names(&shown);
+        for name in busy_names {
+            assert!(
+                shown_names.contains(&name),
+                "{name:?} left the busy on its way to the line: {shown:?}"
+            );
+        }
+    }
+
+    /// Confirming a create onto a branch that already exists names that branch
+    /// and the project as chips.
+    #[test]
+    fn the_existing_branch_create_busy_draws_the_branch_and_project_as_chips() {
+        let mut app = test_app(default_bindings());
+        let request = CreateAgentRequest::NewProject {
+            project: app.engine.projects[0].clone(),
+            custom_name: None,
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        };
+        app.prompt = PromptState::ConfirmUseExistingBranch {
+            request,
+            branch_name: "feature".to_string(),
+            location: crate::git::BranchLocation::Local,
+            focus: ConfirmFocus::Confirm,
+        };
+        app.resolve_confirm_use_existing_branch(ConfirmAnswer::Confirm);
+        drain_worker_events_until(&mut app, "existing-branch create busy", |app| {
+            app.status.text().contains("Attaching to existing branch")
+        });
+        let names = status_chip_names(&app, "existing-branch create busy");
+        assert!(
+            names.contains(&"feature".to_string()),
+            "the branch must be a chip: {}",
+            app.status.text()
+        );
+        assert!(
+            names.contains(&"demo".to_string()),
+            "the project must be a chip: {}",
+            app.status.text()
+        );
+    }
+
+    /// The check whether a new agent's name is already a branch, when its worker
+    /// stops, says so and names the branch as a chip.
+    #[test]
+    fn a_stopped_branch_name_check_chips_the_branch() {
+        let mut app = test_app(default_bindings());
+        let mut input = crate::app::text_input::TextInput::new();
+        input.set_text("feature".to_string());
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            input,
+            randomize_name: false,
+            randomized_name: None,
+            copy_changes: false,
+            review_copy: None,
+            focus: NameNewAgentFocus::Input,
+        };
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.confirm_name_new_agent_prompt()
+            .expect("confirm the agent name");
+
+        drain_until(&mut app, "the stopped branch check", |app| {
+            app.status
+                .text()
+                .contains("could not check whether a branch named")
+        });
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let names = status_chip_names(&app, "the stopped branch check");
+        assert!(
+            names.contains(&"feature".to_string()),
+            "the branch must be a chip: {}",
             app.status.text()
         );
     }

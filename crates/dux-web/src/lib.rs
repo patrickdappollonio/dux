@@ -492,10 +492,7 @@ fn run_plain_http(
     // its queued config writes land) before the process ends.
     let engine_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
     flushing(&exit_console, || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?;
-        let result = runtime.block_on(
+        serve_on_own_runtime(
             PlainServe {
                 plan,
                 version,
@@ -510,10 +507,26 @@ fn run_plain_http(
                 quit: Arc::clone(&quit),
             }
             .run(),
-        );
-        join_engine_thread(&engine_thread, &quit, &exit_console);
-        result
+            || join_engine_thread(&engine_thread, &quit, &exit_console),
+        )
     })
+}
+
+/// Run the plain serve on a runtime of its own, run `after_serve` once the serve
+/// ended, then tear the runtime down, bounded, and report the serve's result.
+/// `Runtime::drop` blocks on parked `spawn_blocking` tasks, so a request in
+/// flight that never returns must not hold the process after the first stop signal.
+fn serve_on_own_runtime(
+    serve: impl std::future::Future<Output = Result<()>>,
+    after_serve: impl FnOnce(),
+) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(serve);
+    after_serve();
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    result
 }
 
 /// Everything the `dux server` run's serving future takes over from the setup
@@ -852,7 +865,8 @@ pub(crate) enum OwnerExit {
 }
 
 /// Wait up to `bound` for the engine thread to finish, so queued config writes
-/// land, flush the log, then report how the run ends.
+/// land, flush the log, then report how the run ends. A panic or a miss of the
+/// bound is written to `dux.log` rather than dropped.
 pub(crate) fn finish_engine_thread(
     join: std::thread::JoinHandle<()>,
     quit: &QuitForce,
@@ -864,7 +878,19 @@ pub(crate) fn finish_engine_thread(
         std::thread::sleep(Duration::from_millis(10));
     }
     if join.is_finished() {
-        let _ = join.join();
+        if let Err(payload) = join.join() {
+            let why = payload
+                .downcast_ref::<&str>()
+                .map(|why| (*why).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic with no message".to_string());
+            dux_core::logger::error(&format!("[server] the engine thread panicked: {why}"));
+        }
+    } else {
+        dux_core::logger::warn(&format!(
+            "[server] the engine thread did not finish within {bound:?}; a queued config.toml \
+             write may not have landed."
+        ));
     }
     console.flush();
     if !quit.is_requested() {
@@ -980,7 +1006,7 @@ fn spawn_leg(
         console,
         status,
     } = shared.clone();
-    let leg_lane = shutdown.register_leg(addr);
+    let (leg_lane, own_lane) = shutdown.register_leg(addr);
     let parent_lane = shutdown.subscribe();
     tasks.spawn(async move {
         // Serve with each connection's ends recorded for the auth layer, and
@@ -995,7 +1021,9 @@ fn spawn_leg(
         .with_graceful_shutdown(wait_for_leg_shutdown(parent_lane, leg_lane))
         .await;
         match (&result, need) {
-            (Ok(()), _) => shutdown.forget_leg(addr),
+            (Ok(()), _) => {
+                shutdown.forget_leg(addr, &own_lane);
+            }
             (Err(err), LegNeed::Required) => {
                 // The accept loop died while serving (graceful shutdown returns
                 // Ok). Record the error and trip the parent so the others wind down.
@@ -1005,17 +1033,38 @@ fn spawn_leg(
                 shutdown.record_failure(anyhow::anyhow!("web server listener failed: {err}"));
             }
             (Err(err), LegNeed::BestEffort) => {
-                let err = anyhow::anyhow!("{err}");
-                let warning = shutdown.record_best_effort_failure(addr, &err);
-                console.bind_degraded(&format!(
-                    "the Tailscale listener on {addr} stopped serving: {err}"
-                ));
-                // The console is `dux server`'s terminal and nothing else, so
-                // the surfaces get the fuller sentence that names the way back.
-                status.degraded(&warning);
+                report_best_effort_death(
+                    &shutdown,
+                    &console,
+                    &status,
+                    addr,
+                    &anyhow::anyhow!("{err}"),
+                    &own_lane,
+                );
             }
         }
     });
+}
+
+/// Tell the console and the surfaces that a best-effort leg stopped, unless its
+/// address already belonged to a listener that replaced it: that one is serving.
+fn report_best_effort_death(
+    shutdown: &ServeShutdown,
+    console: &Console,
+    status: &LegStatus,
+    addr: SocketAddr,
+    err: &anyhow::Error,
+    own: &tokio::sync::watch::Sender<bool>,
+) {
+    let Some(warning) = shutdown.record_best_effort_failure(addr, err, own) else {
+        return;
+    };
+    console.bind_degraded(&format!(
+        "the Tailscale listener on {addr} stopped serving: {err}"
+    ));
+    // The console is `dux server`'s terminal and nothing else, so the surfaces
+    // get the fuller sentence that names the way back.
+    status.degraded(&warning);
 }
 
 /// Everything one serve knows about its Tailscale leg: the mode, the live-mode
@@ -1689,9 +1738,17 @@ async fn run_serve_loop(
         let _ = pending.reply.send(TailscaleModeOutcome::NotServing);
     }
     ts.shutdown();
-    // The lane is tripped and `trigger` has fanned out to every leg, so each task
-    // is winding down. Reap them; the CALLER bounds how long it waits for this.
-    while tasks.join_next().await.is_some() {}
+    reap_legs(&mut tasks).await;
+}
+
+/// Reap every leg task, bounded: the lane is tripped and `trigger` has fanned out
+/// to each of them, but a request in flight that never returns must not keep the
+/// serve alive after it stopped listening.
+async fn reap_legs(tasks: &mut tokio::task::JoinSet<()>) {
+    let _ = tokio::time::timeout(SERVER_JOIN_TIMEOUT, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
 }
 
 /// Act on a watcher's leg command unless its generation is stale, which would
@@ -2168,7 +2225,7 @@ struct ControlLeg {
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     /// How many requests this leg has begun handling.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     started: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -2182,9 +2239,9 @@ impl ControlLeg {
     ) -> Option<Self> {
         let (stop, own_lane) = tokio::sync::watch::channel(false);
         let parent_lane = shutdown.subscribe();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let app = control_socket::counting_requests(app, Arc::clone(&started));
         match control_socket::spawn_control_leg(
             app,
@@ -2194,7 +2251,7 @@ impl ControlLeg {
             Ok(task) => Some(Self {
                 stop,
                 task,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 started,
             }),
             Err(err) => {
@@ -2528,7 +2585,7 @@ impl ServeCore {
 
     /// How many requests the control socket has begun handling, for a test that
     /// must know one is in flight before it hands the core over.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn control_requests_started(&self) -> usize {
         self.control.as_ref().map_or(0, |control| {
             control.started.load(std::sync::atomic::Ordering::Relaxed)
@@ -3166,6 +3223,65 @@ mod tests {
         assert!(shutdown.is_failed(), "a panic trips the lane");
     }
 
+    /// A best-effort leg ending with an error after its address was already
+    /// given to a listener that replaced it says nothing: the replacement is
+    /// the one serving, so "stopped serving" would be false. A leg nothing
+    /// replaced still warns.
+    #[test]
+    fn a_replaced_best_effort_leg_death_is_not_reported() {
+        let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
+        let shutdown =
+            crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
+        let (console, sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let status = crate::serve_legs::LegStatus::default();
+
+        // A listener replaced the leg on that address, and then the older leg
+        // ended with an error.
+        let (_first_lane, first_own) = shutdown.register_leg(ts);
+        let _replacement = shutdown.register_leg(ts);
+        super::report_best_effort_death(
+            &shutdown,
+            &console,
+            &status,
+            ts,
+            &anyhow::anyhow!("the interface went away mid-serve"),
+            &first_own,
+        );
+        assert!(
+            !sink.contents().contains("stopped serving"),
+            "the replaced leg's death must not print that it stopped serving: {}",
+            sink.contents()
+        );
+        assert!(
+            status.pending_deadline().is_none(),
+            "nor tell the surfaces the address went away"
+        );
+        assert!(
+            shutdown.has_leg(ts),
+            "the listener that replaced it is still serving"
+        );
+
+        // A leg nothing replaced still warns, and is forgotten.
+        let alone: std::net::SocketAddr = "100.64.0.6:8080".parse().unwrap();
+        let (_lane, own) = shutdown.register_leg(alone);
+        super::report_best_effort_death(
+            &shutdown,
+            &console,
+            &status,
+            alone,
+            &anyhow::anyhow!("the interface went away mid-serve"),
+            &own,
+        );
+        assert!(
+            sink.contents().contains("stopped serving"),
+            "a leg nothing replaced must warn: {}",
+            sink.contents()
+        );
+        assert!(status.pending_deadline().is_some(), "and tell the surfaces");
+        assert!(!shutdown.has_leg(alone), "and be forgotten");
+    }
+
     #[tokio::test]
     async fn a_leg_task_that_ends_clears_a_cell_the_registry_no_longer_backs() {
         let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
@@ -3196,6 +3312,88 @@ mod tests {
         super::reconcile_bound_tailscale(&shutdown, &cell, &mut streak);
         assert_eq!(*cell.lock().unwrap(), Some(ts), "the leg is still serving");
         assert_eq!(streak, Some(ts), "and its failure streak is untouched");
+    }
+
+    /// The first stop signal must end the serve in bounded time even when a
+    /// request in flight is parked in blocking work that never returns: the
+    /// runtime teardown at the end of `dux server`'s stop path gives up on it,
+    /// so the process exits instead of staying up with nothing printed.
+    #[test]
+    fn the_stop_does_not_wait_forever_for_a_request_that_never_returns() {
+        // `hold` is held until the stop came back, so the blocking task parks
+        // for as long as the teardown would wait for it.
+        let (hold, parked) = std::sync::mpsc::channel::<()>();
+        let (came_back, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let served = super::serve_on_own_runtime(
+                async {
+                    let (is_parked, parked_now) = tokio::sync::oneshot::channel();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = is_parked.send(());
+                        let _ = parked.recv();
+                    });
+                    parked_now.await.expect("the blocking work parks");
+                    Ok(())
+                },
+                || {},
+            );
+            let _ = came_back.send(served.is_ok());
+        });
+        let reaped = wait.recv_timeout(super::SERVER_JOIN_TIMEOUT * 3);
+        drop(hold);
+        assert_eq!(
+            reaped,
+            Ok(true),
+            "the stop must not wait for a request whose blocking work never returns"
+        );
+    }
+
+    /// Once the lane is tripped, the serve loop's wait for its listener tasks
+    /// is bounded: a leg still holding a request that never returns must not
+    /// keep the loop, and so `dux server`, alive.
+    #[tokio::test(start_paused = true)]
+    async fn the_serve_loop_ends_though_a_leg_holds_a_request_that_never_returns() {
+        let shutdown =
+            crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
+        // A watch sender with no receiver drops what it sends, so the trip is
+        // held for the loop, which subscribes only once it runs.
+        let _lane = shutdown.subscribe();
+        let mut legs = tokio::task::JoinSet::new();
+        legs.spawn(std::future::pending::<()>());
+        let (control, mode_rx) = crate::serve_legs::TailscaleModeControl::new(
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let mut tailscale_loop = super::TailscaleLoop::new(
+            TailscaleMode::No,
+            crate::serve_legs::NoTailscaleFlag::Absent,
+            Some("127.0.0.1:8080".parse().unwrap()),
+            None,
+            &control,
+            std::sync::Arc::new(|| Err(dux_core::tailscale::TailscaleUnavailable::NoAddress)),
+        );
+        let commands_rx = tailscale_loop.take_leg_receiver();
+        let loop_task = tokio::spawn(super::run_serve_loop(
+            legs,
+            crate::LegShared {
+                app: axum::Router::new(),
+                shutdown: shutdown.clone(),
+                console: crate::console::Console::capture(
+                    dux_core::activity::ActivityRing::default(),
+                ),
+                status: crate::serve_legs::LegStatus::default(),
+            },
+            commands_rx,
+            mode_rx,
+            tailscale_loop,
+        ));
+        shutdown.trigger();
+        let ended = tokio::time::timeout(super::SERVER_JOIN_TIMEOUT * 2, loop_task).await;
+        assert!(
+            ended.is_ok(),
+            "the serve loop must not wait for a leg whose request never returns"
+        );
     }
 
     /// The Tailscale leg leaving is news for whoever is looking at dux, not just
@@ -3474,7 +3672,7 @@ mod tests {
         let ts: std::net::SocketAddr = "100.64.0.5:8080".parse().unwrap();
         let shutdown =
             crate::serve_legs::ServeShutdown::for_watched(crate::serve_legs::LegWatch::Watched);
-        let leg_lane = shutdown.register_leg(ts);
+        let (leg_lane, own_lane) = shutdown.register_leg(ts);
         let console = crate::console::Console::capture(dux_core::activity::ActivityRing::default());
 
         // The leg's accept loop dies mid-run: exactly what `spawn_leg`'s
@@ -3483,10 +3681,12 @@ mod tests {
         let mut legs = tokio::task::JoinSet::new();
         {
             let shutdown = shutdown.clone();
+            let own_lane = own_lane.clone();
             legs.spawn(async move {
-                shutdown.record_best_effort_failure(
+                let _ = shutdown.record_best_effort_failure(
                     ts,
                     &anyhow::anyhow!("the interface went away mid-serve"),
+                    &own_lane,
                 );
             });
         }
@@ -4194,6 +4394,49 @@ mod tests {
         assert_eq!(outcome, super::OwnerExit::Forced);
         let saved = std::fs::read_to_string(&paths.config_path).expect("config written");
         assert!(saved.contains("port = 4568"), "{saved}");
+    }
+
+    /// An engine thread that panicked is named in `dux.log` instead of being
+    /// dropped with its handle and its cause.
+    #[test]
+    fn a_panicking_engine_thread_is_logged() {
+        let (console, _sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let join = std::thread::spawn(|| panic!("the engine blew up"));
+        let (outcome, lines) = dux_core::logger::capture_for_test(|| {
+            super::finish_engine_thread(join, &quit, &console, std::time::Duration::from_secs(5))
+        });
+        assert_eq!(outcome, super::OwnerExit::Normal);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("engine thread panicked")
+                    && line.contains("the engine blew up")),
+            "{lines:?}"
+        );
+    }
+
+    /// An engine thread that outlives its bound is named in `dux.log`, with
+    /// what may not have landed because of it.
+    #[test]
+    fn an_engine_thread_that_misses_its_bound_is_logged() {
+        let (console, _sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let join = std::thread::spawn(move || {
+            let _ = held.recv();
+        });
+        let (outcome, lines) = dux_core::logger::capture_for_test(|| {
+            super::finish_engine_thread(join, &quit, &console, std::time::Duration::from_millis(50))
+        });
+        drop(release);
+        assert_eq!(outcome, super::OwnerExit::Normal);
+        assert!(
+            lines.iter().any(|line| line.contains("did not finish")),
+            "{lines:?}"
+        );
     }
 
     /// Lines logged before an early failure (the runtime refusing to build)

@@ -463,18 +463,20 @@ impl App {
                 revision: self.engine.changed_files_revision,
             },
             ChangedFileKind::NestedRepository => {
-                self.set_info(format!(
-                    "\"{path}/\" is a repository of its own, so git does not look inside it and \
+                self.set_info(dux_core::status_text![
+                    q(format!("{path}/")),
+                    " is a repository of its own, so git does not look inside it and \
                      there is nothing of this worktree's in it to list. Its row stages, unstages \
                      and deletes it whole."
-                ));
+                ]);
                 return true;
             }
             ChangedFileKind::LinkedWorktree => {
-                self.set_info(format!(
-                    "\"{path}/\" is a worktree of this same repository, so its changes are its \
+                self.set_info(dux_core::status_text![
+                    q(format!("{path}/")),
+                    " is a worktree of this same repository, so its changes are its \
                      own and git does not list them here. Manage it from the worktree manager."
-                ));
+                ]);
                 return true;
             }
             ChangedFileKind::File | ChangedFileKind::Symlink => return false,
@@ -784,13 +786,16 @@ impl App {
                         ]
                     }
                 } else {
-                    format!(
-                        "Expanded \"{label}\": {} and {} directly inside, {} in all.",
-                        dux_core::model::count_words(folders, "folder", "folders"),
-                        dux_core::model::count_words(files, "file", "files"),
-                        dux_core::model::count_words(total, "file", "files"),
-                    )
-                    .into()
+                    dux_core::status_text![
+                        "Expanded ",
+                        q(label),
+                        format!(
+                            ": {} and {} directly inside, {} in all.",
+                            dux_core::model::count_words(folders, "folder", "folders"),
+                            dux_core::model::count_words(files, "file", "files"),
+                            dux_core::model::count_words(total, "file", "files"),
+                        )
+                    ]
                 };
                 (StatusTone::Info, summary)
             }
@@ -798,12 +803,14 @@ impl App {
                 entry.error = Some(err.clone());
                 (
                     StatusTone::Error,
-                    format!(
-                        "Could not list what is inside \"{label}\": {}. Collapse it and expand \
-                         it again to retry.",
-                        err.trim().trim_end_matches('.')
-                    )
-                    .into(),
+                    dux_core::status_text![
+                        "Could not list what is inside ",
+                        q(label),
+                        format!(
+                            ": {}. Collapse it and expand it again to retry.",
+                            err.trim().trim_end_matches('.')
+                        )
+                    ],
                 )
             }
         };
@@ -1166,7 +1173,7 @@ impl App {
         let any = !landed.is_empty();
         let mut reload = false;
         for (pending, outcome) in landed {
-            let (tone, message) = match outcome {
+            let (tone, message): (StatusTone, dux_core::status_text::StatusText) = match outcome {
                 Ok(()) => {
                     if self.selected_session().map(|s| s.id.as_str())
                         == Some(pending.session_id.as_str())
@@ -1257,11 +1264,21 @@ fn find_folder_row<'a>(
 }
 
 /// The spinner's sentence while `op` runs on the folder `label`.
-fn folder_op_busy(op: FolderOp, label: &str, count_words: &str) -> String {
+fn folder_op_busy(
+    op: FolderOp,
+    label: &str,
+    count_words: &str,
+) -> dux_core::status_text::StatusText {
     match op {
-        FolderOp::Stage => format!("Staging \"{label}\" ({count_words})\u{2026}"),
-        FolderOp::Unstage => format!("Unstaging \"{label}\" ({count_words})\u{2026}"),
-        FolderOp::Delete => format!("Deleting \"{label}\" ({count_words})\u{2026}"),
+        FolderOp::Stage => {
+            dux_core::status_text!["Staging ", q(label), format!(" ({count_words})\u{2026}")]
+        }
+        FolderOp::Unstage => {
+            dux_core::status_text!["Unstaging ", q(label), format!(" ({count_words})\u{2026}")]
+        }
+        FolderOp::Delete => {
+            dux_core::status_text!["Deleting ", q(label), format!(" ({count_words})\u{2026}")]
+        }
     }
 }
 
@@ -2049,6 +2066,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -2086,6 +2104,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -2140,6 +2159,7 @@ mod tests {
             file_path: "vendor/lib".to_string(),
             kind: ChangedFileKind::NestedRepository,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -2321,6 +2341,20 @@ mod tests {
             !rows.contains(&"  node_modules/top.js 1".to_string()),
             "{rows:?}"
         );
+    }
+
+    /// A folder listing that failed names the folder as a chip in the sentence
+    /// saying it could not be listed.
+    #[test]
+    fn a_failed_folder_listing_draws_the_folder_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+        app.handle_key(enter()).unwrap();
+        assert_eq!(app.changes_tree.pending_listings.len(), 1);
+        let pending = app.changes_tree.pending_listings.remove(0);
+        let label = format!("{}/", pending.dir);
+        app.apply_folder_listing(&pending, Err("git could not read it".to_string()));
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert_status_has_prose_chips(&app, &[label.as_str()], "failed folder listing");
     }
 
     /// A listing superseded by a newer one for the same folder answers late:
@@ -2908,6 +2942,107 @@ mod tests {
         assert_status_chip(&mut app, "notes.md/");
     }
 
+    /// A folder a listing narrates, and the file a plain-folder delete removes,
+    /// reach the status line as a chip busy and final alike.
+    #[test]
+    fn folder_listing_and_plain_delete_statuses_draw_the_name_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "node_modules/");
+        settle(&mut app, idle);
+        assert_status_chip(&mut app, "node_modules/");
+
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain.path().join("inside")).unwrap();
+        std::fs::write(plain.path().join("inside/a.txt"), "a\n").unwrap();
+        let session_id = app.selected_session().unwrap().id.clone();
+        let seq = app.spawn_plain_folder_listing(
+            &session_id,
+            plain.path().to_path_buf(),
+            ChangesSide::Unstaged,
+            "inside",
+            ListingStatus::Announced,
+        );
+        app.changes_tree
+            .by_session
+            .entry(session_id)
+            .or_default()
+            .expanded
+            .entry(ChangesSide::Unstaged)
+            .or_default()
+            .insert(
+                "inside".to_string(),
+                FolderListing {
+                    children: None,
+                    pending_seq: Some(seq),
+                    error: None,
+                    seen: ExpandedFolderSeen::Plain { revision: 0 },
+                },
+            );
+        assert_status_chip(&mut app, "inside/");
+        settle(&mut app, idle);
+        assert_status_chip(&mut app, "inside/");
+
+        let (tx, rx) = mpsc::channel();
+        // Take the listing's finals off the line: under `Retain` an `Info`
+        // leaves through the queue's dwell, one turn per tick.
+        let mut now = Instant::now();
+        for _ in 0..8 {
+            now += Duration::from_secs(60);
+            let _ = app.status.tick(now, dux_core::statusline::BUSY_TIMEOUT);
+        }
+        app.changes_tree
+            .pending_plain_discards
+            .push(PendingPlainDiscard {
+                session_id: "s_elsewhere".to_string(),
+                label: "notes.txt".to_string(),
+                status_key: "plain-discard-status".to_string(),
+                rx,
+            });
+        tx.send(Ok(())).unwrap();
+        app.drain_plain_discards();
+        assert_status_chip(&mut app, "notes.txt");
+    }
+
+    /// The busy and final sentences of a whole-folder stage, unstage and delete,
+    /// and the two hints about a folder git will not list inside, carry the
+    /// folder's path as a chip.
+    #[test]
+    fn folder_op_and_hint_statuses_draw_the_path_as_a_chip() {
+        let (mut app, _worktree) = repo_app();
+
+        for op in [FolderOp::Stage, FolderOp::Unstage, FolderOp::Delete] {
+            app.start_folder_op(op, &folder("node_modules", "?", 13));
+            assert_status_chip(&mut app, "node_modules/");
+            settle(&mut app, idle);
+            assert_status_chip(&mut app, "node_modules/");
+        }
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![ChangedFile {
+            kind: ChangedFileKind::NestedRepository,
+            ..file("vendor/lib", "?")
+        }];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "vendor/lib/");
+
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = vec![ChangedFile {
+            kind: ChangedFileKind::LinkedWorktree,
+            ..file("inner-wt", "?")
+        }];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app.handle_key(enter()).unwrap();
+        assert_status_chip(&mut app, "inner-wt/");
+    }
+
     fn app_with_driven_nested_agent() -> (App, PathBuf) {
         use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
 
@@ -2993,6 +3128,7 @@ mod tests {
             file_path: "nested/untracked.txt".to_string(),
             kind: ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
@@ -3019,6 +3155,7 @@ mod tests {
             file_path: "nested/tracked.txt".to_string(),
             kind: ChangedFileKind::File,
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
@@ -3051,6 +3188,7 @@ mod tests {
                 ..Default::default()
             }),
             plain_folder: false,
+            fate: crate::app::DiscardFileFate::Restore,
             focus: ConfirmFocus::Cancel,
         };
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
@@ -3282,6 +3420,39 @@ mod tests {
             "start_plain_folder_discard hold refusal",
         );
         drop(plain_claim);
+    }
+
+    /// A plain folder's Changes pane names the path it deletes as a chip on the
+    /// busy it shows while the delete runs.
+    #[test]
+    fn a_plain_folder_delete_busy_draws_the_path_as_a_chip() {
+        let (mut app, worktree) = repo_app();
+        let created = dux_core::agent_folders::create_agent_folder(
+            &worktree.parent().expect("parent").join("plain-agents-busy"),
+            "plain-agent-busy",
+        )
+        .expect("create plain folder");
+        let plain_root = created.path.clone();
+        std::fs::write(plain_root.join("notes.txt"), "hello\n").expect("write notes");
+        let mut plain_session = app.engine.sessions[0].clone();
+        plain_session.id = "s-plain-busy".to_string();
+        plain_session.slot_tab_id = "s-plain-busy-slot".to_string();
+        plain_session.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: plain_root.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            });
+        app.engine.sessions.push(plain_session);
+        let _ = app
+            .engine
+            .record_folder_repo_status("s-plain-busy", dux_core::git::FolderRepoStatus::NoRepo);
+        app.rebuild_left_items();
+        app.reselect_left_session("s-plain-busy");
+
+        app.status.set(Instant::now(), None, StatusTone::Info, "");
+        app.start_plain_folder_discard("notes.txt", &ChangedFileKind::File);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        assert_status_has_prose_chips(&app, &["notes.txt"], "plain folder delete busy");
     }
 
     #[test]

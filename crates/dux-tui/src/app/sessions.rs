@@ -8,10 +8,10 @@ use super::{
     DIFF_STATUS_KEY, DeleteAgentFocus, DeleteReport, DockLayout, FocusPane, FullscreenOverlay,
     InputTarget, KillRunningAction, KillRunningFocus, KillRunningPrompt, KillableRuntime,
     KillableRuntimeKind, LaunchView, LeftItem, NameNewAgentFocus, PendingDiff, PersistFinalOutcome,
-    PickProjectWorktreePrompt, PrLookupFinalOutcome, ProjectAction, ProjectActionsPrompt,
-    ProjectActionsTarget, ProjectChooserEntry, ProjectChooserIntent, PromptState,
-    PullRequestInputFocus, RecreateWorkingCopyFocus, ReviewCopyQuestion, RuntimeTargetId,
-    SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
+    PickProjectWorktreePrompt, PrLookupFinalOutcome, PrLookupWait, ProjectAction,
+    ProjectActionsPrompt, ProjectActionsTarget, ProjectChooserEntry, ProjectChooserIntent,
+    PromptState, PullRequestInputFocus, RecreateWorkingCopyFocus, ReviewCopyQuestion,
+    RuntimeTargetId, SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
     TuiCheckoutInspectOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     diff_read_busy, kill_running_matches, pick_project_matches, preflight_server_listeners,
     project_display_name,
@@ -393,7 +393,7 @@ impl App {
         let was_in_flight = self
             .engine
             .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
-        if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
+        if let Err(err) = self.dispatch_create_agent_request(request, busy_message) {
             self.reopen_standalone_name(folder, name, randomized_name);
             self.set_error(format!("Could not create the standalone agent: {err:#}"));
             return;
@@ -609,10 +609,11 @@ impl App {
                     n(shown.clone()),
                     " before adding it as a project\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish checking \"{shown}\", so it was not added; dux.log has \
-                     the details."
-                ),
+                stopped: dux_core::status_text![
+                    "dux could not finish checking ",
+                    n(&shown),
+                    ", so it was not added; dux.log has the details."
+                ],
             },
             move || dux_core::project_browser::probe_add_path(&raw, &registered),
             then,
@@ -690,7 +691,8 @@ impl App {
         leading_branch: String,
     ) -> Result<()> {
         let display_name = project_display_name(name, path);
-        let status_message = format!("Added project \"{display_name}\" to workspace");
+        let status_message =
+            dux_core::status_text!["Added project ", q(&display_name), " to workspace"];
         self.finish_add_project_with_status(path, name, branch, leading_branch, status_message)
     }
 
@@ -700,7 +702,7 @@ impl App {
         name: &str,
         branch: String,
         leading_branch: String,
-        status_message: String,
+        status_message: impl Into<dux_core::status_text::StatusText>,
     ) -> Result<()> {
         let path_buf = PathBuf::from(&path);
         let display_name = project_display_name(name, path);
@@ -1187,6 +1189,10 @@ impl App {
         // The op id is the generation stamp: a reply carrying another id belongs
         // to a screen the user has left.
         self.pending_pr_reference_op = Some(op_id.clone());
+        // A lookup by link is the one the user wants now: the lookup this
+        // screen was still awaiting stays in `pending_pr_lookup_ops` without
+        // being awaited, so its answer opens nothing.
+        self.pending_pr_lookup_op = PrLookupWait::Nothing;
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
 
         let worker_tx = self.engine.worker_tx.clone();
@@ -1341,6 +1347,9 @@ impl App {
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
         self.pending_pr_lookup_ops.insert(op_id.clone(), op);
+        // The stamp for the one lookup this screen waits for; an earlier lookup
+        // that answers later finds its id replaced and opens nothing.
+        self.pending_pr_lookup_op = PrLookupWait::ThisScreen(op_id.clone());
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         let worker_tx = self.engine.worker_tx.clone();
         let policy = self.engine.github_host_policy();
@@ -1656,10 +1665,11 @@ impl App {
                     n(path.to_string()),
                     " before creating an initial commit\u{2026}"
                 ],
-                stopped: format!(
-                    "dux could not finish checking \"{path}\", so no initial commit was created; \
-                     dux.log has the details."
-                ),
+                stopped: dux_core::status_text![
+                    "dux could not finish checking ",
+                    n(path),
+                    ", so no initial commit was created; dux.log has the details."
+                ],
             },
             move || {
                 let repo_path = Path::new(&repo);
@@ -1937,7 +1947,7 @@ impl App {
     pub(crate) fn dispatch_create_agent_request(
         &mut self,
         request: CreateAgentRequest,
-        busy_message: String,
+        busy_message: impl Into<dux_core::status_text::StatusText>,
     ) -> Result<()> {
         let term_size = crossterm::terminal::size().unwrap_or((80, 24));
         let pull_request =
@@ -3140,13 +3150,17 @@ impl App {
         let tab_id = self.focused_tab_id(&session.id);
         let current = self.configured_tab_provider(&session, TabIdRef::new(&tab_id));
         let options = self.change_agent_provider_options(&session, current);
+        let selected = options
+            .iter()
+            .position(|option| option.is_current)
+            .unwrap_or(0);
         self.prompt = PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
             session_id: session.id.clone(),
             tab_id,
             session_label: session.display_label(),
             worktree_path: session.directory().to_string(),
             options,
-            selected: 0,
+            selected,
             mode: ChangeAgentProviderMode::Retarget,
         });
         self.set_prompt_hint(
@@ -4154,6 +4168,7 @@ impl App {
         if let PromptState::StartupCommandLogs(prompt) = &mut self.prompt {
             prompt.selected = selected.min(count.saturating_sub(1));
             prompt.content = format!("Reading {display_name}...");
+            prompt.wrapped.clear();
             prompt.scroll_offset = 0;
         }
         self.startup_log_selection = None;
@@ -4182,6 +4197,7 @@ impl App {
             Ok(content) => content,
             Err(err) => format!("Could not read {}: {err}", path.display()),
         };
+        prompt.wrapped.clear();
         prompt.scroll_offset = 0;
     }
 
@@ -4204,6 +4220,7 @@ impl App {
             // Inherit the width the promoting picker was measured at, so a
             // promotion that keeps the same body width keeps its scroll.
             wrap_width: prompt.wrap_width,
+            wrapped: Vec::new(),
             search: TextInput::new(),
             searching: false,
             return_to: Some(Box::new(prompt.clone())),
@@ -4413,8 +4430,7 @@ impl App {
         self.spawn_ui_job(
             crate::app::ui_jobs::UiJob {
                 busy: "Reading the themes\u{2026}".into(),
-                stopped: "dux could not finish reading the themes; dux.log has the details."
-                    .to_string(),
+                stopped: "dux could not finish reading the themes; dux.log has the details.".into(),
             },
             move || {
                 let options = crate::theme::discover_available(&paths);
@@ -4468,9 +4484,11 @@ impl App {
             selected,
             current,
         });
-        self.set_info(
-            "Themes preview live as you move. Enter saves the choice; Esc reverts to the previous theme.",
-        );
+        self.set_info(format!(
+            "Themes preview live as you move. {} saves the choice; {} reverts to the previous theme.",
+            self.bindings.label_for(Action::Confirm),
+            self.bindings.label_for(Action::CloseOverlay),
+        ));
     }
 
     /// Live-preview the theme at the picker's selection, so the UI repaints
@@ -5134,11 +5152,13 @@ impl App {
         pending.announce_at = None;
         let message = diff_read_busy(&pending.label);
         self.engine.register_status_key(DIFF_STATUS_KEY);
-        self.status.set(
+        self.status.set_scoped(
             now,
             Some(DIFF_STATUS_KEY.to_string()),
             StatusTone::Busy,
             message,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
         );
     }
 
@@ -5213,11 +5233,14 @@ impl App {
                     Instant::now(),
                     Some(DIFF_STATUS_KEY.to_string()),
                     StatusTone::Error,
-                    format!(
-                        "Could not diff \"{}\": {}. The diff view is closed; the file itself is untouched.",
-                        pending.label,
-                        error.trim().trim_end_matches('.')
-                    ),
+                    dux_core::status_text![
+                        "Could not diff ",
+                        q(&pending.label),
+                        format!(
+                            ": {}. The diff view is closed; the file itself is untouched.",
+                            error.trim().trim_end_matches('.')
+                        )
+                    ],
                 );
             }
         }
@@ -5254,7 +5277,14 @@ impl App {
             .clipboard
             .copy_text(text, label, &self.engine.worker_tx)
         {
-            Ok(pending) => self.apply_reaction(dux_core::engine::EventReaction::Status(pending)),
+            Ok(pending) => {
+                // The worker answers long after this returns, so its key is live
+                // until it does; without that the busy reads as a stranded one.
+                if let Some(key) = &pending.key {
+                    self.engine.register_status_key(key);
+                }
+                self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+            }
             Err(e) => self.set_error(format!("Clipboard copy failed: {e}.")),
         }
     }
@@ -5377,7 +5407,10 @@ impl App {
             editors,
             selected,
         };
-        self.set_prompt_hint("Choose an editor and press Enter to open the selected worktree.");
+        let confirm = self.bindings.label_for(Action::Confirm);
+        self.set_prompt_hint(format!(
+            "Choose an editor and press {confirm} to open the selected worktree."
+        ));
     }
 
     pub(crate) fn open_worktree_in_editor(
@@ -5416,10 +5449,11 @@ impl App {
     pub(crate) fn open_pr_in_browser(&mut self, pr: &crate::model::AgentPr) {
         self.open_url_in_browser(
             pr.url.clone(),
-            format!(
-                "Opened PR {}#{} in your default browser.",
-                pr.owner_repo, pr.number
-            ),
+            dux_core::status_text![
+                "Opened PR ",
+                n(format!("{}#{}", pr.owner_repo, pr.number)),
+                " in your default browser."
+            ],
         );
     }
 
@@ -5651,12 +5685,15 @@ impl App {
             let message = match action {
                 KillRunningAction::Hovered => {
                     "No running agent or terminal is highlighted. Move to a visible row first."
+                        .to_string()
                 }
-                KillRunningAction::Selected => {
-                    "No running agents or terminals are selected. Press Space to select one or more runtimes first."
-                }
+                KillRunningAction::Selected => format!(
+                    "No running agents or terminals are selected. Press {} to select one or more runtimes first.",
+                    self.bindings.label_for(Action::ToggleMarked)
+                ),
                 KillRunningAction::Visible => {
                     "No running agents or terminals are visible for the current filter. Clear or change the search first."
+                        .to_string()
                 }
             };
             self.set_error(message);
@@ -5670,20 +5707,27 @@ impl App {
             target_ids,
             focus: ConfirmFocus::Cancel,
         });
+        let confirm = self.bindings.label_for(Action::Confirm);
+        let close = self.bindings.label_for(Action::CloseOverlay);
         self.set_info(format!(
-            "{} is ready. Review the warning and press Enter to confirm, or Esc to keep your running sessions alive.",
+            "{} is ready. Review the warning and press {confirm} to confirm, or {close} to keep your running sessions alive.",
             action.button_label()
         ));
     }
 
+    /// Kill the selected runtimes, reporting distinct agents, terminals, and
+    /// selected targets that were already gone. A tab is a provider session
+    /// inside its agent, so killing one costs that agent and the agent is
+    /// counted once however many of its tabs were picked.
     pub(crate) fn kill_runtime_targets(
         &mut self,
         target_ids: &[RuntimeTargetId],
-    ) -> (usize, usize) {
+    ) -> (usize, usize, usize) {
         let selected_session_id = self.selected_session().map(|session| session.id.clone());
         let active_terminal_id = self.active_terminal_id.clone();
-        let mut killed_agents = 0;
+        let mut killed_agents: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut killed_terminals = 0;
+        let mut already_gone = 0;
         let mut selected_agent_killed = false;
         let mut active_terminal_killed = false;
 
@@ -5699,15 +5743,23 @@ impl App {
                         .slot_tab_id_of(SessionIdRef::new(session_id))
                         .to_string();
                     if self.engine.kill_tab_runtime(&slot_tab_id).killed {
-                        killed_agents += 1;
+                        killed_agents.insert(session_id.clone());
                         if selected_session_id.as_deref() == Some(session_id.as_str()) {
                             selected_agent_killed = true;
                         }
+                    } else {
+                        already_gone += 1;
                     }
                 }
                 RuntimeTargetId::Tab(tab_id) => {
                     if self.engine.kill_tab_runtime(tab_id).killed {
-                        killed_agents += 1;
+                        killed_agents.insert(
+                            self.engine
+                                .owning_session_for_tab(tab_id)
+                                .unwrap_or_else(|| tab_id.clone()),
+                        );
+                    } else {
+                        already_gone += 1;
                     }
                 }
                 RuntimeTargetId::Terminal(terminal_id) => {
@@ -5722,6 +5774,8 @@ impl App {
                         if active_terminal_id.as_deref() == Some(terminal_id.as_str()) {
                             active_terminal_killed = true;
                         }
+                    } else {
+                        already_gone += 1;
                     }
                 }
             }
@@ -5749,7 +5803,7 @@ impl App {
         // away rather than waiting for the next tick.
         self.engine.sync_has_active_processes();
 
-        (killed_agents, killed_terminals)
+        (killed_agents.len(), killed_terminals, already_gone)
     }
 
     /// Palette action: tear down the TUI and serve the web UI in the same process,
@@ -5954,7 +6008,7 @@ fn editor_search_job() -> crate::app::ui_jobs::UiJob {
     crate::app::ui_jobs::UiJob {
         busy: "Looking for editor CLIs on PATH\u{2026}".into(),
         stopped: "dux could not finish looking for editor CLIs on PATH; dux.log has the details."
-            .to_string(),
+            .into(),
     }
 }
 
@@ -6195,6 +6249,8 @@ mod tests {
             last_dock_strip: None,
             right_section: RightSection::Unstaged,
             files_index: 0,
+            unstaged_window_start: 0,
+            staged_window_start: 0,
             files_search: TextInput::new(),
             files_search_active: false,
             commit_input: TextInput::new()
@@ -6229,6 +6285,8 @@ mod tests {
             diff_wrap_ask: None,
             pr_clone_awaiting: None,
             notes_fetch_rx: None,
+            notes_fetch_key: None,
+            release_notes_api_base: "http://127.0.0.1:1",
             deferred_first_load_notes: None,
             notes_fetch_explicit_request: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 false,
@@ -6321,6 +6379,7 @@ mod tests {
             last_link_open: None,
             url_opener: default_url_opener(),
             startup_log_selection: None,
+            startup_log_selection_base: 0,
             pending_server_flip: None,
             drawn_ptys: Vec::new(),
             published_ptys: None,
@@ -6334,6 +6393,7 @@ mod tests {
             pending_persist_ops: std::collections::HashMap::new(),
             pending_worktree_ops: std::collections::HashMap::new(),
             pending_pr_lookup_ops: std::collections::HashMap::new(),
+            pending_pr_lookup_op: PrLookupWait::Nothing,
             pending_pr_reference: None,
             pending_pr_reference_op: None,
             dispatched_pr_lookups: Vec::new(),
@@ -6343,6 +6403,7 @@ mod tests {
             pending_changed_files_refresh: None,
             pending_server_flip_op: None,
             pending_config_reload_op: None,
+            project_list_reload: crate::app::ProjectListReload::NotAsked,
             pending_branch_listing: None,
             agent_filter: None,
             test_scratch_dirs: tmp.into(),
@@ -6989,6 +7050,132 @@ mod tests {
             app.status.message().contains("Added project \"Demo\""),
             "expected the success message to remain, got: {}",
             app.status.message()
+        );
+    }
+
+    /// A plain "added project" final and a failed diff read name the project
+    /// and the file as chips.
+    #[test]
+    fn an_added_project_and_a_failed_diff_read_draw_their_names_as_chips() {
+        let chip_names = |app: &App| -> Vec<String> {
+            let (_, _, status_text) = app
+                .status
+                .most_recent_tui_status()
+                .expect("a status on the line");
+            let prose = status_text
+                .prose()
+                .unwrap_or_else(|| panic!("flattened status {:?}", status_text.message()));
+            prose
+                .segments()
+                .iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect()
+        };
+
+        let repo = tempdir().expect("repo tempdir");
+        let path = repo.path().to_string_lossy().into_owned();
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        app.finish_add_project(&path, "Demo", "main".to_string(), "main".to_string())
+            .expect("finish add");
+        let names = chip_names(&app);
+        assert!(
+            names.contains(&crate::app::project_display_name("Demo", &path)),
+            "{names:?}"
+        );
+
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        let key = crate::diff::DiffRequestKey {
+            worktree_path: "/tmp/wt".to_string(),
+            rel_path: "src/a.rs".to_string(),
+            source: crate::diff::DiffSource::Git,
+            show_line_numbers: false,
+            tab_width: 4,
+            seq: 1,
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(crate::diff::DiffAnswer {
+            key: key.clone(),
+            result: Err("git could not answer".to_string()),
+        })
+        .expect("send the failed answer");
+        app.pending_diff = Some(PendingDiff {
+            key: key.clone(),
+            rx,
+            label: "src/a.rs".to_string(),
+            scroll: 0,
+            announce_at: Some(Instant::now()),
+        });
+        app.center_mode = CenterMode::Diff {
+            lines: Arc::new(Vec::new()),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: key.worktree_path.clone(),
+            rel_path: key.rel_path.clone(),
+        };
+        app.drain_pending_diff();
+        let names = chip_names(&app);
+        assert!(
+            names.contains(&"src/a.rs".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// The names the status on the line carries as chips.
+    fn status_chip_names(app: &App) -> Vec<String> {
+        let (_, _, status) = app
+            .status
+            .most_recent_tui_status()
+            .expect("a status on the line");
+        status
+            .prose()
+            .unwrap_or_else(|| panic!("flattened status {:?}", status.message()))
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The check of a folder before it is added as a project, when its worker
+    /// stops, says so and names the folder as a chip.
+    #[test]
+    fn a_stopped_add_project_check_chips_the_folder() {
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.add_project("/tmp/dux-check", "Demo".to_string());
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), dux_core::statusline::StatusTone::Error);
+        assert!(text.contains("could not finish checking"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&"/tmp/dux-check".to_string()),
+            "the folder must be a chip: {text}"
+        );
+    }
+
+    /// The check of a folder before its initial commit is created, when its
+    /// worker stops, says so and names the folder as a chip.
+    #[test]
+    fn a_stopped_initial_commit_check_chips_the_folder() {
+        let (_repo, path) = init_unborn_repo();
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        crate::app::ui_jobs::fail_next_ui_job_worker();
+        app.dispatch_create_initial_commit(&path, "Fresh".to_string());
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        let text = app.status.text();
+        assert_eq!(app.status.tone(), dux_core::statusline::StatusTone::Error);
+        assert!(text.contains("could not finish checking"), "{text}");
+        assert!(
+            status_chip_names(&app).contains(&path),
+            "the folder must be a chip: {text}"
         );
     }
 
@@ -8282,7 +8469,7 @@ mod tests {
         assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s3"));
 
         let config = app.engine.config.clone();
-        app.apply_reloaded_config(config).expect("reload config");
+        app.apply_reloaded_config(config);
 
         assert_eq!(
             app.selected_left, 2,
@@ -8298,7 +8485,7 @@ mod tests {
         // the cursor goes with it.
         let mut config = app.engine.config.clone();
         config.ui.agent_sort = "name_desc".to_string();
-        app.apply_reloaded_config(config).expect("reload config");
+        app.apply_reloaded_config(config);
         assert_eq!(
             app.selected_session().map(|s| s.id.as_str()),
             Some("s3"),
@@ -9911,7 +10098,7 @@ mod tests {
                 "s1-slot",
             )));
 
-        let (killed_agents, _killed_terminals) =
+        let (killed_agents, _killed_terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Agent("s1".to_string())]);
 
         assert_eq!(killed_agents, 1);
@@ -9950,7 +10137,7 @@ mod tests {
                 "tab-1",
             )));
 
-        let (killed_agents, _killed_terminals) =
+        let (killed_agents, _killed_terminals, _already_gone) =
             app.kill_runtime_targets(&[RuntimeTargetId::Tab("tab-1".to_string())]);
 
         assert_eq!(killed_agents, 1);
@@ -10128,6 +10315,30 @@ mod tests {
                 .options
                 .iter()
                 .all(|option| previews.loaded.contains_key(&option.id))
+        );
+    }
+
+    /// The picker's sentence names the keys the user bound to saving and to
+    /// going back, so a rebind is the key it tells them to press.
+    #[test]
+    fn the_theme_picker_sentence_names_the_bound_keys() {
+        let mut keys = crate::config::KeysConfig::default();
+        keys.bindings
+            .insert("confirm".to_string(), vec!["ctrl-s".to_string()]);
+        keys.bindings
+            .insert("close_overlay".to_string(), vec!["ctrl-r".to_string()]);
+        let mut app = crate::app::test_support::test_app(RuntimeBindings::from_keys_config(&keys));
+        app.show_change_theme_prompt(
+            vec![crate::theme::ThemeListing {
+                id: "dux_dark".to_string(),
+                display_name: "dux dark".to_string(),
+                source: dux_core::theme::ThemeSource::Bundled,
+            }],
+            std::collections::HashMap::new(),
+        );
+        assert_eq!(
+            app.status.text(),
+            "Themes preview live as you move. Ctrl-s saves the choice; Ctrl-r reverts to the previous theme."
         );
     }
 
@@ -13469,7 +13680,7 @@ mod tests {
     fn killing_the_selected_agent_here_leaves_nothing_selected() {
         let mut app = three_running_agents_cursor_on_the_middle("project-1");
 
-        let (agents, _) = app.kill_runtime_targets(&[RuntimeTargetId::Agent("s2".to_string())]);
+        let (agents, _, _) = app.kill_runtime_targets(&[RuntimeTargetId::Agent("s2".to_string())]);
 
         assert_eq!(agents, 1);
         assert_eq!(app.engine.sessions[1].status, SessionStatus::Detached);
@@ -13563,6 +13774,92 @@ mod tests {
                     .contains("still being written to config.toml"),
             "do_delete_terminal_row must route InTheWay through set_engine_error: {}",
             app.status.text()
+        );
+    }
+
+    /// The three sentences that tell the user which key acts name the keys bound
+    /// to those actions, so a user who rebinds them is told what they press.
+    #[test]
+    fn the_dialog_sentences_name_the_keys_the_user_bound() {
+        let mut config = crate::config::KeysConfig::default();
+        for (action, key) in [
+            ("confirm", "ctrl-x"),
+            ("close_overlay", "ctrl-q"),
+            ("toggle_marked", "ctrl-y"),
+        ] {
+            config
+                .bindings
+                .insert(action.to_string(), vec![key.to_string()]);
+        }
+        let mut app = test_app_with_sessions(Vec::new(), Vec::new());
+        app.bindings = RuntimeBindings::from_keys_config(&config);
+        let confirm = app.bindings.label_for(Action::Confirm);
+        let close = app.bindings.label_for(Action::CloseOverlay);
+        let select = app.bindings.label_for(Action::ToggleMarked);
+        for (label, key) in [
+            (&confirm, "ctrl-x"),
+            (&close, "ctrl-q"),
+            (&select, "ctrl-y"),
+        ] {
+            assert_eq!(
+                label.to_lowercase(),
+                key,
+                "the test rebinds every key it reads"
+            );
+        }
+
+        // The editor picker's instruction to open the highlighted editor.
+        app.open_editor_picker_with(
+            "/tmp/worktree".to_string(),
+            "agent".to_string(),
+            vec![dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::VsCode,
+                label: "Visual Studio Code",
+                config_key: "vscode",
+                command: "true".to_string(),
+            }],
+        );
+        let hint = app.status.message();
+        assert!(
+            hint.contains(&format!("press {confirm} to open the selected worktree")),
+            "the picker must name the bound confirm key: {hint}"
+        );
+
+        // Kill Running's refusal with nothing marked.
+        app.prompt = PromptState::KillRunning(KillRunningPrompt {
+            runtimes: Vec::new(),
+            list: SearchableList::new(),
+            selected_ids: HashSet::new(),
+            focus: KillRunningFocus::List,
+        });
+        app.open_confirm_kill_running_action(KillRunningAction::Selected);
+        let refusal = app.status.message();
+        assert!(
+            refusal.contains(&format!("Press {select} to select one or more runtimes")),
+            "the refusal must name the bound select key: {refusal}"
+        );
+
+        // Kill Running's warning once something is marked.
+        let runtime = KillableRuntime {
+            id: RuntimeTargetId::Agent("a".to_string()),
+            kind: KillableRuntimeKind::Agent,
+            label: "agent".to_string(),
+            context: "in /tmp/worktree".to_string(),
+            search_text: "agent".to_string(),
+        };
+        app.prompt = PromptState::KillRunning(KillRunningPrompt {
+            runtimes: vec![runtime.clone()],
+            list: SearchableList::new(),
+            selected_ids: HashSet::from([runtime.id.clone()]),
+            focus: KillRunningFocus::List,
+        });
+        app.open_confirm_kill_running_action(KillRunningAction::Selected);
+        let warning = app.status.message();
+        assert!(
+            warning.contains(&format!(
+                "press {confirm} to confirm, or {close} to keep your running sessions alive"
+            )),
+            "the warning must name the bound confirm and cancel keys: {warning}"
         );
     }
 }

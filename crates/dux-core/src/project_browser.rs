@@ -65,14 +65,15 @@ pub fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
 }
 
 /// Resolve the directory the add-project browser should open at, from config:
-/// `[defaults] start_directory` when set and a directory, then `$HOME`, then the
-/// process's working directory, then `.`.
+/// `[defaults] start_directory` when set and a directory (with a leading `~` read
+/// as the home directory), then `$HOME`, then the process's working directory,
+/// then `.`.
 pub fn resolve_start_dir(config: &Config) -> PathBuf {
     config
         .defaults
         .start_directory
-        .as_ref()
-        .map(PathBuf::from)
+        .as_deref()
+        .map(expand_home_prefix)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| {
             std::env::var("HOME").map_or_else(
@@ -80,6 +81,17 @@ pub fn resolve_start_dir(config: &Config) -> PathBuf {
                 PathBuf::from,
             )
         })
+}
+
+/// `raw` with a leading `~` read as the home directory, or `raw` itself when it
+/// starts with anything else.
+fn expand_home_prefix(raw: &str) -> PathBuf {
+    let home = || home::home_dir().filter(|home| home.is_absolute());
+    match raw.strip_prefix("~/") {
+        Some(rest) => home().map_or_else(|| PathBuf::from(raw), |home| home.join(rest)),
+        None if raw == "~" => home().unwrap_or_else(|| PathBuf::from(raw)),
+        None => PathBuf::from(raw),
+    }
 }
 
 /// `path` canonicalized, or `path` itself when it cannot be.
@@ -146,6 +158,16 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(stored))
 }
 
+/// What a git probe answered about whether the folder an add names is a
+/// repository: the gate takes that answer rather than asking git a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RepositoryAnswer {
+    /// Git found a repository at or above the folder.
+    Yes,
+    /// Git found no repository at or above the folder.
+    No,
+}
+
 /// The check [`crate::engine::Engine::validate_project_add_path`] makes, against
 /// `registered`, the project paths as stored. Blocking: it asks git.
 ///
@@ -154,11 +176,30 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
 /// Returns the user-facing sentence when the path is not a git repository,
 /// sits inside one or its git directory, or is already a project.
 pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
+    let repository = if git::is_git_repo(Path::new(raw_path.trim())) {
+        RepositoryAnswer::Yes
+    } else {
+        RepositoryAnswer::No
+    };
+    validate_add_path_known(raw_path, registered, repository)
+}
+
+/// [`validate_add_path`] for a caller whose git probe already answered whether
+/// the folder is a repository, so the gate does not ask the same question again.
+///
+/// # Errors
+///
+/// As [`validate_add_path`].
+pub(crate) fn validate_add_path_known(
+    raw_path: &str,
+    registered: &[String],
+    repository: RepositoryAnswer,
+) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     let path = PathBuf::from(trimmed)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(trimmed));
-    if !path.exists() || !git::is_git_repo(&path) {
+    if !path.exists() || repository == RepositoryAnswer::No {
         crate::logger::error(&format!("add project rejected for {}", path.display()));
         return Err(format!("\"{}\" is not a git repository.", path.display()));
     }
@@ -343,7 +384,7 @@ pub fn reload_project_list(
         Err(error) => {
             crate::logger::warn(&format!(
                 "the config reload could not read the projects from the session database, so \
-                 the list is built when the reload applies: {error:#}"
+                 its worker hands back no project list: {error:#}"
             ));
             None
         }
@@ -378,10 +419,16 @@ pub fn load_projects<S: std::hash::BuildHasher>(
         let current_branch = if missing {
             String::new()
         } else {
-            git::current_branch_opt(&path)
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+            match git::current_branch_opt(&path) {
+                Ok(branch) => branch.unwrap_or_default(),
+                Err(error) => {
+                    crate::logger::warn(&format!(
+                        "could not read the checked-out branch of {}: {error:#}",
+                        path.display()
+                    ));
+                    String::new()
+                }
+            }
         };
         let leading_branch = project.leading_branch.clone().or_else(|| {
             (!missing).then(|| {
@@ -724,10 +771,11 @@ mod tests {
     use crate::config::Config;
     use crate::model::{ProviderKind, SessionStatus};
 
-    /// A database the reload cannot read its projects from leaves the list
-    /// to the apply instead of failing the reload its sync already wrote.
+    /// A database the reload cannot read its projects from hands back no list:
+    /// the terminal UI keeps the list on screen and asks for another reload,
+    /// and `dux server` builds the list when the reload applies.
     #[test]
-    fn a_reload_list_that_cannot_be_read_is_left_to_the_apply() {
+    fn a_reload_list_that_cannot_be_read_leaves_the_list_on_screen_and_to_the_apply() {
         let dir = tempdir().unwrap();
         let db = dir.path().join("sessions.sqlite3");
         let store = crate::storage::SessionStore::open(&db).unwrap();
@@ -799,6 +847,24 @@ mod tests {
         let mut config = Config::default();
         config.defaults.start_directory = Some(dir.path().to_string_lossy().to_string());
         assert_eq!(resolve_start_dir(&config), dir.path());
+    }
+
+    #[test]
+    fn resolve_start_dir_expands_a_tilde_directory_under_home() {
+        let home = home::home_dir().expect("a home directory");
+        // A nested name is expanded under the home directory without being
+        // created there: nothing is written inside the real home.
+        assert_eq!(
+            expand_home_prefix("~/a/start/dir"),
+            home.join("a/start/dir")
+        );
+        // A bare `~` is the home directory itself.
+        assert_eq!(expand_home_prefix("~"), home);
+        let mut config = Config::default();
+        // `~/..` is the home directory's parent, which exists, so it resolves
+        // without anything being created inside the real home.
+        config.defaults.start_directory = Some("~/..".to_string());
+        assert_eq!(resolve_start_dir(&config), home.join(".."));
     }
 
     #[test]
@@ -1206,6 +1272,45 @@ mod tests {
         ));
         // Missing path → path_missing is true.
         assert!(project.path_missing);
+    }
+
+    /// A repository whose HEAD names a ref git refuses must not load silently
+    /// with a guessed leading branch: the folder and the reason reach the log,
+    /// and the leading branch already stored for the project is kept.
+    #[test]
+    fn a_project_whose_branch_cannot_be_read_keeps_its_known_leading_branch_and_says_why() {
+        use crate::config::{Config, ProjectConfig};
+
+        let dir = tempdir().expect("branch tempdir");
+        let repo = dir.path().join("broken");
+        fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "-q"]);
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/bad name\n").unwrap();
+        let cfg = ProjectConfig {
+            id: "broken-project".to_string(),
+            path: repo.to_string_lossy().to_string(),
+            name: Some("broken".to_string()),
+            default_provider: None,
+            leading_branch: Some("trunk".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::default(),
+        };
+        let (projects, logged) = crate::logger::capture_for_test(|| {
+            load_projects(&[cfg], &HashMap::new(), &Config::default())
+        });
+        assert_eq!(
+            projects[0].leading_branch.as_deref(),
+            Some("trunk"),
+            "the leading branch dux already knew is kept"
+        );
+        let shown = repo.display().to_string();
+        assert!(
+            logged.iter().any(|line| line.contains("WARN")
+                && line.contains(&shown)
+                && line.contains("No such ref")),
+            "the failure names the folder and the reason: {logged:#?}"
+        );
     }
 
     #[test]

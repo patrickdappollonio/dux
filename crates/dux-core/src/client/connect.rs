@@ -147,6 +147,16 @@ impl std::fmt::Debug for Client {
     }
 }
 
+impl Client {
+    /// The same client, wording its replies as a dux on another machine: the
+    /// wording is all that differs, so a test drives one stand-in for both.
+    #[cfg(test)]
+    pub(crate) fn wording_as_remote(mut self) -> Self {
+        self.remote = Some("work".to_string());
+        self
+    }
+}
+
 /// Reach `target` and check that it speaks this client's API. `lock_path`
 /// is this machine's `dux.lock`, read only for the local target.
 ///
@@ -598,10 +608,11 @@ fn existing_branch(reply: &Response) -> Option<String> {
         existing_branch: Existing,
     }
     let Refusal { existing_branch } = serde_json::from_slice(&reply.body).ok()?;
+    let name = dux_quoted(&existing_branch.name)?;
+    let location = dux_quoted(&existing_branch.location)?;
     Some(format!(
-        "A branch named {} already exists ({}); add --existing-branch to create the agent on it, \
-         or pick another --name",
-        existing_branch.name, existing_branch.location
+        "A branch named {name} already exists ({location}); add --existing-branch to create the \
+         agent on it, or pick another --name"
     ))
 }
 
@@ -643,7 +654,10 @@ pub(crate) fn refusal_for_reason(
     answered: &super::stated::Answered,
 ) -> CliError {
     use crate::answer::Reason;
-    let sentence = || reply_sentence(reply);
+    let sentence = || match remote {
+        Some(_) => reply_sentence(reply),
+        None => local_reply_sentence(reply),
+    };
     let exit = match answered.reason {
         Reason::AuthRequired => {
             return match remote {
@@ -697,7 +711,7 @@ pub(crate) fn rate_limited_error(who: &str, reply: &Response) -> CliError {
             json.get("message")?
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
+                .and_then(dux_quoted)
         });
     let message = said.unwrap_or_else(|| {
         let wait = match reply
@@ -725,7 +739,8 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
                 .get("detail")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().trim_end_matches('.').trim_end())
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty())
+                .and_then(dux_quoted);
             Some(match detail {
                 Some(detail) => format!(
                     "Sign-in is misconfigured on the server: {detail}. Fix [server.auth] in \
@@ -745,31 +760,79 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Upper bound in characters for quoting another server's plain-text body.
+/// Upper bound in characters for quoting a body that came from no dux (one with
+/// no `x-dux-reason`), which is quoted whole or replaced by the HTTP status.
 const MAX_QUOTED_BODY_CHARS: usize = 200;
+
+/// Upper bound in characters for quoting a sentence from another dux's reply: one
+/// longer than this is cut at the bound and ends with an ellipsis.
+const MAX_QUOTED_SENTENCE_CHARS: usize = 1_000;
+
+/// `text` as a body that came from no dux is quoted: bidi controls stripped,
+/// and `None` for anything longer than `limit` characters or holding a control
+/// character.
+fn quotable(text: &str, limit: usize) -> Option<String> {
+    let trimmed = crate::bidi::strip_bidi_controls(text.trim());
+    (trimmed.chars().count() <= limit && !trimmed.chars().any(char::is_control)).then_some(trimmed)
+}
+
+/// `text` as a sentence from another dux is quoted: bidi controls removed, any
+/// run of line breaks folded into a single space, cut at the dux limit and ending
+/// with an ellipsis when it was longer, and `None` for anything holding another
+/// control character.
+pub(crate) fn dux_quoted(text: &str) -> Option<String> {
+    let stripped = crate::bidi::strip_bidi_controls(text.trim());
+    let mut folded = String::with_capacity(stripped.len());
+    let mut in_breaks = false;
+    for ch in stripped.chars() {
+        // U+2028 and U+2029 are line breaks to a terminal but not controls.
+        if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            if !in_breaks {
+                folded.push(' ');
+                in_breaks = true;
+            }
+        } else {
+            folded.push(ch);
+            in_breaks = false;
+        }
+    }
+    if folded.chars().any(char::is_control) {
+        return None;
+    }
+    let longer = folded.chars().count() > MAX_QUOTED_SENTENCE_CHARS;
+    let mut cut: String = folded.chars().take(MAX_QUOTED_SENTENCE_CHARS).collect();
+    if longer {
+        cut.push('…');
+    }
+    (!cut.is_empty()).then_some(cut)
+}
+
+/// A reply's body as text, `None` for HTML and for raw JSON other than an
+/// object with a `message`; an empty body is empty text.
+fn plain_body(reply: &Response) -> Option<String> {
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
+        return json
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+    }
+    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+    if text.starts_with('<') || text.starts_with('{') || text.starts_with('[') {
+        return None;
+    }
+    Some(text)
+}
 
 /// A short single-line plain sentence from a non-dux reply, when the other side
 /// sent one rather than HTML, raw JSON, or a multi-line dump.
 fn short_plain_quote(reply: &Response) -> Option<String> {
-    let raw = if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
-        json.get("message")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)?
-    } else {
-        let text = String::from_utf8_lossy(&reply.body).trim().to_string();
-        if text.starts_with('<') || text.starts_with('{') || text.starts_with('[') {
-            return None;
-        }
-        text
-    };
-    let trimmed = crate::bidi::strip_bidi_controls(raw.trim());
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_control)
-        || trimmed.chars().count() > MAX_QUOTED_BODY_CHARS
-    {
-        return None;
-    }
-    Some(trimmed)
+    quotable(&plain_body(reply)?, MAX_QUOTED_BODY_CHARS).filter(|trimmed| !trimmed.is_empty())
+}
+
+/// A plain sentence from another dux's reply, quoted by the dux limits rather
+/// than the short one a body that came from no dux gets.
+fn dux_plain_quote(reply: &Response) -> Option<String> {
+    dux_quoted(&plain_body(reply)?)
 }
 
 pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
@@ -826,29 +889,62 @@ pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
     )
 }
 
-/// The sentence a refusal carries: a JSON `message`, a known auth `error`
-/// code, the raw `error` token, plain text, or the status alone.
+/// Who wrote a reply's body: another dux, quoted on its own terms by
+/// [`dux_quoted`], or this machine's own, whose whole sentence is kept.
+#[derive(Clone, Copy)]
+enum Quoting {
+    /// Another dux: one plain line up to the dux limit, or the HTTP status.
+    Foreign,
+    /// This machine's own dux: its sentence is kept whole.
+    Own,
+}
+
+/// The sentence a refusal from another dux carries: a JSON `message`, a known
+/// auth `error` code, the raw `error` token, plain text, or the status alone.
 pub(crate) fn reply_sentence(reply: &Response) -> String {
+    reply_sentence_with(reply, Quoting::Foreign)
+}
+
+/// The sentence for this machine's own dux: dux wrote the body, so a long or
+/// multi-line sentence is kept whole rather than read as a foreign quote.
+pub(super) fn local_reply_sentence(reply: &Response) -> String {
+    reply_sentence_with(reply, Quoting::Own)
+}
+
+fn reply_sentence_with(reply: &Response, quoting: Quoting) -> String {
+    let status = || format!("dux answered with HTTP status {}", reply.status);
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
-        if let Some(text) = json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            return text.to_string();
+        let message = json.get("message").and_then(|v| v.as_str());
+        match quoting {
+            Quoting::Foreign => {
+                if let Some(message) = message.filter(|s| !s.is_empty()) {
+                    // A sentence dux wrote but the command line will not print
+                    // falls back to the status, never to its error token.
+                    return dux_quoted(message).unwrap_or_else(status);
+                }
+            }
+            Quoting::Own => {
+                if let Some(message) = message.filter(|s| !s.is_empty()) {
+                    return message.to_string();
+                }
+            }
         }
         if let Some(code) = json.get("error").and_then(|v| v.as_str()) {
             if let Some(sentence) = coded_sentence(code, &json) {
                 return sentence;
             }
-            return code.to_string();
+            return match quoting {
+                Quoting::Foreign => dux_quoted(code).unwrap_or_else(status),
+                Quoting::Own => code.to_string(),
+            };
         }
     }
-    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
-    if text.is_empty() {
-        format!("dux answered with HTTP status {}", reply.status)
-    } else {
-        text
+    match quoting {
+        Quoting::Foreign => dux_plain_quote(reply).unwrap_or_else(status),
+        Quoting::Own => {
+            let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+            if text.is_empty() { status() } else { text }
+        }
     }
 }
 
@@ -1382,6 +1478,180 @@ mod tests {
 
     fn envelope(reason: &str, message: &str) -> String {
         serde_json::json!({ "error": reason, "message": message }).to_string()
+    }
+
+    /// A sentence the command line prints from another dux's reply is one plain
+    /// line, kept whole up to the dux's own longer limit, cut at that limit and
+    /// ending with an ellipsis, with each line break folded to a space; a
+    /// control character falls back to the HTTP status, and bidi controls are
+    /// stripped. A body that came from no dux keeps the short limit.
+    #[test]
+    fn a_replys_sentence_is_one_plain_line_and_never_carries_controls() {
+        let said = |body: &str| reply_sentence(&answered(418, &[], body));
+        let message = |text: &str| serde_json::json!({ "message": text }).to_string();
+        // A sentence from dux is kept whole up to its longer limit, and a
+        // longer one is cut at the limit and ends with an ellipsis.
+        assert_eq!(
+            said(&message(&"a".repeat(MAX_QUOTED_BODY_CHARS + 1))),
+            "a".repeat(MAX_QUOTED_BODY_CHARS + 1)
+        );
+        assert_eq!(
+            said(&"b".repeat(MAX_QUOTED_SENTENCE_CHARS + 1)),
+            format!("{}…", "b".repeat(MAX_QUOTED_SENTENCE_CHARS))
+        );
+        let cut = said(&message(&"c".repeat(MAX_QUOTED_SENTENCE_CHARS + 1)));
+        assert_eq!(cut, format!("{}…", "c".repeat(MAX_QUOTED_SENTENCE_CHARS)));
+        assert_eq!(cut.chars().count(), MAX_QUOTED_SENTENCE_CHARS + 1);
+        // A line break inside the sentence folds to a single space, and a run of
+        // them to the same one space; the line and paragraph separators are
+        // line breaks too.
+        assert_eq!(said(&message("one\ntwo")), "one two");
+        assert_eq!(said(&message("a\r\nb")), "a b");
+        assert_eq!(said(&message("a\n\nb")), "a b");
+        assert_eq!(said(&message("a\r\n\r\nb")), "a b");
+        assert_eq!(said(&message("a\u{2028}b")), "a b");
+        assert_eq!(said(&message("a\u{2029}\u{2028}b")), "a b");
+        assert_eq!(said("one\ntwo"), "one two");
+        // A control character falls back to the HTTP status, and a message dux
+        // wrote that cannot be printed falls back to it rather than its error
+        // token.
+        assert_eq!(
+            said(&message("a\u{1b}[31mb")),
+            "dux answered with HTTP status 418"
+        );
+        assert_eq!(said("a\u{1b}[31mb"), "dux answered with HTTP status 418");
+        assert_eq!(
+            said(&serde_json::json!({ "message": "a\u{1b}b", "error": "unknown" }).to_string()),
+            "dux answered with HTTP status 418"
+        );
+        assert_eq!(said(&message("Said.")), "Said.");
+        assert_eq!(said("Said."), "Said.");
+        assert_eq!(said(""), "dux answered with HTTP status 418");
+        assert_eq!(said("a\u{202e}b"), "ab");
+        assert_eq!(said(r#"{"message":"a\u202eb"}"#), "ab");
+
+        // A body that came from no dux keeps the short limit: over it, the
+        // sentence is the status alone rather than a quote.
+        let no_dux = "b".repeat(MAX_QUOTED_BODY_CHARS + 1);
+        assert!(short_plain_quote(&answered(418, &[], &no_dux)).is_none());
+        assert_eq!(
+            append_said(
+                "dux answered with HTTP status 418.".to_string(),
+                &answered(418, &[], &no_dux)
+            ),
+            "dux answered with HTTP status 418."
+        );
+    }
+
+    /// Every other piece of text the command line takes from another dux's reply
+    /// is quoted the same way: the raw `error` token, an auth-config problem's
+    /// `detail`, a rate-limit reply's `message`, and an existing-branch
+    /// answer's name and location.
+    #[test]
+    fn a_refusals_other_texts_are_quoted_like_its_sentence() {
+        let long = "e".repeat(MAX_QUOTED_SENTENCE_CHARS + 1);
+        let cut = format!("{}…", "e".repeat(MAX_QUOTED_SENTENCE_CHARS));
+        let status = "dux answered with HTTP status 418";
+
+        let token = reply_sentence(&answered(
+            418,
+            &[],
+            &serde_json::json!({ "error": long }).to_string(),
+        ));
+        assert_eq!(token, cut);
+        assert_eq!(
+            reply_sentence(&answered(
+                418,
+                &[],
+                &serde_json::json!({ "error": "a\u{1b}b" }).to_string()
+            )),
+            status
+        );
+        assert_eq!(
+            reply_sentence(&answered(
+                418,
+                &[],
+                &serde_json::json!({ "error": "one\ntwo" }).to_string()
+            )),
+            "one two"
+        );
+
+        let coded = |json: &serde_json::Value| coded_sentence("auth_config_invalid", json);
+        let detail = coded(&serde_json::json!({ "detail": long }));
+        assert_eq!(
+            detail,
+            Some(format!(
+                "Sign-in is misconfigured on the server: {cut}. Fix [server.auth] in config.toml \
+                 and reload."
+            ))
+        );
+        assert_eq!(
+            coded(&serde_json::json!({ "detail": "a\u{1b}b" })),
+            Some(
+                "Sign-in is misconfigured on the server. Fix [server.auth] in config.toml and \
+                 reload."
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            coded(&serde_json::json!({ "detail": "one\ntwo" })),
+            Some(
+                "Sign-in is misconfigured on the server: one two. Fix [server.auth] in \
+                 config.toml and reload."
+                    .to_string()
+            )
+        );
+
+        let limited = rate_limited_error(
+            "work",
+            &answered(
+                429,
+                &[],
+                &serde_json::json!({ "message": long }).to_string(),
+            ),
+        );
+        assert_eq!(limited.message, cut);
+        let limited = rate_limited_error(
+            "work",
+            &answered(
+                429,
+                &[],
+                &serde_json::json!({ "message": "a\u{1b}b" }).to_string(),
+            ),
+        );
+        assert_eq!(
+            limited.message,
+            "work has had too many sign-in attempts; wait a moment, then try again."
+        );
+
+        let exists = existing_branch(&answered(
+            409,
+            &[],
+            &serde_json::json!({
+                "existing_branch": { "name": long, "location": "on origin" }
+            })
+            .to_string(),
+        ))
+        .expect("a long branch name is still a sentence");
+        assert_eq!(
+            exists,
+            format!(
+                "A branch named {cut} already exists (on origin); add --existing-branch to create \
+                 the agent on it, or pick another --name"
+            )
+        );
+        assert!(
+            existing_branch(&answered(
+                409,
+                &[],
+                &serde_json::json!({
+                    "existing_branch": { "name": "a\u{1b}b", "location": "on origin" }
+                })
+                .to_string(),
+            ))
+            .is_none(),
+            "a branch name the command line will not print gives no sentence"
+        );
     }
 
     /// Each reason, sent alone with its status and a sentence, exits as the

@@ -39,7 +39,7 @@ fn a_token_pasted_as_a_keys_name_is_not_written_to_dux_log() {
         path: dir.path().join("dux.log").to_string_lossy().into_owned(),
         ..Default::default()
     };
-    dux_core::logger::init(&logging, &paths);
+    let _ = dux_core::logger::init(&logging, &paths);
     std::fs::write(&paths.config_path, format!("[keys]\n\"{TOKEN}\" = 5\n")).unwrap();
     // dux server starts with it, resetting the entry.
     let _ = dux_core::config::load_config(&paths).expect("dux server starts");

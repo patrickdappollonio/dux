@@ -165,6 +165,13 @@ pub enum DropDirError {
         /// What the system answered.
         err: std::io::Error,
     },
+    /// The folder the drop needs was not there and could not be created.
+    Create {
+        /// The folder dux could not create.
+        folder: PathBuf,
+        /// What the system answered.
+        err: std::io::Error,
+    },
     /// The folder was pinned, but its path cannot be sent to a terminal without
     /// changing what it names. See [`UnreportablePath`].
     Unreportable(UnreportablePath),
@@ -213,6 +220,11 @@ impl std::fmt::Display for DropDirError {
             Self::Io { folder: None, err } => {
                 write!(f, "could not open the destination folder: {err}")
             }
+            Self::Create { folder, err } => write!(
+                f,
+                "could not create the destination folder \"{}\": {err}",
+                folder.display()
+            ),
             Self::Unreportable(why) => write!(
                 f,
                 "the file was not saved, because {why}, so the path could not be \
@@ -538,7 +550,12 @@ impl DropDir {
             // data rather than one of the files dux keeps for itself.
             match rustix::fs::mkdirat(&fd, name, Mode::from_bits_truncate(0o777)) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                Err(e) => return Err(DropDirError::io(&opened_as.join(name), e)),
+                Err(e) => {
+                    return Err(DropDirError::Create {
+                        folder: opened_as.join(name),
+                        err: e.into(),
+                    });
+                }
             }
             fd = match rustix::fs::openat(
                 &fd,
@@ -1415,6 +1432,40 @@ mod tests {
         assert!(
             err.to_string().contains(&*missing.to_string_lossy()),
             "got {err}"
+        );
+    }
+
+    /// A folder the drop has to create but cannot says dux could not create it,
+    /// naming the folder and git's reason; opening one keeps its own sentence.
+    #[test]
+    fn a_folder_that_cannot_be_created_is_said_as_that() {
+        let dir = tmp();
+        // A component longer than the filesystem allows cannot be created,
+        // whatever the user's permissions are.
+        let component = "u".repeat(300);
+        let err = DropDir::open_uploads(dir.path(), &component, UploadGitignore::Skip)
+            .expect_err("an uncreatable folder name must fail");
+        let message = err.to_string();
+        assert!(
+            message.starts_with("could not create the destination folder"),
+            "got {message}"
+        );
+        assert!(
+            message.contains(&component),
+            "the folder is named: {message}"
+        );
+        assert!(
+            message.contains("File name too long"),
+            "the reason is given: {message}"
+        );
+
+        let missing = dir.path().join("not-here");
+        let opened = DropDir::open(&missing).expect_err("a missing folder cannot be pinned");
+        assert!(
+            opened
+                .to_string()
+                .starts_with("could not open the destination folder"),
+            "opening keeps its sentence: {opened}"
         );
     }
 
