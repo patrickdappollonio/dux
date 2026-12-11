@@ -347,6 +347,9 @@ pub enum RemovedFolder {
 pub struct FolderKept {
     /// Whether anything in it was deleted before dux stopped.
     pub deleted_some: bool,
+    /// Where another filesystem is mounted, relative to the folder dux was
+    /// deleting (empty for the folder itself), when that is why dux stopped.
+    pub mounted: Option<PathBuf>,
     /// Why, as the end of a sentence about the folder.
     pub reason: StatusText,
 }
@@ -362,6 +365,7 @@ impl FolderKept {
     pub fn untouched(reason: impl Into<StatusText>) -> Self {
         Self {
             deleted_some: false,
+            mounted: None,
             reason: reason.into(),
         }
     }
@@ -373,6 +377,10 @@ impl FolderKept {
         unrestored: &[(PathBuf, rustix::io::Errno)],
     ) -> Self {
         let deleted_some = progress == DeletionProgress::Partial;
+        let mounted = match stop.why {
+            StopWhy::Mounted => Some(stop.at.clone()),
+            StopWhy::CannotTellMounted | StopWhy::Failed(_) => None,
+        };
         let why = match stop.why {
             StopWhy::Mounted => {
                 "another filesystem is mounted there, and dux never deletes inside one".to_string()
@@ -424,6 +432,7 @@ impl FolderKept {
         }
         Self {
             deleted_some,
+            mounted,
             reason,
         }
     }
@@ -451,7 +460,7 @@ pub fn remove_created_folder(
     path: &Path,
     identity: DirectoryIdentity,
 ) -> Result<RemovedFolder, FolderKept> {
-    remove_created_folder_with(path, identity, &|_, dir| filesystem_of(dir))
+    remove_created_folder_with(path, identity, &filesystem_at)
 }
 
 // Test seam for `remove_created_folder`; `filesystem_of` receives relative paths (`".."` for parent).
@@ -516,7 +525,7 @@ fn remove_created_folder_with(
 ///
 /// Why the folder was kept, or where the deletion stopped and what is left.
 pub fn remove_tree_without_crossing_mounts(path: &Path) -> Result<(), FolderKept> {
-    remove_tree_without_crossing_mounts_with(path, &|_, dir| filesystem_of(dir))
+    remove_tree_without_crossing_mounts_with(path, &filesystem_at)
 }
 
 // Test seam for `remove_tree_without_crossing_mounts`; `filesystem_of` receives relative paths (`".."` for parent).
@@ -561,6 +570,133 @@ fn remove_tree_without_crossing_mounts_with(
             why: StopWhy::Failed(err),
         })),
     }
+}
+
+/// Where another filesystem is mounted at or inside `path`, found without
+/// deleting anything, so a factory reset can stop before it removes something at
+/// or under `path`; git's own deletion of a worktree included.
+///
+/// # Errors
+///
+/// Why dux found a mount or cannot tell whether there is one, with
+/// [`FolderKept::mounted`] naming it; nothing was deleted.
+pub fn mount_inside(path: &Path) -> Result<(), FolderKept> {
+    mount_inside_with(path, &filesystem_at)
+}
+
+// Test seam for `mount_inside`; `filesystem_of` receives paths relative to the tree (`".."` for its parent).
+fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(), FolderKept> {
+    let (Some(outer), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let outer_fd = match rustix::fs::open(
+        outer,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(outer_fd) => outer_fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(err) => {
+            return Err(FolderKept::untouched(format!(
+                "dux could not open the folder it is in ({err})"
+            )));
+        }
+    };
+    // A link at the top is followed: git deletes what it points at, and a mount
+    // in there is never dux's to delete.
+    let dir = match rustix::fs::openat(
+        &outer_fd,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(dir) => dir,
+        // Nothing is there any more, or it is not a folder.
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Ok(()),
+        Err(err) => {
+            return Err(FolderKept::untouched(format!(
+                "dux could not open it ({err})"
+            )));
+        }
+    };
+    let unreadable = |err| {
+        FolderKept::untouched(format!(
+            "dux could not tell which filesystem it is on ({err})"
+        ))
+    };
+    let filesystem = filesystem_of(Path::new(""), &dir).map_err(unreadable)?;
+    match filesystem.is_on(filesystem_of(Path::new(".."), &outer_fd).map_err(unreadable)?) {
+        Some(true) => find_mount_inside(&dir, Path::new(""), filesystem, filesystem_of),
+        Some(false) => Err(FolderKept {
+            deleted_some: false,
+            mounted: Some(PathBuf::new()),
+            reason: "another filesystem is mounted on it, and dux never deletes inside one".into(),
+        }),
+        None => Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),
+    }
+}
+
+// Looks for another filesystem mounted in `dir`, at `at` relative to the tree
+// dux will delete if there is none, without deleting anything.
+fn find_mount_inside(
+    dir: &OwnedFd,
+    at: &Path,
+    filesystem: Filesystem,
+    filesystem_of: FilesystemOf<'_>,
+) -> Result<(), FolderKept> {
+    let unreadable = |at: &Path, err| {
+        FolderKept::untouched(format!(
+            "dux could not read inside {} ({err})",
+            at.display()
+        ))
+    };
+    let names = entry_names(dir).map_err(|err| unreadable(at, err))?;
+    for name in names {
+        let child_at = at.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+        let stat = match rustix::fs::statat(dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(err) => return Err(unreadable(at, err)),
+        };
+        // A link is unlinked as a link, so what it points at is never entered.
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+            continue;
+        }
+        let child = match rustix::fs::openat(
+            dir,
+            name.as_c_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(child) => child,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(err) => return Err(unreadable(at, err)),
+        };
+        let on = filesystem_of(&child_at, &child)
+            .map(|found| found.is_on(filesystem))
+            .map_err(|err| {
+                FolderKept::untouched(format!(
+                    "dux could not tell which filesystem {} is on ({err})",
+                    child_at.display()
+                ))
+            })?;
+        match on {
+            Some(true) => find_mount_inside(&child, &child_at, filesystem, filesystem_of)?,
+            Some(false) => {
+                return Err(FolderKept {
+                    deleted_some: false,
+                    mounted: Some(child_at.clone()),
+                    reason: crate::status_text![
+                        "another filesystem is mounted inside it at ",
+                        q(child_at.display()),
+                        ", and dux never deletes inside one"
+                    ],
+                });
+            }
+            None => return Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),
+        }
+    }
+    Ok(())
 }
 
 /// Removes `path`'s marker file while it still holds `mark`, relinquishing
@@ -635,6 +771,60 @@ impl Filesystem {
 }
 
 type FilesystemOf<'a> = &'a dyn Fn(&Path, &OwnedFd) -> rustix::io::Result<Filesystem>;
+
+// The filesystem `dir` is on, or another one a test stands in at `at` (a path
+// relative to the tree dux is deleting); a real mount needs root.
+#[cfg(any(test, feature = "test-support"))]
+fn filesystem_at(at: &Path, dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
+    if MOUNTED_IN_A_TEST.with(|mounted| mounted.borrow().iter().any(|here| here == at)) {
+        let mut found = filesystem_of(dir)?;
+        found.device ^= 1;
+        return Ok(found);
+    }
+    filesystem_of(dir)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn filesystem_at(_at: &Path, dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
+    filesystem_of(dir)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The folders a test says another filesystem is mounted on, at paths
+    /// relative to the tree dux is deleting.
+    static MOUNTED_IN_A_TEST: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Stands in for another filesystem mounted on the folders `mounted` names,
+/// relative to the tree dux is deleting; each then reads as another filesystem
+/// than the folder it is on, while the guard lives. A real mount needs root, so
+/// tests reach for this instead. Compiled only for tests and for the
+/// `test-support` feature, so none of it ships.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn mounted_at(mounted: &[&str]) -> MountedForTests {
+    let at: Vec<PathBuf> = mounted.iter().map(PathBuf::from).collect();
+    MOUNTED_IN_A_TEST.with(|here| here.borrow_mut().extend(at.iter().cloned()));
+    MountedForTests(at)
+}
+
+/// The stand-in mounts [`mounted_at`] records, forgotten when it drops.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct MountedForTests(Vec<PathBuf>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for MountedForTests {
+    fn drop(&mut self) {
+        MOUNTED_IN_A_TEST.with(|mounted| {
+            mounted
+                .borrow_mut()
+                .retain(|here| !self.0.iter().any(|at| at == here));
+        });
+    }
+}
 
 fn filesystem_of(dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
     Ok(Filesystem {
@@ -1161,28 +1351,15 @@ mod tests {
             .and_then(FolderMark::from_hex)
     }
 
-    /// Stands in for a filesystem mounted on the directories `mounted` names:
-    /// each reports another device than the one it is really on.
-    fn mounted_at(mounted: &[&str]) -> impl Fn(&Path, &OwnedFd) -> rustix::io::Result<Filesystem> {
-        let mounted: Vec<PathBuf> = mounted.iter().map(PathBuf::from).collect();
-        move |at, dir| {
-            let mut found = filesystem_of(dir)?;
-            if mounted.iter().any(|m| m == at) {
-                found.device ^= 1;
-            }
-            Ok(found)
-        }
-    }
-
     #[test]
     fn the_deletion_never_enters_a_directory_on_another_filesystem() {
         let tmp = root();
         let created = create_agent_folder(tmp.path(), "otter").unwrap();
         std::fs::create_dir_all(created.path.join("deep/mnt")).unwrap();
         std::fs::write(created.path.join("deep/mnt/theirs.txt"), "keep").unwrap();
-        let kept =
-            remove_created_folder_with(&created.path, created.identity, &mounted_at(&["deep/mnt"]))
-                .unwrap_err();
+        let _mounted = mounted_at(&["deep/mnt"]);
+        let kept = remove_created_folder_with(&created.path, created.identity, &filesystem_at)
+            .unwrap_err();
         let text = kept.reason.message();
         assert!(text.contains("\"deep/mnt\""), "{text}");
         assert!(
@@ -1201,8 +1378,8 @@ mod tests {
         let worktree = tmp.path().join("worktree");
         std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
         std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
-        let kept = remove_tree_without_crossing_mounts_with(&worktree, &mounted_at(&["deep/mnt"]))
-            .unwrap_err();
+        let _mounted = mounted_at(&["deep/mnt"]);
+        let kept = remove_tree_without_crossing_mounts_with(&worktree, &filesystem_at).unwrap_err();
         let text = kept.reason.message();
         assert!(text.contains("\"deep/mnt\""), "{text}");
         assert!(
@@ -1214,8 +1391,34 @@ mod tests {
         let plain = tmp.path().join("plain");
         std::fs::create_dir_all(plain.join("inside")).unwrap();
         std::fs::write(plain.join("inside/file.txt"), "ours").unwrap();
-        remove_tree_without_crossing_mounts_with(&plain, &mounted_at(&[])).expect("deleted");
+        remove_tree_without_crossing_mounts_with(&plain, &filesystem_at).expect("deleted");
         assert!(!plain.exists());
+    }
+
+    /// A tree a reset is about to remove is read for a mount first, and nothing
+    /// in it is deleted when one is there.
+    #[test]
+    fn a_mount_inside_a_tree_is_found_before_anything_in_it_is_deleted() {
+        let tmp = root();
+        let worktree = tmp.path().join("worktree");
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        std::fs::write(worktree.join("ours.txt"), "ours").unwrap();
+        {
+            let _mounted = mounted_at(&["deep/mnt"]);
+            let kept = mount_inside(&worktree).unwrap_err();
+            assert!(!kept.deleted_some);
+            assert_eq!(kept.mounted.as_deref(), Some(Path::new("deep/mnt")));
+            let text = kept.reason.message();
+            assert!(text.contains("\"deep/mnt\""), "{text}");
+            assert!(
+                text.contains("another filesystem is mounted inside it"),
+                "{text}"
+            );
+        }
+        assert!(worktree.join("ours.txt").exists(), "nothing was deleted");
+        assert!(worktree.join("deep/mnt/theirs.txt").exists());
+        assert!(mount_inside(&worktree).is_ok());
     }
 
     #[cfg(target_os = "linux")]
@@ -1397,9 +1600,9 @@ mod tests {
         let tmp = root();
         let created = create_agent_folder(tmp.path(), "otter").unwrap();
         std::fs::write(created.path.join("theirs.txt"), "keep").unwrap();
-        let kept =
-            remove_created_folder_with(&created.path, created.identity, &mounted_at(&[".."]))
-                .unwrap_err();
+        let _mounted = mounted_at(&[".."]);
+        let kept = remove_created_folder_with(&created.path, created.identity, &filesystem_at)
+            .unwrap_err();
         assert!(!kept.deleted_some);
         assert!(
             kept.reason
@@ -1952,9 +2155,9 @@ mod tests {
         for dir in [created.path.join("a"), created.path.clone()] {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
-        let kept =
-            remove_created_folder_with(&created.path, created.identity, &mounted_at(&["a/b"]))
-                .unwrap_err();
+        let _mounted = mounted_at(&["a/b"]);
+        let kept = remove_created_folder_with(&created.path, created.identity, &filesystem_at)
+            .unwrap_err();
         let modes = (mode_of(&created.path), mode_of(&created.path.join("a")));
         for dir in [created.path.clone(), created.path.join("a")] {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
