@@ -249,8 +249,8 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
         }
         Ok(_) => {}
     }
-    // The answer is used here rather than thrown away for the path gate to ask
-    // the same question again.
+    // The probe's answer decides: the gate below would ask git the same
+    // question a second time.
     if !git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))? {
         anyhow::bail!("\"{}\" is not a git repository.", folder.display());
     }

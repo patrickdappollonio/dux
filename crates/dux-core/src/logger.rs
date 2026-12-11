@@ -1722,8 +1722,8 @@ mod tests {
         }
 
         /// A symlinked `logging.path` whose target does not exist yet names the
-        /// file the open creates: without that, the first rotation moves the
-        /// LINK aside and dux writes somewhere else from then on.
+        /// file the open creates, so the copies stay beside it and the link
+        /// keeps naming the file the writer uses.
         #[test]
         fn a_symlinked_path_whose_target_does_not_exist_yet_rotates_beside_it() {
             let dir = tempfile::tempdir().unwrap();
