@@ -759,6 +759,19 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
         )
         .field(refusal.field)
         .into_response(),
+        MarkerProtectionError::Unjudgeable => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(&refusal.path)
+                .text(" holds a path dux cannot judge against ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(format!(
+                    ", which marks this folder as one dux created, so dux will not {} it.",
+                    refusal.verb
+                )),
+        )
+        .field(refusal.field)
+        .into_response(),
         MarkerProtectionError::SameFileAsMarker => Answer::prose(
             Reason::Refused,
             Prose::new()
@@ -2133,6 +2146,28 @@ mod tests {
         assert_eq!(mime_for_path("notes.txt"), "application/octet-stream");
         // A dot in a directory name must not be read as the file's extension.
         assert_eq!(mime_for_path("v1.2/Makefile"), "application/octet-stream");
+    }
+
+    /// A path the marker guard cannot judge is refused with a sentence that says
+    /// so, never one claiming it is the mark's file.
+    #[tokio::test]
+    async fn a_path_the_marker_guard_cannot_judge_is_not_reported_as_the_marker_file() {
+        use axum::body::to_bytes;
+        let refusal = EditorMarkerRefusal {
+            path: "sub/../.dux-agent-folder".to_string(),
+            field: "path",
+            verb: "overwrite",
+            error: dux_core::plain_folder::MarkerProtectionError::Unjudgeable,
+        };
+        let resp = editor_marker_refusal_response(&refusal);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains("is the same file as"),
+            "the guard cannot judge this path, so it must not call it the mark's file: {message}"
+        );
+        assert!(message.contains("cannot judge against"), "{message}");
     }
 
     /// Symlink containment tests for the `read_raw` image proxy.

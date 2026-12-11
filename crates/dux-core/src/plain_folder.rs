@@ -882,6 +882,9 @@ pub enum MarkerAccess {
 pub enum MarkerProtectionError {
     /// The path targets `.dux-agent-folder` at the folder's root.
     ProtectedMarker,
+    /// The path holds a component dux cannot judge against the mark (an unresolved `..`,
+    /// an absolute path, or a name that is not UTF-8), so it may name the mark.
+    Unjudgeable,
     /// The path names another spelling that is (or cannot be told apart from) the same file as `.dux-agent-folder`.
     SameFileAsMarker,
     /// Reading `.dux-agent-folder` failed with an error other than its absence.
@@ -892,6 +895,9 @@ impl std::fmt::Display for MarkerProtectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProtectedMarker => f.write_str("cannot modify the dux folder marker"),
+            Self::Unjudgeable => {
+                f.write_str("path cannot be judged against the dux folder marker")
+            }
             Self::SameFileAsMarker => {
                 f.write_str("entry is the same file as the dux folder marker")
             }
@@ -904,7 +910,7 @@ impl std::error::Error for MarkerProtectionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::ProtectedMarker | Self::SameFileAsMarker => None,
+            Self::ProtectedMarker | Self::Unjudgeable | Self::SameFileAsMarker => None,
         }
     }
 }
@@ -950,7 +956,7 @@ pub fn check_marker_write_in_folders(
                 // A path whose segments cannot be read may still hold the mark:
                 // refuse rather than allow it.
                 let Some(seg) = os.to_str() else {
-                    return Err(MarkerProtectionError::SameFileAsMarker);
+                    return Err(MarkerProtectionError::Unjudgeable);
                 };
                 segments.push(seg);
             }
@@ -958,7 +964,7 @@ pub fn check_marker_write_in_folders(
             // An unresolved `..` and an absolute path may resolve to the mark,
             // so both are refused rather than allowed.
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(MarkerProtectionError::SameFileAsMarker);
+                return Err(MarkerProtectionError::Unjudgeable);
             }
         }
     }
@@ -1921,8 +1927,11 @@ mod tests {
             format!("/elsewhere/{MARKER_FILE_NAME}"),
         ] {
             assert!(
-                check_marker_write(root, &rel_path, MarkerAccess::OverwriteContent).is_err(),
-                "{rel_path} must be refused, not allowed"
+                matches!(
+                    check_marker_write(root, &rel_path, MarkerAccess::OverwriteContent),
+                    Err(MarkerProtectionError::Unjudgeable)
+                ),
+                "{rel_path} must be refused as a path the guard cannot judge"
             );
         }
     }
