@@ -4238,20 +4238,45 @@ pub(crate) fn push_leftover_file_names(
 /// Untracked files count because `git worktree remove --force` deletes them and
 /// they exist in no commit; only the presence of records is read.
 pub(crate) fn worktree_is_dirty(worktree_path: &Path) -> Result<bool> {
+    worktree_is_dirty_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) -> Result<bool> {
     // A scan that only reads: it never takes the index lock.
-    let output = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "-C",
-            worktree_path.to_string_lossy().as_ref(),
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            // A submodule `.gitmodules` or the config ignores is still dirty.
-            "--ignore-submodules=none",
-        ])
-        .output()?;
+    let mut command = Command::new("git");
+    command.args([
+        "--no-optional-locks",
+        "-C",
+        worktree_path.to_string_lossy().as_ref(),
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        // A submodule `.gitmodules` or the config ignores is still dirty.
+        "--ignore-submodules=none",
+    ]);
+    let output = match crate::bounded_command::run_command_with_timeout(
+        command,
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            return Err(anyhow!(
+                "git status for {} timed out and was stopped",
+                worktree_path.display()
+            ));
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!(
+                "git status could not be run for {}: {err}",
+                worktree_path.display()
+            ));
+        }
+    };
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed for {}: {}",
@@ -4277,10 +4302,10 @@ pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
     uncommitted_file_count_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
 }
 
-/// How long one worktree's uncommitted-file count waits for `git status`: a
-/// wedged filesystem must cost a failed count, said as "dux could not look",
-/// rather than holding the dialog. Longer than the ref probes because a status
-/// walks the whole tree.
+/// How long one worktree's uncommitted-file count or dirtiness check waits for
+/// `git status`: a wedged filesystem must cost a failed answer, said as "dux
+/// could not look", rather than holding the dialog. Longer than the ref probes
+/// because a status walks the whole tree.
 pub(crate) const UNCOMMITTED_COUNT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(15);
 
@@ -7159,36 +7184,31 @@ pub(crate) fn file_prefix_at_head(
     path: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>> {
-    use std::io::Read as _;
-
     // Presence is answered by the object header, not the streaming read's exit status:
     // closing the pipe early kills git with SIGPIPE, which would read as "absent".
     if blob_size_at_head(worktree_path, path)?.is_none() {
         return Ok(None);
     }
-    let mut child = Command::new("git")
-        .args([
+    // A listing child, so a git that does not answer is stopped at its deadline.
+    let output = listing_child::output_prefix(
+        Command::new("git").args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
             "cat-file",
             "-p",
             &format!("HEAD:{path}"),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut prefix = Vec::new();
-    let read = child.stdout.as_mut().map_or(Ok(0), |stdout| {
-        stdout
-            .take(crate::numeric::usize_to_u64(limit))
-            .read_to_end(&mut prefix)
-    });
-    // Drop the pipe so a blob larger than the limit gets EPIPE and exits instead of
-    // blocking; the child is reaped before a failed read is answered.
-    drop(child.stdout.take());
-    let _ = child.wait();
-    read?;
-    Ok(Some(prefix))
+        ]),
+        crate::numeric::usize_to_u64(limit),
+        "git cat-file",
+    )
+    .map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            anyhow!("git cat-file did not answer for {path}: {err}")
+        } else {
+            anyhow!("failed to run git cat-file for {path}: {err}")
+        }
+    })?;
+    Ok(Some(output.stdout))
 }
 
 /// Whether `candidate` lies inside `base`, both canonicalized; `false` when either cannot be.
@@ -12073,6 +12093,32 @@ mod tests {
         assert!(
             worktree_is_dirty(&wt).unwrap(),
             "an untracked file must read as dirty"
+        );
+    }
+
+    /// A `git status` for the dirtiness check that does not answer is stopped at
+    /// a bound and reported with the folder, as the uncommitted count's is: the
+    /// manager's list must not be held by one wedged worktree.
+    #[test]
+    fn worktree_is_dirty_stops_a_git_that_does_not_answer() {
+        let repo = repo_whose_status_hangs();
+        let cap = std::time::Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let err = worktree_is_dirty_within(repo.path(), cap)
+            .expect_err("a git that does not answer is a failed check");
+        assert!(
+            started.elapsed() < cap + std::time::Duration::from_millis(1500),
+            "the check must return close to its cap, took {:?}",
+            started.elapsed()
+        );
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(&repo.path().display().to_string()),
+            "the failure must name the folder: {message}"
+        );
+        assert!(
+            message.contains("timed out"),
+            "the failure must say it did not answer: {message}"
         );
     }
 
