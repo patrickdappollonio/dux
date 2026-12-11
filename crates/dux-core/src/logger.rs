@@ -68,7 +68,8 @@ pub fn init(config: &LoggingConfig, paths: &DuxPaths) -> Option<String> {
 
 /// Route every panic through the log file before the default hook prints it to
 /// stderr; the engine's own thread would otherwise lose the message, and the
-/// previous hook still runs. Installed once, only with a log file.
+/// previous hook still runs. Installed once, whatever opening the log did: a panic
+/// after a log dux could not open still goes through it.
 fn install_panic_hook() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
@@ -948,7 +949,7 @@ mod tests {
     #[test]
     #[ignore = "a helper the parent test runs in a process of its own"]
     fn helper_init_with_a_log_that_cannot_be_opened() {
-        let Ok(dir) = std::env::var("DUX_REVIEW17_DIR") else {
+        let Ok(dir) = std::env::var("DUX_UNOPENABLE_LOG_DIR") else {
             return;
         };
         let root = PathBuf::from(dir);
@@ -973,6 +974,13 @@ mod tests {
         let reported = init(&config, &paths).unwrap_or_default();
         fs::write(root.join("reported"), reported).unwrap();
 
+        // A panic after the log could not be opened still goes through dux's
+        // hook, which is observed here through the capture rather than a log.
+        let ((), lines) = capture_for_test(|| {
+            let _ = std::panic::catch_unwind(|| panic!("a panic with no log"));
+        });
+        fs::write(root.join("panicked"), lines.join("\n")).unwrap();
+
         // Reached only when a log dux cannot open still leaves it running.
         fs::write(root.join("after-init"), "yes").unwrap();
     }
@@ -991,7 +999,7 @@ mod tests {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env("DUX_REVIEW17_DIR", dir.path())
+            .env("DUX_UNOPENABLE_LOG_DIR", dir.path())
             .output()
             .unwrap();
 
@@ -1012,6 +1020,35 @@ mod tests {
         let reported = fs::read_to_string(dir.path().join("reported")).unwrap();
         assert!(reported.contains("not-a-folder"), "{reported}");
         assert!(reported.contains("os error"), "{reported}");
+    }
+
+    /// A panic after a log dux could not open still goes through dux's hook: it
+    /// is installed whatever the open did, so the panic is dux's line, not only
+    /// the default hook's.
+    #[test]
+    fn a_panic_after_a_log_that_could_not_open_goes_through_the_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(exe)
+            .args([
+                "logger::tests::helper_init_with_a_log_that_cannot_be_opened",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("DUX_UNOPENABLE_LOG_DIR", dir.path())
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "the helper did not finish: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let panicked = fs::read_to_string(dir.path().join("panicked")).unwrap();
+        assert!(panicked.contains("panicked at"), "{panicked}");
+        assert!(panicked.contains("a panic with no log"), "{panicked}");
     }
 
     /// The rotation tests drive a [`RotatingLog`] directly rather than the
