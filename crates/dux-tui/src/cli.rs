@@ -4137,6 +4137,46 @@ mod tests {
         assert!(harness.paths.config_path.exists(), "the config stays");
     }
 
+    /// An entry of the worktrees root that is itself the folder another
+    /// filesystem is mounted on is kept, and the report says to unmount it: it
+    /// is no git registration to forget, so the `git worktree remove` advice
+    /// would send the reader to the wrong tool.
+    #[test]
+    fn reset_all_says_to_unmount_an_entry_that_is_itself_a_mount() {
+        let harness = ResetHarness::new();
+        let entry = harness.paths.worktrees_root.join("mnt");
+        fs::create_dir_all(&entry).expect("entry");
+        fs::write(entry.join("ours.txt"), "ours\n").expect("file in the entry");
+        crate::config::ensure_config(&harness.paths).expect("config");
+        drop(SessionStore::open(&harness.paths.sessions_db_path).expect("store"));
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&[""]);
+        let refusal = run_reset(&harness.paths, ResetScope::Everything, &mut report)
+            .expect_err("an entry that is itself a mount stops the sweep");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&entry.display().to_string()), "{message}");
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                entry.display()
+            )),
+            "{message}"
+        );
+        assert!(
+            !message.contains("git worktree remove --force"),
+            "a mount is not a registration to forget: {message}"
+        );
+        assert!(entry.join("ours.txt").exists(), "{message}");
+        assert!(
+            harness.paths.sessions_db_path.exists(),
+            "the database stays"
+        );
+        assert!(harness.paths.config_path.exists(), "the config stays");
+    }
+
     #[test]
     fn reset_all_removes_worktrees_without_database() {
         let harness = ResetHarness::new();
