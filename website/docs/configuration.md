@@ -244,8 +244,8 @@ the comments around them.
 > A factory reset (`dux config reset --all`) deletes every worktree dux made and every
 > folder dux created for a standalone agent that it still has a record of, **uncommitted
 > work and everything in them included**. It never deletes inside another filesystem
-> mounted there, so a folder with a mount in it is kept and the reset says which one.
-> It is all or nothing, and it refuses to run while another dux is running.
+> mounted there: it stops and says which folder has one, so unmount that and run the
+> reset again. It is all or nothing, and it refuses to run while another dux is running.
 
 Here is what the reset does, in order:
 
