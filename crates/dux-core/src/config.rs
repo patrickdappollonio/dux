@@ -9368,24 +9368,15 @@ mod agent_tabs_cap_tests {
 
     /// One list of `[ui]` defaults: a fresh install writes the values
     /// `UiConfig::default()` holds, and a config whose `[ui]` omits a key reads
-    /// the same ones. A second `UiConfig` literal in `Config::default()` could
-    /// disagree with it, so the guard refuses one.
+    /// the same ones. `Config::default()`'s `[ui]` is compared by value, so a
+    /// second default list that disagrees with it is caught however it is
+    /// written.
     #[test]
     fn a_ui_default_comes_from_ui_config_default_alone() {
-        let source = include_str!("config.rs");
-        let start = source
-            .find("impl Default for Config {")
-            .expect("Config's Default impl");
-        let body = &source[start..];
-        let end = body.find("\n}\n").expect("the impl's closing brace");
-        let body = &body[..end];
-        assert!(
-            body.contains("ui: UiConfig::default(),"),
-            "Config::default() must take [ui]'s defaults from UiConfig::default()"
-        );
-        assert!(
-            !body.contains("UiConfig {"),
-            "Config::default() builds a second [ui] default list"
+        assert_eq!(
+            Config::default().ui,
+            UiConfig::default(),
+            "Config::default() must hold the same [ui] as UiConfig::default()"
         );
     }
 
