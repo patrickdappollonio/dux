@@ -643,7 +643,10 @@ pub(crate) fn refusal_for_reason(
     answered: &super::stated::Answered,
 ) -> CliError {
     use crate::answer::Reason;
-    let sentence = || reply_sentence(reply);
+    let sentence = || match remote {
+        Some(_) => reply_sentence(reply),
+        None => local_reply_sentence(reply),
+    };
     let exit = match answered.reason {
         Reason::AuthRequired => {
             return match remote {
@@ -831,13 +834,24 @@ pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
 /// The sentence a refusal carries: a JSON `message`, a known auth `error`
 /// code, the raw `error` token, plain text, or the status alone.
 pub(crate) fn reply_sentence(reply: &Response) -> String {
+    reply_sentence_with(reply, true)
+}
+
+/// The sentence for this machine's own dux: dux wrote the body, so a long or
+/// multi-line sentence is kept whole rather than read as a foreign quote.
+pub(super) fn local_reply_sentence(reply: &Response) -> String {
+    reply_sentence_with(reply, false)
+}
+
+fn reply_sentence_with(reply: &Response, quoted: bool) -> String {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
-        if let Some(text) = json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .and_then(quotable)
-            .filter(|s| !s.is_empty())
-        {
+        let message = json.get("message").and_then(|v| v.as_str());
+        let message = if quoted {
+            message.and_then(quotable).filter(|s| !s.is_empty())
+        } else {
+            message.filter(|s| !s.is_empty()).map(str::to_string)
+        };
+        if let Some(text) = message {
             return text;
         }
         if let Some(code) = json.get("error").and_then(|v| v.as_str()) {
@@ -847,8 +861,16 @@ pub(crate) fn reply_sentence(reply: &Response) -> String {
             return code.to_string();
         }
     }
-    short_plain_quote(reply)
-        .unwrap_or_else(|| format!("dux answered with HTTP status {}", reply.status))
+    if quoted {
+        return short_plain_quote(reply)
+            .unwrap_or_else(|| format!("dux answered with HTTP status {}", reply.status));
+    }
+    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+    if text.is_empty() {
+        format!("dux answered with HTTP status {}", reply.status)
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]

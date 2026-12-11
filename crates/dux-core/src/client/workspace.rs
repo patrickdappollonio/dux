@@ -2173,7 +2173,11 @@ fn post_for_answer<T: serde::de::DeserializeOwned>(
     {
         return Err(CliError::new(
             Exit::Refused,
-            super::connect::reply_sentence(&reply),
+            if client.remote_name().is_some() {
+                super::connect::reply_sentence(&reply)
+            } else {
+                super::connect::local_reply_sentence(&reply)
+            },
         ));
     }
     Err(client.refusal(&reply))
