@@ -539,7 +539,11 @@ describe("DeleteSessionDialog", () => {
     tickWorktree()
     await waitFor(() => expect(othersBox()).toBeTruthy())
     expect(othersBox()!.getAttribute("aria-checked")).toBe("false")
-    expect(paragraph(/dux did not make spike/)).toBeTruthy()
+    expect(
+      paragraph(
+        /dux did not make spike\. It appeared after this agent started, so the agent, or something else working in the repository, may have made it\./,
+      ),
+    ).toBeTruthy()
     unmount()
 
     branchUnpushed.mockResolvedValue(

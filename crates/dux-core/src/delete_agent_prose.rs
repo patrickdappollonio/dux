@@ -200,7 +200,13 @@ pub fn other_branches_warning_prose(others: &[(&str, BranchOrigin)], state: BoxS
     if !after.is_empty() {
         let mut sentence = Prose::new().text("dux did not make ");
         push_list(&mut sentence, &after, " or ");
-        sentence.push_text(", and cannot tell who did.");
+        sentence.push_text(if after.len() == 1 {
+            ". It appeared after this agent started, so the agent, or something else working in \
+             the repository, may have made it."
+        } else {
+            ". They appeared after this agent started, so the agent, or something else working in \
+             the repository, may have made them."
+        });
         push_sentence(&mut prose, sentence);
     }
     let unknown = named(&|o| o == BranchOrigin::Unknown);

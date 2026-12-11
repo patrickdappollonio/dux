@@ -152,7 +152,9 @@ export function otherBranchesWarningProse(
     parts.push([
       "dux did not make ",
       ...nameList(after, " or "),
-      ", and cannot tell who did.",
+      after.length === 1
+        ? ". It appeared after this agent started, so the agent, or something else working in the repository, may have made it."
+        : ". They appeared after this agent started, so the agent, or something else working in the repository, may have made them.",
     ])
   const unknown = named((o) => o === "unknown")
   if (unknown.length > 0)

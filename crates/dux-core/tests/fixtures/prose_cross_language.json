@@ -1269,12 +1269,42 @@
           "name": "spike",
           "quoted": false
         },
-        ", and cannot tell who did. dux cannot tell when ",
+        ". It appeared after this agent started, so the agent, or something else working in the repository, may have made it. dux cannot tell when ",
         {
           "name": "old",
           "quoted": false
         },
         " was made. Unticked, they stay as ordinary branches."
+      ]
+    },
+    {
+      "what": "the second box's warning over two branches dux cannot vouch for",
+      "sentence": "delete_other_branches_warning",
+      "args": {
+        "others": [
+          {
+            "name": "spike",
+            "origin": "after"
+          },
+          {
+            "name": "wip",
+            "origin": "after"
+          }
+        ],
+        "ticked": false
+      },
+      "segments": [
+        "dux did not make ",
+        {
+          "name": "spike",
+          "quoted": false
+        },
+        " or ",
+        {
+          "name": "wip",
+          "quoted": false
+        },
+        ". They appeared after this agent started, so the agent, or something else working in the repository, may have made them. Unticked, they stay as ordinary branches."
       ]
     },
     {

@@ -31767,8 +31767,13 @@ mod tests {
             !screen.contains("existed before the agent"),
             "dux's own branch has no prior owner to warn about:\n{screen}"
         );
+        let flat = screen.replace('│', " ");
+        let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            screen.contains("cannot tell who did"),
+            flat.contains(
+                "appeared after this agent started, so the agent, or something else working in \
+                 the repository, may have made it."
+            ),
             "a branch made after the agent is not proof dux made it:\n{screen}"
         );
     }
