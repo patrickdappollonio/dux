@@ -406,9 +406,13 @@ impl RotatingLog {
         let (mut positions, temps) = self.scan();
 
         // A temporary left by a killed process is dead weight and its name is
-        // reused, so it goes now rather than blocking the next gzip.
-        for temp in temps {
-            let _ = fs::remove_file(temp);
+        // reused, so it goes now rather than blocking the next gzip. While this
+        // process's own compression is running, its file is at that name too:
+        // only a rotation with no compression running can tell the two apart.
+        if !state.compressing {
+            for temp in temps {
+                let _ = fs::remove_file(temp);
+            }
         }
 
         // Everything at or above `keep` is past the end, which also cleans up
@@ -1569,6 +1573,33 @@ mod tests {
             expected.extend(lookalikes.map(String::from));
             expected.sort();
             assert_eq!(names_in(dir.path()), expected);
+        }
+
+        /// A temporary of this process's own gzip is at its name while a
+        /// rotation runs: deleting it makes the gzip's rename fail and leaves
+        /// the copy uncompressed for no reason.
+        #[test]
+        fn a_rotation_keeps_the_temporary_a_running_compression_writes() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_in(dir.path(), compressed(8, 3));
+            let live = dir
+                .path()
+                .join(format!("dux.log.1.gz.{}.tmp", std::process::id()));
+            fs::write(&live, "half a gzip").unwrap();
+
+            {
+                let mut state = lock_state(&log.state);
+                // Set while `spawn_compression` runs, for as long as its gzip
+                // is writing the temporary.
+                state.compressing = true;
+                log.rotate(&mut state, compressed(8, 3));
+            }
+
+            assert!(
+                live.exists(),
+                "the temporary a running compression was writing was deleted"
+            );
+            assert_eq!(fs::read_to_string(&live).unwrap(), "half a gzip");
         }
 
         /// Rotation reads the directory once instead of probing every position
