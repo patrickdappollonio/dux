@@ -1612,7 +1612,7 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     }
     let count = |oids: &[&str], branches: &[&str]| match &local {
         Ok(local) => count_at(repo, oids, branches, local),
-        Err(err) => Err(format!("{err:#}")),
+        Err(err) => Err(crate::git::unpushed_count_failure_reason(err)),
     };
     let current_unpushed = match &current {
         Some(current) => count(&[current.oid.as_str()], &[current.name.as_str()]),
@@ -2410,6 +2410,37 @@ mod tests {
         assert_eq!(current.origin, BranchOrigin::Adopted);
         assert!(!offer.current_default());
         assert_eq!(offer.protected, Vec::<String>::new());
+    }
+
+    /// The branch listing a dialog cannot read is said the way a failed
+    /// unpushed count is: one line, never git's multi-line error.
+    #[test]
+    fn a_branch_listing_that_cannot_be_read_is_said_in_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_and_worktree(tmp.path());
+        let not_a_repo = tmp.path().join("not-a-repo");
+        std::fs::create_dir(&not_a_repo).unwrap();
+        let offer = delete_branch_offer(&inputs(
+            &not_a_repo,
+            &wt,
+            "agent",
+            BranchProvenance::CreatedByDux,
+            vec![birth("agent")],
+            &[],
+        ));
+        let reason = offer
+            .current_unpushed
+            .as_ref()
+            .expect_err("the branches cannot be listed");
+        let expected = local_branches(&not_a_repo)
+            .map(|_| String::new())
+            .expect_err("the folder is not a repository");
+        assert_eq!(
+            *reason,
+            crate::git::unpushed_count_failure_reason(&expected),
+            "the reason is the one a failed count gives"
+        );
+        assert!(!reason.contains('\n'), "in one line: {reason}");
     }
 
     /// A worktree whose only work is an untracked file: the branch check is
