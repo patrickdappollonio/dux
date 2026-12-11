@@ -291,24 +291,24 @@ impl Engine {
         self.late_config_saves.left_writing = Some(key.clone());
         let tx = self.worker_tx.clone();
         let waiting_key = key.clone();
-        let spawned = std::thread::Builder::new()
-            .name("dux-config-save-follow".into())
-            .spawn(move || {
-                let result = match pending.wait_within_limit() {
-                    Ok(result) => result,
-                    Err(stalled) => {
-                        let _ = tx.send(WorkerEvent::ConfigSaveStalled {
-                            key: waiting_key.clone(),
-                        });
-                        stalled.wait()
-                    }
-                };
-                let _ = tx.send(WorkerEvent::ConfigSaveEnded {
-                    key: waiting_key,
-                    result,
-                });
+        let spawned = super::spawn_worker::spawn_engine_thread("dux-config-save-follow", move || {
+            let result = match pending.wait_within_limit() {
+                Ok(result) => result,
+                Err(stalled) => {
+                    let _ = tx.send(WorkerEvent::ConfigSaveStalled {
+                        key: waiting_key.clone(),
+                    });
+                    stalled.wait()
+                }
+            };
+            let _ = tx.send(WorkerEvent::ConfigSaveEnded {
+                key: waiting_key,
+                result,
             });
+        });
         if let Err(error) = spawned {
+            // The key is retired below, so nothing may adopt it as a running save.
+            self.late_config_saves.left_writing = None;
             self.retire_status_key(&key);
             let sentence = crate::status_text![
                 "dux cannot tell whether ",
@@ -1675,6 +1675,66 @@ mod tests {
         assert!(!text.contains("\"second\""), "{text}");
     }
 
+    /// A project added while its write is still running stays in the file when a
+    /// save of another project's setting, made meanwhile, is written after it.
+    #[test]
+    fn a_project_added_while_its_write_runs_stays_after_a_later_save() {
+        let (mut engine, tmp) = engine_with_two_projects();
+        let folder = tmp.path().join("late");
+        std::fs::create_dir(&folder).unwrap();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let added = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::AddProject {
+                    path: folder.to_string_lossy().into_owned(),
+                    name: "late".to_string(),
+                    checked: Some(crate::route_checks::AddProjectChecked {
+                        validated: folder.clone(),
+                        branch: Some("main".to_string()),
+                        base: "main".to_string(),
+                    }),
+                },
+                crate::operations::OperationKind::ProjectAdd,
+            )
+            .expect("accepted");
+        assert!(added.still_writing, "{added:?}");
+        let project_id = engine
+            .projects
+            .iter()
+            .find(|project| project.path == folder.to_string_lossy())
+            .expect("the added project")
+            .id
+            .clone();
+        assert!(
+            !engine.config.projects.iter().any(|p| p.id == project_id),
+            "memory keeps the list it had before the add until its write ends"
+        );
+        assert!(matches!(
+            save_setting(&mut engine, startup_command("p1", "late")),
+            crate::engine::ProjectSave::StillWriting(_)
+        ));
+        assert!(
+            !engine.config.projects.iter().any(|p| p.id == project_id),
+            "the later save is made while memory still lacks the project"
+        );
+        drop(held);
+        for _ in 0..2 {
+            let ended = next_event(&engine, |e| {
+                matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+            });
+            let _ = engine.process_worker_event(ended);
+        }
+        let text = std::fs::read_to_string(&engine.paths.config_path).unwrap();
+        assert!(
+            text.contains("startup_command = \"late\""),
+            "the later save landed: {text}"
+        );
+        assert!(
+            text.contains(&folder.to_string_lossy().to_string()),
+            "the later save keeps the project its own write is still adding:\n{text}"
+        );
+    }
+
     /// The refusal for a change made during a followed write names what that
     /// write saves as a chip, so the user knows what to wait for.
     #[test]
@@ -1925,6 +1985,55 @@ mod tests {
                 .view(&record, std::time::Instant::now())
                 .map(|view| view.state),
             Some(crate::operations::OperationState::Succeeded)
+        );
+    }
+
+    /// A save whose follower thread cannot start is not reported as still being
+    /// written: its record ends with the failure sentence, and nothing is left
+    /// waiting on the key that path retires.
+    #[test]
+    fn a_save_whose_follower_cannot_start_is_not_still_being_written() {
+        let (mut engine, _tmp) = slow_engine();
+        write_starting_config(&mut engine);
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let before = engine.config.ui.copy_on_select;
+        crate::engine::fail_next_worker_spawn();
+        let outcome = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::SetSettings(crate::wire::SettingsPatch {
+                    copy_on_select: Some(!before),
+                    ..Default::default()
+                }),
+                crate::operations::OperationKind::ConfigWrite,
+            )
+            .expect("accepted");
+        drop(held);
+        assert!(!outcome.still_writing, "{outcome:?}");
+        assert_eq!(outcome.still_writing_key, None, "{outcome:?}");
+        assert_eq!(
+            engine.late_config_saves.command_left_writing(),
+            None,
+            "the retired key is not left for the wire command to report"
+        );
+        let status = outcome.status.expect("the failure sentence");
+        assert_eq!(status.tone, "warning", "{status:?}");
+        assert!(
+            status
+                .message
+                .contains("could not start the worker that waits for it"),
+            "{status:?}"
+        );
+        let record = outcome.operation_id.expect("a record to end");
+        let view = record_view(&engine, &record);
+        assert_ne!(
+            view.state,
+            crate::operations::OperationState::Running,
+            "{view:?}"
+        );
+        assert!(
+            view.message
+                .contains("could not start the worker that waits for it"),
+            "{view:?}"
         );
     }
 
