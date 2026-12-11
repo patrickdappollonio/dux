@@ -858,13 +858,13 @@ mod tests {
             expand_home_prefix("~/a/start/dir"),
             home.join("a/start/dir")
         );
-        let mut config = Config::default();
-        // `~/` is the home directory itself, which exists, so it resolves.
-        config.defaults.start_directory = Some("~/".to_string());
-        assert_eq!(resolve_start_dir(&config), home);
         // A bare `~` is the home directory itself.
-        config.defaults.start_directory = Some("~".to_string());
-        assert_eq!(resolve_start_dir(&config), home);
+        assert_eq!(expand_home_prefix("~"), home);
+        let mut config = Config::default();
+        // `~/..` is the home directory's parent, which exists, so it resolves
+        // without anything being created inside the real home.
+        config.defaults.start_directory = Some("~/..".to_string());
+        assert_eq!(resolve_start_dir(&config), home.join(".."));
     }
 
     #[test]
