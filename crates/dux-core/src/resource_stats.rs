@@ -260,6 +260,13 @@ fn aggregate_proc_tree(nodes: &[ProcNode], root: u32) -> (f32, u64, usize, Vec<P
         }
     }
     children.sort_by_key(|b| std::cmp::Reverse(b.rss_bytes));
+    // The row's own process must survive the cap, or its breakdown loses the
+    // process the row is about.
+    if let Some(at) = children.iter().position(|c| c.is_root).filter(|at| *at >= 10) {
+        let root = children.remove(at);
+        children.truncate(9);
+        children.push(root);
+    }
     children.truncate(10);
     (cpu, rss, count, children)
 }
@@ -1399,6 +1406,24 @@ mod tests {
         let (_cpu, rss, count, _children) = aggregate_proc_tree(&nodes, 100);
         assert_eq!(count, 1, "just the root, its lone thread not counted");
         assert_eq!(rss, 1000, "the thread's duplicated RSS is not added");
+    }
+
+    /// The row's own process survives the ten-row cap even when more than ten
+    /// processes in its tree use more memory than it does.
+    #[test]
+    fn aggregate_proc_tree_keeps_the_root_when_its_children_outrank_it() {
+        let mut nodes = vec![proc(100, None, 1000)];
+        for pid in 200..212 {
+            nodes.push(proc(pid, Some(100), 10_000 + u64::from(pid)));
+        }
+        let (_cpu, _rss, count, children) = aggregate_proc_tree(&nodes, 100);
+        assert_eq!(count, 13, "the root and its twelve children");
+        assert_eq!(children.len(), 10, "the list is still capped");
+        let root = children
+            .iter()
+            .find(|c| c.pid == 100)
+            .expect("the row's own process is in its breakdown");
+        assert!(root.is_root);
     }
 
     #[test]
