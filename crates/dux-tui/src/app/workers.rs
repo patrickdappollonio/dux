@@ -1783,33 +1783,16 @@ impl App {
 
     fn apply_project_removal(
         &mut self,
-        action: ProjectPersistenceAction,
+        change: ProjectChange<'_>,
         status_op_id: Option<&str>,
         config_error_prefix: &'static str,
         success_message: String,
     ) {
-        // A reload holds the config writer and its worker may have rebuilt the
-        // record from config.toml, which still lists the project: asking for the
-        // change again defers it until the reload lands, so it removes the
-        // record and writes the list without the project.
-        if self.engine.reloading {
-            if let Err(error) = self
-                .engine
-                .apply(dux_core::engine::Command::PersistProject {
-                    action: Box::new(action.clone()),
-                    status_op_id: status_op_id.map(str::to_string),
-                })
-            {
-                let error = format!("{error:#}");
-                self.apply_project_persistence_failure(action, &error, status_op_id);
-            }
-            return;
-        }
         self.rebuild_left_items();
         self.ensure_selectable_left_item();
         self.reload_changed_files();
         self.save_runtime_projects_and_finish_status(
-            ProjectChange::of(&action),
+            change,
             status_op_id,
             config_error_prefix,
             success_message,
@@ -1963,7 +1946,7 @@ impl App {
             }
             ProjectPersistenceView::Removed { project_name } => {
                 self.apply_project_removal(
-                    action,
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was removed from the database, but config.toml could not be updated",
                     format!("Removed project \"{project_name}\" from app"),
@@ -1971,7 +1954,7 @@ impl App {
             }
             ProjectPersistenceView::Deleted { project_name } => {
                 self.apply_project_removal(
-                    action,
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was deleted from the database, but config.toml could not be updated",
                     format!("Deleted project \"{project_name}\" and all its agents"),
@@ -2937,38 +2920,40 @@ mod tests {
             .collect()
     }
 
-    /// Drain every event until no reload runs and nothing more arrives for a
-    /// while, so a reload, its follow-up and every record write have settled.
-    fn drain_to_quiet(app: &mut App) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut quiet_since = std::time::Instant::now();
-        loop {
-            app.drain_events();
-            let busy = app.engine.reloading
-                || app.engine.reloaded_projects.is_some()
-                || !app.engine.deferred_commands.is_empty()
-                || app.engine.project_writes_in_flight > 0;
-            if busy {
-                quiet_since = std::time::Instant::now();
-            } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the app never settled; status: {:?}",
-                app.status.text()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// A project is removed while a reload is asked for, and the removal's
+    /// answer is landed before the reload's: once settled, and after one more
+    /// reload, the project is gone from the list on screen, the database and
+    /// the file, and it never came back onto the list on the way.
+    #[test]
+    fn a_project_removed_around_a_reload_whose_own_answer_lands_first_stays_removed() {
+        let (mut app, removed) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_around_a_reload(
+            &mut app,
+            |app| {
+                app.run_remove_project(&removed)
+                    .expect("the removal is asked for");
+            },
+            FirstAnswer::TheChange,
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
     }
 
-    /// A project is removed while a reload reads the file: the removal writes
-    /// the record on a worker, and that answer lands while the reload runs, so
-    /// the reload's barrier refuses the removal's own write to config.toml. Once
-    /// the reload and its follow-up have settled, the project is gone from the
-    /// list on screen, the database and the file.
-    #[test]
-    fn a_project_removed_while_a_reload_runs_stays_removed_once_settled() {
+    /// Which of two answers a test lands first: a project change's record
+    /// write, or a reload asked for while that record was being written.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FirstAnswer {
+        TheChange,
+        TheReload,
+    }
+
+    /// An app whose list holds the project `p1`, read from config.toml by a
+    /// reload that has landed.
+    fn app_with_one_project() -> (App, Project) {
         let mut app =
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
         let paths = app.engine.paths.clone();
@@ -2981,49 +2966,191 @@ mod tests {
         ask_for_a_reload(&mut app);
         let read = next_reload_read(&app);
         land_reloads(&mut app, read);
-        let removed = app
+        let project = app
             .engine
             .projects
             .iter()
             .find(|project| project.id == "p1")
             .cloned()
             .expect("the project is on the list");
+        (app, project)
+    }
 
-        // The removal writes the record on a worker, and a reload is asked for
-        // while that write runs.
-        app.run_remove_project(&removed)
-            .expect("the removal is asked for");
+    /// Process one event the way the run loop does, then run `check`.
+    fn land_watching(app: &mut App, event: WorkerEvent, check: &mut impl FnMut(&App)) {
+        let reaction = app.engine.process_worker_event(event);
+        app.apply_reaction(reaction);
+        check(app);
+    }
+
+    /// Land every event one by one, running `check` after each, until no
+    /// reload runs or waits, no record is being written, and nothing more
+    /// arrives for a while.
+    fn settle_watching(app: &mut App, check: &mut impl FnMut(&App)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut quiet_since = std::time::Instant::now();
+        loop {
+            match app
+                .engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(20))
+            {
+                Ok(event) => {
+                    land_watching(app, event, check);
+                    quiet_since = std::time::Instant::now();
+                }
+                Err(_) => {
+                    let busy = app.engine.reloading
+                        || app.engine.reload_origin.waits_for_project_writes()
+                        || app.engine.reloaded_projects.is_some()
+                        || !app.engine.deferred_commands.is_empty()
+                        || app.engine.project_writes_in_flight > 0;
+                    if busy {
+                        quiet_since = std::time::Instant::now();
+                    } else if quiet_since.elapsed() >= std::time::Duration::from_secs(1) {
+                        return;
+                    }
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the app never settled; status: {:?}",
+                app.status.text()
+            );
+        }
+    }
+
+    /// Ask for a project change through `change`, ask for a reload while its
+    /// record is being written, land the change's answer and the reload's with
+    /// `first` first, and settle, running `check` after every event. A reload
+    /// that has not started when the change's record is written has no answer
+    /// to land first.
+    fn change_around_a_reload(
+        app: &mut App,
+        change: impl FnOnce(&mut App),
+        first: FirstAnswer,
+        check: &mut impl FnMut(&App),
+    ) {
+        change(app);
         let written = loop {
             let event = app
                 .engine
                 .worker_rx
                 .recv_timeout(std::time::Duration::from_secs(30))
-                .expect("the removal writes its record");
+                .expect("the change writes its record");
             if matches!(event, WorkerEvent::ProjectPersistenceCompleted { .. }) {
                 break event;
             }
         };
-        ask_for_a_reload(&mut app);
-        let read = next_reload_read(&app);
+        ask_for_a_reload(app);
+        if first == FirstAnswer::TheReload && app.engine.reloading {
+            let read = next_reload_read(app);
+            land_watching(app, read, check);
+        }
+        land_watching(app, written, check);
+        settle_watching(app, check);
+    }
 
-        // The record's answer lands while that reload runs.
-        let reaction = app.engine.process_worker_event(written);
-        app.apply_reaction(reaction);
-        // The reload lands, and its own answer with it.
-        let reaction = app.engine.process_worker_event(read);
-        app.apply_reaction(reaction);
-        drain_to_quiet(&mut app);
+    /// A check that fails once `p1`, gone from the list on screen, comes back.
+    fn p1_never_comes_back() -> impl FnMut(&App) {
+        let mut gone = false;
+        move |app: &App| {
+            let listed = project_ids(app).contains(&"p1".to_string());
+            assert!(
+                !(gone && listed),
+                "the removed project came back onto the list"
+            );
+            gone |= !listed;
+        }
+    }
 
-        let ids = project_ids(&app);
+    fn assert_p1_gone_everywhere(app: &App) {
+        let ids = project_ids(app);
         assert!(!ids.contains(&"p1".to_string()), "list: {ids:?}");
-        let stored = stored_project_ids(&app);
+        let stored = stored_project_ids(app);
         assert!(!stored.contains(&"p1".to_string()), "database: {stored:?}");
-        let file = crate::config::ensure_config(&paths).expect("the config file");
+        let file = crate::config::ensure_config(&app.engine.paths).expect("the config file");
         let in_file: Vec<String> = file.projects.into_iter().map(|p| p.id).collect();
         assert!(
             !in_file.contains(&"p1".to_string()),
             "config.toml: {in_file:?}"
         );
+    }
+
+    /// A project is removed while a reload is asked for, and the reload's
+    /// answer is landed before the removal's: once settled, and after one more
+    /// reload, the project is gone from the list on screen, the database and
+    /// the file, and it never came back onto the list on the way.
+    #[test]
+    fn a_project_removed_around_a_reload_whose_answer_lands_first_stays_removed() {
+        let (mut app, removed) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_around_a_reload(
+            &mut app,
+            |app| {
+                app.run_remove_project(&removed)
+                    .expect("the removal is asked for");
+            },
+            FirstAnswer::TheReload,
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// The auto-reopen setting of `p1`, as the database and config.toml hold it.
+    fn stored_and_filed_auto_reopen(app: &App) -> (Option<bool>, Option<bool>) {
+        let stored = app
+            .engine
+            .session_store
+            .load_projects()
+            .expect("the stored projects")
+            .into_iter()
+            .find(|p| p.id == "p1")
+            .expect("the stored project")
+            .auto_reopen_agents;
+        let filed = crate::config::ensure_config(&app.engine.paths)
+            .expect("the config file")
+            .projects
+            .into_iter()
+            .find(|p| p.id == "p1")
+            .expect("the filed project")
+            .auto_reopen_agents;
+        (stored, filed)
+    }
+
+    /// A check that fails once the status line says config.toml could not be
+    /// updated.
+    fn config_never_said_unwritten(app: &App) {
+        let status = app.status.text();
+        assert!(!status.contains("could not be updated"), "status: {status}");
+    }
+
+    /// A project setting changed while a reload is asked for, landing each
+    /// answer first in turn: once settled, the database and config.toml hold
+    /// the setting, and the status line never said config.toml could not be
+    /// updated.
+    #[test]
+    fn a_project_setting_changed_around_a_reload_lands_in_the_database_and_the_file() {
+        for first in [FirstAnswer::TheChange, FirstAnswer::TheReload] {
+            let (mut app, project) = app_with_one_project();
+            change_around_a_reload(
+                &mut app,
+                |app| {
+                    app.toggle_project_auto_reopen_agents_for(&project)
+                        .expect("the change is asked for");
+                },
+                first,
+                &mut config_never_said_unwritten,
+            );
+            assert_eq!(
+                stored_and_filed_auto_reopen(&app),
+                (Some(false), Some(false)),
+                "{first:?} first"
+            );
+        }
     }
 
     fn test_session(worktree: &Path) -> AgentSession {

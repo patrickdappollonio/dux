@@ -2539,6 +2539,8 @@ impl Engine {
         self.late_config_saves
             .project_save_answered(super::late_config_save::action_project_id(&action));
         if let Err(error) = result {
+            // No surface saves a failed change to config.toml.
+            self.start_reload_held_for_project_writes();
             return ProjectPersistenceOutcome {
                 action,
                 view: ProjectPersistenceView::PersistenceFailed { error },
@@ -2546,6 +2548,8 @@ impl Engine {
             };
         }
 
+        // The surface saves the change to config.toml next, which starts a
+        // reload held for project writes.
         let view = self.apply_persisted_project_action(&action);
 
         ProjectPersistenceOutcome {

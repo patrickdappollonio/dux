@@ -476,6 +476,8 @@ impl Engine {
         match asked {
             Ok(_) if was_reloading => OwnReload::AfterTheRunningOne,
             Ok(_) if self.reloading => OwnReload::Started,
+            // Held until the project changes being written reach the file.
+            Ok(_) if self.reload_origin.waits_for_project_writes() => OwnReload::AfterOtherWrites,
             Ok(EventReaction::Status(refused)) => {
                 OwnReload::NotStarted(as_clause(&refused.message))
             }
@@ -966,7 +968,9 @@ impl Engine {
 
     /// Save `config.projects`, which holds `change` and was `before` without it,
     /// each project whose change is still being written already kept as it was.
-    /// A write that outlasts the wait puts `before` back until it ends.
+    /// A write that outlasts the wait puts `before` back until it ends, and
+    /// the reload asked for once it ends starts any reload held for project
+    /// writes.
     pub fn save_project_change_waited(
         &mut self,
         before: Vec<ProjectConfig>,
@@ -974,8 +978,14 @@ impl Engine {
         subject: impl Into<StatusText>,
     ) -> ProjectSave {
         match self.config_writer.save_eager(self.config.clone()) {
-            Ok(()) => ProjectSave::Saved,
-            Err(EagerSaveError::NotSaved(why)) => ProjectSave::NotSaved(why),
+            Ok(()) => {
+                self.start_reload_held_for_project_writes();
+                ProjectSave::Saved
+            }
+            Err(EagerSaveError::NotSaved(why)) => {
+                self.start_reload_held_for_project_writes();
+                ProjectSave::NotSaved(why)
+            }
             Err(EagerSaveError::StillWriting(pending)) => {
                 let late = change.late();
                 let mut was = self.config.clone();
