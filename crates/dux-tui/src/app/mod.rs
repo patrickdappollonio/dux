@@ -12344,8 +12344,9 @@ leading_branch = "main"
     }
 
     /// A reload whose worker could not build the project list keeps the list on
-    /// screen without asking the store, and asks once for a reload whose worker
-    /// builds it; when that one cannot either, no third is asked for.
+    /// screen without asking the store, and asks for a reload whose worker builds
+    /// it; when that one ends without a list, the list on screen still stays and
+    /// nothing more is asked for.
     #[test]
     fn a_reload_without_a_worker_project_list_never_reads_the_store() {
         let mut app = test_support::test_app(test_support::default_bindings());
@@ -12359,18 +12360,10 @@ leading_branch = "main"
         assert_eq!(ids, on_screen, "the list on screen stays");
         assert!(app.engine.reloading, "a reload is asked for to build it");
 
-        let answer = loop {
-            let event = app
-                .engine
-                .worker_rx
-                .recv_timeout(Duration::from_secs(30))
-                .expect("the reload ends");
-            if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
-                break event;
-            }
-        };
-        app.engine.process_worker_event(answer);
-        apply_a_reload_without_a_worker_list(&mut app);
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        let ids: Vec<String> = app.engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, on_screen, "the list on screen still stays");
         assert!(!app.engine.reloading, "no third reload is asked for");
     }
 
@@ -12444,6 +12437,9 @@ leading_branch = "main"
             app.engine.reloading,
             "a reload after the failed follow-up asks for its own"
         );
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "its follow-up ended");
     }
 
     /// The running reload's answer, as its worker hands it over.

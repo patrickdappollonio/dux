@@ -896,6 +896,19 @@ mod tests {
         companion.release(&mut engine);
     }
 
+    /// One turn of [`WebCompanion::service`], split into what the retiring
+    /// cores handed over and what the core there is did.
+    fn service_split_by_core(
+        companion: &mut WebCompanion,
+        engine: &mut dux_core::engine::Engine,
+    ) -> (super::ServiceOutcome, super::ServiceOutcome) {
+        companion.turn_retiring(engine);
+        let retiring = companion.take_handed_over();
+        let mut current = companion.service_core(engine);
+        current.absorb(companion.take_handed_over());
+        (retiring, current)
+    }
+
     /// A status a control-socket request makes on the serve a stop left behind
     /// reaches the terminal UI on the turn that answered it, while that serve
     /// is still there.
@@ -916,31 +929,35 @@ mod tests {
 
         companion.stop(&mut engine);
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut raised = Vec::new();
-        let mut retiring_when_raised = false;
-        while raised.is_empty() {
+        let raised = loop {
             assert!(
                 Instant::now() < deadline,
-                "the change's status never reached the terminal UI"
+                "the change was never answered by the stopped serve"
             );
-            let outcome = companion.service(&mut engine);
-            if outcome.statuses.is_empty() {
-                std::thread::sleep(Duration::from_millis(5));
-            } else {
-                retiring_when_raised = !companion.retiring.is_empty();
-                raised.extend(outcome.statuses);
+            let (retiring, current) = service_split_by_core(&mut companion, &mut engine);
+            assert!(
+                !current
+                    .statuses
+                    .iter()
+                    .any(|status| status.message.contains("Changes pane")),
+                "test premise: the stopped serve, not the core that replaced it, answers the \
+                 change"
+            );
+            if retiring.mutated {
+                assert!(
+                    !companion.retiring.is_empty(),
+                    "test premise: the stopped serve is still there"
+                );
+                break retiring.statuses;
             }
-        }
-        assert!(
-            retiring_when_raised,
-            "the status must reach the terminal UI on the turn that raised it, while the \
-             stopped serve is still there"
-        );
+            std::thread::sleep(Duration::from_millis(5));
+        };
         assert!(
             raised
                 .iter()
                 .any(|status| status.message.contains("Changes pane")),
-            "{raised:?}"
+            "the status must reach the terminal UI on the turn that answered the change: \
+             {raised:?}"
         );
         let answer = change
             .join()
