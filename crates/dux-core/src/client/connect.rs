@@ -830,16 +830,18 @@ pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
     )
 }
 
-/// The sentence a refusal carries: a JSON `message`, a known auth `error`
-/// code, the raw `error` token, plain text, or the status alone.
 /// Who wrote a reply's body: another dux, quoted by [`quotable`], or this
 /// machine's own, whose whole sentence is kept.
 #[derive(Clone, Copy)]
 enum Quoting {
+    /// Another dux: a short plain line, or the HTTP status.
     Foreign,
+    /// This machine's own dux: its sentence is kept whole.
     Own,
 }
 
+/// The sentence a refusal from another dux carries: a JSON `message`, a known
+/// auth `error` code, the raw `error` token, plain text, or the status alone.
 pub(crate) fn reply_sentence(reply: &Response) -> String {
     reply_sentence_with(reply, Quoting::Foreign)
 }
