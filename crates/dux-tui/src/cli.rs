@@ -324,10 +324,15 @@ impl std::fmt::Display for ResetFailed {
             }
         }
         if let Some(mounted) = &self.failed.mounted {
+            let at = if mounted.as_os_str().is_empty() {
+                self.failed.path.clone()
+            } else {
+                self.failed.path.join(mounted)
+            };
             write!(
                 f,
                 "\nUnmount the filesystem mounted at {}, then run the reset again.",
-                self.failed.path.join(mounted).display()
+                at.display()
             )?;
         } else {
             write!(
