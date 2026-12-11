@@ -467,6 +467,7 @@ fn remove_created_folder_with(
         filesystem: opened.filesystem,
         filesystem_of,
         uid: rustix::process::geteuid().as_raw(),
+        repair_modes: true,
         deleted_some: std::cell::Cell::new(false),
         unrestored: std::cell::RefCell::new(Vec::new()),
     };
@@ -500,6 +501,61 @@ fn remove_created_folder_with(
     walk.deleted_some.set(true);
     match rustix::fs::unlinkat(&opened.parent, opened.name.as_os_str(), AtFlags::REMOVEDIR) {
         Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(RemovedFolder::Removed),
+        Err(err) => Err(stopped(Stopped {
+            at: PathBuf::new(),
+            why: StopWhy::Failed(err),
+        })),
+    }
+}
+
+/// Deletes the folder tree at `path` without following a symbolic link or
+/// entering another filesystem, for a tree dux did not create: a folder with
+/// another filesystem mounted in it is kept.
+///
+/// # Errors
+///
+/// Why the folder was kept, or where the deletion stopped and what is left.
+pub fn remove_tree_without_crossing_mounts(path: &Path) -> Result<(), FolderKept> {
+    remove_tree_without_crossing_mounts_with(path, &|_, dir| filesystem_of(dir))
+}
+
+// Test seam for `remove_tree_without_crossing_mounts`; `filesystem_of` receives relative paths (`".."` for parent).
+fn remove_tree_without_crossing_mounts_with(
+    path: &Path,
+    filesystem_of: FilesystemOf<'_>,
+) -> Result<(), FolderKept> {
+    let Some(opened) = open_unmarked_tree(path, filesystem_of)? else {
+        return Ok(());
+    };
+    let walk = Walk {
+        filesystem: opened.filesystem,
+        filesystem_of,
+        uid: rustix::process::geteuid().as_raw(),
+        // Only a folder dux created is made writable inside: a tree it did not
+        // make keeps its own modes.
+        repair_modes: false,
+        deleted_some: std::cell::Cell::new(false),
+        unrestored: std::cell::RefCell::new(Vec::new()),
+    };
+    let top_mode = walk.make_writable(&opened.dir);
+    let stopped = |stop: Stopped| {
+        walk.restore(&opened.dir, top_mode, Path::new(""));
+        FolderKept::stopped(
+            path,
+            &stop,
+            if walk.deleted_some.get() {
+                DeletionProgress::Partial
+            } else {
+                DeletionProgress::Untouched
+            },
+            &walk.unrestored.borrow(),
+        )
+    };
+    walk.remove_contents(&opened.dir, Path::new(""), None)
+        .map_err(stopped)?;
+    walk.deleted_some.set(true);
+    match rustix::fs::unlinkat(&opened.parent, opened.name.as_os_str(), AtFlags::REMOVEDIR) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
         Err(err) => Err(stopped(Stopped {
             at: PathBuf::new(),
             why: StopWhy::Failed(err),
@@ -702,27 +758,76 @@ fn open_created_folder(
         .map_err(|err| StatusText::from(format!("dux could not read it ({err})")))?;
     check_is_directory(&opened)?;
     check_mark(&dir_fd, mark)?;
-    let unreadable = |err| {
-        StatusText::from(format!(
-            "dux could not tell which filesystem it is on ({err})"
-        ))
-    };
-    let filesystem = filesystem_of(Path::new(""), &dir_fd).map_err(unreadable)?;
-    match filesystem.is_on(filesystem_of(Path::new(".."), &parent_fd).map_err(unreadable)?) {
-        Some(true) => {}
-        Some(false) => {
-            return Err(
-                "another filesystem is mounted on it, and dux never deletes inside one".into(),
-            );
-        }
-        None => return Err(CANNOT_TELL_MOUNTED.into()),
-    }
+    let filesystem = same_filesystem(&dir_fd, &parent_fd, filesystem_of)?;
     Ok(Some(OpenedFolder {
         parent: parent_fd,
         dir: dir_fd,
         name: name.to_os_string(),
         filesystem,
     }))
+}
+
+/// Opens `path` as a folder to delete without a mark, for a tree dux did not
+/// create: a link on the way is followed, but the folder itself is opened
+/// without following one.
+fn open_unmarked_tree(
+    path: &Path,
+    filesystem_of: FilesystemOf<'_>,
+) -> Result<Option<OpenedFolder>, StatusText> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("its path does not name a folder inside another one".into());
+    };
+    let parent_fd = rustix::fs::open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| StatusText::from(format!("dux could not open the folder it is in ({err})")))?;
+    let stat = match rustix::fs::statat(&parent_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(err) => return Err(format!("dux could not read it ({err})").into()),
+    };
+    check_is_directory(&stat)?;
+    let dir_fd = rustix::fs::openat(
+        &parent_fd,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| StatusText::from(format!("dux could not open it ({err})")))?;
+    let opened = rustix::fs::fstat(&dir_fd)
+        .map_err(|err| StatusText::from(format!("dux could not read it ({err})")))?;
+    check_is_directory(&opened)?;
+    let filesystem = same_filesystem(&dir_fd, &parent_fd, filesystem_of)?;
+    Ok(Some(OpenedFolder {
+        parent: parent_fd,
+        dir: dir_fd,
+        name: name.to_os_string(),
+        filesystem,
+    }))
+}
+
+/// The filesystem `dir` is on, unless another is mounted on it or dux cannot
+/// tell: deleting inside one is never dux's.
+fn same_filesystem(
+    dir: &OwnedFd,
+    parent: &OwnedFd,
+    filesystem_of: FilesystemOf<'_>,
+) -> Result<Filesystem, StatusText> {
+    let unreadable = |err| {
+        StatusText::from(format!(
+            "dux could not tell which filesystem it is on ({err})"
+        ))
+    };
+    let filesystem = filesystem_of(Path::new(""), dir).map_err(unreadable)?;
+    match filesystem.is_on(filesystem_of(Path::new(".."), parent).map_err(unreadable)?) {
+        Some(true) => Ok(filesystem),
+        Some(false) => {
+            Err("another filesystem is mounted on it, and dux never deletes inside one".into())
+        }
+        None => Err(CANNOT_TELL_MOUNTED.into()),
+    }
 }
 
 fn path_leads_elsewhere(parent: &Path, resolved: &Path) -> StatusText {
@@ -852,6 +957,8 @@ struct Walk<'a> {
     filesystem: Filesystem,
     filesystem_of: FilesystemOf<'a>,
     uid: u32,
+    /// Whether a folder dux created has its owner modes widened to delete inside it.
+    repair_modes: bool,
     deleted_some: std::cell::Cell<bool>,
     unrestored: std::cell::RefCell<Vec<(PathBuf, rustix::io::Errno)>>,
 }
@@ -919,6 +1026,9 @@ impl Walk<'_> {
 
     // Returns the prior mode if changed; `fchmod` failures surface when unlinking inside `dir`.
     fn make_writable(&self, dir: &OwnedFd) -> Option<Mode> {
+        if !self.repair_modes {
+            return None;
+        }
         let stat = rustix::fs::fstat(dir).ok()?;
         let mode = Mode::from_raw_mode(stat.st_mode);
         if stat.st_uid == self.uid && !mode.contains(Mode::RWXU) {
@@ -1081,6 +1191,32 @@ mod tests {
         );
         assert!(created.path.join("deep/mnt/theirs.txt").exists());
         assert!(created.path.join(MARKER_FILE_NAME).exists());
+    }
+
+    /// A tree dux did not create, deleted by a reset, stops at another
+    /// filesystem mounted inside it and keeps what is there.
+    #[test]
+    fn a_tree_without_a_mark_never_enters_a_directory_on_another_filesystem() {
+        let tmp = root();
+        let worktree = tmp.path().join("worktree");
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let kept =
+            remove_tree_without_crossing_mounts_with(&worktree, &mounted_at(&["deep/mnt"]))
+                .unwrap_err();
+        let text = kept.reason.message();
+        assert!(text.contains("\"deep/mnt\""), "{text}");
+        assert!(
+            text.contains("another filesystem is mounted there"),
+            "{text}"
+        );
+        assert!(worktree.join("deep/mnt/theirs.txt").exists());
+
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(plain.join("inside")).unwrap();
+        std::fs::write(plain.join("inside/file.txt"), "ours").unwrap();
+        remove_tree_without_crossing_mounts_with(&plain, &mounted_at(&[])).expect("deleted");
+        assert!(!plain.exists());
     }
 
     #[cfg(target_os = "linux")]

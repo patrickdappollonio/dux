@@ -1522,7 +1522,8 @@ fn ensure_nothing_runs(
 }
 
 /// Clear the worktrees root, keeping every entry that contains or canonically is a
-/// standalone agent's folder; stops at the first failure, with `removed` extended so far.
+/// standalone agent's folder and never deleting inside another filesystem mounted in
+/// an entry; stops at the first failure, with `removed` extended so far.
 fn sweep_worktrees_root(
     root: &Path,
     occupied: &[PathBuf],
@@ -1564,9 +1565,11 @@ fn sweep_worktrees_root(
             kept += 1;
             continue;
         }
-        // A link is removed as a link, whatever it points at.
+        // A link is removed as a link, whatever it points at; a folder keeps
+        // everything in another filesystem mounted in it.
         let gone = if !link && entry.path().is_dir() {
-            fs::remove_dir_all(entry.path())
+            dux_core::agent_folders::remove_tree_without_crossing_mounts(&entry.path())
+                .map_err(|kept| std::io::Error::other(kept.reason.message().to_string()))
         } else {
             fs::remove_file(entry.path())
         };
@@ -1718,15 +1721,16 @@ fn remove_session_worktree(
     SessionWorktreeReset::Removed
 }
 
-/// Delete what is left of a worktree folder, the reset's last resort; the
-/// leftover when it cannot.
+/// Delete what is left of a worktree folder, the reset's last resort, never
+/// entering another filesystem mounted in it; the leftover when it cannot.
 fn remove_leftover_folder(worktree: &Path) -> Option<SessionWorktreeReset> {
     if worktree.exists()
-        && let Err(error) = fs::remove_dir_all(worktree)
+        && let Err(kept) =
+            dux_core::agent_folders::remove_tree_without_crossing_mounts(worktree)
     {
         return Some(SessionWorktreeReset::Left(ResetLeftover {
             path: worktree.to_path_buf(),
-            reason: error.to_string(),
+            reason: kept.reason.message().to_string(),
         }));
     }
     None
@@ -2806,8 +2810,8 @@ mod tests {
                 workspace: dux_core::model::AgentWorkspace::Managed(
                     dux_core::model::ManagedWorkspace {
                         project_id: "p1".to_string(),
-                        // No owning repo, so the removal is the CLI's own
-                        // `remove_dir_all` and no git subprocess runs.
+                        // No owning repo, so the removal is dux's own and no
+                        // git subprocess runs.
                         project_path: None,
                         source_branch: "main".to_string(),
                         branch_name: "feat".to_string(),
@@ -3712,7 +3716,7 @@ mod tests {
     }
 
     /// A worktree folder something is still writing into cannot be removed
-    /// whole (git and `remove_dir_all` both answer "Directory not empty"). The
+    /// whole (git and dux's own deletion both refuse it). The
     /// reset stops there: the database and config stay, and it says what it
     /// removed and what it could not.
     #[test]
@@ -4226,7 +4230,7 @@ mod tests {
     /// Factory-reset worktree removal must prune the repo's worktree
     /// registration and delete the branch, exactly as core
     /// `git::remove_worktree` does: `git worktree remove` needs `-C <repo>`
-    /// (else it hits the wrong repo, fails, and a bare `fs::remove_dir_all`
+    /// (else it hits the wrong repo, fails, and a bare folder deletion
     /// leaves a stale worktree ref that makes the branch undeletable). This
     /// proves the branch is gone.
     #[test]
