@@ -154,11 +154,26 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
 /// Returns the user-facing sentence when the path is not a git repository,
 /// sits inside one or its git directory, or is already a project.
 pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
+    let is_git_repo = git::is_git_repo(Path::new(raw_path.trim()));
+    validate_add_path_known(raw_path, registered, is_git_repo)
+}
+
+/// [`validate_add_path`] for a caller whose git probe already answered whether
+/// the folder is a repository, so the gate does not ask the same question again.
+///
+/// # Errors
+///
+/// As [`validate_add_path`].
+pub(crate) fn validate_add_path_known(
+    raw_path: &str,
+    registered: &[String],
+    is_git_repo: bool,
+) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     let path = PathBuf::from(trimmed)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(trimmed));
-    if !path.exists() || !git::is_git_repo(&path) {
+    if !path.exists() || !is_git_repo {
         crate::logger::error(&format!("add project rejected for {}", path.display()));
         return Err(format!("\"{}\" is not a git repository.", path.display()));
     }
