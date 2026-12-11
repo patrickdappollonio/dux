@@ -249,7 +249,11 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
         }
         Ok(_) => {}
     }
-    git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))?;
+    // The answer is used here rather than thrown away for the path gate to ask
+    // the same question again.
+    if !git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))? {
+        anyhow::bail!("\"{}\" is not a git repository.", folder.display());
+    }
     crate::project_browser::validate_add_path(path, registered).map_err(|e| anyhow::anyhow!(e))
 }
 
@@ -396,6 +400,28 @@ mod tests {
         assert!(
             !message.contains("detached "),
             "the row label is not a branch: {message}"
+        );
+    }
+
+    /// A folder git says is not a repository is refused from the probe's own
+    /// answer: the add does not look again through the path gate, which would
+    /// ask the same question a second time.
+    #[test]
+    fn a_folder_outside_a_repository_is_refused_from_the_probes_answer() {
+        let scratch = ScratchDir::new();
+        let folder = scratch.path().join("plain");
+        std::fs::create_dir_all(&folder).expect("a plain folder");
+        let spelled = folder.to_str().expect("a utf-8 path");
+
+        let (refusal, logged) = crate::logger::capture_for_test(|| check_add_project(spelled, &[]));
+
+        let err = refusal.expect_err("a plain folder is not a project");
+        assert!(err.to_string().contains("is not a git repository"), "{err}");
+        assert!(
+            !logged
+                .iter()
+                .any(|line| line.contains("add project rejected")),
+            "the folder was looked at again after the probe said it is no repository: {logged:?}"
         );
     }
 }
