@@ -2966,6 +2966,46 @@ mod tests {
         assert_p1_gone_everywhere(&app);
     }
 
+    /// A project is deleted, and then a reload is asked for: once the reload
+    /// has landed, and after one more reload, the project is gone from the list
+    /// on screen, the database and the file, and the list never showed it again.
+    #[test]
+    fn a_project_deleted_before_a_reload_is_asked_stays_deleted() {
+        let (mut app, deleted) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        app.run_delete_project(&deleted)
+            .expect("the deletion is asked for");
+        check(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
+    /// A reload is asked for, then the project is deleted while it runs: the
+    /// delete waits for the reload, and once it has landed, the project is gone
+    /// from the list on screen, the database and the file, and it stays gone
+    /// after one more reload.
+    #[test]
+    fn a_project_deleted_while_a_reload_runs_stays_deleted() {
+        let (mut app, deleted) = app_with_one_project();
+        let mut check = p1_never_comes_back();
+        change_while_a_reload_runs(
+            &mut app,
+            |app| {
+                app.run_delete_project(&deleted)
+                    .expect("the deletion is asked for");
+            },
+            &mut check,
+        );
+        assert_p1_gone_everywhere(&app);
+        ask_for_a_reload(&mut app);
+        settle_watching(&mut app, &mut check);
+        assert_p1_gone_everywhere(&app);
+    }
+
     /// An app whose list holds the project `p1`, read from config.toml by a
     /// reload that has landed.
     fn app_with_one_project() -> (App, Project) {
