@@ -982,8 +982,8 @@ fn find_pr<'a>(agent: &'a Agent, query: &str) -> Result<&'a Pr, CliError> {
         [] => Err(CliError::new(
             Exit::Failed,
             format!(
-                "agent {agent_name} has no pull request {shown}; dux agents prs ls {agent_name} \
-                 lists them"
+                "agent {agent_name} has no pull request {shown}; dux agents prs ls {} lists them",
+                agent.id
             ),
         )),
         many => {
@@ -6573,8 +6573,7 @@ mod pull_request_tests {
         assert_eq!(
             elsewhere.message,
             "agent store-tab-rows has no pull request \
-             https://ghe.example/acme/api/pull/77#issuecomment-1; dux agents prs ls \
-             store-tab-rows lists them"
+             https://ghe.example/acme/api/pull/77#issuecomment-1; dux agents prs ls a1 lists them"
         );
 
         let two = url_of("#77").unwrap_err();
@@ -6589,8 +6588,22 @@ mod pull_request_tests {
         assert_eq!(none.exit, Exit::Failed);
         assert_eq!(
             none.message,
-            "agent store-tab-rows has no pull request #9; dux agents prs ls store-tab-rows lists \
-             them"
+            "agent store-tab-rows has no pull request #9; dux agents prs ls a1 lists them"
+        );
+    }
+
+    /// The command a refusal points at works whatever the agent's name holds,
+    /// as the sort, detach and hide hints' commands do.
+    #[test]
+    fn a_refusals_command_names_the_agent_by_id() {
+        let dux = reads();
+        let mut agent = find_agent(&dux.client, "a1").unwrap();
+        agent.title = Some("store tab rows".to_string());
+        let error = find_pr(&agent, "9").unwrap_err();
+        assert_eq!(error.exit, Exit::Failed);
+        assert_eq!(
+            error.message,
+            "agent store tab rows has no pull request #9; dux agents prs ls a1 lists them"
         );
     }
 
