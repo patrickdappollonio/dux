@@ -1588,7 +1588,8 @@ fn sweep_worktrees_root(
     }
     if kept > 0 {
         report.say(format_args!(
-            "reset {} but kept {kept} entr{} a standalone agent is running in",
+            "reset {} but kept {kept} entr{} holding a standalone agent's folder or a project's \
+             repository",
             root.display(),
             if kept == 1 { "y" } else { "ies" }
         ));
@@ -1661,8 +1662,8 @@ fn remove_session_worktree(
     }
     if worktree_holds_occupied_folder(worktree, occupied) {
         report.warn(format_args!(
-            "warning: keeping {}: a standalone agent is running in that directory or one \
-             inside it, and dux never removes a folder it did not make",
+            "warning: keeping {}: a standalone agent's folder or a project's repository is in \
+             that directory or one inside it, and dux never removes a folder it did not make",
             managed.worktree_path
         ));
         return SessionWorktreeReset::Skipped;
@@ -3658,6 +3659,133 @@ mod tests {
                  Remove it yourself if you want it gone",
                 kept.display(),
                 harness.paths.config_path.display()
+            )),
+            "{said}"
+        );
+    }
+
+    /// A worktree kept because a project's repository is inside it is reported
+    /// for that reason, not for a standalone agent that is not there.
+    #[test]
+    fn a_factory_reset_names_a_projects_repository_as_the_reason_it_kept_a_worktree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let managed_worktree = paths.worktrees_root.join("proj").join("feat");
+        let project_repo = managed_worktree.join("vendor");
+        fs::create_dir_all(&project_repo).expect("project dir");
+        fs::write(project_repo.join("keep.txt"), "mine\n").expect("seed a file");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "m1".to_string(),
+                slot_tab_id: "m1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat".to_string(),
+                        initial_branch: "feat".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: managed_worktree.to_string_lossy().to_string(),
+                    },
+                ),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert managed");
+        store
+            .upsert_project(&dux_core::config::ProjectConfig {
+                id: "p2".to_string(),
+                path: project_repo.to_string_lossy().into_owned(),
+                name: Some("vendor".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::default(),
+            })
+            .expect("upsert project");
+        drop(store);
+
+        let (mut report, out, err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert!(
+            project_repo.join("keep.txt").exists(),
+            "a project's repository survives a reset even when a managed worktree encloses it"
+        );
+        let warned = err.text();
+        assert!(
+            warned.contains(&format!(
+                "warning: keeping {}: a standalone agent's folder or a project's repository is in \
+                 that directory or one inside it, and dux never removes a folder it did not make",
+                managed_worktree.display()
+            )),
+            "{warned}"
+        );
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
+                 repository",
+                paths.worktrees_root.display()
+            )),
+            "{said}"
+        );
+    }
+
+    /// The sweep's summary names the reason it kept an entry: a standalone
+    /// agent's folder, whether or not its agent is running.
+    #[test]
+    fn a_factory_reset_summary_says_why_it_kept_a_standalone_agents_folder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let folder = paths.worktrees_root.join("notes");
+        fs::create_dir_all(&folder).expect("standalone folder");
+        fs::write(folder.join("mine.txt"), "mine\n").expect("seed a file");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "sa1".to_string(),
+                slot_tab_id: "sa1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(
+                        folder.to_string_lossy().to_string(),
+                    ),
+                ),
+                title: Some("notes".to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert standalone");
+        drop(store);
+
+        let (mut report, out, _err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert!(folder.join("mine.txt").exists(), "the folder survives");
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
+                 repository",
+                paths.worktrees_root.display()
             )),
             "{said}"
         );
