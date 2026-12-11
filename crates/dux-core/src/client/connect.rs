@@ -750,15 +750,17 @@ fn coded_sentence(code: &str, json: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Upper bound in characters for quoting another server's plain-text body.
+/// Upper bound in characters for quoting a body that came from no dux (one with
+/// no `x-dux-reason`), which is quoted whole or replaced by the HTTP status.
 const MAX_QUOTED_BODY_CHARS: usize = 200;
 
 /// Upper bound in characters for quoting a sentence from another dux's reply: one
 /// longer than this is cut at the bound and ends with an ellipsis.
 const MAX_QUOTED_SENTENCE_CHARS: usize = 1_000;
 
-/// `text` as another server's sentence quotes it: bidi controls stripped, and
-/// `None` for anything that is not one short single line.
+/// `text` as a body that came from no dux is quoted: bidi controls stripped,
+/// and `None` for anything longer than `limit` characters or holding a control
+/// character.
 fn quotable(text: &str, limit: usize) -> Option<String> {
     let trimmed = crate::bidi::strip_bidi_controls(text.trim());
     (trimmed.chars().count() <= limit && !trimmed.chars().any(char::is_control)).then_some(trimmed)
@@ -785,8 +787,8 @@ fn dux_quoted(text: &str) -> Option<String> {
     (!cut.is_empty()).then_some(cut)
 }
 
-/// A reply's body as text, `None` for HTML, for raw JSON other than an object
-/// with a `message`, and for an empty body.
+/// A reply's body as text, `None` for HTML and for raw JSON other than an
+/// object with a `message`; an empty body is empty text.
 fn plain_body(reply: &Response) -> Option<String> {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
         return json
@@ -867,11 +869,11 @@ pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
     )
 }
 
-/// Who wrote a reply's body: another dux, quoted by [`quotable`], or this
-/// machine's own, whose whole sentence is kept.
+/// Who wrote a reply's body: another dux, quoted on its own terms by
+/// [`dux_quoted`], or this machine's own, whose whole sentence is kept.
 #[derive(Clone, Copy)]
 enum Quoting {
-    /// Another dux: a short plain line, or the HTTP status.
+    /// Another dux: one plain line up to the dux limit, or the HTTP status.
     Foreign,
     /// This machine's own dux: its sentence is kept whole.
     Own,
