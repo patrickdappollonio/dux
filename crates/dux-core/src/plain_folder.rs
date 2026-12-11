@@ -44,15 +44,15 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    fn from_meta(meta: &fs::Metadata) -> Self {
+    fn from_stat(stat: &Stat) -> Self {
         Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.len(),
-            mtime: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            size: u64::try_from(stat.st_size).unwrap_or_default(),
+            mtime: stat.st_mtime,
+            mtime_nsec: i64::try_from(stat.st_mtime_nsec).unwrap_or_default(),
+            ctime: stat.st_ctime,
+            ctime_nsec: i64::try_from(stat.st_ctime_nsec).unwrap_or_default(),
         }
     }
 }
@@ -376,11 +376,22 @@ pub fn list_level_cached(
     // without following a link, so a subfolder swapped for a link after the
     // checks is refused rather than read.
     let dir_fd = open_list_dir(folder, rel_dir)?;
+    #[cfg(test)]
+    tests::run_after_list_open_hook();
     let names = dir_entry_names(&dir_fd).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
         std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
         _ => PlainFolderListError::Io(err),
     })?;
+
+    // An entry's path is built from the listing's path, not from the descriptor,
+    // so it may be read only while that path still names the directory the
+    // listing opened: a subfolder swapped for a link after the open gets counts
+    // or fingerprints from the descriptor, never from where the link points.
+    let path_names_opened_dir = fs::metadata(&abs_dir).is_ok_and(|meta| {
+        rustix::fs::fstat(&dir_fd)
+            .is_ok_and(|stat| stat.st_dev == meta.dev() && stat.st_ino == meta.ino())
+    });
 
     let mut stat_pass = LineStatPass {
         max_bytes: max_line_count_bytes,
@@ -407,7 +418,7 @@ pub fn list_level_cached(
         let mut row = if entry.file_type == FileType::Symlink {
             ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
         } else if entry.file_type == FileType::Directory {
-            let fingerprint = dir_stat_fingerprint(&entry.path);
+            let fingerprint = Some(dir_stat_fingerprint(&entry.stat));
             ChangedFile::new(
                 "?".to_string(),
                 path,
@@ -416,7 +427,8 @@ pub fn list_level_cached(
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
             if entry.file_type == FileType::RegularFile {
-                stat_pass.apply(&mut file, entry.raw_name, &entry.path);
+                let readable = path_names_opened_dir.then_some(entry.path.as_path());
+                stat_pass.apply(&mut file, entry.raw_name, &entry.stat, readable);
             }
             file
         };
@@ -439,6 +451,7 @@ struct PendingEntry {
     lossy_name: String,
     non_utf8: bool,
     file_type: FileType,
+    stat: Stat,
     path: PathBuf,
 }
 
@@ -461,8 +474,8 @@ fn collect_pending_entries(
         }
         // The type comes from the directory this listing opened, so a name
         // re-pointed at a link after the open cannot be reported as a folder.
-        let file_type = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+        let stat = match statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
             Err(err) => {
                 logger::warn(&format!(
                     "plain_folder::list_level: skipping entry {lossy_name}: {}",
@@ -471,6 +484,7 @@ fn collect_pending_entries(
                 continue;
             }
         };
+        let file_type = FileType::from_raw_mode(stat.st_mode);
         *name_counts.entry(lossy_name.clone()).or_insert(0) += 1;
         pending.push(PendingEntry {
             path: dir_path.join(&raw_name),
@@ -478,6 +492,7 @@ fn collect_pending_entries(
             lossy_name,
             non_utf8,
             file_type,
+            stat,
         });
     }
     (pending, name_counts)
@@ -514,21 +529,29 @@ struct LineStatPass<'a> {
 }
 
 impl LineStatPass<'_> {
-    fn apply(&mut self, file: &mut ChangedFile, raw_name: OsString, entry_path: &Path) {
+    fn apply(
+        &mut self,
+        file: &mut ChangedFile,
+        raw_name: OsString,
+        entry_stat: &Stat,
+        readable_path: Option<&Path>,
+    ) {
         if self.budget == 0 || self.max_bytes == 0 {
             return;
         }
-        let Ok(meta) = fs::symlink_metadata(entry_path) else {
-            return;
-        };
-        if !meta.is_file() || meta.len() > self.max_bytes {
+        if FileType::from_raw_mode(entry_stat.st_mode) != FileType::RegularFile
+            || u64::try_from(entry_stat.st_size).unwrap_or(u64::MAX) > self.max_bytes
+        {
             return;
         }
         self.budget -= 1;
-        let stamp = FileStamp::from_meta(&meta);
+        let stamp = FileStamp::from_stat(entry_stat);
         let stat = match self.prev.get(&raw_name) {
             Some((prev_stamp, prev_stat)) if *prev_stamp == stamp => Some(*prev_stat),
             _ => {
+                let Some(entry_path) = readable_path else {
+                    return;
+                };
                 if let Some(c) = self.cache {
                     c.note_content_read();
                 }
@@ -702,23 +725,22 @@ fn open_list_dir(folder: &Path, rel_dir: &str) -> Result<OwnedFd, PlainFolderLis
 }
 
 /// O(1) directory stat fingerprint (inode, mtime, ctime) without reading inside.
-fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
-    let meta = fs::symlink_metadata(path).ok()?;
+fn dir_stat_fingerprint(stat: &Stat) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for value in [
-        meta.dev(),
-        meta.ino(),
-        meta.mtime().cast_unsigned(),
-        meta.mtime_nsec().cast_unsigned(),
-        meta.ctime().cast_unsigned(),
-        meta.ctime_nsec().cast_unsigned(),
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_mtime.cast_unsigned(),
+        u64::from(stat.st_mtime_nsec),
+        stat.st_ctime.cast_unsigned(),
+        u64::from(stat.st_ctime_nsec),
     ] {
         for byte in value.to_le_bytes() {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    Some(hash)
+    hash
 }
 
 /// Inspect and pin an entry inside `folder` for deletion without traversing
@@ -1321,6 +1343,8 @@ mod tests {
     thread_local! {
         static BEFORE_LIST_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
+        static AFTER_LIST_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     /// Runs, once, the hook a test armed for the moment between the listing's
@@ -1353,6 +1377,76 @@ mod tests {
         assert!(
             result.is_err(),
             "a swapped link must be refused, not listed: {result:?}"
+        );
+    }
+
+    /// Runs, once, the hook a test armed for the moment after the listing
+    /// opened the directory it reads.
+    pub(super) fn run_after_list_open_hook() {
+        if let Some(hook) = AFTER_LIST_OPEN.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A subfolder swapped for an escaping link after the listing opened it lets
+    /// the listing read nothing from the folder the link points at: no line
+    /// count, no binary flag, and no fingerprint of its entries.
+    #[test]
+    fn listing_reads_nothing_from_a_subfolder_swapped_after_the_open() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path().join("agent");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(root.join("data/notes.md"), "inside\n").unwrap();
+        std::fs::write(outside.join("notes.md"), "1\n2\n3\n4\n5\n6\n").unwrap();
+        std::fs::write(root.join("data/blob.bin"), "text\n").unwrap();
+        std::fs::write(outside.join("blob.bin"), [0_u8, 1, 2, 3]).unwrap();
+        std::fs::create_dir(root.join("data/nested")).unwrap();
+        std::fs::create_dir(outside.join("nested")).unwrap();
+        let inside_fingerprint = {
+            let fd = open_list_dir(&root, "data").unwrap();
+            let stat = statat(&fd, "nested", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+            dir_stat_fingerprint(&stat)
+        };
+        let inside_fingerprint = Some(inside_fingerprint);
+        let folder = root.clone();
+        let elsewhere = outside.clone();
+        AFTER_LIST_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(folder.join("data"), folder.join("data-moved")).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, folder.join("data")).unwrap();
+            }));
+        });
+        let entries = list_level(&root, "data").expect("list the folder it opened");
+        let notes = entries
+            .iter()
+            .find(|e| e.path == "data/notes.md")
+            .expect("notes.md listed");
+        let blob = entries
+            .iter()
+            .find(|e| e.path == "data/blob.bin")
+            .expect("blob.bin listed");
+        let nested = entries
+            .iter()
+            .find(|e| e.path == "data/nested")
+            .expect("nested listed");
+        let expected = ChangedFileKind::LazyDirectory {
+            fingerprint: inside_fingerprint,
+        };
+        let mut read_outside = Vec::new();
+        if notes.additions != 0 {
+            read_outside.push(format!("notes.md has {} line(s)", notes.additions));
+        }
+        if blob.binary {
+            read_outside.push("blob.bin is flagged binary".to_string());
+        }
+        if nested.kind != expected {
+            read_outside.push(format!("nested has {:?}", nested.kind));
+        }
+        assert!(
+            read_outside.is_empty(),
+            "the listing read from the folder the link points at: {read_outside:?}"
         );
     }
 
