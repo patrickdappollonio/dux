@@ -1056,6 +1056,30 @@ mod tests {
         (engine, tmp)
     }
 
+    /// The write a test starts from waits out the disk, however slow it is:
+    /// the wait the change under test gets must not fail a test at setup.
+    #[test]
+    fn the_starting_config_is_written_whatever_the_disk_is_doing() {
+        let (mut engine, _tmp) = slow_engine();
+        engine.config_writer.set_eager_wait(Duration::ZERO);
+        write_starting_config(&mut engine);
+        let text = std::fs::read_to_string(&engine.paths.config_path).unwrap();
+        assert!(!text.is_empty(), "{text}");
+    }
+
+    /// Writes the config a test starts from: its setup waits out a loaded
+    /// disk before the 50 ms wait the change under test is back.
+    fn write_starting_config(engine: &mut Engine) {
+        engine.config_writer.set_eager_wait(Duration::from_secs(30));
+        engine
+            .config_writer
+            .save_eager(engine.config.clone())
+            .expect("write the starting config");
+        engine
+            .config_writer
+            .set_eager_wait(Duration::from_millis(50));
+    }
+
     fn next_event(engine: &Engine, wanted: impl Fn(&WorkerEvent) -> bool) -> WorkerEvent {
         loop {
             let event = engine
@@ -1131,10 +1155,7 @@ mod tests {
     #[test]
     fn a_late_write_that_fails_leaves_memory_as_the_file_has_it() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let mut macros = engine.config.macros.clone();
         macros.entries.insert(
             "late".into(),
@@ -1171,10 +1192,7 @@ mod tests {
     #[test]
     fn macros_whose_late_write_fails_are_never_written_afterwards() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let mut macros = engine.config.macros.clone();
         macros.entries.insert(
             "late".into(),
@@ -1212,10 +1230,7 @@ mod tests {
     #[test]
     fn a_project_add_whose_late_write_fails_is_never_written_afterwards() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let folder = tmp.path().join("late-project");
         std::fs::create_dir(&folder).unwrap();
         let project = crate::engine::test_support::sample_project("late", folder.to_str().unwrap());
@@ -1336,10 +1351,7 @@ mod tests {
     #[test]
     fn a_project_add_kept_for_agents_made_meanwhile_is_partly_applied() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let folder = tmp.path().join("kept-project");
         std::fs::create_dir(&folder).unwrap();
         let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
@@ -1399,10 +1411,7 @@ mod tests {
     #[test]
     fn a_project_add_taken_back_out_after_its_late_write_fails_is_failed() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let folder = tmp.path().join("gone-project");
         std::fs::create_dir(&folder).unwrap();
         let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
@@ -2050,10 +2059,7 @@ mod tests {
     #[test]
     fn a_late_write_that_fails_when_the_reload_cannot_start_says_so() {
         let (mut engine, tmp) = slow_engine();
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(&mut engine);
         let mut macros = engine.config.macros.clone();
         macros.entries.insert(
             "late".into(),
@@ -2194,10 +2200,7 @@ mod tests {
         tmp: &crate::test_scratch::ScratchDir,
         name: &str,
     ) -> (String, String, ConfigFileLock) {
-        engine
-            .config_writer
-            .save_eager(engine.config.clone())
-            .expect("write the starting config");
+        write_starting_config(engine);
         let folder = tmp.path().join(name);
         std::fs::create_dir(&folder).unwrap();
         let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
