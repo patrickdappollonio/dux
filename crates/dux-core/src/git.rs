@@ -1705,18 +1705,29 @@ pub(crate) fn fetch_origin_bounded(
             .unwrap_or_default()
     };
     let deadline = std::time::Instant::now() + timeout;
+    // The group, not just git: `bounded_command` stops only its child, and a
+    // fetch's transport helper is exactly what hangs.
+    let stop = |child: &mut std::process::Child| {
+        if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            // A wait that failed leaves the fetch running, so it is stopped and
+            // reaped exactly as at the deadline.
+            Err(error) => {
+                stop(&mut child);
+                let _ = drain();
+                return Err(error.into());
+            }
         }
         if std::time::Instant::now() >= deadline {
-            // The group, not just git: `bounded_command` stops only its child,
-            // and a fetch's transport helper is exactly what hangs.
-            if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             let _ = drain();
             return Err(FetchTimedOut { timeout }.into());
         }
