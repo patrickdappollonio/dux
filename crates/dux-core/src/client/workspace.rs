@@ -5563,12 +5563,14 @@ mod pull_request_anywhere_tests {
         };
         let refused = add("/x");
         assert!(
-            refused.message.contains("The project list could not be read"),
+            refused
+                .message
+                .contains("The project list could not be read"),
             "{}",
             refused.message
         );
 
-        let (fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
+        let (_fake, addr) = FakeDux::tcp(move |seen| match seen.path.as_str() {
             "/api/v1/auth/status" => Reply::json(
                 200,
                 r#"{"password_set":false,"required_here":false,"signed_in":true}"#,
@@ -5580,7 +5582,6 @@ mod pull_request_anywhere_tests {
             }
             _ => Reply::json(404, "{}"),
         });
-        let _fake = fake;
         let remote = crate::client::remotes::Remote {
             url: format!("http://{addr}"),
             insecure: true,

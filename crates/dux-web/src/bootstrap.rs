@@ -403,19 +403,16 @@ mod tests {
             created_at: now,
             updated_at: now,
             last_focused_tab: None,
-            workspace: dux_core::model::AgentWorkspace::Folder(
-                dux_core::model::FolderWorkspace {
-                    folder_path: folder,
-                    origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
-                },
-            ),
+            workspace: dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: folder,
+                origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+            }),
         };
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        engine.folder_repo_statuses.insert(
-            "otter".to_string(),
-            dux_core::git::FolderRepoStatus::NoRepo,
-        );
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), dux_core::git::FolderRepoStatus::NoRepo);
         assert_eq!(
             engine.set_watched_session(Some("otter")),
             None,

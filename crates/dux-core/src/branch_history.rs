@@ -1600,9 +1600,7 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
         if name == inputs.branch_name
             || others.iter().any(|other| other.name == name)
             || protected.iter().any(|p| p == name)
-            || local
-                .as_ref()
-                .is_ok_and(|local| !local.contains(name))
+            || local.as_ref().is_ok_and(|local| !local.contains(name))
         {
             continue;
         }

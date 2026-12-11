@@ -5506,8 +5506,7 @@ impl Engine {
                     worktree_path: managed.worktree_path.clone(),
                     branch_name: managed.branch_name.clone(),
                     created_at: session.created_at,
-                    unidentified_birth: known
-                        .and_then(|entry| entry.unidentified_birth.clone()),
+                    unidentified_birth: known.and_then(|entry| entry.unidentified_birth.clone()),
                     recorded_tips: known.map_or_default(|entry| entry.recorded_tips.clone()),
                 });
             }
@@ -8217,7 +8216,7 @@ mod tests {
             .expect("the agent is enrolled");
         assert_eq!(entry.branch_name, "other");
         assert_eq!(entry.worktree_path, second.to_string_lossy().to_string());
-        assert!(entry.recorded_tips.is_empty());
+        assert_eq!(entry.recorded_tips, Vec::new());
         assert_eq!(entry.unidentified_birth, None);
         assert!(
             logged

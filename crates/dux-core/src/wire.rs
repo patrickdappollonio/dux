@@ -2936,6 +2936,18 @@ impl Engine {
         )
     }
 
+    /// Tell the engine whether a saved setting says the Changes pane is shown,
+    /// when the patch that saved it named the setting.
+    fn follow_changes_pane_visibility(&mut self, visible: Option<bool>) {
+        if let Some(visible) = visible {
+            self.set_changes_pane_visibility(if visible {
+                crate::engine::ChangesPaneVisibility::Shown
+            } else {
+                crate::engine::ChangesPaneVisibility::Hidden
+            });
+        }
+    }
+
     /// The config with `apply`'s change, refused while it would change something
     /// a save still being written holds, even to what memory has now.
     fn settings_candidate(
@@ -3135,13 +3147,7 @@ impl Engine {
             return Ok(Some(busy));
         }
         self.config = candidate;
-        if let Some(visible) = show_changes_pane {
-            self.set_changes_pane_visibility(if visible {
-                crate::engine::ChangesPaneVisibility::Shown
-            } else {
-                crate::engine::ChangesPaneVisibility::Hidden
-            });
-        }
+        self.follow_changes_pane_visibility(show_changes_pane);
         if default_changed {
             self.reconcile_missing_providers();
         }

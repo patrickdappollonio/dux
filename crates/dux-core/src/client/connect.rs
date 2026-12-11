@@ -755,9 +755,8 @@ const MAX_QUOTED_BODY_CHARS: usize = 200;
 /// `None` for anything that is not one short single line.
 fn quotable(text: &str) -> Option<String> {
     let trimmed = crate::bidi::strip_bidi_controls(text.trim());
-    (trimmed.chars().count() <= MAX_QUOTED_BODY_CHARS
-        && !trimmed.chars().any(char::is_control))
-    .then_some(trimmed)
+    (trimmed.chars().count() <= MAX_QUOTED_BODY_CHARS && !trimmed.chars().any(char::is_control))
+        .then_some(trimmed)
 }
 
 /// A short single-line plain sentence from a non-dux reply, when the other side
@@ -833,23 +832,30 @@ pub(crate) fn reasonless_sentence(subject: &str, reply: &Response) -> String {
 
 /// The sentence a refusal carries: a JSON `message`, a known auth `error`
 /// code, the raw `error` token, plain text, or the status alone.
+/// Who wrote a reply's body: another dux, quoted by [`quotable`], or this
+/// machine's own, whose whole sentence is kept.
+#[derive(Clone, Copy)]
+enum Quoting {
+    Foreign,
+    Own,
+}
+
 pub(crate) fn reply_sentence(reply: &Response) -> String {
-    reply_sentence_with(reply, true)
+    reply_sentence_with(reply, Quoting::Foreign)
 }
 
 /// The sentence for this machine's own dux: dux wrote the body, so a long or
 /// multi-line sentence is kept whole rather than read as a foreign quote.
 pub(super) fn local_reply_sentence(reply: &Response) -> String {
-    reply_sentence_with(reply, false)
+    reply_sentence_with(reply, Quoting::Own)
 }
 
-fn reply_sentence_with(reply: &Response, quoted: bool) -> String {
+fn reply_sentence_with(reply: &Response, quoting: Quoting) -> String {
     if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body) {
         let message = json.get("message").and_then(|v| v.as_str());
-        let message = if quoted {
-            message.and_then(quotable).filter(|s| !s.is_empty())
-        } else {
-            message.filter(|s| !s.is_empty()).map(str::to_string)
+        let message = match quoting {
+            Quoting::Foreign => message.and_then(quotable).filter(|s| !s.is_empty()),
+            Quoting::Own => message.filter(|s| !s.is_empty()).map(str::to_string),
         };
         if let Some(text) = message {
             return text;
@@ -861,15 +867,17 @@ fn reply_sentence_with(reply: &Response, quoted: bool) -> String {
             return code.to_string();
         }
     }
-    if quoted {
-        return short_plain_quote(reply)
-            .unwrap_or_else(|| format!("dux answered with HTTP status {}", reply.status));
-    }
-    let text = String::from_utf8_lossy(&reply.body).trim().to_string();
-    if text.is_empty() {
-        format!("dux answered with HTTP status {}", reply.status)
-    } else {
-        text
+    match quoting {
+        Quoting::Foreign => short_plain_quote(reply)
+            .unwrap_or_else(|| format!("dux answered with HTTP status {}", reply.status)),
+        Quoting::Own => {
+            let text = String::from_utf8_lossy(&reply.body).trim().to_string();
+            if text.is_empty() {
+                format!("dux answered with HTTP status {}", reply.status)
+            } else {
+                text
+            }
+        }
     }
 }
 
