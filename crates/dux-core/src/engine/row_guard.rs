@@ -422,7 +422,7 @@ impl Engine {
             RowChange::TerminalOrder(order) => self
                 .agents_reordered_by(order)
                 .into_iter()
-                .map(|row| (row, Reach::Named))
+                .map(|row| self.reached_by_label(row))
                 .collect(),
             RowChange::SidebarOrder(order) => {
                 if self.check_sidebar_order_is_current(order).is_err() {
@@ -430,7 +430,7 @@ impl Engine {
                 }
                 self.agents_reordered_by(&order.terminal_ids)
                     .into_iter()
-                    .map(|row| (row, Reach::Named))
+                    .map(|row| self.reached_by_label(row))
                     .collect()
             }
             RowChange::StartAgent(session_id) => {
@@ -566,6 +566,16 @@ impl Engine {
             RowKey::Agent(session_id.to_string()),
             Reach::Also(self.agent_label(session_id)),
         )
+    }
+
+    /// How a request that named something else reaches `row`: an agent by its
+    /// label, a terminal by its own row.
+    fn reached_by_label(&self, row: RowKey) -> (RowKey, Reach) {
+        let reach = match &row {
+            RowKey::Agent(session_id) => Reach::Also(self.agent_label(session_id)),
+            RowKey::Terminal(_) => Reach::Named,
+        };
+        (row, reach)
     }
 
     /// The agents whose own terminals `order` would put in a different order
@@ -1064,6 +1074,48 @@ mod tests {
             engine.agents_reordered_by(&swapped),
             vec![RowKey::Agent("s1".to_string())]
         );
+    }
+
+    /// A terminal reorder or sidebar order refused because another device drives
+    /// one of the agents whose terminals it moves says that it would also change
+    /// that agent, naming it, rather than claiming the request named the agent.
+    #[test]
+    fn a_refused_reorder_says_it_would_also_change_the_agent() {
+        let (mut engine, _tmp, _worktree, owners, first, standalone) = serving_engine();
+        let (second, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("a second terminal");
+        let seat = owners.take_seat(Some(&page("a")), "s1-slot");
+        owners.may_write("s1-slot", seat.id(), Some(FIREFOX), || {});
+        let moved = vec![second.clone(), first.clone(), standalone.clone()];
+        let terminal_order = RowChange::TerminalOrder(moved.clone());
+        let sort = || {
+            crate::config_effective::agent_sort_name(crate::config_effective::effective_agent_sort(
+                &engine.config.ui.agent_sort,
+            ))
+            .to_string()
+        };
+        let sidebar_order = RowChange::SidebarOrder(Box::new(crate::wire::SidebarOrder {
+            expected_session_ids: vec!["s1".to_string()],
+            expected_terminal_ids: engine.terminal_views().into_iter().map(|t| t.id).collect(),
+            expected_sort: sort(),
+            session_ids: vec!["s1".to_string()],
+            terminal_ids: moved,
+            placements: Vec::new(),
+            sort: sort(),
+        }));
+        for change in [terminal_order, sidebar_order] {
+            let refused =
+                asked_by(&mut engine, &[page("b")], &change).expect_err("not the driver");
+            assert!(
+                refused.contains("would also change the agent \"s1-title\""),
+                "{change:?}: {refused}"
+            );
+            assert!(
+                !refused.contains("This agent is being driven"),
+                "{change:?}: the refusal claims the request named the agent: {refused}"
+            );
+        }
     }
 
     #[test]
