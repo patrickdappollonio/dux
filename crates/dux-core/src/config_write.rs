@@ -159,16 +159,25 @@ pub(crate) fn write_config_atomic(
 fn auth_problem_identities(raw: &str) -> std::collections::BTreeSet<String> {
     crate::config::auth_problems_of(raw)
         .into_iter()
-        .map(|problem| {
-            // A line the sentence names is no part of what the problem is.
-            let without_positions: String = problem
-                .message
-                .chars()
-                .filter(|c| !c.is_ascii_digit())
-                .collect();
-            format!("{:?}:{without_positions}", problem.keys)
-        })
+        .map(|problem| auth_problem_identity(&problem))
         .collect()
+}
+
+/// What one `[server.auth]` problem is known by. A list entry by its id, which
+/// carries the entry's own text: its sentence names its position, so two entries
+/// read as one without it. Anything else by its settings and its sentence with
+/// the digits taken out, because a line the sentence names is no part of what the
+/// problem is.
+fn auth_problem_identity(problem: &crate::config_auth::Problem) -> String {
+    if problem.kind == crate::config_auth::ProblemKind::ListEntry {
+        return problem.id.clone();
+    }
+    let without_positions: String = problem
+        .message
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect();
+    format!("{:?}:{without_positions}", problem.keys)
 }
 
 /// Refuse a write (`act`) that would ADD a `[server.auth]` problem: dux refuses
@@ -185,14 +194,7 @@ fn check_auth_added_by(path: &Path, before: Option<&str>, contents: &str, act: &
         // by a line: the result is dux's text, which was never written.
         let reason = crate::config::auth_problems_of(contents)
             .into_iter()
-            .filter(|problem| {
-                let without_positions: String = problem
-                    .message
-                    .chars()
-                    .filter(|c| !c.is_ascii_digit())
-                    .collect();
-                !had.contains(&format!("{:?}:{without_positions}", problem.keys))
-            })
+            .filter(|problem| !had.contains(&auth_problem_identity(problem)))
             .map(|problem| match problem.keys.first() {
                 Some(keys) => format!("a problem with {}", crate::config::shown_path("", keys)),
                 None => "a problem with the section".to_string(),
@@ -5580,6 +5582,29 @@ second_note = \"nowhere to go\"
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("password_hash = \"hunter2\""), "{after}");
         assert!(after.contains("copy_on_select = false"), "{after}");
+    }
+
+    /// A `[server.auth]` problem is known by its id, not by its sentence with
+    /// the digits taken out: two bad `blocked_addresses` entries whose sentences
+    /// differ only in digits are two problems, so the write adds one.
+    #[test]
+    fn a_write_that_adds_a_bad_blocked_address_beside_another_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[server.auth]\nblocked_addresses = [\"10.0.0.0/33\"]\n";
+        for added in [
+            // A different address, whose reason differs only in its limit.
+            "\"2001:db8::/129\"",
+            // A different address whose reason is the same.
+            "\"192.168.0.0/40\"",
+        ] {
+            let after = format!("[server.auth]\nblocked_addresses = [\"10.0.0.0/33\", {added}]\n");
+            let error = format!(
+                "{:#}",
+                check_auth_added_by(&path, Some(before), &after, "write").unwrap_err()
+            );
+            assert!(error.contains("blocked_addresses"), "{added}: {error}");
+        }
     }
 
     /// A save beside a `[server.auth]` mistake the user made logs it once,
