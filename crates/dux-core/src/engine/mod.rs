@@ -3671,7 +3671,7 @@ fn report_missing_pr_sync_worktrees(
     let guard = sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gone: Vec<(String, std::path::PathBuf)> = guard
+    let candidates: Vec<(String, std::path::PathBuf)> = guard
         .iter()
         .filter_map(|entry| {
             entry.discovery.as_ref().map(|discovery| {
@@ -3681,11 +3681,16 @@ fn report_missing_pr_sync_worktrees(
                 )
             })
         })
+        .collect();
+    drop(guard);
+    // The stat is off the plan's lock, so a folder on a slow mount cannot hold
+    // up the engine's own replacement of the plan.
+    let gone: Vec<(String, std::path::PathBuf)> = candidates
+        .into_iter()
         .filter(|(_, path)| {
             crate::git::directory_presence(path) == crate::git::DirectoryPresence::Missing
         })
         .collect();
-    drop(guard);
     for (session_id, path) in gone {
         report_missing_directory(tx, &session_id, &path);
     }
