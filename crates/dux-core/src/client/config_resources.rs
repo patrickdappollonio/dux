@@ -488,7 +488,8 @@ fn file_text(paths: &DuxPaths) -> String {
 /// Fails when `name` is not a valid environment variable name.
 pub fn check_env_name(name: &str) -> Result<(), CliError> {
     // An empty value passes every value check, so only the name is judged.
-    crate::config::check_global_env_var(name, "").map_err(|error| edit_failed(&error))
+    crate::config::check_global_env_var(name, "")
+        .map_err(|error| CliError::new(Exit::Usage, format!("{error:#}")))
 }
 
 /// `dux env set`. The value is never printed.
@@ -603,7 +604,7 @@ mod tests {
             wait: Some(Duration::from_secs(1)),
         };
         let refused = set_env(writer, "zz LEAK.x", "v").unwrap_err();
-        assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(refused.exit, Exit::Usage);
         assert!(!refused.message.contains("LEAK"), "{}", refused.message);
         assert!(
             fake.seen()

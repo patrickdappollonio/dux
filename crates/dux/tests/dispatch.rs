@@ -505,7 +505,7 @@ fn a_macro_or_env_change_with_no_terminal_and_no_yes_is_refused_and_writes_nothi
         // Refused before it is asked or sent, and never repeated.
         (
             &["env", "set", "zz LEAK.x", "--stdin", "--yes"][..],
-            1,
+            2,
             NOT_A_NAME,
         ),
         (&["env", "rm", "zz LEAK.x"][..], 3, UNCONFIRMED),
