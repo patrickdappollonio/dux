@@ -477,19 +477,22 @@ pub fn run_claimed_startup_command(
 
     let status = match result {
         Ok(outcome) => {
-            let write_result = write_log(&log_path, &run, &outcome);
-            if let Err(err) = write_result {
-                Err(format!("{err:#}"))
-            } else if outcome.success {
-                Ok(())
-            } else {
-                Err(format!(
+            let run_failure = (!outcome.success).then(|| {
+                format!(
                     "exit status {}",
                     outcome.code.map_or_else(
                         || "terminated by signal".to_string(),
-                        |code| code.to_string()
+                        |code| code.to_string(),
                     )
-                ))
+                )
+            });
+            match (write_log(&log_path, &run, &outcome), run_failure) {
+                (Err(write_error), Some(failure)) => Err(format!(
+                    "{failure} (its log was not kept: {write_error:#})"
+                )),
+                (Err(write_error), None) => Err(format!("{write_error:#}")),
+                (Ok(()), Some(failure)) => Err(failure),
+                (Ok(()), None) => Ok(()),
             }
         }
         Err(err) => {
@@ -504,8 +507,11 @@ pub fn run_claimed_startup_command(
                 stdout: String::new(),
                 stderr: format!("{err:#}"),
             };
-            let _ = write_log(&log_path, &run, &fallback);
-            Err(format!("{err:#}"))
+            let unlogged = write_log(&log_path, &run, &fallback)
+                .err()
+                .map(|write_error| format!(" (its log was not kept: {write_error:#})"))
+                .unwrap_or_default();
+            Err(format!("{err:#}{unlogged}"))
         }
     };
 
@@ -1218,6 +1224,39 @@ mod tests {
         assert!(log.contains("exit_code = 7"));
         assert!(log.contains("--- stderr ---"));
         assert!(log.contains("nope"));
+    }
+
+    /// A run that failed and whose log could not be written still reports the
+    /// failure that ended it, with the missing log beside it rather than in its
+    /// place.
+    #[test]
+    fn a_failed_run_reports_its_exit_status_beside_a_log_it_could_not_write() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+        let run = sleeper_run(
+            tmp.path(),
+            &format!(
+                "echo $$ > '{}'; sleep 1; exit 7",
+                tmp.path().join("pid.txt").display()
+            ),
+        );
+        let thread_paths = paths.clone();
+        let thread_registry = registry.clone();
+        let handle =
+            std::thread::spawn(move || run_startup_command(&thread_paths, run, &thread_registry));
+        wait_for_pid(&tmp.path().join("pid.txt"));
+        // The folder goes while the command runs, as it does when the disk is
+        // gone from under the log.
+        let dir = agent_log_dir(&paths, "project-1", "session-1");
+        fs::remove_dir_all(&dir).expect("delete the log folder before the log is written");
+
+        let result = handle.join().expect("run thread");
+
+        let err = result.status.expect_err("the command failed");
+        assert!(err.contains("exit status 7"), "{err}");
+        assert!(err.contains("its log was not kept"), "{err}");
+        assert!(!dir.exists(), "the log folder was not put back");
     }
 
     #[test]
