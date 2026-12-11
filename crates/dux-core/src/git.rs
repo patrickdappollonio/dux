@@ -7162,23 +7162,54 @@ pub fn file_bytes_at_head(worktree_path: &Path, path: &str) -> Result<Option<Vec
     Ok(Some(output.stdout))
 }
 
+/// How long asking git for a committed file's size may take: it reads only the
+/// object header, so a wedged filesystem or lock is what the bound is for.
+const BLOB_SIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The size in bytes of a file's blob at HEAD via `cat-file -s`, which reads the
 /// object header without inflating it, or `None` for a new file.
 ///
 /// # Errors
 ///
-/// Fails when git cannot be run or `cat-file -s` prints something other than a
-/// decimal size; a path absent at HEAD is `Ok(None)`.
+/// Fails when git cannot be run, does not answer within [`BLOB_SIZE_TIMEOUT`],
+/// or `cat-file -s` prints something other than a decimal size; a path absent
+/// at HEAD is `Ok(None)`.
 pub fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Option<u64>> {
-    let output = Command::new("git")
-        .args([
-            "-C",
-            worktree_path.to_string_lossy().as_ref(),
-            "cat-file",
-            "-s",
-            &format!("HEAD:{path}"),
-        ])
-        .output()?;
+    blob_size_at_head_within(worktree_path, path, BLOB_SIZE_TIMEOUT)
+}
+
+fn blob_size_at_head_within(
+    worktree_path: &Path,
+    path: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<u64>> {
+    let mut command = Command::new("git");
+    command.args([
+        "-C",
+        worktree_path.to_string_lossy().as_ref(),
+        "cat-file",
+        "-s",
+        &format!("HEAD:{path}"),
+    ]);
+    let output = match crate::bounded_command::run_command_with_timeout(
+        command,
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            return Err(anyhow!(
+                "git cat-file did not answer for {path} within {}s",
+                crate::duration_text::whole_seconds(timeout)
+            ));
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!("failed to run git cat-file for {path}: {err}"));
+        }
+    };
     if !output.status.success() {
         // Not present at HEAD (new/untracked file).
         return Ok(None);
@@ -12171,6 +12202,33 @@ mod tests {
             message.contains("timed out"),
             "the failure must say it did not answer: {message}"
         );
+    }
+
+    /// Asking for a committed file's size stops a git that does not answer, at
+    /// its bound, and says which path it was asking about. The read of a
+    /// committed file's first bytes asks this first, so that read is bounded
+    /// from its first git call.
+    #[test]
+    fn blob_size_at_head_stops_a_git_that_does_not_answer() {
+        let repo = init_test_repo();
+        let wt = add_worktree(repo.path(), "blob-size");
+        std::fs::write(wt.join("committed.txt"), "committed").unwrap();
+        let git = worktree_git(&wt);
+        git(&["add", "committed.txt"]);
+        git(&["commit", "-q", "-m", "committed"]);
+
+        let started = std::time::Instant::now();
+        let err = blob_size_at_head_within(&wt, "committed.txt", std::time::Duration::ZERO)
+            .expect_err("no git answers in no time");
+        let took = started.elapsed();
+
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "the ask was not stopped, it took {took:?}"
+        );
+        let message = format!("{err:#}");
+        assert!(message.contains("committed.txt"), "{message}");
+        assert!(message.contains("did not answer"), "{message}");
     }
 
     /// Every kind of uncommitted file the delete dialog warns about counts
