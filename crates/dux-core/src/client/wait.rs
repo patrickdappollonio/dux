@@ -210,10 +210,20 @@ impl Client {
         if reply.header(super::stated::ACCEPTED_HEADER)
             == Some(super::stated::ACCEPTED_WITHOUT_RECORD)
         {
-            let sentence = serde_json::from_slice::<serde_json::Value>(&reply.body)
+            let message = serde_json::from_slice::<serde_json::Value>(&reply.body)
                 .ok()
-                .and_then(|json| json.get("message")?.as_str().map(str::to_string))
-                .unwrap_or_else(|| super::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string());
+                .and_then(|json| json.get("message")?.as_str().map(str::to_string));
+            // A message from another machine's dux is quoted as a refusal's
+            // sentence is; this machine's own is kept as it wrote it.
+            let sentence = match message {
+                Some(message) if self.remote_name().is_some() => {
+                    super::connect::dux_quoted(&message).unwrap_or_else(|| {
+                        super::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string()
+                    })
+                }
+                Some(message) => message,
+                None => super::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string(),
+            };
             return Err(Refused {
                 accepted: true,
                 ..Refused::from(CliError::new(Exit::Unknown, sentence))
@@ -858,6 +868,47 @@ mod tests {
             "{}",
             unmarked.message
         );
+    }
+
+    /// The message of a reply that was accepted without a record is quoted as a
+    /// refusal's sentence is when it came from another machine's dux: one plain
+    /// line, with any run of line breaks folded into one space.
+    #[test]
+    fn a_change_accepted_without_its_record_quotes_a_foreign_message() {
+        use crate::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
+        };
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let body = serde_json::json!({ "message": "one\n\n\ntwo\u{2028}three" }).to_string();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/macros/odd?operation=1" => Reply::with_headers(                202,
+                &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                &body,
+            ),
+            _ => Reply::json(404, r#"{"error":"unknown"}"#),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path)
+            .unwrap()
+            .wording_as_remote();
+        let error = client
+            .change(Method::Put, "/api/v1/macros/odd", None)
+            .unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_ne!(error.message, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+        assert_eq!(error.message, "one two three");
     }
 
     #[test]

@@ -147,6 +147,16 @@ impl std::fmt::Debug for Client {
     }
 }
 
+impl Client {
+    /// The same client, wording its replies as a dux on another machine: the
+    /// wording is all that differs, so a test drives one stand-in for both.
+    #[cfg(test)]
+    pub(crate) fn wording_as_remote(mut self) -> Self {
+        self.remote = Some("work".to_string());
+        self
+    }
+}
+
 /// Reach `target` and check that it speaks this client's API. `lock_path`
 /// is this machine's `dux.lock`, read only for the local target.
 ///
@@ -766,16 +776,26 @@ fn quotable(text: &str, limit: usize) -> Option<String> {
     (trimmed.chars().count() <= limit && !trimmed.chars().any(char::is_control)).then_some(trimmed)
 }
 
-/// `text` as a sentence from another dux is quoted: bidi controls removed, each
-/// line break folded into a single space, cut at the dux limit and ending with an
-/// ellipsis when it was longer, and `None` for anything holding another control
-/// character.
-fn dux_quoted(text: &str) -> Option<String> {
-    let folded = crate::bidi::strip_bidi_controls(text.trim())
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>()
-        .join(" ");
+/// `text` as a sentence from another dux is quoted: bidi controls removed, any
+/// run of line breaks folded into a single space, cut at the dux limit and ending
+/// with an ellipsis when it was longer, and `None` for anything holding another
+/// control character.
+pub(crate) fn dux_quoted(text: &str) -> Option<String> {
+    let stripped = crate::bidi::strip_bidi_controls(text.trim());
+    let mut folded = String::with_capacity(stripped.len());
+    let mut in_breaks = false;
+    for ch in stripped.chars() {
+        // U+2028 and U+2029 are line breaks to a terminal but not controls.
+        if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            if !in_breaks {
+                folded.push(' ');
+                in_breaks = true;
+            }
+        } else {
+            folded.push(ch);
+            in_breaks = false;
+        }
+    }
     if folded.chars().any(char::is_control) {
         return None;
     }
@@ -1482,9 +1502,15 @@ mod tests {
         let cut = said(&message(&"c".repeat(MAX_QUOTED_SENTENCE_CHARS + 1)));
         assert_eq!(cut, format!("{}…", "c".repeat(MAX_QUOTED_SENTENCE_CHARS)));
         assert_eq!(cut.chars().count(), MAX_QUOTED_SENTENCE_CHARS + 1);
-        // A line break inside the sentence folds to a single space.
+        // A line break inside the sentence folds to a single space, and a run of
+        // them to the same one space; the line and paragraph separators are
+        // line breaks too.
         assert_eq!(said(&message("one\ntwo")), "one two");
         assert_eq!(said(&message("a\r\nb")), "a b");
+        assert_eq!(said(&message("a\n\nb")), "a b");
+        assert_eq!(said(&message("a\r\n\r\nb")), "a b");
+        assert_eq!(said(&message("a\u{2028}b")), "a b");
+        assert_eq!(said(&message("a\u{2029}\u{2028}b")), "a b");
         assert_eq!(said("one\ntwo"), "one two");
         // A control character falls back to the HTTP status, and a message dux
         // wrote that cannot be printed falls back to it rather than its error

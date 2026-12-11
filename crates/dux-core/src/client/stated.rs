@@ -165,48 +165,81 @@ pub fn project_no_answer_sentence(setting: &str) -> String {
     )
 }
 
-/// A request field in words, as a sentence names it.
-fn field_words(field: &str) -> &str {
+/// A request field in words, as a sentence names it; a field from a newer dux
+/// is quoted like a refusal's sentence, and one that cannot be printed stands in
+/// as `another field`.
+fn field_words(field: &str) -> String {
     match field {
-        "title" => "the name",
-        "provider" => "the provider",
-        "auto_reopen" | "auto_reopen_agents" => "the startup auto-reopen setting",
-        "startup_command" => "the startup command",
-        "env" => "the environment",
-        other => other,
+        "title" => "the name".to_string(),
+        "provider" => "the provider".to_string(),
+        "auto_reopen" | "auto_reopen_agents" => "the startup auto-reopen setting".to_string(),
+        "startup_command" => "the startup command".to_string(),
+        "env" => "the environment".to_string(),
+        other => super::connect::dux_quoted(other).unwrap_or_else(|| "another field".to_string()),
     }
 }
 
 /// `the a`, `the a and b`, or `the a, b and c` in words; `None` for no parts.
 /// Unknown tokens from a newer server stand in as `another part` / `other parts`.
 fn the_done_parts(parts: &[String]) -> Option<String> {
-    let mut words: Vec<&str> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
     let mut unknown = 0usize;
     for token in parts {
         if let Some(part) = DonePart::parse(token) {
-            words.push(part.words());
+            words.push(part.words().to_string());
         } else {
             unknown += 1;
         }
     }
     match unknown {
         0 => {}
-        1 => words.push("another part"),
-        _ => words.push("other parts"),
+        1 => words.push("another part".to_string()),
+        _ => words.push("other parts".to_string()),
     }
     join_words(&words)
 }
 
 /// `the a`, `the a and b`, `the a, b and c` in words; `None` for no fields.
 fn the_fields(fields: &[String]) -> Option<String> {
-    let words: Vec<&str> = fields.iter().map(|field| field_words(field)).collect();
+    let words: Vec<String> = fields.iter().map(|field| field_words(field)).collect();
     join_words(&words)
 }
 
-fn join_words(words: &[&str]) -> Option<String> {
+fn join_words(words: &[String]) -> Option<String> {
     match words {
         [] => None,
-        [one] => Some((*one).to_string()),
+        [one] => Some(one.clone()),
         [init @ .., last] => Some(format!("{} and {last}", init.join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field name from a newer dux is quoted as a refusal's sentence is, so a
+    /// line break inside it never reaches the sentence; one that cannot be
+    /// printed stands in as `another field`.
+    #[test]
+    fn an_unknown_field_is_quoted_like_a_refusals_sentence() {
+        assert_eq!(field_words("provider"), "the provider");
+        assert_eq!(field_words("new_field"), "new_field");
+        assert_eq!(field_words("new\n\nfield"), "new field");
+        assert_eq!(field_words("new\u{2028}field"), "new field");
+        assert_eq!(field_words("new\u{1b}field"), "another field");
+    }
+
+    /// The field and part lists keep an unknown token from reaching a sentence:
+    /// an unknown field is quoted, an unknown part stands in as `another part`.
+    #[test]
+    fn the_field_and_part_lists_quote_unknown_tokens() {
+        assert_eq!(
+            the_fields(&["new\nfield".to_string(), "provider".to_string()]),
+            Some("new field and the provider".to_string())
+        );
+        assert_eq!(
+            the_done_parts(&["new\npart".to_string(), "title".to_string()]),
+            Some("the name and another part".to_string())
+        );
     }
 }
