@@ -1,0 +1,3 @@
+[profile.ci]
+# A CI run reports every failure, not just the first one.
+fail-fast = false

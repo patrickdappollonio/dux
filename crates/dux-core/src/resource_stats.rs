@@ -621,6 +621,34 @@ mod tests {
         (stop, handles)
     }
 
+    /// Spawn `sh -c script` as its own process-group leader, so a background
+    /// process the script leaves behind goes with it when [`kill_shell_tree`]
+    /// signals the group; killing the leader alone would reparent the
+    /// background process and leave it running.
+    fn spawn_shell_tree(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt as _;
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .process_group(0)
+            .spawn()
+            .expect("failed to spawn sh child")
+    }
+
+    /// `SIGKILL` the shell's process group and reap the shell. `ESRCH` means
+    /// the group is already gone, which is the outcome wanted; any other error
+    /// would leave part of the tree running, so the test fails.
+    fn kill_shell_tree(child: &mut std::process::Child) {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let group =
+            Pid::from_raw(child.id().cast_signed()).expect("a child pid fits in a signed pid");
+        match kill_process_group(group, Signal::KILL) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            Err(error) => panic!("failed to kill the shell's process group: {error}"),
+        }
+        child.wait().expect("failed to reap the shell process");
+    }
+
     fn fresh_system() -> sysinfo::System {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         let mut sys = System::new();
@@ -827,11 +855,7 @@ mod tests {
         // `sleep 3 &` backgrounds sleep as a real forked child of the `sh`
         // process (not an exec-replace), guaranteeing a genuine grandchild of
         // the test process; `wait` keeps `sh` alive until sleep exits.
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 3 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 3 & wait");
 
         std::thread::sleep(Duration::from_millis(300));
         let sys = fresh_system();
@@ -850,8 +874,7 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         let (grandchild_pid, _) = grandchild.expect(
             "the sh process must have forked a real sleep grandchild; \
@@ -1103,11 +1126,7 @@ mod tests {
         // has thread entries available to wrongly inflate it.
         let (stop, handles) = spin_threads(4);
 
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 5 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 5 & wait");
         let root_pid = std::process::id();
 
         std::thread::sleep(Duration::from_millis(300));
@@ -1119,8 +1138,7 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         assert!(
             count <= 10,
@@ -1147,8 +1165,6 @@ mod tests {
     /// a multi-threaded burn is never clamped at 100.
     #[test]
     fn cpu_reads_high_for_a_burning_tree_and_near_zero_for_an_idle_one() {
-        use std::os::unix::process::CommandExt;
-
         let _guard = CHILD_PROCESS_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1156,17 +1172,8 @@ mod tests {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         // Four spinning subshells under one `sh`: a real multi-process tree
         // whose aggregate must exceed 100% on a box with cores to spare.
-        //
-        // `process_group(0)` makes `sh` its own group leader (pgid == its pid)
-        // so the whole burn can be killed as a group. Killing `sh` alone does
-        // NOT stop the subshells: they are reparented to init and keep
-        // spinning for the rest of the suite.
-        let mut burner = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("for i in 1 2 3 4; do (while :; do :; done) & done; wait")
-            .process_group(0)
-            .spawn()
-            .expect("failed to spawn burner tree");
+        let mut burner =
+            spawn_shell_tree("for i in 1 2 3 4; do (while :; do :; done) & done; wait");
         let mut idler = std::process::Command::new("sleep")
             .arg("10")
             .spawn()
@@ -1182,13 +1189,8 @@ mod tests {
         let (idle_cpu, _, _, _) = aggregate_tree(&sys, sysinfo::Pid::from_u32(idler_pid));
 
         // Kill the burners before asserting: a panic must not leave four
-        // spinning shells behind for the rest of the suite. The negative pid
-        // targets the whole process group, subshells included.
-        let _ = std::process::Command::new("kill")
-            .args(["-9", "--", &format!("-{burner_pid}")])
-            .status();
-        let _ = burner.kill();
-        let _ = burner.wait();
+        // spinning shells behind for the rest of the suite.
+        kill_shell_tree(&mut burner);
         let _ = idler.kill();
         let _ = idler.wait();
 
@@ -1269,19 +1271,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 5 & wait")
-            .spawn()
-            .expect("failed to spawn sh child");
+        let mut child = spawn_shell_tree("sleep 5 & wait");
         let root_pid = child.id();
 
         std::thread::sleep(Duration::from_millis(300));
         let sys = fresh_system();
         let (cpu, rss, count, children) = aggregate_tree(&sys, sysinfo::Pid::from_u32(root_pid));
 
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_shell_tree(&mut child);
 
         let stats = ResourceStats {
             id: Some("s1".into()),

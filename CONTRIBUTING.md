@@ -151,13 +151,27 @@ Two practical consequences:
 
 ## Checks
 
-From the repo root:
+Rust tests run through [cargo-nextest](https://nexte.st/). Install the version
+CI pins:
+
+```bash
+curl -LsSf https://get.nexte.st/0.9.152/linux | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
+```
+
+On macOS, use `/mac` instead of `/linux` in the address. Then, from the repo
+root:
 
 ```bash
 cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+cargo nextest run --workspace
+cargo test --doc --workspace
 ```
+
+`.config/nextest.toml` holds the runner's settings: CI runs the tests with
+`--profile ci`, which keeps going after a failure instead of stopping at the
+first. nextest runs each test in its own process and does not run documentation
+tests, so the last command is separate.
 
 From `crates/dux-web/web`:
 
