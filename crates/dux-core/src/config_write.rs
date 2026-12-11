@@ -2509,10 +2509,11 @@ fn patch_table_str(doc: &mut DocumentMut, section: &str, key: &str, value: &str)
     table[key] = toml_edit::value(value);
 }
 
-/// Write the setting when it has a value. A setting the file never had and memory
-/// holds none of gets no line, so it reads back unset rather than as an empty one.
+/// Write the setting when it has a value, and remove a line the file still has
+/// when it holds none: a setting reads back unset rather than as an old one.
 fn patch_table_opt_str(doc: &mut DocumentMut, section: &str, key: &str, value: Option<&str>) {
     let Some(value) = value else {
+        remove_table_key(doc, section, key);
         return;
     };
     let table = ensure_table(doc, section);
@@ -5585,6 +5586,36 @@ second_note = \"nowhere to go\"
         let after = std::fs::read_to_string(&path).expect("read");
         assert!(!after.contains("start_directory"), "{after}");
         let parsed: Config = toml::from_str(&after).expect("valid");
+        assert_eq!(parsed.ui.left_width_pct, 31, "{after}");
+    }
+
+    /// A save whose memory holds no `[defaults] start_directory` or
+    /// `standalone_agents_directory` removes the lines the file still has, so
+    /// reading it back gives both as unset.
+    #[test]
+    fn a_save_removes_an_optional_directory_it_holds_none_of() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let before = "[defaults]\nstart_directory = \"/x\"\n\
+                      standalone_agents_directory = \"/agents\"\n\n[ui]\nleft_width_pct = 20\n";
+        std::fs::write(&path, before).expect("seed");
+        let mut ours = crate::config::config_from_text_as_written(before).expect("the file loads");
+        assert_eq!(ours.defaults.start_directory.as_deref(), Some("/x"));
+        assert_eq!(
+            ours.defaults.standalone_agents_directory.as_deref(),
+            Some("/agents")
+        );
+        ours.defaults.start_directory = None;
+        ours.defaults.standalone_agents_directory = None;
+        ours.ui.left_width_pct = 31;
+        patch_config_file_with(&path, &ours, Durability::NoFsync).expect("the save lands");
+
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert!(!after.contains("start_directory"), "{after}");
+        assert!(!after.contains("standalone_agents_directory"), "{after}");
+        let parsed: Config = toml::from_str(&after).expect("valid");
+        assert_eq!(parsed.defaults.start_directory, None, "{after}");
+        assert_eq!(parsed.defaults.standalone_agents_directory, None, "{after}");
         assert_eq!(parsed.ui.left_width_pct, 31, "{after}");
     }
 
