@@ -347,8 +347,8 @@ pub enum RemovedFolder {
 pub struct FolderKept {
     /// Whether anything in it was deleted before dux stopped.
     pub deleted_some: bool,
-    /// Where another filesystem is mounted, relative to the folder dux was
-    /// deleting (empty for the folder itself), when that is why dux stopped.
+    /// Where another filesystem is mounted, relative to the path dux was asked
+    /// about (empty for that path itself), when that is why dux stopped.
     pub mounted: Option<PathBuf>,
     /// Why, as the end of a sentence about the folder.
     pub reason: StatusText,
@@ -645,10 +645,11 @@ fn find_mount_inside(
     filesystem_of: FilesystemOf<'_>,
 ) -> Result<(), FolderKept> {
     let unreadable = |at: &Path, err| {
-        FolderKept::untouched(format!(
-            "dux could not read inside {} ({err})",
-            at.display()
-        ))
+        FolderKept::untouched(if at.as_os_str().is_empty() {
+            format!("dux could not read what is inside it ({err})")
+        } else {
+            format!("dux could not read inside {} ({err})", at.display())
+        })
     };
     let names = entry_names(dir).map_err(|err| unreadable(at, err))?;
     for name in names {
