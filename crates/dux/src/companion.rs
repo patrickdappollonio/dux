@@ -36,6 +36,15 @@ impl WebCompanion {
         self.server.as_mut().filter(|server| server.serves_web())
     }
 
+    /// How many requests the control socket has begun handling, for a test that
+    /// must know the serve started on one before it stops.
+    #[cfg(test)]
+    fn control_requests_started(&self) -> usize {
+        self.server
+            .as_ref()
+            .map_or(0, BackgroundServer::control_requests_started)
+    }
+
     /// Stop the core there is, letting the control socket finish what it
     /// already accepted on the caller's thread: the terminal UI is leaving, so
     /// no later turn will do it.
@@ -918,6 +927,7 @@ mod tests {
         let socket = scratch.path().join("dux.sock");
         let mut companion = WebCompanion::new();
         start_companion_on_loopback(&mut companion, &mut engine);
+        let started = companion.control_requests_started();
         let slow_body = control_request_with_a_body_still_arriving(&socket);
         let change = control_request_with_body(
             &socket,
@@ -925,7 +935,14 @@ mod tests {
             "/api/v1/ui/changes-pane",
             r#"{"visible":false}"#,
         );
-        std::thread::sleep(Duration::from_millis(100));
+        // A request the serve has not begun handling before the stop is handed
+        // to the next core, so wait for it to have begun on both: the body that
+        // never arrives, and the change.
+        let wait = Instant::now() + Duration::from_secs(10);
+        while companion.control_requests_started() < started + 2 {
+            assert!(Instant::now() < wait, "the change never reached the serve");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         companion.stop(&mut engine);
         let deadline = Instant::now() + Duration::from_secs(10);

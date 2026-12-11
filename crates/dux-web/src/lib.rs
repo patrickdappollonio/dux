@@ -2225,7 +2225,7 @@ struct ControlLeg {
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     /// How many requests this leg has begun handling.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     started: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -2239,9 +2239,9 @@ impl ControlLeg {
     ) -> Option<Self> {
         let (stop, own_lane) = tokio::sync::watch::channel(false);
         let parent_lane = shutdown.subscribe();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let app = control_socket::counting_requests(app, Arc::clone(&started));
         match control_socket::spawn_control_leg(
             app,
@@ -2251,7 +2251,7 @@ impl ControlLeg {
             Ok(task) => Some(Self {
                 stop,
                 task,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 started,
             }),
             Err(err) => {
@@ -2585,7 +2585,7 @@ impl ServeCore {
 
     /// How many requests the control socket has begun handling, for a test that
     /// must know one is in flight before it hands the core over.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn control_requests_started(&self) -> usize {
         self.control.as_ref().map_or(0, |control| {
             control.started.load(std::sync::atomic::Ordering::Relaxed)

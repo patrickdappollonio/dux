@@ -158,7 +158,7 @@ pub fn listener_of(engine: &dux_core::engine::Engine) -> Option<std::os::unix::n
 
 /// `app`, counting into `started` every request it begins handling: a request
 /// counted there is one a graceful stop finishes rather than closes unread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn counting_requests(
     app: Router,
     started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -166,7 +166,7 @@ pub(crate) fn counting_requests(
     app.layer(axum::middleware::from_fn_with_state(started, count_started))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn count_started(
     axum::extract::State(started): axum::extract::State<
         std::sync::Arc<std::sync::atomic::AtomicUsize>,

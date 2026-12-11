@@ -426,8 +426,8 @@ impl BackgroundServer {
     }
 
     /// How many requests the control socket has begun handling.
-    #[cfg(test)]
-    pub(crate) fn control_requests_started(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn control_requests_started(&self) -> usize {
         self.core.control_requests_started()
     }
 
