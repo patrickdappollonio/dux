@@ -331,20 +331,85 @@ pub(crate) fn config_admission(memory: &Config, candidate: &Config) -> Admission
     {
         keys.push(InFlightKey::ProviderList);
     }
-    let settings = |config: &Config| {
-        let mut rest = config.clone();
-        rest.projects = Vec::new();
-        rest.macros = crate::config::MacrosConfig::default();
-        rest.env = std::collections::BTreeMap::new();
-        rest.providers = crate::config::ProvidersConfig::default();
-        rest.defaults.provider = String::new();
-        serde_json::to_value(rest).unwrap_or(serde_json::Value::Null)
-    };
-    changed_settings(&settings(memory), &settings(candidate), "", &mut keys);
+    let settings = |config: &Config| serde_json::to_value(settings_only(config));
+    match (settings(memory), settings(candidate)) {
+        (Ok(memory_settings), Ok(candidate_settings)) => {
+            changed_settings(&memory_settings, &candidate_settings, "", &mut keys);
+        }
+        // A comparison that cannot be made must not pass for "nothing changed":
+        // say why, and hold every setting a save can carry, so the save is
+        // admitted only beside a change to something else.
+        (memory_settings, candidate_settings) => {
+            let error = memory_settings
+                .err()
+                .or_else(|| candidate_settings.err())
+                .map_or_else(
+                    || "the comparison failed".to_string(),
+                    |error| error.to_string(),
+                );
+            crate::logger::warn(&format!(
+                "could not compare the config's settings, so the save holds every one of \
+                 them: {error}"
+            ));
+            keys.extend(
+                every_setting_path(memory, candidate)
+                    .into_iter()
+                    .map(InFlightKey::ConfigSetting),
+            );
+        }
+    }
     let holds: Vec<Hold> = keys.into_iter().map(Hold::exclusive).collect();
     Admission {
         wants: holds.clone(),
         takes: holds,
+    }
+}
+
+/// `config` without the parts a save holds as one thing of their own: the
+/// project list, the macros, the global environment, the providers and the
+/// default provider.
+fn settings_only(config: &Config) -> Config {
+    let mut rest = config.clone();
+    rest.projects = Vec::new();
+    rest.macros = crate::config::MacrosConfig::default();
+    rest.env = std::collections::BTreeMap::new();
+    rest.providers = crate::config::ProvidersConfig::default();
+    rest.defaults.provider = String::new();
+    rest
+}
+
+/// The key of every setting that `a` or `b` can change, for a comparison that
+/// cannot be made: every path a config's structure produces, and every entry of
+/// the one table whose keys are the user's.
+fn every_setting_path(a: &Config, b: &Config) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Ok(value) = serde_json::to_value(settings_only(&Config::default())) {
+        collect_setting_paths(&value, "", &mut paths);
+    }
+    for name in a.keys.bindings.keys().chain(b.keys.bindings.keys()) {
+        let path = format!("keys.bindings.{name}");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// Push `path` and the path of everything under it in `value`.
+fn collect_setting_paths(value: &serde_json::Value, path: &str, paths: &mut Vec<String>) {
+    if !path.is_empty() {
+        paths.push(path.to_string());
+    }
+    let Some(object) = value.as_object() else {
+        return;
+    };
+    for (name, inner) in object {
+        let inner_path = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}")
+        };
+        collect_setting_paths(inner, &inner_path, paths);
     }
 }
 
