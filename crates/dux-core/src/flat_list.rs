@@ -266,11 +266,23 @@ fn interleave_terminals(
         }
         place(&mut rows, &mut placed, Some(session.id.as_str()));
     }
+    // Grouped by anchor in the order each anchor first appears, as the web's
+    // `byAnchor` map is, so two anchors whose agents are both gone come out
+    // the same on both surfaces; within a group the incoming order stays.
+    let mut anchor_rank: std::collections::HashMap<Option<&str>, usize> =
+        std::collections::HashMap::new();
+    let mut orphans: Vec<(usize, usize)> = Vec::new();
     for &t in &visible {
-        if !placed[t] {
-            rows.push(FlatRow::Terminal(t));
+        if placed[t] {
+            continue;
         }
+        let anchor = terminals[t].after_agent.as_deref();
+        let next = anchor_rank.len();
+        let rank = *anchor_rank.entry(anchor).or_insert(next);
+        orphans.push((rank, t));
     }
+    orphans.sort_by_key(|&(rank, _)| rank);
+    rows.extend(orphans.into_iter().map(|(_, t)| FlatRow::Terminal(t)));
     rows
 }
 
