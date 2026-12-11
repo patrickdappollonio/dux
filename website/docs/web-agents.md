@@ -468,8 +468,8 @@ Where each box starts depends on whether dux can prove the branch is its own:
   tell, with a line saying which.
 - **The second box is ticked** only when every branch in it is one dux created for this agent.
   Any other branch leaves it unticked, and the line under it names the ones dux cannot vouch
-  for. A branch created after the agent started is one of those, because another worktree
-  may have made it.
+  for. A branch created after the agent started is one of those: dux did not make it, and
+  the agent itself or something else working in the repository may have.
 
 Under the boxes one line says what deleting the branches ticked right now loses: their commits
 on no remote and no local branch that stays. In a repository with no remote, the line says so
