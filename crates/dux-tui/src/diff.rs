@@ -352,10 +352,30 @@ fn load_diff_sides(
     theme: &AppTheme,
 ) -> Result<LoadedDiffSides> {
     match source {
-        DiffSource::Git => Ok(LoadedDiffSides::Bytes(
-            crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default(),
-            working_tree_bytes(worktree_path, rel_path)?,
-        )),
+        DiffSource::Git => {
+            // The committed side is buffered whole below, so its size is asked
+            // first, from the object header: a blob past the cap is a pair past
+            // it whatever the working copy holds, and the pane shows the same
+            // patch head it shows for any pair that large.
+            let limit = u64::try_from(DIFF_REFUSE_ABOVE_BYTES).unwrap_or(u64::MAX);
+            if let Some(head) = dux_core::git::blob_size_at_head(worktree_path, rel_path)?
+                && head > limit
+            {
+                let new_size = std::fs::symlink_metadata(worktree_path.join(rel_path))
+                    .map_or(0, |meta| meta.len());
+                return Ok(LoadedDiffSides::Early(head_diff_output(
+                    worktree_path,
+                    rel_path,
+                    usize::try_from(head).unwrap_or(usize::MAX),
+                    usize::try_from(new_size).unwrap_or(usize::MAX),
+                    theme,
+                )));
+            }
+            Ok(LoadedDiffSides::Bytes(
+                crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default(),
+                working_tree_bytes(worktree_path, rel_path)?,
+            ))
+        }
         DiffSource::PlainFolder => {
             let max_bytes = u64::try_from(DIFF_REFUSE_ABOVE_BYTES).unwrap_or(u64::MAX);
             match dux_core::diff::plain_file_bytes(worktree_path, rel_path, max_bytes) {
@@ -1801,6 +1821,81 @@ mod tests {
             styles[5],
             Style::default().fg(theme.diff_add).bg(theme.diff_add_bg),
             "an added line, not a header"
+        );
+    }
+
+    /// A file whose committed blob is already past [`DIFF_REFUSE_ABOVE_BYTES`] is
+    /// judged by its object header, not by its content: here the blob has lost
+    /// everything past the header, so a read of it cannot answer with content,
+    /// and the pane still says which sizes it refused.
+    #[test]
+    fn a_committed_file_past_the_limit_is_judged_without_reading_its_blob() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = setup_text_repo("big.txt", "small\n", "small\n");
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let big = vec![b'a'; DIFF_REFUSE_ABOVE_BYTES + 1];
+        std::fs::write(repo.join("big.txt"), &big).unwrap();
+        git(&["add", "big.txt"]);
+        git(&["commit", "-m", "big"]);
+        let oid = git(&["rev-parse", "HEAD:big.txt"]);
+        let object = repo
+            .join(".git")
+            .join("objects")
+            .join(&oid[..2])
+            .join(&oid[2..]);
+        // The committed blob keeps only enough to hold its header: `cat-file -s`
+        // still answers, while `cat-file -p` cannot produce the content.
+        let head: Vec<u8> = std::fs::read(&object)
+            .unwrap()
+            .into_iter()
+            .take(256)
+            .collect();
+        std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&object, head).unwrap();
+        std::fs::remove_file(repo.join("big.txt")).unwrap();
+
+        let output = git_diff(
+            repo,
+            "big.txt",
+            &AppTheme::default_dark(),
+            &SyntaxCache::new(),
+            LineNumbers::Hidden,
+            4,
+        )
+        .unwrap();
+
+        let rendered: Vec<String> = output
+            .lines
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("File too large to diff.")),
+            "the pane must refuse it by size, got {:?}",
+            &rendered[..rendered.len().min(6)]
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains(&format!("Old size: {} bytes", big.len()))),
+            "the refusal must carry the committed blob's size, got {:?}",
+            &rendered[..rendered.len().min(6)]
         );
     }
 
