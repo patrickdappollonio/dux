@@ -2539,7 +2539,8 @@ pub(crate) fn forget_missing_worktree_registration(
     let repo = repo_path.to_string_lossy();
     let listed = Command::new("git")
         .args(["-C", repo.as_ref(), "worktree", "list", "--porcelain", "-z"])
-        .output()?;
+        .output()
+        .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
@@ -2571,7 +2572,16 @@ pub(crate) fn forget_missing_worktree_registration(
     if gone_but_locked {
         command.arg("--force");
     }
-    let output = command.args(["--", path.as_ref()]).output()?;
+    let output = command
+        .args(["--", path.as_ref()])
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to remove the worktree at {} in {}",
+                target.path.display(),
+                repo_path.display()
+            )
+        })?;
     if !output.status.success() {
         return Err(anyhow!(
             "git worktree remove failed: {}",
@@ -3333,7 +3343,14 @@ fn registration_at(repo_path: &Path, worktree_path: &Path) -> Result<bool> {
         .arg("-C")
         .arg(repo_path)
         .args(["worktree", "list", "--porcelain", "-z"])
-        .output()?;
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to read the registration of {} in {}",
+                worktree_path.display(),
+                repo_path.display()
+            )
+        })?;
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
@@ -3740,7 +3757,13 @@ fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDele
             "--",
             branch_name,
         ])
-        .output()?;
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to force-delete branch {branch_name} in {}",
+                repo_path.display()
+            )
+        })?;
     if output.status.success() {
         return Ok(BranchDeletion::Deleted);
     }
@@ -3782,7 +3805,8 @@ pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<
             "--format=%(objectname) %(refname)",
             &reference,
         ])
-        .output()?;
+        .output()
+        .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(anyhow!(
             "{}",
