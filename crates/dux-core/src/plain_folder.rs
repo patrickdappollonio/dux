@@ -672,6 +672,7 @@ fn open_list_dir(folder: &Path, rel_dir: &str) -> Result<OwnedFd, PlainFolderLis
     )
     .map_err(|err| match err {
         Errno::NOENT => PlainFolderListError::NotFound,
+        Errno::NOTDIR => PlainFolderListError::NotADirectory,
         err => PlainFolderListError::Io(err.into()),
     })?;
     let segments: Vec<&str> = rel_dir.split('/').filter(|s| !s.is_empty()).collect();
