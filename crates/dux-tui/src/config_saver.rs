@@ -125,7 +125,7 @@ mod tests {
 
     /// The worker built the list but could not save it back: the reload,
     /// whose sync may already have written, still answers with its config and
-    /// leaves the list to the apply.
+    /// hands back no list.
     #[test]
     fn a_reload_whose_project_list_cannot_be_saved_still_answers_with_its_config() {
         let dir = tempfile::tempdir().unwrap();

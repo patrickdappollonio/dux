@@ -12374,8 +12374,9 @@ leading_branch = "main"
         assert!(!app.engine.reloading, "no third reload is asked for");
     }
 
-    /// The same fallback writes no file either: the store is brought in line by the
-    /// next save, never by the thread that draws the screen.
+    /// The same fallback writes no file either: the list in the store and the file
+    /// is the follow-up reload's worker's to save, never the thread that draws the
+    /// screen's.
     #[test]
     fn a_reload_without_a_worker_project_list_writes_no_config_file() {
         let mut app = test_support::test_app(test_support::default_bindings());

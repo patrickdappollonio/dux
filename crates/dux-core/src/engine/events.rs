@@ -3812,8 +3812,9 @@ impl Engine {
         &mut self,
         result: Result<crate::worker::ReloadedConfig, String>,
     ) -> EventReaction {
-        // The projects the worker built wait for the apply of its config; a
-        // reload with none leaves that apply to build them.
+        // The projects the worker built wait for the apply of its config. When
+        // it built none, `dux server`'s apply builds them, and the terminal UI
+        // keeps the list on screen and asks for another reload.
         let result = result.map(|reloaded| {
             if let Some(reload) = &mut self.reloaded_projects {
                 reload.built = reloaded.projects;
