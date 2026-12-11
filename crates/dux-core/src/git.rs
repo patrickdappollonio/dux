@@ -7164,6 +7164,11 @@ pub fn file_bytes_at_head(worktree_path: &Path, path: &str) -> Result<Option<Vec
 
 /// The size in bytes of a file's blob at HEAD via `cat-file -s`, which reads the
 /// object header without inflating it, or `None` for a new file.
+///
+/// # Errors
+///
+/// Fails when git cannot be run or `cat-file -s` prints something other than a
+/// decimal size; a path absent at HEAD is `Ok(None)`.
 pub fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Option<u64>> {
     let output = Command::new("git")
         .args([
