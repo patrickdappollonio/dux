@@ -1172,10 +1172,21 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
             ]));
         }
     }
-    let branch = crate::git::current_branch_opt(dest)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let branch = match crate::git::current_branch_opt(dest) {
+        Ok(checked_out) => checked_out.unwrap_or_default(),
+        Err(error) => {
+            return Err(CloneOutcome::Kept(crate::status_text![
+                "Cloned ",
+                n(address),
+                " into ",
+                n(dest.display()),
+                format!(
+                    ", but git could not read the branch it checked out ({error:#}), so dux did \
+                     not add it as a project. The clone is still there: use Add project on it."
+                )
+            ]));
+        }
+    };
     let leading_branch =
         project_base_for_add(dest, Some(&branch), DefaultCheckout::StayOnCurrent).into_branch();
     // A pull request's create decides for itself what to do with a branch of
