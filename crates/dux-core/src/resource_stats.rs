@@ -262,7 +262,11 @@ fn aggregate_proc_tree(nodes: &[ProcNode], root: u32) -> (f32, u64, usize, Vec<P
     children.sort_by_key(|b| std::cmp::Reverse(b.rss_bytes));
     // The row's own process must survive the cap, or its breakdown loses the
     // process the row is about.
-    if let Some(at) = children.iter().position(|c| c.is_root).filter(|at| *at >= 10) {
+    if let Some(at) = children
+        .iter()
+        .position(|c| c.is_root)
+        .filter(|at| *at >= 10)
+    {
         let root = children.remove(at);
         children.truncate(9);
         children.push(root);

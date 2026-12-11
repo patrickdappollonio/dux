@@ -400,12 +400,20 @@ mod tests {
             ghostty_resources_dir: true,
             ..HostEnvProbe::default()
         };
-        let id = resolve_identity(TerminalIdentityMode::Ghostty, SurfaceKind::WebHeadless, &probe);
+        let id = resolve_identity(
+            TerminalIdentityMode::Ghostty,
+            SurfaceKind::WebHeadless,
+            &probe,
+        );
         assert!(has_set(&id, "TERM_PROGRAM_VERSION", GHOSTTY_VERSION));
         assert!(!has_set(&id, "TERM_PROGRAM_VERSION", "3.5a"));
 
         probe.term_program = Some("ghostty".to_string());
-        let id = resolve_identity(TerminalIdentityMode::Ghostty, SurfaceKind::WebHeadless, &probe);
+        let id = resolve_identity(
+            TerminalIdentityMode::Ghostty,
+            SurfaceKind::WebHeadless,
+            &probe,
+        );
         assert!(
             has_set(&id, "TERM_PROGRAM_VERSION", "3.5a"),
             "a ghostty host's own version is passed on"

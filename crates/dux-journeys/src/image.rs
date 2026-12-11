@@ -572,10 +572,8 @@ mod tests {
     /// built from, so a newer one of either makes an older binary stale.
     #[test]
     fn a_workspace_manifest_newer_than_the_crates_makes_the_binary_stale() {
-        let root = std::env::temp_dir().join(format!(
-            "dux-journeys-newest-source-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("dux-journeys-newest-source-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("crates/dux-core/src")).unwrap();
         let source = root.join("crates/dux-core/src/lib.rs");
