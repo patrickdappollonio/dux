@@ -1068,7 +1068,7 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
         let _ = writeln!(
             out,
             "In your own order (dux agents prs sort {} auto goes back).",
-            agent.name()
+            agent.id
         );
     }
     Ok(out)
@@ -6631,7 +6631,7 @@ mod pull_request_tests {
         );
         assert_eq!(
             lines[7],
-            "In your own order (dux agents prs sort store-tab-rows auto goes back)."
+            "In your own order (dux agents prs sort a1 auto goes back)."
         );
 
         let json: Value =
