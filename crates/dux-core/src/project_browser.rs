@@ -852,16 +852,16 @@ mod tests {
     #[test]
     fn resolve_start_dir_expands_a_tilde_directory_under_home() {
         let home = home::home_dir().expect("a home directory");
-        let dir = tempfile::tempdir_in(&home).expect("a tempdir under the home directory");
-        let name = dir
-            .path()
-            .file_name()
-            .expect("the tempdir's name")
-            .to_string_lossy()
-            .into_owned();
+        // A nested name is expanded under the home directory without being
+        // created there: nothing is written inside the real home.
+        assert_eq!(
+            expand_home_prefix("~/a/start/dir"),
+            home.join("a/start/dir")
+        );
         let mut config = Config::default();
-        config.defaults.start_directory = Some(format!("~/{name}"));
-        assert_eq!(resolve_start_dir(&config), dir.path());
+        // `~/` is the home directory itself, which exists, so it resolves.
+        config.defaults.start_directory = Some("~/".to_string());
+        assert_eq!(resolve_start_dir(&config), home);
         // A bare `~` is the home directory itself.
         config.defaults.start_directory = Some("~".to_string());
         assert_eq!(resolve_start_dir(&config), home);
