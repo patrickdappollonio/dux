@@ -165,7 +165,7 @@ pub fn list_manageable_worktrees_with_busy(
                 Ok(true) => DirtyState::Dirty,
                 Ok(false) => DirtyState::Clean,
                 Err(err) => {
-                    let reason = format!("{err:#}");
+                    let reason = git::unpushed_count_failure_reason(&err);
                     crate::logger::warn(&format!(
                         "could not check the worktree at {} for uncommitted changes: {reason}",
                         entry.path.display()
@@ -1105,6 +1105,31 @@ mod tests {
                 .any(|line| line.contains(reason) && line.contains("free")),
             "the failure names the worktree in dux.log: {logged:?}"
         );
+    }
+
+    /// A `git status` that failed with more than one line is reported as one
+    /// line worded the way a failed unpushed count's reason is: git's own
+    /// `fatal:` or `error:` line, never its whole stderr run together.
+    #[test]
+    fn a_worktree_git_cannot_check_reports_gits_one_line() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, worktree) = real_repo(root.path());
+        // Corrupt the worktree's index so `git status` prints an `error:` line
+        // and then a `fatal:` one.
+        let linked = fs::read_to_string(worktree.join(".git")).unwrap();
+        let gitdir = PathBuf::from(linked.trim().trim_start_matches("gitdir: "));
+        fs::write(gitdir.join("index"), vec![0_u8; 200]).unwrap();
+        let ops = WorktreeOps::new();
+        let (listed, _logged) = crate::logger::capture_for_test(|| {
+            list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+        });
+        let rows = listed.expect("the worktree is still listed");
+        let row = rows
+            .iter()
+            .find(|row| row.path == worktree.canonicalize().unwrap())
+            .expect("the worktree is listed");
+        let reason = row.dirty.unchecked_reason().expect("the reason is kept");
+        assert_eq!(reason, "error: bad signature 0x00000000");
     }
 
     #[test]
