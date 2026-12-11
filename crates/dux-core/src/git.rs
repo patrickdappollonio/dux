@@ -2202,6 +2202,7 @@ pub(crate) fn fast_forward_branch(
             "update-ref",
             "-m",
             "dux: move forward to the pull request's latest commit",
+            "--",
             &branch_ref,
             commit,
             old_tip,
@@ -2842,7 +2843,7 @@ fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_
     }
     if let Err(err) = run_ref_update(
         repo_path,
-        &["update-ref", "--no-deref", "-d", refname, created_at],
+        &["update-ref", "--no-deref", "-d", "--", refname, created_at],
     ) {
         kept(format!("{err:#}"));
     }
