@@ -348,6 +348,8 @@ fn execute_startup_command(
     let ended = Utc::now();
     // What the command wrote before it exited. A job it left running may
     // still be writing; that is the job's output, not the command's.
+    let stdout_uncaptured = stdout.uncaptured().map(str::to_string);
+    let stderr_uncaptured = stderr.uncaptured().map(str::to_string);
     let stdout = stdout.finish();
     let stderr = stderr.finish();
     Ok(CommandOutcome {
@@ -360,6 +362,8 @@ fn execute_startup_command(
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).to_string(),
         stderr: String::from_utf8_lossy(&stderr).to_string(),
+        stdout_uncaptured,
+        stderr_uncaptured,
     })
 }
 
@@ -539,6 +543,8 @@ fn run_status(
                 success: false,
                 stdout: String::new(),
                 stderr: format!("{err:#}"),
+                stdout_uncaptured: None,
+                stderr_uncaptured: None,
             };
             let unlogged = write_log(log_path, run, &fallback)
                 .err()
@@ -647,6 +653,8 @@ struct OutputDrain {
     /// The write end of the reader's wake pipe: closing it tells the reader to
     /// stop and hand the pipe back.
     wake: Option<std::os::fd::OwnedFd>,
+    /// Why no thread read the pipe, when none could start.
+    uncaptured: Option<String>,
 }
 
 #[derive(Default)]
@@ -672,6 +680,7 @@ impl OutputDrain {
             shared: None,
             reader: None,
             wake: None,
+            uncaptured: None,
         };
         let Some(pipe) = pipe else {
             return none;
@@ -711,6 +720,7 @@ impl OutputDrain {
                     shared: Some(shared),
                     reader: Some(reader),
                     wake: wake_write,
+                    uncaptured: None,
                 }
             }
             Err(err) => Self::hand_over(&fd, &err),
@@ -719,7 +729,8 @@ impl OutputDrain {
 
     /// The pipe no thread reads, handed to a drain process so a command writing
     /// past a full pipe is never stopped by SIGPIPE; what it writes is thrown
-    /// away, which is said once. Nothing is kept, so `finish` returns at once.
+    /// away, which is said once in `dux.log` and in the run's own log. Nothing is
+    /// kept, so `finish` returns at once.
     fn hand_over(fd: &std::os::fd::OwnedFd, err: &std::io::Error) -> Self {
         let then = match spawn_output_drain(fd) {
             Ok(()) => "a drain process throws its output away".to_string(),
@@ -728,14 +739,22 @@ impl OutputDrain {
                  full pipe stops the command"
             ),
         };
-        crate::logger::warn(&format!(
+        let reason = format!(
             "could not start a thread to read a startup command's output ({err}): {then}"
-        ));
+        );
+        crate::logger::warn(&reason);
         Self {
             shared: None,
             reader: None,
             wake: None,
+            uncaptured: Some(reason),
         }
+    }
+
+    /// Why no thread read this pipe, when one could not start: the run's log
+    /// says it rather than leaving an empty output section.
+    fn uncaptured(&self) -> Option<&str> {
+        self.uncaptured.as_deref()
     }
 
     /// Read `fd` until it ends or `wake` reports its write end closed, answering
@@ -936,6 +955,10 @@ struct CommandOutcome {
     success: bool,
     stdout: String,
     stderr: String,
+    /// Why no thread read the command's standard output, when one could not start.
+    stdout_uncaptured: Option<String>,
+    /// Why no thread read its standard error, when one could not start.
+    stderr_uncaptured: Option<String>,
 }
 
 fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> Result<()> {
@@ -969,14 +992,29 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     let _ = writeln!(body, "exit_code = {}", format_exit_code(outcome.code));
     let _ = writeln!(body, "success = {}", outcome.success);
     body.push_str("\n--- stdout ---\n");
-    body.push_str(&outcome.stdout);
-    if !outcome.stdout.ends_with('\n') {
-        body.push('\n');
+    match &outcome.stdout_uncaptured {
+        // An empty section would read as a command that said nothing.
+        Some(reason) => {
+            let _ = writeln!(body, "(the output was not captured: {reason})");
+        }
+        None => {
+            body.push_str(&outcome.stdout);
+            if !outcome.stdout.ends_with('\n') {
+                body.push('\n');
+            }
+        }
     }
     body.push_str("\n--- stderr ---\n");
-    body.push_str(&outcome.stderr);
-    if !outcome.stderr.ends_with('\n') {
-        body.push('\n');
+    match &outcome.stderr_uncaptured {
+        Some(reason) => {
+            let _ = writeln!(body, "(the output was not captured: {reason})");
+        }
+        None => {
+            body.push_str(&outcome.stderr);
+            if !outcome.stderr.ends_with('\n') {
+                body.push('\n');
+            }
+        }
     }
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -1667,6 +1705,8 @@ mod tests {
             success: true,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_uncaptured: None,
+            stderr_uncaptured: None,
         };
         let err = write_log(
             &gone.join("run.log"),
@@ -1973,6 +2013,12 @@ mod left_running_job_tests {
         );
         assert!(log.contains("success = true"), "{log}");
         assert!(log.contains("exit_code = 0"), "{log}");
+        // An empty output section must not read as a silent command.
+        assert!(log.contains("the output was not captured"), "{log}");
+        assert!(
+            log.contains("could not start a thread to read a startup command's output"),
+            "{log}"
+        );
         assert_eq!(
             SPAWNED_DRAINS.with(|drains| drains.borrow().len()),
             1,
