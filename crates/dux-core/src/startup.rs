@@ -424,21 +424,9 @@ pub fn run_claimed_startup_command(
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     // Checked under the claim, before anything is created or started: an agent
     // deleted after its run was claimed gets neither command nor log folder.
-    let Some(created) = guard.unless_deleted(|| {
-        let created = crate::file_modes::create_private_dir_all(&log_dir);
-        if created.is_ok() {
-            // The folders above the run's own are dux's too: the project's
-            // folder and the root of these logs. The config root was tightened
-            // at startup.
-            for folder in log_dir.ancestors().skip(1).take(2) {
-                crate::file_modes::restrict_to_owner_best_effort(
-                    folder,
-                    "startup command log folder",
-                );
-            }
-        }
-        created
-    }) else {
+    let Some(created) =
+        guard.unless_deleted(|| crate::file_modes::create_private_dir_all(&log_dir))
+    else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
              started",
@@ -455,6 +443,11 @@ pub fn run_claimed_startup_command(
             log_path: log_dir.join("not-run.log"),
         };
     };
+    // The folders above the run's own are dux's too: the project's folder and
+    // the root of these logs. The config root was tightened at startup.
+    for folder in log_dir.ancestors().skip(1).take(2) {
+        crate::file_modes::restrict_to_owner_best_effort(folder, "startup command log folder");
+    }
     let timestamp = Utc::now();
     let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ");
     let safe_branch = sanitize_file_component(&run.managed.branch_name);
