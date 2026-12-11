@@ -446,7 +446,15 @@ pub fn run_claimed_startup_command(
     let timestamp = Utc::now();
     let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ");
     let safe_branch = sanitize_file_component(&run.managed.branch_name);
-    let log_path = log_dir.join(format!("{file_stamp}-{safe_branch}.log"));
+    // A command that exits at once can be run again inside the same second, so
+    // a name already taken gets a number of its own rather than replacing the
+    // log of the run before it.
+    let mut log_path = log_dir.join(format!("{file_stamp}-{safe_branch}.log"));
+    let mut attempt = 1;
+    while log_path.exists() {
+        log_path = log_dir.join(format!("{file_stamp}-{safe_branch}-{attempt}.log"));
+        attempt += 1;
+    }
     let result = execute_startup_command(&run, &guard, created, &log_dir, &log_path);
 
     if guard.agent_deleted() {
@@ -1224,6 +1232,41 @@ mod tests {
         assert!(log.contains("exit_code = 7"));
         assert!(log.contains("--- stderr ---"));
         assert!(log.contains("nope"));
+    }
+
+    /// Two runs of one agent inside one second each keep their own log, and the
+    /// list shows both. The claim refuses only a concurrent run, so a command
+    /// that exits at once can run again within the same second.
+    #[test]
+    fn two_runs_of_one_agent_in_one_second_each_keep_a_log() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+
+        let first = run_startup_command(&paths, sleeper_run(tmp.path(), "printf first"), &registry);
+        let second = run_startup_command(&paths, sleeper_run(tmp.path(), "printf second"), &registry);
+
+        assert_ne!(
+            first.log_path, second.log_path,
+            "each run keeps a log of its own"
+        );
+        let first_log = read_log(&first.log_path).expect("the first run's log");
+        assert!(
+            first_log.contains("--- stdout ---\nfirst"),
+            "the first run's log was replaced: {first_log}"
+        );
+        let second_log = read_log(&second.log_path).expect("the second run's log");
+        assert!(
+            second_log.contains("--- stdout ---\nsecond"),
+            "{second_log}"
+        );
+        assert_eq!(
+            list_agent_logs(&paths, "project-1", "session-1")
+                .expect("listing")
+                .len(),
+            2,
+            "the list of logs shows both runs"
+        );
     }
 
     /// A run that failed and whose log could not be written still reports the
