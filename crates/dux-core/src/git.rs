@@ -764,8 +764,9 @@ fn commit_tree_command(path: &Path, tree: &str, overrides: &[String]) -> Command
 /// # Errors
 ///
 /// Fails when the index holds staged changes, git's state cannot be determined,
-/// HEAD is detached, another writer created the first commit meanwhile, or a git
-/// step fails.
+/// an unborn HEAD is detached, another writer created the first commit meanwhile,
+/// or a git step fails. A repo that is already born is idempotent success, and
+/// the branch it returns is empty when its HEAD is detached.
 pub fn create_initial_commit(path: &Path) -> Result<String> {
     let repo = path.to_string_lossy();
     // Fail closed on commit state: only a confirmed-unborn repo is bootstrapped;
@@ -15932,7 +15933,8 @@ mod tests {
     #[test]
     fn create_initial_commit_is_idempotent_on_a_born_detached_head() {
         // Born + detached HEAD (no symbolic ref): still idempotent success (no
-        // second commit, no error), per the documented contract.
+        // second commit, no error), and the branch it returns is empty when its
+        // HEAD is detached.
         let repo = init_test_repo(); // one commit on "main"
         let run = |args: &[&str]| {
             assert!(
@@ -15955,7 +15957,7 @@ mod tests {
         // project_browser).
         assert!(
             branch.is_empty(),
-            "a detached HEAD has no branch name, got {branch:?}"
+            "the branch is empty when HEAD is detached, got {branch:?}"
         );
         let out = test_support::git_command()
             .args([
