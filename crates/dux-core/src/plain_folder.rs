@@ -38,9 +38,9 @@ struct FileStamp {
     ino: u64,
     size: u64,
     mtime: i64,
-    mtime_nsec: i64,
+    mtime_nsec: u64,
     ctime: i64,
-    ctime_nsec: i64,
+    ctime_nsec: u64,
 }
 
 impl FileStamp {
@@ -50,9 +50,9 @@ impl FileStamp {
             ino: stat.st_ino,
             size: u64::try_from(stat.st_size).unwrap_or_default(),
             mtime: stat.st_mtime,
-            mtime_nsec: i64::try_from(stat.st_mtime_nsec).unwrap_or_default(),
+            mtime_nsec: stat.st_mtime_nsec,
             ctime: stat.st_ctime,
-            ctime_nsec: i64::try_from(stat.st_ctime_nsec).unwrap_or_default(),
+            ctime_nsec: stat.st_ctime_nsec,
         }
     }
 }
@@ -731,9 +731,9 @@ fn dir_stat_fingerprint(stat: &Stat) -> u64 {
         stat.st_dev,
         stat.st_ino,
         stat.st_mtime.cast_unsigned(),
-        u64::from(stat.st_mtime_nsec),
+        stat.st_mtime_nsec,
         stat.st_ctime.cast_unsigned(),
-        u64::from(stat.st_ctime_nsec),
+        stat.st_ctime_nsec,
     ] {
         for byte in value.to_le_bytes() {
             hash ^= u64::from(byte);
@@ -917,9 +917,7 @@ impl std::fmt::Display for MarkerProtectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProtectedMarker => f.write_str("cannot modify the dux folder marker"),
-            Self::Unjudgeable => {
-                f.write_str("path cannot be judged against the dux folder marker")
-            }
+            Self::Unjudgeable => f.write_str("path cannot be judged against the dux folder marker"),
             Self::SameFileAsMarker => {
                 f.write_str("entry is the same file as the dux folder marker")
             }

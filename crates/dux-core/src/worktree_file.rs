@@ -1015,9 +1015,7 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
                 // ELOOP on macOS and EMLINK on some BSDs: the same refusal,
                 // which the second attempt resolves past.
                 Err(
-                    rustix::io::Errno::NOTDIR
-                    | rustix::io::Errno::LOOP
-                    | rustix::io::Errno::MLINK,
+                    rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP | rustix::io::Errno::MLINK,
                 ) => {
                     let prefix: PathBuf = components[..=index].iter().collect();
                     fd = open_linked_dir(&fd, name, &worktree.join(&prefix), worktree, rel_path)?;
@@ -1050,11 +1048,12 @@ fn open_linked_dir(
     };
     let real_worktree = std::fs::canonicalize(worktree)
         .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
-    let real = std::fs::canonicalize(resolved_as)
-        .map_err(|e| anyhow::Error::new(e).context(format!("cannot create directory {rel_path}")))?;
+    let real = std::fs::canonicalize(resolved_as).map_err(|e| {
+        anyhow::Error::new(e).context(format!("cannot create directory {rel_path}"))
+    })?;
     let real_rel = real.strip_prefix(&real_worktree).ok();
     match real_rel {
-        Some(rel) if !crate::git::has_git_component(rel) => {}
+        Some(inside) if !crate::git::has_git_component(inside) => {}
         Some(_) => {
             return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
                 path: rel_path.to_string(),

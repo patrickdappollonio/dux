@@ -883,7 +883,8 @@ mod tests {
         let body = serde_json::json!({ "message": "one\n\n\ntwo\u{2028}three" }).to_string();
         let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
-            "/api/v1/macros/odd?operation=1" => Reply::with_headers(                202,
+            "/api/v1/macros/odd?operation=1" => Reply::with_headers(
+                202,
                 &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
                 &body,
             ),
