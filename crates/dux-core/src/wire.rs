@@ -3135,6 +3135,13 @@ impl Engine {
             return Ok(Some(busy));
         }
         self.config = candidate;
+        if let Some(visible) = show_changes_pane {
+            self.set_changes_pane_visibility(if visible {
+                crate::engine::ChangesPaneVisibility::Shown
+            } else {
+                crate::engine::ChangesPaneVisibility::Hidden
+            });
+        }
         if default_changed {
             self.reconcile_missing_providers();
         }
@@ -7749,6 +7756,52 @@ mod tests {
             watched(&engine).as_deref(),
             Some(created.path.as_path()),
             "showing watches it again"
+        );
+    }
+
+    #[test]
+    fn a_settings_change_to_the_changes_pane_stops_and_resumes_the_plain_folder_watch() {
+        let (mut engine, tmp) = test_engine();
+        let created =
+            crate::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("the folder");
+        let folder = created.path.to_string_lossy().into_owned();
+        let mut session = crate::engine::test_support::sample_standalone_session("otter", &folder);
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: folder,
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine
+            .folder_repo_statuses
+            .insert("otter".to_string(), crate::git::FolderRepoStatus::NoRepo);
+        let _ = engine.set_watched_session(Some("otter"));
+        assert_eq!(
+            engine.watched_worktree_path().as_deref(),
+            Some(created.path.as_path())
+        );
+        engine
+            .apply_wire(WireCommand::SetSettings(SettingsPatch {
+                show_changes_pane: Some(false),
+                ..SettingsPatch::default()
+            }))
+            .expect("hide the pane");
+        assert_eq!(
+            engine.watched_worktree_path(),
+            None,
+            "hiding through Preferences stops watching the dux-created plain folder"
+        );
+        engine
+            .apply_wire(WireCommand::SetSettings(SettingsPatch {
+                show_changes_pane: Some(true),
+                ..SettingsPatch::default()
+            }))
+            .expect("show the pane");
+        assert_eq!(
+            engine.watched_worktree_path().as_deref(),
+            Some(created.path.as_path()),
+            "showing through Preferences watches it again"
         );
     }
 
