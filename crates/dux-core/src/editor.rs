@@ -127,6 +127,10 @@ pub fn detect_editors_on_path(path: &OsStr) -> Vec<DetectedEditor> {
             continue;
         };
         for entry in entries.flatten() {
+            // A folder, or a stray file named like an editor, is no CLI to run.
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
             if let Some(name) = entry.file_name().to_str() {
                 executable_names.push(name.to_string());
             }
@@ -296,10 +300,12 @@ fn normalize_editor_name(value: &str) -> String {
     value.trim().to_ascii_lowercase().replace(['_', ' '], "-")
 }
 
+/// The CLI's name with a Windows suffix dropped: `code.exe` is `code`, while a
+/// name that only starts with an editor's is not that editor (`code.txt`).
 fn normalize_executable_name(value: &str) -> String {
-    Path::new(value)
-        .file_stem()
-        .and_then(OsStr::to_str)
+    value
+        .strip_suffix(".exe")
+        .or_else(|| value.strip_suffix(".cmd"))
         .unwrap_or(value)
         .to_ascii_lowercase()
 }
@@ -402,6 +408,23 @@ mod tests {
             detect_editors_on_path(empty.path().as_os_str()),
             Vec::<DetectedEditor>::new()
         );
+    }
+
+    /// Only a file can be an editor's CLI: a folder named `code`, or a stray
+    /// file whose name only matches after its extension is dropped, is no editor,
+    /// while a file named exactly as the command is one, executable or not.
+    #[test]
+    fn detect_editors_on_path_ignores_folders_and_suffixed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("code")).unwrap();
+        std::fs::write(dir.path().join("code.txt"), "").unwrap();
+        std::fs::write(dir.path().join("subl.sh"), "").unwrap();
+        std::fs::write(dir.path().join("zed"), "").unwrap();
+        let detected = detect_editors_on_path(dir.path().as_os_str())
+            .iter()
+            .map(|e| (e.label, e.command.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(detected, vec![("Zed", "zed".to_string())]);
     }
 
     #[test]
