@@ -382,6 +382,16 @@ fn drop_dir_error_answer(err: &DropDirError, dir_field: Option<&str>) -> Answer 
                 dir_field,
             )
         }
+        DropDirError::Create { folder, err } => {
+            let folder_label = Some(dux_core::home_path::shorten_home(folder));
+            from_io_at(
+                err,
+                Subject::Folder,
+                "create the destination folder",
+                folder_label.as_deref(),
+                dir_field,
+            )
+        }
         DropDirError::Unreportable(why) => Answer::new(
             Reason::Refused,
             format!(
@@ -2999,6 +3009,13 @@ mod tests {
                 DropDirError::Io {
                     folder: Some(std::path::PathBuf::from("/tmp/blocked")),
                     err: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+                },
+            ),
+            (
+                "dir create",
+                DropDirError::Create {
+                    folder: std::path::PathBuf::from("/tmp/blocked/uploads"),
+                    err: std::io::Error::new(std::io::ErrorKind::InvalidFilename, "too long"),
                 },
             ),
             (
