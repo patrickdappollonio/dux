@@ -165,12 +165,11 @@ pub fn list_manageable_worktrees_with_busy(
                 Ok(true) => DirtyState::Dirty,
                 Ok(false) => DirtyState::Clean,
                 Err(err) => {
-                    let reason = git::unpushed_count_failure_reason(&err);
                     crate::logger::warn(&format!(
-                        "could not check the worktree at {} for uncommitted changes: {reason}",
+                        "could not check the worktree at {} for uncommitted changes: {err:#}",
                         entry.path.display()
                     ));
-                    DirtyState::Unchecked(reason)
+                    DirtyState::Unchecked(git::unpushed_count_failure_reason(&err))
                 }
             };
             entry
@@ -1120,7 +1119,7 @@ mod tests {
         let gitdir = PathBuf::from(linked.trim().trim_start_matches("gitdir: "));
         fs::write(gitdir.join("index"), vec![0_u8; 200]).unwrap();
         let ops = WorktreeOps::new();
-        let (listed, _logged) = crate::logger::capture_for_test(|| {
+        let (listed, logged) = crate::logger::capture_for_test(|| {
             list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
         });
         let rows = listed.expect("the worktree is still listed");
@@ -1130,6 +1129,13 @@ mod tests {
             .expect("the worktree is listed");
         let reason = row.dirty.unchecked_reason().expect("the reason is kept");
         assert_eq!(reason, "error: bad signature 0x00000000");
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("error: bad signature 0x00000000")
+                    && line.contains("fatal:")),
+            "the log keeps git's whole error: {logged:?}"
+        );
     }
 
     #[test]
