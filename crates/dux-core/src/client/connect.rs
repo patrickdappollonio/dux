@@ -761,8 +761,7 @@ const MAX_QUOTED_SENTENCE_CHARS: usize = 1_000;
 /// `None` for anything that is not one short single line.
 fn quotable(text: &str, limit: usize) -> Option<String> {
     let trimmed = crate::bidi::strip_bidi_controls(text.trim());
-    (trimmed.chars().count() <= limit && !trimmed.chars().any(char::is_control))
-        .then_some(trimmed)
+    (trimmed.chars().count() <= limit && !trimmed.chars().any(char::is_control)).then_some(trimmed)
 }
 
 /// `text` as a sentence from another dux is quoted: bidi controls removed, each
@@ -1479,10 +1478,7 @@ mod tests {
             format!("{}…", "b".repeat(MAX_QUOTED_SENTENCE_CHARS))
         );
         let cut = said(&message(&"c".repeat(MAX_QUOTED_SENTENCE_CHARS + 1)));
-        assert_eq!(
-            cut,
-            format!("{}…", "c".repeat(MAX_QUOTED_SENTENCE_CHARS))
-        );
+        assert_eq!(cut, format!("{}…", "c".repeat(MAX_QUOTED_SENTENCE_CHARS)));
         assert_eq!(cut.chars().count(), MAX_QUOTED_SENTENCE_CHARS + 1);
         // A line break inside the sentence folds to a single space.
         assert_eq!(said(&message("one\ntwo")), "one two");
@@ -1529,18 +1525,26 @@ mod tests {
         let cut = format!("{}…", "e".repeat(MAX_QUOTED_SENTENCE_CHARS));
         let status = "dux answered with HTTP status 418";
 
-        let token = reply_sentence(&answered(418, &[], &serde_json::json!({ "error": long }).to_string()));
+        let token = reply_sentence(&answered(
+            418,
+            &[],
+            &serde_json::json!({ "error": long }).to_string(),
+        ));
         assert_eq!(token, cut);
         assert_eq!(
-            reply_sentence(
-                &answered(418, &[], &serde_json::json!({ "error": "a\u{1b}b" }).to_string())
-            ),
+            reply_sentence(&answered(
+                418,
+                &[],
+                &serde_json::json!({ "error": "a\u{1b}b" }).to_string()
+            )),
             status
         );
         assert_eq!(
-            reply_sentence(
-                &answered(418, &[], &serde_json::json!({ "error": "one\ntwo" }).to_string())
-            ),
+            reply_sentence(&answered(
+                418,
+                &[],
+                &serde_json::json!({ "error": "one\ntwo" }).to_string()
+            )),
             "one two"
         );
 

@@ -276,7 +276,7 @@ fn interleave_terminals(
         if placed[t] {
             continue;
         }
-        let anchor = terminals[t].after_agent.as_deref();
+        let anchor = terminals[t].after_agent;
         let next = anchor_rank.len();
         let rank = *anchor_rank.entry(anchor).or_insert(next);
         orphans.push((rank, t));

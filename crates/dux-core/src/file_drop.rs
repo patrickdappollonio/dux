@@ -1450,7 +1450,10 @@ mod tests {
             message.starts_with("could not create the destination folder"),
             "got {message}"
         );
-        assert!(message.contains(&component), "the folder is named: {message}");
+        assert!(
+            message.contains(&component),
+            "the folder is named: {message}"
+        );
         assert!(
             message.contains("File name too long"),
             "the reason is given: {message}"

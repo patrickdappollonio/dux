@@ -1107,7 +1107,8 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_worktree_without_the_branch_keeps_the_branch() {        let root = tempfile::tempdir().unwrap();
+    fn removing_a_worktree_without_the_branch_keeps_the_branch() {
+        let root = tempfile::tempdir().unwrap();
         let (project, paths, worktree) = real_repo(root.path());
         let repo = PathBuf::from(&project.path);
         let outcome =

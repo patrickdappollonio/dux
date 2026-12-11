@@ -2417,7 +2417,7 @@ mod tests {
     #[test]
     fn a_branch_listing_that_cannot_be_read_is_said_in_one_line() {
         let tmp = tempfile::tempdir().unwrap();
-        let (repo, wt) = repo_and_worktree(tmp.path());
+        let (_repo, wt) = repo_and_worktree(tmp.path());
         let not_a_repo = tmp.path().join("not-a-repo");
         std::fs::create_dir(&not_a_repo).unwrap();
         let offer = delete_branch_offer(&inputs(
