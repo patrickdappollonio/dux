@@ -3233,8 +3233,8 @@ pub fn agents_startup_rerun(
             Exit::Failed,
             format!(
                 "Project {0} has no startup command, so there is nothing to run again. Set one \
-                 with \"dux projects set {0} --startup-command <command>\".",
-                project.name
+                 with \"dux projects set {1} --startup-command <command>\".",
+                project.name, project.id
             ),
         ));
     }
@@ -3788,8 +3788,8 @@ pub fn prs_detach(client: &Client, query: &str, reference: &str) -> Result<Plann
             Exit::Usage,
             format!(
                 "{label} on {name} was found by dux, not attached; hide it instead (dux agents \
-                 prs hide {name} {})",
-                pr.url
+                 prs hide {} {})",
+                agent.id, pr.url
             ),
         ));
     }
@@ -3816,8 +3816,8 @@ pub fn prs_hide(client: &Client, query: &str, reference: &str) -> Result<Planned
             Exit::Usage,
             format!(
                 "{label} on {name} was attached, not found by dux; detach it instead (dux agents \
-                 prs detach {name} {})",
-                pr.url
+                 prs detach {} {})",
+                agent.id, pr.url
             ),
         ));
     }
@@ -6767,14 +6767,14 @@ mod pull_request_tests {
         assert_eq!(
             detach.message,
             "#418 on store-tab-rows was found by dux, not attached; hide it instead (dux agents \
-             prs hide store-tab-rows https://github.com/octo/hello/pull/418)"
+             prs hide a1 https://github.com/octo/hello/pull/418)"
         );
         let hide = prs_hide(&dux.client, "a1", "acme/api#77").unwrap_err();
         assert_eq!(hide.exit, Exit::Usage);
         assert_eq!(
             hide.message,
             "acme/api#77 on store-tab-rows was attached, not found by dux; detach it instead (dux \
-             agents prs detach store-tab-rows https://github.com/acme/api/pull/77)"
+             agents prs detach a1 https://github.com/acme/api/pull/77)"
         );
         let ambiguous = prs_hide(&dux.client, "a1", "77").unwrap_err();
         assert_eq!(ambiguous.exit, Exit::Usage);
@@ -9580,7 +9580,7 @@ mod repair_tests {
                 agents_startup_rerun(c, "plain", IfAttached::Refuse).unwrap_err(),
                 Exit::Failed,
                 "Project bare has no startup command, so there is nothing to run again. Set one \
-                 with \"dux projects set bare --startup-command <command>\"."
+                 with \"dux projects set p2 --startup-command <command>\"."
                     .to_string(),
             ),
             (
