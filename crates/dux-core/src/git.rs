@@ -1541,9 +1541,9 @@ pub struct BranchChoice {
 /// Fails when git cannot be run or `for-each-ref` fails.
 pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
     let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
         .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
             "for-each-ref",
             "--format=%(refname)%00%(worktreepath)%00",
             "--",
@@ -1560,8 +1560,8 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
     let mut remotes: Vec<BranchChoice> = Vec::new();
     for (refname, worktree) in parse_ref_worktree_records(&output.stdout) {
         if let Some(name) = refname.strip_prefix("refs/heads/") {
-            let held_by = (!worktree.is_empty())
-                .then(|| PathBuf::from(&worktree))
+            let held_by = (!worktree.as_os_str().is_empty())
+                .then(|| worktree.clone())
                 .filter(|holder| !same_folder(holder, repo_path));
             locals.push(BranchChoice {
                 name: name.to_string(),
@@ -1588,19 +1588,23 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
 
 /// Split `for-each-ref` records into `(refname, worktreepath)` pairs: each ends
 /// in NUL plus the newline `for-each-ref` appends, so the newline leads the NEXT
-/// refname and is stripped there.
-fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, String)> {
+/// refname and is stripped there. The worktree path is git's raw bytes, and a
+/// refname that is not UTF-8 is skipped: no lossy decode invents a branch name.
+fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
     let mut fields = bytes.split(|byte| *byte == 0);
     let mut records = Vec::new();
     while let (Some(refname), Some(worktree)) = (fields.next(), fields.next()) {
-        let refname = String::from_utf8_lossy(refname);
+        let Ok(refname) = std::str::from_utf8(refname) else {
+            continue;
+        };
         let refname = refname.trim_start_matches('\n');
         if refname.is_empty() {
             continue;
         }
         records.push((
             refname.to_string(),
-            String::from_utf8_lossy(worktree).into_owned(),
+            PathBuf::from(std::ffi::OsStr::from_bytes(worktree)),
         ));
     }
     records
@@ -9166,6 +9170,22 @@ mod tests {
         assert_eq!(entries[2].label(), "detached abcdef1");
     }
 
+    /// A worktree path keeps git's bytes, and a refname git printed as bytes
+    /// that are not UTF-8 is left out rather than rebuilt into a name dux would
+    /// offer by a lossy decode.
+    #[test]
+    fn parse_ref_worktree_records_keeps_path_bytes_and_drops_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let input = b"refs/heads/main\0/base/rep\xFFo\0\nrefs/heads/feat\xFF\0/base/other\0\n";
+        let records = parse_ref_worktree_records(input);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "refs/heads/main");
+        assert_eq!(
+            records[0].1,
+            Path::new("/base").join(std::ffi::OsStr::from_bytes(b"rep\xFFo"))
+        );
+    }
+
     #[test]
     fn worktree_paths_and_a_repository_root_keep_their_exact_bytes() {
         use std::os::unix::ffi::OsStrExt;
@@ -11331,6 +11351,29 @@ mod tests {
                 .as_deref()
                 .map(|p| p.canonicalize().unwrap()),
             Some(held.canonicalize().unwrap())
+        );
+    }
+
+    // Linux only, for the reason `repo_path_kind_classifies_repos_under_non_utf8_paths`
+    // gives.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn list_branches_reads_the_project_folder_under_a_non_utf8_path_as_its_own() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = tempfile::tempdir().unwrap();
+        let repo = base.path().join(std::ffi::OsStr::from_bytes(b"rep\xFFo"));
+        std::fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "t"]);
+        run_git(&repo, &["config", "user.email", "t@t"]);
+        run_git(&repo, &["commit", "--allow-empty", "-q", "-m", "init"]);
+
+        let choices = list_branches(&repo).unwrap();
+
+        let main = choices.iter().find(|c| c.name == "main").unwrap();
+        assert_eq!(
+            main.held_by, None,
+            "the project folder's own branch is the current one, not a held one"
         );
     }
 
