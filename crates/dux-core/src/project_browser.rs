@@ -146,6 +146,16 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(stored))
 }
 
+/// What a git probe answered about whether the folder an add names is a
+/// repository: the gate takes that answer rather than asking git a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RepositoryAnswer {
+    /// Git found a repository at or above the folder.
+    Yes,
+    /// Git found no repository at or above the folder.
+    No,
+}
+
 /// The check [`crate::engine::Engine::validate_project_add_path`] makes, against
 /// `registered`, the project paths as stored. Blocking: it asks git.
 ///
@@ -154,8 +164,12 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
 /// Returns the user-facing sentence when the path is not a git repository,
 /// sits inside one or its git directory, or is already a project.
 pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
-    let is_git_repo = git::is_git_repo(Path::new(raw_path.trim()));
-    validate_add_path_known(raw_path, registered, is_git_repo)
+    let repository = if git::is_git_repo(Path::new(raw_path.trim())) {
+        RepositoryAnswer::Yes
+    } else {
+        RepositoryAnswer::No
+    };
+    validate_add_path_known(raw_path, registered, repository)
 }
 
 /// [`validate_add_path`] for a caller whose git probe already answered whether
@@ -167,13 +181,13 @@ pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBu
 pub(crate) fn validate_add_path_known(
     raw_path: &str,
     registered: &[String],
-    is_git_repo: bool,
+    repository: RepositoryAnswer,
 ) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     let path = PathBuf::from(trimmed)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(trimmed));
-    if !path.exists() || !is_git_repo {
+    if !path.exists() || repository == RepositoryAnswer::No {
         crate::logger::error(&format!("add project rejected for {}", path.display()));
         return Err(format!("\"{}\" is not a git repository.", path.display()));
     }

@@ -768,9 +768,8 @@ impl OutputDrain {
                  full pipe stops the command"
             ),
         };
-        let reason = format!(
-            "could not start a thread to read a startup command's output ({err}): {then}"
-        );
+        let reason =
+            format!("could not start a thread to read a startup command's output ({err}): {then}");
         crate::logger::warn(&reason);
         Self {
             shared: None,
@@ -1021,28 +1020,22 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     let _ = writeln!(body, "exit_code = {}", format_exit_code(outcome.code));
     let _ = writeln!(body, "success = {}", outcome.success);
     body.push_str("\n--- stdout ---\n");
-    match &outcome.stdout_uncaptured {
-        // An empty section would read as a command that said nothing.
-        Some(reason) => {
-            let _ = writeln!(body, "(the output was not captured: {reason})");
-        }
-        None => {
-            body.push_str(&outcome.stdout);
-            if !outcome.stdout.ends_with('\n') {
-                body.push('\n');
-            }
+    // An empty section would read as a command that said nothing.
+    if let Some(reason) = &outcome.stdout_uncaptured {
+        let _ = writeln!(body, "(the output was not captured: {reason})");
+    } else {
+        body.push_str(&outcome.stdout);
+        if !outcome.stdout.ends_with('\n') {
+            body.push('\n');
         }
     }
     body.push_str("\n--- stderr ---\n");
-    match &outcome.stderr_uncaptured {
-        Some(reason) => {
-            let _ = writeln!(body, "(the output was not captured: {reason})");
-        }
-        None => {
-            body.push_str(&outcome.stderr);
-            if !outcome.stderr.ends_with('\n') {
-                body.push('\n');
-            }
+    if let Some(reason) = &outcome.stderr_uncaptured {
+        let _ = writeln!(body, "(the output was not captured: {reason})");
+    } else {
+        body.push_str(&outcome.stderr);
+        if !outcome.stderr.ends_with('\n') {
+            body.push('\n');
         }
     }
     // The run's own file, created when it claimed the name: written here and

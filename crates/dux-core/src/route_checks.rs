@@ -251,12 +251,15 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
     }
     // The probe's answer decides, so git is asked whether the folder is a
     // repository once.
-    let is_git_repo = git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))?;
-    if !is_git_repo {
+    if !git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))? {
         anyhow::bail!("\"{}\" is not a git repository.", folder.display());
     }
-    crate::project_browser::validate_add_path_known(path, registered, is_git_repo)
-        .map_err(|e| anyhow::anyhow!(e))
+    crate::project_browser::validate_add_path_known(
+        path,
+        registered,
+        crate::project_browser::RepositoryAnswer::Yes,
+    )
+    .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Whether the repository at `validated` has commits yet.
@@ -435,10 +438,18 @@ mod tests {
         let repository = repo(scratch.path());
         let spelled = repository.to_str().expect("a utf-8 path");
 
-        let refusal = crate::project_browser::validate_add_path_known(spelled, &[], false)
-            .expect_err("the probe's answer is what decides");
+        let refusal = crate::project_browser::validate_add_path_known(
+            spelled,
+            &[],
+            crate::project_browser::RepositoryAnswer::No,
+        )
+        .expect_err("the probe's answer is what decides");
         assert!(refusal.contains("is not a git repository"), "{refusal}");
-        crate::project_browser::validate_add_path_known(spelled, &[], true)
-            .expect("a repository root is addable");
+        crate::project_browser::validate_add_path_known(
+            spelled,
+            &[],
+            crate::project_browser::RepositoryAnswer::Yes,
+        )
+        .expect("a repository root is addable");
     }
 }
