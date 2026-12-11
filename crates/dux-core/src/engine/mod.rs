@@ -5463,48 +5463,71 @@ impl Engine {
     /// Refreshes the shared session snapshot used by the branch-sync background
     /// worker.
     pub fn update_branch_sync_sessions(&self) {
-        {
-            let mut guard = self
-                .branch_sync_sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A standalone agent has no branch to keep in step with, and a managed agent
-            // whose working copy is gone has no directory to run in, so neither is enrolled.
-            *guard = self
-                .sessions
-                .iter()
-                .filter(|s| !self.working_copy_missing(&s.id))
-                .filter_map(|s| {
-                    let managed = s.workspace.as_managed()?;
-                    let history = self
-                        .session_store
-                        .load_branch_history(&s.id)
-                        .unwrap_or_default();
-                    let unidentified_birth = (managed.branch_provenance
-                        == crate::model::BranchProvenance::CreatedByDux)
-                        .then(|| {
-                            history
-                                .iter()
-                                .find(|entry| entry.born_here && entry.identity.is_none())
-                                .map(|entry| entry.name.clone())
-                        })
-                        .flatten();
-                    let recorded_tips = history
-                        .iter()
-                        .filter(|entry| entry.identity.is_none())
-                        .filter_map(|entry| Some((entry.name.clone(), entry.tip.clone()?)))
-                        .collect();
-                    Some(BranchSyncEntry {
-                        session_id: s.id.clone(),
-                        worktree_path: managed.worktree_path.clone(),
-                        branch_name: managed.branch_name.clone(),
-                        created_at: s.created_at,
-                        unidentified_birth,
-                        recorded_tips,
-                    })
-                })
-                .collect();
-        }
+        let previous = self
+            .branch_sync_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // The database is read outside the plan's lock, so the branch-sync worker
+        // never waits on a rebuild for a plan to read; the plan is swapped in below.
+        // A standalone agent has no branch to keep in step with, and a managed agent
+        // whose working copy is gone has no directory to run in, so neither is enrolled.
+        let plan: Vec<BranchSyncEntry> = self
+            .sessions
+            .iter()
+            .filter(|s| !self.working_copy_missing(&s.id))
+            .filter_map(|s| self.branch_sync_entry(s, &previous))
+            .collect();
+        *self
+            .branch_sync_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
+    }
+
+    /// The branch-sync entry for `session`, keeping its entry in `previous` when
+    /// the database cannot answer what history the agent has.
+    fn branch_sync_entry(
+        &self,
+        session: &crate::model::AgentSession,
+        previous: &[BranchSyncEntry],
+    ) -> Option<BranchSyncEntry> {
+        let managed = session.workspace.as_managed()?;
+        let history = match self.session_store.load_branch_history(&session.id) {
+            Ok(history) => history,
+            Err(error) => {
+                crate::logger::warn(&format!(
+                    "could not read the branch history of agent {} for the branch-sync plan: \
+                     {error:#}",
+                    session.id
+                ));
+                return previous
+                    .iter()
+                    .find(|entry| entry.session_id == session.id)
+                    .cloned();
+            }
+        };
+        let unidentified_birth = (managed.branch_provenance
+            == crate::model::BranchProvenance::CreatedByDux)
+            .then(|| {
+                history
+                    .iter()
+                    .find(|entry| entry.born_here && entry.identity.is_none())
+                    .map(|entry| entry.name.clone())
+            })
+            .flatten();
+        let recorded_tips = history
+            .iter()
+            .filter(|entry| entry.identity.is_none())
+            .filter_map(|entry| Some((entry.name.clone(), entry.tip.clone()?)))
+            .collect();
+        Some(BranchSyncEntry {
+            session_id: session.id.clone(),
+            worktree_path: managed.worktree_path.clone(),
+            branch_name: managed.branch_name.clone(),
+            created_at: session.created_at,
+            unidentified_birth,
+            recorded_tips,
+        })
     }
 
     /// The decision half of [`Engine::rename_agent`]: validate the name, take the single-rename
@@ -8081,6 +8104,60 @@ mod tests {
         assert!(
             engine.branch_sync_sessions.lock().expect("lock").is_empty(),
             "and the next cycle has nothing to run git in"
+        );
+    }
+
+    /// A branch history that cannot be read is written to dux.log, and the
+    /// agent's earlier known history stays in the branch-sync plan.
+    #[test]
+    fn a_branch_history_that_cannot_be_read_keeps_its_plan_entry() {
+        let (mut engine, tmp) = test_engine();
+        let worktree = tmp.path().join("s1-wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let mut session = sample_session("s1", "p1", "feat");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            worktree.to_string_lossy().to_string();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let tip = "a".repeat(40);
+        engine
+            .session_store
+            .record_branches_seen(
+                "s1",
+                &[crate::branch_history::SeenBranch {
+                    name: "feat".to_string(),
+                    identity: None,
+                    tip: Some(tip.clone()),
+                }],
+            )
+            .unwrap();
+        engine.update_branch_sync_sessions();
+        let tips = || {
+            engine
+                .branch_sync_sessions
+                .lock()
+                .expect("the plan")
+                .first()
+                .expect("the agent")
+                .recorded_tips
+                .clone()
+        };
+        assert_eq!(tips(), vec![("feat".to_string(), tip.clone())]);
+        // A database that cannot answer the read at all, as a damaged one cannot.
+        engine.session_store =
+            crate::storage::SessionStore::open_live(&tmp.path().join("damaged.sqlite3"))
+                .expect("an empty database");
+        let ((), logged) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+        assert_eq!(
+            tips(),
+            vec![("feat".to_string(), tip)],
+            "the earlier known history stays in the plan"
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("branch history")
+                && line.contains("s1")),
+            "the failure is in dux.log: {logged:?}"
         );
     }
 
