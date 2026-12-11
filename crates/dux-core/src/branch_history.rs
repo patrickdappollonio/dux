@@ -1554,7 +1554,12 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     history.extend(newly_seen.iter().map(|seen| {
         BranchHistoryEntry::unrecorded(seen.name.clone(), seen.identity.clone(), seen.tip.clone())
     }));
-    let local = local_branches(repo).unwrap_or_default();
+    let local = local_branches(repo);
+    if let Err(err) = &local {
+        crate::logger::warn(&format!(
+            "could not list the branches for the delete dialog: {err:#}"
+        ));
+    }
     let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
     let offer = |entry: &BranchHistoryEntry| -> Option<OfferedBranch> {
         let oid = crate::git::resolve_branch_oid(repo, &entry.name)
@@ -1595,7 +1600,9 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
         if name == inputs.branch_name
             || others.iter().any(|other| other.name == name)
             || protected.iter().any(|p| p == name)
-            || !local.contains(name)
+            || local
+                .as_ref()
+                .is_ok_and(|local| !local.contains(name))
         {
             continue;
         }
@@ -1605,25 +1612,24 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
             others.extend(offer(entry));
         }
     }
+    let count = |oids: &[&str], branches: &[&str]| match &local {
+        Ok(local) => count_at(repo, oids, branches, local),
+        Err(err) => Err(format!("{err:#}")),
+    };
     let current_unpushed = match &current {
-        Some(current) => count_at(
-            repo,
-            &[current.oid.as_str()],
-            &[current.name.as_str()],
-            &local,
-        ),
-        None => count_at(repo, &[], &[], &local),
+        Some(current) => count(&[current.oid.as_str()], &[current.name.as_str()]),
+        None => count(&[], &[]),
     };
     let other_oids: Vec<&str> = others.iter().map(|other| other.oid.as_str()).collect();
     let other_names: Vec<&str> = others.iter().map(|other| other.name.as_str()).collect();
-    let others_unpushed = count_at(repo, &other_oids, &other_names, &local);
+    let others_unpushed = count(&other_oids, &other_names);
     let mut all_oids = other_oids.clone();
     let mut all_names = other_names.clone();
     if let Some(current) = &current {
         all_oids.push(current.oid.as_str());
         all_names.push(current.name.as_str());
     }
-    let both_unpushed = count_at(repo, &all_oids, &all_names, &local);
+    let both_unpushed = count(&all_oids, &all_names);
     let uncommitted_files = worktree_uncommitted_files(worktree);
     BranchOffer {
         current_name: inputs.branch_name.clone(),
