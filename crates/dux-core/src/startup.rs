@@ -424,9 +424,21 @@ pub fn run_claimed_startup_command(
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     // Checked under the claim, before anything is created or started: an agent
     // deleted after its run was claimed gets neither command nor log folder.
-    let Some(created) =
-        guard.unless_deleted(|| crate::file_modes::create_private_dir_all(&log_dir))
-    else {
+    let Some(created) = guard.unless_deleted(|| {
+        let created = crate::file_modes::create_private_dir_all(&log_dir);
+        if created.is_ok() {
+            // The folders above the run's own are dux's too: the project's
+            // folder and the root of these logs. The config root was tightened
+            // at startup.
+            for folder in log_dir.ancestors().skip(1).take(2) {
+                crate::file_modes::restrict_to_owner_best_effort(
+                    folder,
+                    "startup command log folder",
+                );
+            }
+        }
+        created
+    }) else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
              started",
@@ -483,7 +495,27 @@ pub fn run_claimed_startup_command(
         };
     }
 
-    let status = match result {
+    let status = run_status(&log_path, &run, result, timestamp);
+
+    StartupCommandResult {
+        session_id: run.session.id,
+        project_name: run.project.name,
+        log_path,
+        status,
+    }
+}
+
+/// What the run's result says: the command's own failure first, with a log that
+/// could not be kept said beside it rather than in its place, and the write's
+/// failure alone when the command succeeded. `timestamp` is when the run started,
+/// for the log a run that could not be followed still keeps.
+fn run_status(
+    log_path: &Path,
+    run: &StartupCommandRun,
+    result: Result<CommandOutcome>,
+    timestamp: DateTime<Utc>,
+) -> std::result::Result<(), String> {
+    match result {
         Ok(outcome) => {
             let run_failure = (!outcome.success).then(|| {
                 format!(
@@ -494,7 +526,7 @@ pub fn run_claimed_startup_command(
                     )
                 )
             });
-            match (write_log(&log_path, &run, &outcome), run_failure) {
+            match (write_log(log_path, run, &outcome), run_failure) {
                 (Err(write_error), Some(failure)) => {
                     Err(format!("{failure} (its log was not kept: {write_error:#})"))
                 }
@@ -515,18 +547,11 @@ pub fn run_claimed_startup_command(
                 stdout: String::new(),
                 stderr: format!("{err:#}"),
             };
-            let unlogged = write_log(&log_path, &run, &fallback)
+            let unlogged = write_log(log_path, run, &fallback)
                 .err()
                 .map_or_default(|write_error| format!(" (its log was not kept: {write_error:#})"));
             Err(format!("{err:#}{unlogged}"))
         }
-    };
-
-    StartupCommandResult {
-        session_id: run.session.id,
-        project_name: run.project.name,
-        log_path,
-        status,
     }
 }
 
@@ -1130,8 +1155,23 @@ mod tests {
         );
 
         assert!(result.status.is_ok(), "{:?}", result.status);
-        let mode = fs::metadata(&dir).expect("log folder").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "the log folder is not owner-only: {mode:o}");
+        for folder in [
+            tmp.path().join(LOG_ROOT),
+            tmp.path().join(LOG_ROOT).join("project-1"),
+            dir.clone(),
+        ] {
+            let mode = fs::metadata(&folder)
+                .expect("log folder")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "{} is not owner-only: {mode:o}",
+                folder.display()
+            );
+        }
         let mode = fs::metadata(&result.log_path)
             .expect("log")
             .permissions()
