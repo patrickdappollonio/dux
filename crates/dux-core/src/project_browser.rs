@@ -407,10 +407,16 @@ pub fn load_projects<S: std::hash::BuildHasher>(
         let current_branch = if missing {
             String::new()
         } else {
-            git::current_branch_opt(&path)
-                .ok()
-                .flatten()
-                .unwrap_or_default()
+            match git::current_branch_opt(&path) {
+                Ok(branch) => branch.unwrap_or_default(),
+                Err(error) => {
+                    crate::logger::warn(&format!(
+                        "could not read the checked-out branch of {}: {error:#}",
+                        path.display()
+                    ));
+                    String::new()
+                }
+            }
         };
         let leading_branch = project.leading_branch.clone().or_else(|| {
             (!missing).then(|| {
@@ -1236,6 +1242,45 @@ mod tests {
         ));
         // Missing path → path_missing is true.
         assert!(project.path_missing);
+    }
+
+    /// A repository whose HEAD names a ref git refuses must not load silently
+    /// with a guessed leading branch: the folder and the reason reach the log,
+    /// and the leading branch already stored for the project is kept.
+    #[test]
+    fn a_project_whose_branch_cannot_be_read_keeps_its_known_leading_branch_and_says_why() {
+        use crate::config::{Config, ProjectConfig};
+
+        let dir = tempdir().expect("branch tempdir");
+        let repo = dir.path().join("broken");
+        fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "-q"]);
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/bad name\n").unwrap();
+        let cfg = ProjectConfig {
+            id: "broken-project".to_string(),
+            path: repo.to_string_lossy().to_string(),
+            name: Some("broken".to_string()),
+            default_provider: None,
+            leading_branch: Some("trunk".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::default(),
+        };
+        let (projects, logged) = crate::logger::capture_for_test(|| {
+            load_projects(&[cfg], &HashMap::new(), &Config::default())
+        });
+        assert_eq!(
+            projects[0].leading_branch.as_deref(),
+            Some("trunk"),
+            "the leading branch dux already knew is kept"
+        );
+        let shown = repo.display().to_string();
+        assert!(
+            logged.iter().any(|line| line.contains("WARN")
+                && line.contains(&shown)
+                && line.contains("No such ref")),
+            "the failure names the folder and the reason: {logged:#?}"
+        );
     }
 
     #[test]
