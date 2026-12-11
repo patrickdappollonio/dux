@@ -887,7 +887,8 @@ pub fn check_marker_write(
 /// # Errors
 ///
 /// Fails with [`MarkerProtectionError`] when `rel_path` targets a protected mark or
-/// its file, or when reading a relevant mark fails with an error other than its absence.
+/// its file, cannot be judged, or when reading a relevant mark fails with an error
+/// other than its absence.
 pub fn check_marker_write_in_folders(
     root: &Path,
     rel_path: &str,
@@ -902,13 +903,19 @@ pub fn check_marker_write_in_folders(
     for component in Path::new(rel_path).components() {
         match component {
             Component::Normal(os) => {
+                // A path whose segments cannot be read may still hold the mark:
+                // refuse rather than allow it.
                 let Some(seg) = os.to_str() else {
-                    return Ok(());
+                    return Err(MarkerProtectionError::SameFileAsMarker);
                 };
                 segments.push(seg);
             }
             Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Ok(()),
+            // An unresolved `..` and an absolute path may resolve to the mark,
+            // so both are refused rather than allowed.
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(MarkerProtectionError::SameFileAsMarker);
+            }
         }
     }
     if segments.is_empty() {
@@ -1817,6 +1824,25 @@ mod tests {
             .expect("distinct hard link should be deletable");
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(root.join(MARKER_FILE_NAME)).unwrap(), marker_bytes);
+    }
+
+    /// A path the guard cannot judge is refused rather than allowed: it cannot
+    /// tell whether it names the mark.
+    #[test]
+    fn check_marker_write_refuses_a_path_it_cannot_judge() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        fs::create_dir(root.join("sub")).unwrap();
+        for rel_path in [
+            format!("sub/../{MARKER_FILE_NAME}"),
+            format!("/elsewhere/{MARKER_FILE_NAME}"),
+        ] {
+            assert!(
+                check_marker_write(root, &rel_path, MarkerAccess::OverwriteContent).is_err(),
+                "{rel_path} must be refused, not allowed"
+            );
+        }
     }
 
     #[test]
