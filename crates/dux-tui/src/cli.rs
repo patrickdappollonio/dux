@@ -232,6 +232,9 @@ fn print_config_help(out: &mut dyn std::io::Write) -> Result<()> {
 struct ResetLeftover {
     path: PathBuf,
     reason: String,
+    /// Where another filesystem is mounted in `path`, when that is what stopped
+    /// the reset.
+    mounted: Option<PathBuf>,
 }
 
 /// Why `reset --all` deleted nothing: something still runs, or a check had no
@@ -320,13 +323,22 @@ impl std::fmt::Display for ResetFailed {
                 write!(f, "\n  {}", path.display())?;
             }
         }
-        write!(
-            f,
-            "\nSomething may still be using it: stop whatever is running there, then delete it \
-             yourself (if git still lists it as a worktree of its project, run `git worktree \
-             remove --force -- {}` in that project's folder) and run the reset again.",
-            self.failed.path.display()
-        )
+        if let Some(mounted) = &self.failed.mounted {
+            write!(
+                f,
+                "\nUnmount the filesystem mounted at {}, then run the reset again.",
+                self.failed.path.join(mounted).display()
+            )?;
+        } else {
+            write!(
+                f,
+                "\nSomething may still be using it: stop whatever is running there, then delete it \
+                 yourself (if git still lists it as a worktree of its project, run `git worktree \
+                 remove --force -- {}` in that project's folder) and run the reset again.",
+                self.failed.path.display()
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1468,6 +1480,7 @@ fn stop_recorded_programs(
             running.push(ResetLeftover {
                 path: entry.folder.clone(),
                 reason: format!("{} that dux started would not stop", ps::describe(&left)),
+                mounted: None,
             });
         }
     }
@@ -1504,6 +1517,7 @@ fn ensure_nothing_runs(
                     "{} that dux started is still running",
                     ps::describe(&members)
                 ),
+                mounted: None,
             });
         }
     }
@@ -1512,6 +1526,7 @@ fn ensure_nothing_runs(
             running.push(ResetLeftover {
                 path: who.cwd,
                 reason: format!("process {} ({}) is working there", who.pid, who.command),
+                mounted: None,
             });
         }
     }
@@ -1546,6 +1561,7 @@ fn sweep_worktrees_root(
                 failed: ResetLeftover {
                     path: root.to_path_buf(),
                     reason: format!("its contents could not be read: {error}"),
+                    mounted: None,
                 },
             });
         }
@@ -1569,23 +1585,29 @@ fn sweep_worktrees_root(
             kept += 1;
             continue;
         }
-        // A link is removed as a link, whatever it points at; a folder keeps
-        // everything in another filesystem mounted in it.
-        let gone = if !link && entry.path().is_dir() {
-            dux_core::agent_folders::remove_tree_without_crossing_mounts(&entry.path())
-                .map_err(|kept| std::io::Error::other(kept.reason.message().to_string()))
+        // A link is removed as a link, whatever it points at; a folder stops at
+        // another filesystem mounted in it, naming the folder it found.
+        let gone = if !link && path.is_dir() {
+            dux_core::agent_folders::remove_tree_without_crossing_mounts(&path).map_err(|kept| {
+                ResetLeftover {
+                    path: path.clone(),
+                    reason: kept.reason.message().to_string(),
+                    mounted: kept.mounted,
+                }
+            })
         } else {
-            fs::remove_file(entry.path())
+            fs::remove_file(&path).map_err(|error| ResetLeftover {
+                path: path.clone(),
+                reason: error.to_string(),
+                mounted: None,
+            })
         };
         match gone {
-            Ok(()) => removed.push(entry.path()),
-            Err(error) => {
+            Ok(()) => removed.push(path),
+            Err(failed) => {
                 return Err(ResetFailed {
                     removed: std::mem::take(removed),
-                    failed: ResetLeftover {
-                        path: entry.path(),
-                        reason: error.to_string(),
-                    },
+                    failed,
                 });
             }
         }
@@ -1672,6 +1694,15 @@ fn remove_session_worktree(
         ));
         return SessionWorktreeReset::Skipped;
     }
+    // Git deletes the folder tree itself, so a mount anywhere inside it is
+    // found before anything is removed, git's own deletion included.
+    if let Err(kept) = dux_core::agent_folders::mount_inside(worktree) {
+        return SessionWorktreeReset::Left(ResetLeftover {
+            path: worktree.to_path_buf(),
+            reason: kept.reason.message().to_string(),
+            mounted: kept.mounted,
+        });
+    }
 
     // Through the shared core removal: it uses the right `-C <repo>`, prunes the
     // registration, and deletes the branch afterwards; the reset presses on past a single failure.
@@ -1735,6 +1766,7 @@ fn remove_leftover_folder(worktree: &Path) -> Option<SessionWorktreeReset> {
         return Some(SessionWorktreeReset::Left(ResetLeftover {
             path: worktree.to_path_buf(),
             reason: kept.reason.message().to_string(),
+            mounted: kept.mounted,
         }));
     }
     None
@@ -3940,6 +3972,158 @@ mod tests {
             !removed.exists(),
             "what was removed before it stopped is gone"
         );
+    }
+
+    /// A factory reset finds another filesystem mounted in a worktree, or in an
+    /// entry of the worktrees root, before it removes anything there: it stops,
+    /// names the mount, and keeps the database and the config.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two deletion sites walked in order, each asserting what its reset left"
+    )]
+    fn reset_all_stops_at_a_mount_before_it_deletes_anything_in_its_folder() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let repo = tempdir.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "initial"]);
+
+        let root = tempdir.path().join("dux");
+        fs::create_dir_all(&root).expect("root");
+        let paths = paths_under(&root);
+        fs::create_dir_all(&paths.worktrees_root).expect("worktrees root");
+        let worktree = paths.worktrees_root.join("wt");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "branch-wt",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        fs::write(worktree.join("ours.txt"), "ours\n").expect("file in the worktree");
+        fs::create_dir_all(worktree.join("mnt")).expect("mount folder");
+        fs::write(worktree.join("mnt/theirs.txt"), "keep\n").expect("file in the mount");
+        let now = Utc::now();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&AgentSession {
+                id: "wt".to_string(),
+                slot_tab_id: "wt-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: true,
+                status: SessionStatus::Active,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "proj".to_string(),
+                        project_path: Some(repo.to_string_lossy().to_string()),
+                        source_branch: "main".to_string(),
+                        branch_name: "branch-wt".to_string(),
+                        initial_branch: "branch-wt".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: worktree.to_string_lossy().to_string(),
+                    },
+                ),
+            })
+            .expect("session");
+        drop(store);
+        crate::config::ensure_config(&paths).expect("config");
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&["mnt"]);
+        let refusal = run_reset(&paths, ResetScope::Everything, &mut report)
+            .expect_err("a mount in a worktree stops the reset");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        let mount_folder = worktree.join("mnt");
+        assert!(
+            message.contains(&worktree.display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("another filesystem is mounted inside it"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                mount_folder.display()
+            )),
+            "{message}"
+        );
+        assert!(
+            worktree.join("ours.txt").exists(),
+            "git deleted nothing in the worktree"
+        );
+        assert!(mount_folder.join("theirs.txt").exists(), "{message}");
+        assert!(
+            message.contains("Nothing was removed before it"),
+            "{message}"
+        );
+        assert!(paths.sessions_db_path.exists(), "the database stays");
+        assert!(paths.config_path.exists(), "the config stays");
+
+        let harness = ResetHarness::new();
+        let entry = harness.paths.worktrees_root.join("stray");
+        fs::create_dir_all(entry.join("deep/mnt")).expect("entry");
+        fs::write(entry.join("ours.txt"), "ours\n").expect("file in the entry");
+        fs::write(entry.join("deep/mnt/theirs.txt"), "keep\n").expect("file in the mount");
+        crate::config::ensure_config(&harness.paths).expect("config");
+        drop(SessionStore::open(&harness.paths.sessions_db_path).expect("store"));
+
+        let (mut report, _out, _err) = reading_report();
+        let mounted = dux_core::agent_folders::mounted_at(&["deep/mnt"]);
+        let refusal = run_reset(&harness.paths, ResetScope::Everything, &mut report)
+            .expect_err("a mount in an entry stops the sweep");
+        drop(mounted);
+
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&entry.display().to_string()), "{message}");
+        assert!(
+            message.contains("another filesystem is mounted"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "Unmount the filesystem mounted at {}, then run the reset again.",
+                entry.join("deep/mnt").display()
+            )),
+            "{message}"
+        );
+        assert!(
+            entry.join("deep/mnt/theirs.txt").exists(),
+            "the sweep deleted nothing inside the mount"
+        );
+        assert!(entry.exists(), "{message}");
+        assert!(
+            harness.paths.sessions_db_path.exists(),
+            "the database stays"
+        );
+        assert!(harness.paths.config_path.exists(), "the config stays");
     }
 
     #[test]
