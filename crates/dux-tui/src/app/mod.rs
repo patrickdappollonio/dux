@@ -12508,6 +12508,32 @@ leading_branch = "main"
         assert!(!app.engine.reloading, "no third reload is asked for");
     }
 
+    /// A follow-up reload whose worker built and saved a list adopts it, and a
+    /// reload asked later whose worker builds none is not taken for the worker
+    /// that failed before the follow-up: it still asks for its own.
+    #[test]
+    fn a_follow_up_whose_worker_builds_a_list_lets_a_later_failed_worker_ask_again() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        std::fs::write(&app.engine.paths.config_path, "[ui]\nleft_width_pct = 33\n")
+            .expect("a config file");
+        // A reload whose worker built no list asks for a follow-up, and owes a
+        // failed worker of that follow-up the one retry.
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(app.engine.reloading, "a follow-up builds the list");
+
+        // The follow-up's worker built and saved the list, and nothing changed
+        // while it ran, so its apply takes the list.
+        let answer = next_reload_answer(&app);
+        land_reload_answer(&mut app, answer);
+        assert!(!app.engine.reloading, "the follow-up ended");
+
+        apply_a_reload_without_a_worker_list(&mut app);
+        assert!(
+            app.engine.reloading,
+            "a later reload whose worker builds none asks for its own follow-up"
+        );
+    }
+
     /// A follow-up reload whose config the engine adopts while its own apply
     /// fails does not use up the one asking: a later reload whose worker brings
     /// no list still asks for its own follow-up.
