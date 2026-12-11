@@ -230,12 +230,17 @@ fn scrub_list() -> Vec<String> {
 
 fn forced_ghostty(host_env: &HostEnvProbe) -> TerminalIdentity {
     let mut set = vec![("TERM_PROGRAM".to_string(), "ghostty".to_string())];
-    // Present a version: reuse the host's if it looks like a ghostty version,
-    // otherwise the pinned constant. Cosmetic either way.
+    // Present a version: reuse the host's only when the host program is ghostty
+    // itself; under tmux that version is tmux's own. Cosmetic either way.
     let version = host_env
         .term_program_version
         .clone()
-        .filter(|_| host_env.ghostty_resources_dir)
+        .filter(|_| {
+            host_env
+                .term_program
+                .as_deref()
+                .is_some_and(|program| program.eq_ignore_ascii_case("ghostty"))
+        })
         .unwrap_or_else(|| GHOSTTY_VERSION.to_string());
     set.push(("TERM_PROGRAM_VERSION".to_string(), version));
     TerminalIdentity {
@@ -382,6 +387,29 @@ mod tests {
         assert!(has_set(&id, "TERM_PROGRAM_VERSION", GHOSTTY_VERSION));
         assert!(id.remove.contains(&"TMUX".to_string()));
         assert!(id.remove.contains(&"KITTY_*".to_string()));
+    }
+
+    /// Forced ghostty reuses the inherited version only when the host program is
+    /// ghostty itself; under tmux that version is tmux's own, never ghostty's.
+    #[test]
+    fn forced_ghostty_passes_on_a_version_only_from_ghostty_itself() {
+        let mut probe = HostEnvProbe {
+            tmux: true,
+            term_program: Some("tmux".to_string()),
+            term_program_version: Some("3.5a".to_string()),
+            ghostty_resources_dir: true,
+            ..HostEnvProbe::default()
+        };
+        let id = resolve_identity(TerminalIdentityMode::Ghostty, SurfaceKind::WebHeadless, &probe);
+        assert!(has_set(&id, "TERM_PROGRAM_VERSION", GHOSTTY_VERSION));
+        assert!(!has_set(&id, "TERM_PROGRAM_VERSION", "3.5a"));
+
+        probe.term_program = Some("ghostty".to_string());
+        let id = resolve_identity(TerminalIdentityMode::Ghostty, SurfaceKind::WebHeadless, &probe);
+        assert!(
+            has_set(&id, "TERM_PROGRAM_VERSION", "3.5a"),
+            "a ghostty host's own version is passed on"
+        );
     }
 
     #[test]
