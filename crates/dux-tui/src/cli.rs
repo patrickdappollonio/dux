@@ -403,7 +403,18 @@ fn run_reset(paths: &DuxPaths, scope: ResetScope, report: &mut ResetReport) -> R
     }
     remove_file_with_message(&paths.root.join("remotes.toml"), report)?;
     remove_file_with_message(&paths.root.join("remotes.toml.lock"), report)?;
+    // Unlinking a config kept in a dotfiles repository leaves the file it
+    // points at, with its password hash and `[env]` values, where it was.
+    let linked_config = fs::read_link(&paths.config_path).ok();
     remove_file_with_message(&paths.config_path, report)?;
+    if let Some(linked_config) = linked_config {
+        report.say(format_args!(
+            "left {} alone: {} was a symbolic link to it, and dux removed only the link. \
+             Remove it yourself if you want it gone",
+            linked_config.display(),
+            paths.config_path.display()
+        ));
+    }
     prune_empty_ancestors(&paths.config_path, &paths.root)?;
 
     // The lockfile (`dux.lock`) stays: unlinking it while holding the flock would
@@ -1882,6 +1893,36 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// One of a report's two streams, kept in memory so a test can read it.
+    #[derive(Clone, Default)]
+    struct Said(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Said {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).expect("utf-8 report")
+        }
+    }
+
+    impl std::io::Write for Said {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A report a test can read afterwards, with each stream as it was written.
+    fn reading_report() -> (ResetReport, Said, Said) {
+        let (out, err) = (Said::default(), Said::default());
+        let report = ResetReport {
+            out: Box::new(out.clone()),
+            err: Box::new(err.clone()),
+        };
+        (report, out, err)
     }
 
     #[test]
@@ -3582,6 +3623,40 @@ mod tests {
             .expect("reset");
             assert!(outside.join(kept).exists(), "{configured}: {kept} survives");
         }
+    }
+
+    /// A config kept in a dotfiles repository is a link: the reset unlinks it,
+    /// leaves the file it points at, and names that file in what it prints.
+    #[test]
+    fn reset_unlinks_a_symlinked_config_and_names_the_file_it_left() {
+        let harness = ResetHarness::new();
+        let dotfiles = harness.paths.root.parent().unwrap().join("dotfiles");
+        fs::create_dir_all(&dotfiles).expect("dotfiles");
+        let kept = dotfiles.join("config.toml");
+        fs::write(&kept, "password_hash = \"kept\"\n").expect("dotfiles config");
+        std::os::unix::fs::symlink(&kept, &harness.paths.config_path).expect("config link");
+
+        let (mut report, out, _err) = reading_report();
+        run_reset(&harness.paths, ResetScope::ConfigOnly, &mut report).expect("reset");
+
+        assert!(
+            fs::symlink_metadata(&harness.paths.config_path).is_err(),
+            "the link itself is unlinked"
+        );
+        assert_eq!(
+            fs::read_to_string(&kept).expect("the file it pointed at stays"),
+            "password_hash = \"kept\"\n"
+        );
+        let said = out.text();
+        assert!(
+            said.contains(&format!(
+                "left {} alone: {} was a symbolic link to it, and dux removed only the link. \
+                 Remove it yourself if you want it gone",
+                kept.display(),
+                harness.paths.config_path.display()
+            )),
+            "{said}"
+        );
     }
 
     #[test]
