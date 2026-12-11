@@ -407,6 +407,11 @@ fn decode_auto(bytes: &[u8]) -> Decoded {
             unwritable: None,
         });
     }
+    if bytes.contains(&0)
+        || content_inspector::inspect(bytes) == content_inspector::ContentType::BINARY
+    {
+        return Decoded::Binary;
+    }
     if crate::diff::is_renderable_text(bytes) {
         return Decoded::Text(DecodedText {
             // `is_renderable_text` has just proved the bytes are UTF-8.
@@ -416,11 +421,6 @@ fn decode_auto(bytes: &[u8]) -> Decoded {
             fallback: false,
             unwritable: None,
         });
-    }
-    if bytes.contains(&0)
-        || content_inspector::inspect(bytes) == content_inspector::ContentType::BINARY
-    {
-        return Decoded::Binary;
     }
     match decode_reporting(bytes, WINDOWS_1252).ok() {
         Some(text) => Decoded::Text(DecodedText {
@@ -638,6 +638,15 @@ mod tests {
         late.push(0);
         assert_eq!(decode(&late, None).unwrap(), Decoded::Binary);
         assert_eq!(decode(b"valid\0utf8", None).unwrap(), Decoded::Binary);
+    }
+
+    #[test]
+    fn a_nul_past_the_first_kilobyte_is_binary_not_editable_text() {
+        // Valid UTF-8, and the binary sniff reads only the first kilobyte, so
+        // nothing but the NUL check can tell this file is binary.
+        let mut bytes = vec![b'a'; 2048];
+        bytes.push(0);
+        assert_eq!(decode(&bytes, None).unwrap(), Decoded::Binary);
     }
 
     #[test]
