@@ -657,16 +657,53 @@ impl OutputDrain {
         };
         let shared = std::sync::Arc::new(DrainShared::default());
         let drain = std::sync::Arc::clone(&shared);
+        #[cfg(test)]
+        if FAIL_NEXT_READER.with(|fail| fail.replace(false)) {
+            return Self::hand_over(
+                fd,
+                &std::io::Error::other("a reader thread failed to start on purpose"),
+            );
+        }
+        // The reader reads a copy of the read end, so this one is still here to
+        // hand on when the thread cannot start.
+        let reading = match fd.try_clone() {
+            Ok(reading) => reading,
+            Err(err) => return Self::hand_over(fd, &err),
+        };
         let spawned = std::thread::Builder::new()
             .name("startup-output".to_string())
-            .spawn(move || Self::read_until_done(fd, wake_read.as_ref(), &drain));
+            .spawn(move || Self::read_until_done(reading, wake_read.as_ref(), &drain));
         match spawned {
-            Ok(reader) => Self {
-                shared: Some(shared),
-                reader: Some(reader),
-                wake: wake_write,
-            },
-            Err(_) => none,
+            Ok(reader) => {
+                drop(fd);
+                Self {
+                    shared: Some(shared),
+                    reader: Some(reader),
+                    wake: wake_write,
+                }
+            }
+            Err(err) => Self::hand_over(fd, &err),
+        }
+    }
+
+    /// The pipe no thread reads, handed to a drain process so a command writing
+    /// past a full pipe is never stopped by SIGPIPE; what it writes is thrown
+    /// away, which is said once. Nothing is kept, so `finish` returns at once.
+    fn hand_over(fd: std::os::fd::OwnedFd, err: &std::io::Error) -> Self {
+        let then = match spawn_output_drain(&fd) {
+            Ok(()) => "a drain process throws its output away".to_string(),
+            Err(drain) => format!(
+                "and no drain process could take the pipe either ({drain}), so a write past a \
+                 full pipe stops the command"
+            ),
+        };
+        crate::logger::warn(&format!(
+            "could not start a thread to read a startup command's output ({err}): {then}"
+        ));
+        Self {
+            shared: None,
+            reader: None,
+            wake: None,
         }
     }
 
@@ -829,6 +866,8 @@ thread_local! {
     static SPAWNED_DRAINS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Make the next drain spawn on this thread fail.
     static FAIL_NEXT_DRAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Make the next output reader on this thread fail to start.
+    static FAIL_NEXT_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The refusal for a second startup-command run of one agent while the first
@@ -1785,6 +1824,48 @@ mod left_running_job_tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A reader thread that cannot start must not leave the pipe closed: a
+    /// command writing more than a pipe holds would die of SIGPIPE, and nothing
+    /// would say dux had closed its end. A drain process takes the pipe instead.
+    #[test]
+    fn a_command_whose_output_reader_cannot_start_keeps_a_reader_on_its_pipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = super::tests::test_paths(tmp.path());
+        let session = super::tests::test_session(tmp.path());
+        SPAWNED_DRAINS.with(|drains| drains.borrow_mut().clear());
+        FAIL_NEXT_READER.with(|fail| fail.set(true));
+        let result = run_startup_command(
+            &paths,
+            StartupCommandRun {
+                project: super::tests::test_project(tmp.path()),
+                managed: session.workspace.as_managed().unwrap().clone(),
+                session,
+                // Far more than a pipe holds: the first write past the buffer
+                // gets SIGPIPE unless something still reads the pipe.
+                command: "head -c 200000 /dev/zero".to_string(),
+                terminal: crate::config::StartupCommandTerminalConfig {
+                    command: "/bin/sh".to_string(),
+                    args: vec!["-c".to_string()],
+                },
+                env: Vec::new(),
+            },
+            &crate::process_sessions::AgentProcessRegistry::default(),
+        );
+        let status = format!("{:?}", result.status);
+        let log = read_log(&result.log_path).expect("log");
+        assert!(
+            result.status.is_ok(),
+            "the command was killed for writing to a pipe dux closed: {status}"
+        );
+        assert!(log.contains("success = true"), "{log}");
+        assert!(log.contains("exit_code = 0"), "{log}");
+        assert_eq!(
+            SPAWNED_DRAINS.with(|drains| drains.borrow().len()),
+            1,
+            "the pipe nothing read was handed to a drain process"
+        );
     }
 
     /// A drain process that cannot start leaves a reader of dux's draining
