@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -422,7 +424,9 @@ pub fn run_claimed_startup_command(
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     // Checked under the claim, before anything is created or started: an agent
     // deleted after its run was claimed gets neither command nor log folder.
-    let Some(created) = guard.unless_deleted(|| fs::create_dir_all(&log_dir)) else {
+    let Some(created) = guard.unless_deleted(|| {
+        crate::file_modes::create_private_dir_all(&log_dir)
+    }) else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
              started",
@@ -904,7 +908,20 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     if !outcome.stderr.ends_with('\n') {
         body.push('\n');
     }
-    fs::write(path, body).with_context(|| format!("failed to write {}", path.display()))
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        // Private from the first instant: the log holds the command text and
+        // everything it wrote.
+        .mode(crate::file_modes::PRIVATE_FILE_MODE)
+        .open(path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    file.write_all(body.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    // A log an older install left world-readable is tightened here.
+    crate::file_modes::restrict_to_owner_best_effort(path, "startup command log");
+    Ok(())
 }
 
 fn format_exit_code(code: Option<i32>) -> String {
@@ -933,6 +950,7 @@ fn sanitize_file_component(value: &str) -> String {
 mod tests {
     use super::*;
     use chrono::Utc;
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     use crate::model::{ProjectBranchStatus, ProviderKind, SessionStatus};
@@ -1023,6 +1041,54 @@ mod tests {
         assert!(log.contains("success = true"));
         assert!(log.contains("command = printf hello"));
         assert!(log.contains("--- stdout ---\nhello"));
+    }
+
+    /// The log holds the command text and everything it wrote, which build tools
+    /// fill with tokens and environment dumps, so its folder and the log are
+    /// owner-only, like dux's own log files. The folder is built world-readable
+    /// here, the way an install whose config folder dux did not create has it.
+    #[test]
+    fn a_startup_command_log_and_its_folder_are_owner_only() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let project = test_project(tmp.path());
+        let session = test_session(tmp.path());
+        let dir = agent_log_dir(&paths, "project-1", "session-1");
+        fs::create_dir_all(&dir).expect("log folder");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("world-readable folder");
+        let result = run_startup_command(
+            &paths,
+            StartupCommandRun {
+                project,
+                managed: session
+                    .workspace
+                    .as_managed()
+                    .expect("test_session builds a managed agent")
+                    .clone(),
+                session,
+                command: "printf hello".to_string(),
+                terminal: StartupCommandTerminalConfig {
+                    command: "/bin/sh".to_string(),
+                    args: vec!["-c".to_string()],
+                },
+                env: Vec::new(),
+            },
+            &crate::process_sessions::AgentProcessRegistry::default(),
+        );
+
+        assert!(result.status.is_ok(), "{:?}", result.status);
+        let mode = fs::metadata(&dir)
+            .expect("log folder")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "the log folder is not owner-only: {mode:o}");
+        let mode = fs::metadata(&result.log_path)
+            .expect("log")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the log is not owner-only: {mode:o}");
     }
 
     /// A shell outside the allowlist (the developer's own login shell, say) is
