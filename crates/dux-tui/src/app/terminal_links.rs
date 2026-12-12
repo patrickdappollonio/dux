@@ -1,7 +1,7 @@
 //! Clicking a link in terminal output: the press decision, the click held
 //! until its release, the opener, and the OSC 8 report the child sees.
 
-use super::input::MouseReporting;
+use super::MouseReporting;
 use super::{App, CenterMode, FullscreenOverlay};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 

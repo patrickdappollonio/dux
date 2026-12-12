@@ -201,6 +201,15 @@ enum KeyClaim {
     Dux,
 }
 
+/// Whether the child asked for mouse reporting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MouseReporting {
+    /// It did, so it wants wheel events.
+    On,
+    /// It did not.
+    Off,
+}
+
 struct BrowseProjectsFooterKeys {
     close: String,
     search: String,
@@ -4790,6 +4799,7 @@ pub(crate) fn build_left_items(
 mod attachment_presence;
 mod background_server;
 pub(crate) use background_server::BackgroundServerStart;
+mod center;
 // `pub(crate)` for its width helpers alone: the diff wrapper must measure a CJK
 // glyph exactly as the pane's own wrapper does.
 mod changes_tree;
