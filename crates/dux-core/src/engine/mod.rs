@@ -147,6 +147,16 @@ pub use spawn_worker::{
 };
 pub use status_op::{Final, HandlerStatusOp, ResolvedFinal, StatusOp, status_op};
 
+/// Whether a launch may resume or must start in resume mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeStart {
+    /// Resume when this agent has started that provider here, fresh otherwise.
+    Eligible,
+    /// Start in resume mode even though it has not: a create that adopts an
+    /// existing worktree continues the conversation its folder holds.
+    Required,
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2976,7 +2986,7 @@ impl Engine {
     pub fn validate_project_add_path(
         &self,
         raw_path: &str,
-    ) -> std::result::Result<PathBuf, String> {
+    ) -> std::result::Result<PathBuf, crate::status_text::StatusText> {
         crate::project_browser::validate_add_path(raw_path, &self.project_paths())
     }
 
@@ -2999,7 +3009,7 @@ impl Engine {
     pub fn validate_project_init_path(
         &self,
         raw_path: &str,
-    ) -> std::result::Result<PathBuf, String> {
+    ) -> std::result::Result<PathBuf, crate::status_text::StatusText> {
         crate::project_browser::validate_init_path(raw_path, &self.project_paths())
     }
 
@@ -6582,6 +6592,7 @@ impl Engine {
                 session.slot_tab_id(),
                 &resolved.provider,
                 crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
             )
         };
         let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
@@ -6831,20 +6842,27 @@ impl Engine {
 
     /// The single source of truth for "does this tab launch resume?". Resume is per-provider:
     /// it holds only when requested, eligible for this session, and no other tab owns that provider.
+    /// A [`ResumeStart::Required`] says the launch has to start in resume mode (a create that
+    /// adopts an existing worktree continues the conversation left there), so a provider this
+    /// session never started here does not make it fresh.
     pub fn tab_resume_decision(
         &self,
         session: &AgentSession,
         tab_id: &TabIdRef,
         provider: &ProviderKind,
         requested: crate::model::ConversationStart,
+        resume_start: ResumeStart,
     ) -> crate::model::ConversationStart {
         use crate::model::ConversationStart;
-        if !requested.is_resume() {
+        if !requested.is_resume() && resume_start == ResumeStart::Eligible {
             return ConversationStart::Fresh;
         }
         let resolved = crate::config::resolve_provider(&self.config, provider);
-        if !resolved.config.supports_session_resume()
-            || !session.has_started_provider(&resolved.provider)
+        if !resolved.config.supports_session_resume() {
+            return ConversationStart::Fresh;
+        }
+        if resume_start == ResumeStart::Eligible
+            && !session.has_started_provider(&resolved.provider)
         {
             return ConversationStart::Fresh;
         }
@@ -7050,6 +7068,7 @@ impl Engine {
             updated.slot_tab_id(),
             provider,
             crate::model::ConversationStart::Resume,
+            crate::engine::ResumeStart::Eligible,
         );
 
         Ok(ChangeAgentProviderOutcome {
@@ -7534,6 +7553,7 @@ impl Engine {
                 tab_id_ref,
                 provider,
                 crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
             )
             .is_resume()
         });
@@ -14633,7 +14653,9 @@ mod tests {
 #[cfg(test)]
 mod tab_ops_tests {
     use super::*;
-    use crate::engine::test_support::{sample_session, sample_tab, spawn_cat, test_engine};
+    use crate::engine::test_support::{
+        sample_project, sample_session, sample_tab, spawn_cat, test_engine,
+    };
     use crate::model::{AgentTab, SessionStatus};
     use crate::worker::{AgentLaunchFailedData, AgentLaunchKind, AgentLaunchReadyData};
 
@@ -14793,7 +14815,8 @@ mod tab_ops_tests {
                     &session,
                     session.slot_tab_id(),
                     &session.provider,
-                    crate::model::ConversationStart::Resume
+                    crate::model::ConversationStart::Resume,
+                    crate::engine::ResumeStart::Eligible,
                 )
                 .is_resume(),
             "a live same-provider extra tab downgrades the session-slot launch to fresh"
@@ -16164,7 +16187,8 @@ mod tab_ops_tests {
                     &session,
                     session.slot_tab_id(),
                     &ProviderKind::new("codex"),
-                    crate::model::ConversationStart::Resume
+                    crate::model::ConversationStart::Resume,
+                    crate::engine::ResumeStart::Eligible,
                 )
                 .is_resume()
         );
@@ -16179,7 +16203,8 @@ mod tab_ops_tests {
                     &session,
                     session.slot_tab_id(),
                     &ProviderKind::new("codex"),
-                    crate::model::ConversationStart::Resume
+                    crate::model::ConversationStart::Resume,
+                    crate::engine::ResumeStart::Eligible,
                 )
                 .is_resume()
         );
@@ -16694,6 +16719,67 @@ mod tab_ops_tests {
         engine.mark_in_flight(InFlightKey::AgentLaunch(TabId::new("tab-1")));
 
         assert_eq!(engine.first_live_tab("s1"), Some("tab-1".to_string()));
+    }
+
+    /// A launch that must start in resume mode resumes a provider the agent has
+    /// never started here; without that say-so the same launch starts fresh.
+    #[test]
+    fn a_must_resume_launch_resumes_a_provider_this_agent_never_started() {
+        let (mut engine, _tmp) = test_engine();
+        let session = sample_session("s1", "p1", "feat");
+        engine.sessions.push(session.clone());
+        let decide = |resume_start: ResumeStart| {
+            engine.tab_resume_decision(
+                &session,
+                session.slot_tab_id(),
+                &session.provider,
+                crate::model::ConversationStart::Resume,
+                resume_start,
+            )
+        };
+        assert_eq!(
+            decide(ResumeStart::Eligible),
+            crate::model::ConversationStart::Fresh,
+            "the agent has started nothing here"
+        );
+        assert_eq!(
+            decide(ResumeStart::Required),
+            crate::model::ConversationStart::Resume,
+            "a must-resume launch resumes what the folder holds"
+        );
+    }
+
+    /// A create that adopts an existing worktree asks the engine's one resume
+    /// decision to resume, so the conversation left in that folder continues;
+    /// every other create starts fresh.
+    #[test]
+    fn a_create_from_an_existing_worktree_asks_to_resume_through_the_one_decision() {
+        let (engine, _tmp) = test_engine();
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        let project = sample_project("p1", worktree.path().to_string_lossy().as_ref());
+        let adopted = crate::worker::CreateAgentRequest::ExistingManagedWorktree {
+            project: project.clone(),
+            worktree_path: worktree.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+        };
+        assert_eq!(
+            engine.create_resume_start(&adopted),
+            crate::model::ConversationStart::Resume,
+            "the adopted worktree keeps the conversation its folder holds"
+        );
+        let plain = crate::worker::CreateAgentRequest::NewProject {
+            project,
+            custom_name: None,
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        };
+        assert_eq!(
+            engine.create_resume_start(&plain),
+            crate::model::ConversationStart::Fresh
+        );
     }
 }
 

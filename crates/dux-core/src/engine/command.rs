@@ -1059,6 +1059,45 @@ impl Engine {
         }
     }
 
+    /// The resume start a create asks for: adopting an existing worktree must
+    /// continue the conversation already in that folder, so it asks the engine's
+    /// one resume decision for a resume; every other create starts fresh.
+    pub(crate) fn create_resume_start(
+        &self,
+        request: &CreateAgentRequest,
+    ) -> crate::model::ConversationStart {
+        use crate::model::ConversationStart;
+        use crate::worker::CreateAgentRequest as Request;
+        let Request::ExistingManagedWorktree {
+            project,
+            worktree_path,
+            branch_name,
+            ..
+        } = request
+        else {
+            return ConversationStart::Fresh;
+        };
+        let resolved = crate::config::resolve_provider(&self.config, &project.default_provider);
+        // A provider dux had to replace has no conversation in that folder, and
+        // the create launches it without resume for the same reason.
+        if resolved.replaced.is_some() {
+            return ConversationStart::Fresh;
+        }
+        let session = crate::agent_job::adopted_worktree_session(
+            project,
+            resolved.provider.clone(),
+            branch_name,
+            worktree_path,
+        );
+        self.tab_resume_decision(
+            &session,
+            session.slot_tab_id(),
+            &resolved.provider,
+            ConversationStart::Resume,
+            crate::engine::ResumeStart::Required,
+        )
+    }
+
     /// [`Command::DispatchCreateAgentRequest`]: mint the create op and start the
     /// create worker, unless a create is already running.
     fn apply_dispatch_create_agent(
@@ -1132,6 +1171,7 @@ impl Engine {
         let paths = self.paths.clone();
         let config = self.config.clone();
         let identity = self.resolved_identity();
+        let resume_start = self.create_resume_start(&request);
         let registry = crate::agent_job::CreateJobRegistries {
             processes: self.process_registry.clone(),
             worktrees: self.worktree_ops().clone(),
@@ -1161,6 +1201,7 @@ impl Engine {
                     op_id_for_job,
                     identity,
                     registry,
+                    resume_start,
                 );
             },
         );

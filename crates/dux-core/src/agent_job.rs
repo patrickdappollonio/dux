@@ -920,6 +920,9 @@ struct CreatePlanContext<'a> {
     /// The name the create has settled on, once it has one, so a failure from
     /// there on can say which agent it was about.
     attempted_name: Option<String>,
+    /// The resume start the engine's one resume decision gave this create;
+    /// only one that adopts an existing worktree resumes.
+    resume_start: crate::model::ConversationStart,
 }
 
 /// Whether a new agent attaches to a branch that already exists.
@@ -2482,7 +2485,7 @@ impl CreatePlanContext<'_> {
             worktree_path,
             owns_worktree: false,
             title: custom_name,
-            launch_with_resume: true,
+            launch_with_resume: self.resume_start.is_resume(),
             pending_copy: None,
             status_lead: None,
             pull_request_pin: None,
@@ -3540,6 +3543,31 @@ fn new_agent_session(
     }
 }
 
+/// The session a create from `project`'s existing worktree will make, before
+/// the create has made it: what the engine's resume decision reads, with
+/// nothing started in that folder yet.
+pub(crate) fn adopted_worktree_session(
+    project: &crate::model::Project,
+    provider: crate::model::ProviderKind,
+    branch_name: &str,
+    worktree_path: &Path,
+) -> AgentSession {
+    new_agent_session(
+        provider,
+        AgentWorkspace::Managed(ManagedWorkspace {
+            project_id: project.id.clone(),
+            project_path: Some(project.path.clone()),
+            source_branch: branch_name.to_string(),
+            initial_branch: branch_name.to_string(),
+            branch_provenance: BranchProvenance::Adopted,
+            branch_name: branch_name.to_string(),
+            worktree_path: worktree_path.to_string_lossy().into_owned(),
+        }),
+        None,
+        Vec::new(),
+    )
+}
+
 /// How a managed create that fails once its worktree exists reports it: the
 /// worktree it made is rolled back first.
 struct CreateFailure<'a> {
@@ -3686,6 +3714,7 @@ pub fn run_create_agent_job(
     status_op_id: String,
     identity: crate::term_identity::TerminalIdentity,
     registries: CreateJobRegistries,
+    resume_start: crate::model::ConversationStart,
 ) {
     let CreateJobRegistries {
         processes: registry,
@@ -3736,6 +3765,7 @@ pub fn run_create_agent_job(
             moves: &moves,
             network_timeout: config.git.network_timeout(),
             attempted_name: None,
+            resume_start,
         };
         let Some(plan) = context.plan(request) else {
             return;
@@ -4036,6 +4066,8 @@ mod tests {
     /// the final status message, and the progress trail alike.
     struct JobRun {
         session: Option<AgentSession>,
+        /// Whether the launch starts its provider in resume mode.
+        resume: bool,
         status_message: Option<String>,
         status_quiet: crate::statusline::QuietSurfaces,
         /// Whether the create's final is a warning rather than an info.
@@ -4105,6 +4137,14 @@ mod tests {
             },
         );
         let (tx, rx) = mpsc::channel();
+        // What the engine's one resume decision answers for the request: an
+        // adopted worktree must continue the conversation left in its folder.
+        let resume_start = match &request {
+            CreateAgentRequest::ExistingManagedWorktree { .. } => {
+                crate::model::ConversationStart::Resume
+            }
+            _ => crate::model::ConversationStart::Fresh,
+        };
         run_create_agent_job(
             request,
             paths,
@@ -4114,9 +4154,11 @@ mod tests {
             "op-1".to_string(),
             crate::term_identity::TerminalIdentity::default(),
             registries,
+            resume_start,
         );
         let mut run = JobRun {
             session: None,
+            resume: false,
             status_message: None,
             status_quiet: crate::statusline::QuietSurfaces::LOUD,
             status_warns: false,
@@ -4130,6 +4172,7 @@ mod tests {
             match event {
                 WorkerEvent::AgentLaunchReady(data) => {
                     run.session = Some(data.request.session.clone());
+                    run.resume = data.request.resume;
                     if let AgentLaunchKind::Create {
                         status_message,
                         status_warns,
@@ -4622,6 +4665,7 @@ mod tests {
             "op-standalone".to_string(),
             crate::term_identity::TerminalIdentity::default(),
             CreateJobRegistries::default(),
+            crate::model::ConversationStart::Fresh,
         );
         let mut run = StandaloneRun::default();
         while let Ok(event) = rx.try_recv() {
@@ -6760,6 +6804,22 @@ mod tests {
             crate::model::BranchProvenance::Adopted,
             "the adopted worktree's branch predates the agent"
         );
+    }
+
+    /// Creating an agent from an existing worktree starts its provider in resume
+    /// mode, so the conversation left in that folder continues.
+    #[test]
+    fn adopting_an_existing_worktree_resumes_the_conversation_in_it() {
+        let repo = init_test_repo();
+        let request = CreateAgentRequest::ExistingManagedWorktree {
+            project: test_project(repo.path()),
+            worktree_path: repo.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+        };
+        let run = drive_create_job_run(repo.path(), request);
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        assert!(run.resume, "the adopted worktree's conversation continues");
     }
 
     /// Every branch in `repo`, as `git branch --list` sees them.

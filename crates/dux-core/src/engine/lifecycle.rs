@@ -2582,6 +2582,7 @@ impl Engine {
                 session.slot_tab_id(),
                 &resolved.provider,
                 crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
             );
             let status_message =
                 self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
@@ -4004,7 +4005,8 @@ mod recreate_tests {
                     &session,
                     TabIdRef::new("tab-c"),
                     &crate::model::ProviderKind::new("codex"),
-                    crate::model::ConversationStart::Resume
+                    crate::model::ConversationStart::Resume,
+                    crate::engine::ResumeStart::Eligible,
                 )
                 .is_resume(),
             "the old Codex process is still shutting down to be restarted"

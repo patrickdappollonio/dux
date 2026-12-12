@@ -6071,6 +6071,7 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
             session.slot_tab_id(),
             &session.provider,
             dux_core::model::ConversationStart::Resume,
+            dux_core::engine::ResumeStart::Eligible,
         );
         // The same completion message the TUI shows on reconnect-ready.
         let status_message = engine.agent_reconnect_status_message(&session, resume);

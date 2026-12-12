@@ -121,7 +121,13 @@ impl Engine {
         let resolved = crate::config::resolve_provider(&self.config, &requested_provider);
         let provider = resolved.provider;
         let resume = self
-            .tab_resume_decision(&session, &tab_id, &provider, start)
+            .tab_resume_decision(
+                &session,
+                &tab_id,
+                &provider,
+                start,
+                crate::engine::ResumeStart::Eligible,
+            )
             .is_resume();
         let provider_config = resolved.config;
         // A standalone agent has no project to overlay, so it gets the global environment.
@@ -178,6 +184,7 @@ impl Engine {
             tab_id,
             &resolved.provider,
             crate::model::ConversationStart::Resume,
+            crate::engine::ResumeStart::Eligible,
         );
         let status_message = if resume.is_resume() {
             format!(

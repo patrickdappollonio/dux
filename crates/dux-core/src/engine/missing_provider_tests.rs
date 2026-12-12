@@ -431,6 +431,7 @@ fn creating_a_standalone_agent_with_a_missing_provider_launches_fallback_and_war
         "op-standalone".to_string(),
         crate::term_identity::TerminalIdentity::default(),
         crate::agent_job::CreateJobRegistries::default(),
+        crate::model::ConversationStart::Fresh,
     );
 
     let mut ready_data = None;
@@ -502,6 +503,7 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
         "op-managed".to_string(),
         crate::term_identity::TerminalIdentity::default(),
         crate::agent_job::CreateJobRegistries::default(),
+        crate::model::ConversationStart::Fresh,
     );
 
     let mut ready_data = None;
@@ -591,6 +593,12 @@ fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_s
 
     let run_case = |req: CreateAgentRequest, op_id: &str| {
         let (tx, rx) = mpsc::channel();
+        let resume_start = match &req {
+            CreateAgentRequest::ExistingManagedWorktree { .. } => {
+                crate::model::ConversationStart::Resume
+            }
+            _ => crate::model::ConversationStart::Fresh,
+        };
         crate::agent_job::run_create_agent_job(
             req,
             paths.clone(),
@@ -600,6 +608,7 @@ fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_s
             op_id.to_string(),
             crate::term_identity::TerminalIdentity::default(),
             crate::agent_job::CreateJobRegistries::default(),
+            resume_start,
         );
         let mut progress = Vec::new();
         let mut ready = None;
@@ -755,6 +764,7 @@ fn tab_resume_decision_detects_collision_against_resolved_fallback_provider() {
         session.slot_tab_id(),
         &session.provider,
         crate::model::ConversationStart::Resume,
+        crate::engine::ResumeStart::Eligible,
     );
     assert_eq!(
         decision,
@@ -1187,6 +1197,7 @@ fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_
         TabIdRef::new("tab-mytool"),
         &ProviderKind::new("mytool"),
         crate::model::ConversationStart::Resume,
+        crate::engine::ResumeStart::Eligible,
     );
     engine.providers.remove(&slot);
     assert_eq!(decision, crate::model::ConversationStart::Resume);

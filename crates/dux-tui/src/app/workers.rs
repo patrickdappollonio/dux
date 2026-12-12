@@ -4813,6 +4813,7 @@ mod tests {
             "op-test".to_string(),
             dux_core::term_identity::TerminalIdentity::default(),
             CreateJobRegistries::default(),
+            dux_core::model::ConversationStart::Fresh,
         );
 
         match worker_rx.recv().expect("worker event") {
@@ -5122,6 +5123,7 @@ mod tests {
             "op-create-1".to_string(),
             dux_core::term_identity::TerminalIdentity::default(),
             CreateJobRegistries::default(),
+            dux_core::model::ConversationStart::Fresh,
         );
 
         match worker_rx.recv().expect("worker event") {
