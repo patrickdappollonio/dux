@@ -1828,6 +1828,14 @@ pub enum BeginDeleteSessionOutcome {
         /// The busy the caller shows while the removal waits.
         busy_message: StatusText,
     },
+    /// The delete is looking for another filesystem mounted at or inside the
+    /// agent's worktree before it ends anything; the engine carries it on from
+    /// there and reports it as a later [`EventReaction::BeginDeleteSessionView`]
+    /// or a refusal. The caller shows the busy and does nothing else.
+    Checking {
+        /// The keyed busy the check shows until it is settled.
+        busy: StatusUpdate,
+    },
     /// Inline path: no worktree removal is needed, so the caller completes the
     /// delete through `finish_delete_session`.
     Inline {
@@ -3129,6 +3137,9 @@ impl Engine {
     /// Engine half of the "begin delete" action: the async path spawns the worktree
     /// removal worker, and the inline path lets the App finish the delete itself.
     /// Never returns `Err`; failures route through the worker callback.
+    ///
+    /// The caller has looked for a mount at or inside the worktree; a surface
+    /// goes through [`Self::begin_delete_session_full`], which looks first.
     pub fn begin_delete_session(
         &mut self,
         session_id: &str,
@@ -3238,12 +3249,19 @@ impl Engine {
         worktree: WorktreeOnDelete,
         branches: &crate::branch_history::BranchDeleteRequest,
     ) -> BeginDeleteSessionOutcome {
-        self.begin_delete_session_full(session_id, worktree, branches, FolderOnDelete::Unasked)
+        self.begin_delete_session_after_mount_check(
+            session_id,
+            worktree,
+            branches,
+            FolderOnDelete::Unasked,
+        )
     }
 
     /// [`Self::begin_delete_session_with`] with the answer about a standalone
     /// agent's folder: asking to delete a folder dux did not create refuses the
-    /// delete; one dux created goes once every process has gone.
+    /// delete; one dux created goes once every process has gone. A delete that
+    /// removes the worktree first looks for a mount at or inside it on a worker,
+    /// and ends nothing unless there is none.
     pub fn begin_delete_session_full(
         &mut self,
         session_id: &str,
@@ -3251,7 +3269,47 @@ impl Engine {
         branches: &crate::branch_history::BranchDeleteRequest,
         folder_on_delete: FolderOnDelete,
     ) -> BeginDeleteSessionOutcome {
-        if self.pending_deletions.contains(session_id) {
+        self.begin_delete_session_inner(
+            session_id,
+            worktree,
+            branches,
+            folder_on_delete,
+            super::mount_check::Mounts::Unchecked,
+        )
+    }
+
+    /// [`Self::begin_delete_session_full`] for a caller that has looked for a
+    /// mount at or inside the worktree already.
+    pub(crate) fn begin_delete_session_after_mount_check(
+        &mut self,
+        session_id: &str,
+        worktree: WorktreeOnDelete,
+        branches: &crate::branch_history::BranchDeleteRequest,
+        folder_on_delete: FolderOnDelete,
+    ) -> BeginDeleteSessionOutcome {
+        self.begin_delete_session_inner(
+            session_id,
+            worktree,
+            branches,
+            folder_on_delete,
+            super::mount_check::Mounts::Checked,
+        )
+    }
+
+    fn begin_delete_session_inner(
+        &mut self,
+        session_id: &str,
+        worktree: WorktreeOnDelete,
+        branches: &crate::branch_history::BranchDeleteRequest,
+        folder_on_delete: FolderOnDelete,
+        mounts: super::mount_check::Mounts,
+    ) -> BeginDeleteSessionOutcome {
+        if self.pending_deletions.contains(session_id)
+            || self
+                .removal_coordination
+                .mount_checks
+                .contains_key(session_id)
+        {
             return BeginDeleteSessionOutcome::AlreadyInFlight;
         }
 
@@ -3310,6 +3368,21 @@ impl Engine {
             && !other_sessions_on_worktree
             && project.is_some();
 
+        // A mount at or inside the worktree is looked for before anything the agent
+        // runs is ended, so a delete that will be refused leaves it as it was.
+        if should_remove_worktree
+            && mounts == super::mount_check::Mounts::Unchecked
+            && let Some(managed) = session.workspace.as_managed()
+        {
+            return self.begin_mount_check_for_delete(
+                &session,
+                &managed.worktree_path,
+                worktree,
+                branches,
+                folder_on_delete,
+            );
+        }
+
         // Block new tab launches throughout the PTY grace period;
         // `pending_deletions` starts only when the removal worker is dispatched.
         if should_remove_worktree {
@@ -3347,6 +3420,27 @@ impl Engine {
         }
         self.begin_session_tab_shutdown(&session, worktree_removal);
 
+        Self::begin_delete_outcome(
+            &session,
+            worktree,
+            folder_on_delete,
+            if other_sessions_on_worktree {
+                WorktreeSharing::SharedWithAnotherAgent
+            } else {
+                WorktreeSharing::Alone
+            },
+            busy_message,
+        )
+    }
+
+    /// How the delete began, once what it ends has been ended.
+    fn begin_delete_outcome(
+        session: &AgentSession,
+        worktree: WorktreeOnDelete,
+        folder_on_delete: FolderOnDelete,
+        sharing: WorktreeSharing,
+        busy_message: Option<StatusText>,
+    ) -> BeginDeleteSessionOutcome {
         if let Some(busy_message) = busy_message {
             logger::info(&format!(
                 "deleting session {} at {} (delete_worktree=true; worktree removal deferred until the agent exits)",
@@ -3365,14 +3459,10 @@ impl Engine {
             ));
             BeginDeleteSessionOutcome::Inline {
                 removal: WorktreeRemoval::from_decision(
-                    &session,
+                    session,
                     worktree,
                     folder_on_delete,
-                    if other_sessions_on_worktree {
-                        WorktreeSharing::SharedWithAnotherAgent
-                    } else {
-                        WorktreeSharing::Alone
-                    },
+                    sharing,
                     None,
                 ),
             }
@@ -5690,6 +5780,9 @@ impl Engine {
             } => self.process_worktree_remove_waiting(session_id, &waiting_for),
             WorkerEvent::ProjectDeletionContinue { project_id } => {
                 self.process_project_deletion_continue(&project_id)
+            }
+            WorkerEvent::WorktreeMountsChecked { subject, refusal } => {
+                self.process_worktree_mounts_checked(&subject, refusal)
             }
             WorkerEvent::ResourceStatsReady(stats, was_baseline) => {
                 self.clear_in_flight(&InFlightKey::ResourceStats);
@@ -10052,6 +10145,7 @@ mod tests {
         };
         let reason = classify_removal_error(RemovalPlace::CreatedFolder, &err);
         let outcome = crate::engine::ProjectDeletionOutcome {
+            refused: None,
             project_name: "demo".into(),
             agents: 1,
             failures: vec![(worktree.to_string_lossy().into_owned(), reason)],

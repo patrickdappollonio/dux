@@ -788,7 +788,9 @@ uncommitted work in it.
 
 A worktree with another filesystem mounted at or inside it is refused the same way, naming
 the mount, because git would delete everything on it: unmount it and try again. Deleting an
-agent with its worktree and removing a project refuse the same way.
+agent with its worktree and removing a project refuse the same way, before anything is
+ended: the agent's tabs, terminals and startup command keep running and the agent stays in
+the list. Removing a project refuses whole, so none of its agents is ended either.
 
 ![The terminal UI confirmation for deleting a worktree, naming the path, warning about the uncommitted changes, and offering a ticked checkbox that also deletes the branch.](/screens/tui-worktree-delete-confirm.png)
 

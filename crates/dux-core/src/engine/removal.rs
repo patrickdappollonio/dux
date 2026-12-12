@@ -40,6 +40,8 @@ pub struct RemovalCoordination {
     /// The agent's label by session id, kept while its removal runs so a
     /// waiting status can name an agent whose record is already gone.
     pub(crate) labels: HashMap<String, String>,
+    /// Deletes waiting for the look for a mount in their worktree, by session id.
+    pub(crate) mount_checks: HashMap<String, crate::engine::mount_check::PendingAgentDelete>,
 }
 
 impl std::fmt::Debug for RemovalCoordination {
@@ -75,6 +77,8 @@ impl std::fmt::Debug for StartupRerunClaim {
 #[derive(Debug)]
 pub struct ProjectDeletionOutcome {
     pub(crate) project_name: String,
+    /// Why the deletion did not go ahead, when a worktree is refused for a mount.
+    pub(crate) refused: Option<crate::prose::Prose>,
     pub(crate) agents: usize,
     /// Each worktree that could not be removed, and why.
     pub failures: Vec<(String, crate::engine::KeptReason)>,
@@ -87,6 +91,8 @@ pub struct ProjectDeletionOutcome {
 pub(crate) enum DeletionPhase {
     /// Waiting, bounded, for an agent being created in the project to finish.
     AwaitingCreate,
+    /// Looking for a mount in the agents' worktrees, before anything is ended.
+    CheckingMounts,
     /// The records are gone and the worktree removals are running.
     Removing,
 }
@@ -114,6 +120,15 @@ pub(crate) fn removed_agents_detail(removed: usize) -> String {
 
 /// The final a project deletion ends on.
 pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
+    if let Some(refusal) = &outcome.refused {
+        return Final::error(StatusText::from(
+            crate::prose::Prose::new()
+                .text("Project ")
+                .name(outcome.project_name.clone())
+                .text(" was not deleted, and none of its agents was ended. ")
+                .then(refusal.clone()),
+        ));
+    }
     let detail = removed_agents_detail(outcome.agents);
     if let Some((what, error)) = &outcome.persist_failure {
         return Final::error(crate::status_text![
@@ -458,9 +473,90 @@ impl Engine {
             .get_mut(project_id)
         {
             Some(deletion) if deletion.phase == DeletionPhase::AwaitingCreate => {
-                deletion.phase = DeletionPhase::Removing;
+                deletion.phase = DeletionPhase::CheckingMounts;
             }
             _ => return Vec::new(),
+        }
+        // Nothing of any agent is ended until no worktree is refused for a mount.
+        let worktrees: Vec<std::path::PathBuf> = self
+            .sessions
+            .iter()
+            .filter(|session| session.project_id() == Some(project_id))
+            .filter_map(|session| session.workspace.as_managed())
+            .map(|managed| std::path::PathBuf::from(&managed.worktree_path))
+            .collect();
+        if worktrees.is_empty() {
+            return self.start_project_removals(project_id);
+        }
+        if let Err(refusal) = self.spawn_mount_check(
+            crate::engine::mount_check::MountCheckSubject::Project(project_id.to_string()),
+            worktrees,
+        ) {
+            return vec![self.refuse_project_deletion(project_id, refusal)];
+        }
+        Vec::new()
+    }
+
+    /// The look for a mount in a project's worktrees ended: the deletion goes
+    /// ahead when it found none, and ends with the refusal when it did.
+    pub(crate) fn project_mount_check_settled(
+        &mut self,
+        project_id: &str,
+        refusal: Option<crate::prose::Prose>,
+    ) -> EventReaction {
+        let checking = self
+            .removal_coordination
+            .project_deletions
+            .get(project_id)
+            .is_some_and(|deletion| deletion.phase == DeletionPhase::CheckingMounts);
+        if !checking {
+            return EventReaction::Nothing;
+        }
+        match refusal {
+            Some(refusal) => self.refuse_project_deletion(project_id, refusal),
+            None => EventReaction::Multi(self.start_project_removals(project_id)),
+        }
+    }
+
+    /// End a project deletion that did not start: nothing was ended or removed.
+    fn refuse_project_deletion(
+        &mut self,
+        project_id: &str,
+        refusal: crate::prose::Prose,
+    ) -> EventReaction {
+        let Some(deletion) = self
+            .removal_coordination
+            .project_deletions
+            .remove(project_id)
+        else {
+            return EventReaction::Nothing;
+        };
+        for session in &self.sessions {
+            if session.project_id() == Some(project_id) {
+                self.closing_sessions.remove(&session.id);
+            }
+        }
+        let outcome = ProjectDeletionOutcome {
+            project_name: deletion.project_name,
+            refused: Some(refusal),
+            agents: 0,
+            failures: Vec::new(),
+            persist_failure: None,
+        };
+        deletion.op.map_or(EventReaction::Nothing, |op| {
+            op.resolve(&outcome).into_reaction()
+        })
+    }
+
+    /// The deletion goes ahead: every agent's delete begins, then the project's
+    /// records go.
+    fn start_project_removals(&mut self, project_id: &str) -> Vec<EventReaction> {
+        if let Some(deletion) = self
+            .removal_coordination
+            .project_deletions
+            .get_mut(project_id)
+        {
+            deletion.phase = DeletionPhase::Removing;
         }
         let session_ids: Vec<String> = self
             .sessions
@@ -603,6 +699,7 @@ impl Engine {
             .remove(project_id)?;
         let outcome = ProjectDeletionOutcome {
             project_name: deletion.project_name.clone(),
+            refused: None,
             agents: deletion.agents,
             failures: std::mem::take(&mut deletion.failures),
             persist_failure: deletion.persist_failure.take(),
@@ -1318,7 +1415,10 @@ mod tests {
 
         let text = refused.message();
         assert!(
-            text.contains("was not removed: dux could not read inside deep"),
+            text.contains(&format!(
+                "was not removed: dux could not open {}",
+                closed.display()
+            )),
             "{text}"
         );
         assert!(
@@ -1336,6 +1436,186 @@ mod tests {
         let _ = sleeper.wait();
         assert!(worktree.exists(), "{text}");
         assert!(branch_exists(&repo, "agent"), "its branch is kept too");
+    }
+
+    /// Every status the reactions carry, errors last.
+    fn pump_for_a_refusal(engine: &mut Engine) -> Vec<StatusUpdate> {
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(100)) else {
+                continue;
+            };
+            let reaction = engine.process_worker_event(event);
+            let refused = statuses(&reaction)
+                .iter()
+                .any(|status| status.tone == StatusTone::Error);
+            seen.extend(statuses(&reaction));
+            if refused {
+                break;
+            }
+        }
+        seen
+    }
+
+    /// An agent with a live provider tab and a companion terminal in `worktree`.
+    fn running_in(engine: &mut Engine, worktree: &Path) {
+        engine.providers.insert(
+            crate::ids::TabId::new("s-agent-slot"),
+            crate::engine::test_support::spawn_cat(worktree),
+        );
+        engine.companion_terminals.insert(
+            "term-1".to_string(),
+            crate::model::CompanionTerminal {
+                owner: crate::model::TerminalOwner::Session("s-agent".to_string()),
+                label: "shell".to_string(),
+                foreground_cmd: None,
+                client: crate::engine::test_support::spawn_cat(worktree),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+    }
+
+    /// Whether every program of the agent still runs, and nothing was handed to
+    /// the reaper.
+    fn agent_still_runs(engine: &mut Engine) -> bool {
+        let tab = engine
+            .providers
+            .get_mut(crate::ids::TabIdRef::new("s-agent-slot"))
+            .is_some_and(|pty| pty.try_wait().is_none());
+        let terminal = engine
+            .companion_terminals
+            .get_mut("term-1")
+            .is_some_and(|terminal| terminal.client.try_wait().is_none());
+        tab && terminal
+            && engine.terminating_ptys.is_empty()
+            && engine.pending_group_removals.is_empty()
+            && engine.sessions.iter().any(|s| s.id == "s-agent")
+    }
+
+    /// Deleting an agent whose worktree is refused for a mount leaves the agent
+    /// exactly as it was: its tab and its terminal keep running and it stays in
+    /// the list, because the mount is found before anything is ended.
+    #[test]
+    fn a_delete_refused_for_a_mount_leaves_the_agent_running_and_listed() {
+        let (mut engine, tmp) = test_engine();
+        let (_repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        running_in(&mut engine, &worktree);
+        let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+
+        engine
+            .apply(Command::BeginDeleteSession {
+                session_id: "s-agent".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                branches: None,
+                delete_folder: None,
+            })
+            .unwrap();
+        assert!(
+            agent_still_runs(&mut engine),
+            "nothing is ended while the worktree is looked at"
+        );
+        let said = pump_for_a_refusal(&mut engine);
+        let refusal = said
+            .iter()
+            .find(|status| status.tone == StatusTone::Error)
+            .expect("the delete says it was refused");
+        assert!(
+            refusal
+                .message
+                .contains("another filesystem is mounted inside it"),
+            "{refusal:?}"
+        );
+        assert!(agent_still_runs(&mut engine));
+        assert!(
+            !engine.closing_sessions.contains("s-agent")
+                && !engine.pending_deletions.contains("s-agent"),
+            "the agent can be used and deleted again"
+        );
+        assert!(worktree.join("deep/mnt").exists());
+    }
+
+    /// A delete whose worktree has no mount in it ends nothing while it looks,
+    /// then ends the agent's programs and goes on to remove the worktree.
+    #[test]
+    fn a_delete_with_no_mount_goes_ahead_once_the_look_ends() {
+        let (mut engine, tmp) = test_engine();
+        let (_repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        running_in(&mut engine, &worktrees[0]);
+
+        let begun = engine
+            .apply(Command::BeginDeleteSession {
+                session_id: "s-agent".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                branches: None,
+                delete_folder: None,
+            })
+            .unwrap();
+        let EventReaction::BeginDeleteSessionView(view) = begun else {
+            panic!("the delete answers at once");
+        };
+        let BeginDeleteSessionOutcome::Checking { busy } = view.outcome else {
+            panic!(
+                "a worktree delete looks for a mount first: {:?}",
+                view.outcome
+            );
+        };
+        assert_eq!(busy.tone, StatusTone::Busy);
+        assert!(agent_still_runs(&mut engine));
+
+        let EventReaction::Multi(carried_on) =
+            crate::engine::test_support::finish_mount_check(&mut engine)
+        else {
+            panic!("the look settles its busy and carries the delete on");
+        };
+        assert!(matches!(
+            carried_on.as_slice(),
+            [
+                EventReaction::ClearStatus(_),
+                EventReaction::BeginDeleteSessionView(view)
+            ] if matches!(view.outcome, BeginDeleteSessionOutcome::AsyncStarted { .. })
+        ));
+        assert!(engine.providers.is_empty(), "the agent's tab was ended");
+        assert!(engine.companion_terminals.is_empty());
+    }
+
+    /// Deleting a project whose agent's worktree is refused for a mount ends no
+    /// agent's programs and keeps the project and its agents as they were.
+    #[test]
+    fn a_project_delete_refused_for_a_mount_leaves_its_agents_running() {
+        let (mut engine, tmp) = test_engine();
+        let (_repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
+        running_in(&mut engine, &worktree);
+        let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
+
+        engine
+            .apply(Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1-name".to_string(),
+            })
+            .unwrap();
+        assert!(
+            agent_still_runs(&mut engine),
+            "nothing is ended while the worktrees are looked at"
+        );
+        let said = pump_for_a_refusal(&mut engine);
+        assert!(
+            said.iter().any(|status| status.tone == StatusTone::Error
+                && status
+                    .message
+                    .contains("another filesystem is mounted inside it")),
+            "{said:?}"
+        );
+        assert!(agent_still_runs(&mut engine));
+        assert_eq!(engine.projects.len(), 1, "the project is still listed");
+        assert!(!engine.project_is_being_deleted("p1"));
     }
 
     /// The deferred removal's last-moment occupancy check counts an agent being
@@ -1394,6 +1674,7 @@ mod tests {
         assert_eq!(started.len(), 1, "one status, the cascade's busy");
         assert_eq!(started[0].tone, StatusTone::Busy);
         let key = started[0].key.clone().expect("the busy is keyed");
+        crate::engine::test_support::finish_mount_check(&mut engine);
         assert!(engine.projects.is_empty() && engine.sessions.is_empty());
         assert!(
             worktrees[0].exists(),
@@ -1495,6 +1776,7 @@ mod tests {
                 project_name: "demo".into(),
             })
             .unwrap();
+        crate::engine::test_support::finish_mount_check(&mut engine);
         assert_eq!(
             engine.terminating_ptys.len(),
             1,
@@ -1551,6 +1833,7 @@ mod tests {
         pump_until(&mut engine, |event| {
             matches!(event, WorkerEvent::ProjectDeletionContinue { .. })
         });
+        crate::engine::test_support::finish_mount_check(&mut engine);
         assert!(engine.projects.is_empty() && engine.sessions.is_empty());
         let mut removed = engine
             .operations
@@ -1998,6 +2281,7 @@ mod tests {
         let needs_reason = KeptReason::NeedsInstruction(Prose::from("a terminal open in it"));
 
         let mixed = ProjectDeletionOutcome {
+            refused: None,
             project_name: "demo".into(),
             agents: 2,
             failures: vec![
@@ -2039,6 +2323,7 @@ mod tests {
 
         // When every kept folder needs an instruction, the shared closing sentence stays.
         let all_need = ProjectDeletionOutcome {
+            refused: None,
             project_name: "demo".into(),
             agents: 2,
             failures: vec![

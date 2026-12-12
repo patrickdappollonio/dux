@@ -897,6 +897,31 @@ pub fn mount_untold_at(untold: &[&str]) -> MountedForTests {
     MountedForTests(at)
 }
 
+/// The stand-ins of the thread that made it, for a worker thread that looks for
+/// a mount in a test: a stand-in belongs to one thread, so a check started on a
+/// worker would otherwise see none. Empty outside tests.
+#[derive(Default)]
+pub(crate) struct StandInsCarried {
+    #[cfg(any(test, feature = "test-support"))]
+    stand_ins: Vec<(PathBuf, StandIn)>,
+}
+
+impl StandInsCarried {
+    /// The stand-ins of this thread.
+    pub(crate) fn capture() -> Self {
+        Self {
+            #[cfg(any(test, feature = "test-support"))]
+            stand_ins: STAND_IN_A_TEST.with(|here| here.borrow().clone()),
+        }
+    }
+
+    /// Make them the stand-ins of this thread.
+    pub(crate) fn install(self) {
+        #[cfg(any(test, feature = "test-support"))]
+        STAND_IN_A_TEST.with(|here| *here.borrow_mut() = self.stand_ins);
+    }
+}
+
 /// The stand-ins `mounted_at` and `mount_untold_at` record, forgotten when it
 /// drops.
 #[cfg(any(test, feature = "test-support"))]

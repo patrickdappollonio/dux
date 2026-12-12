@@ -3449,6 +3449,7 @@ mod tests {
             panic!("the busy leads");
         };
         assert_eq!(busy.tone, StatusTone::Busy);
+        crate::engine::test_support::finish_mount_check(&mut engine);
         assert!(
             engine.projects.iter().all(|p| p.id != "p1"),
             "project must be gone from memory"
@@ -3490,16 +3491,18 @@ mod tests {
                 project_name: "p1".to_string(),
             })
             .expect("apply returns Ok");
-        let tones: Vec<StatusTone> = match &reaction {
-            EventReaction::Multi(all) => all
-                .iter()
-                .filter_map(|r| match r {
-                    EventReaction::Status(status) => Some(status.tone),
-                    _ => None,
-                })
-                .collect(),
-            _ => panic!("expected the cascade's statuses"),
-        };
+        let settled = crate::engine::test_support::finish_mount_check(&mut engine);
+        let tones: Vec<StatusTone> = [reaction, settled]
+            .iter()
+            .flat_map(|reaction| match reaction {
+                EventReaction::Multi(all) => all.iter().collect(),
+                other => vec![other],
+            })
+            .filter_map(|r| match r {
+                EventReaction::Status(status) => Some(status.tone),
+                _ => None,
+            })
+            .collect();
         assert_eq!(tones, vec![StatusTone::Busy, StatusTone::Info]);
         assert!(engine.projects.iter().all(|p| p.id != "p1"));
         assert!(engine.sessions.iter().all(|s| s.id != "s1"));

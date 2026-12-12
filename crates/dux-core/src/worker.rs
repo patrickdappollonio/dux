@@ -903,6 +903,14 @@ pub enum WorkerEvent {
         /// What the removal is waiting for.
         waiting_for: String,
     },
+    /// The look for another filesystem mounted in the worktrees of a delete
+    /// ended; nothing of the agents was ended while it ran.
+    WorktreeMountsChecked {
+        /// The delete the look was for.
+        subject: crate::engine::MountCheckSubject,
+        /// Why the delete must not go ahead, when a worktree is refused.
+        refusal: Option<crate::prose::Prose>,
+    },
     /// A project deletion that was waiting for an agent being created in the
     /// project may go on: the create finished, or the wait ran out.
     ProjectDeletionContinue {

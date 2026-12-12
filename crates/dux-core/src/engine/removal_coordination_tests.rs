@@ -252,6 +252,7 @@ fn a_project_delete_waits_for_every_agent_process_in_a_shared_worktree() {
             project_name: "demo".into(),
         })
         .unwrap();
+    crate::engine::test_support::finish_mount_check(&mut engine);
     assert_eq!(
         engine.terminating_ptys.len(),
         1,

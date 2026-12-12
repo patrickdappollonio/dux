@@ -1509,6 +1509,9 @@ impl App {
             }
             BeginDeleteSessionOutcome::NotFound => {}
             BeginDeleteSessionOutcome::Refused { message } => self.set_error(message),
+            BeginDeleteSessionOutcome::Checking { busy } => {
+                self.apply_reaction(EventReaction::Status(busy));
+            }
             BeginDeleteSessionOutcome::AsyncStarted { busy_message } => {
                 let removal = WorktreeRemoval::Performed {
                     branches: dux_core::engine::RemovedBranches::Deleted(

@@ -2859,6 +2859,7 @@ impl App {
         delete_branch: Option<bool>,
     ) -> Result<()> {
         self.begin_delete_session_asking(session_id, worktree, delete_branch, None, None);
+        self.await_the_look_for_a_mount(session_id);
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         while self.pending_delete_ops.contains_key(session_id)
             || self.engine.pending_deletions.contains(session_id)
@@ -2872,6 +2873,22 @@ impl App {
             anyhow::bail!("{}", self.status.text());
         }
         Ok(())
+    }
+
+    /// Apply worker events until the delete of `session_id` is no longer looking
+    /// for a mount in its worktree.
+    #[cfg(test)]
+    pub(crate) fn await_the_look_for_a_mount(&mut self, session_id: &str) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while self.engine.delete_is_looking_for_a_mount(session_id) {
+            assert!(
+                Instant::now() < deadline,
+                "the look for a mount never ended"
+            );
+            if !self.drain_one_worker_event() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 
     /// Build the keyed status op for an async worktree deletion, capturing the
@@ -2940,7 +2957,9 @@ impl App {
         worktree: dux_core::engine::WorktreeOnDelete,
         branches: Option<dux_core::branch_history::BranchAnswersWire>,
     ) -> Option<dux_core::engine::Attached> {
-        self.begin_delete_session_asking(session_id, worktree, None, branches, None)
+        let outcome = self.begin_delete_session_asking(session_id, worktree, None, branches, None);
+        self.await_the_look_for_a_mount(session_id);
+        outcome
     }
 
     /// Start deleting an agent with the folder box's answer, `None` when no folder
@@ -9609,7 +9628,9 @@ mod tests {
             .expect("open the confirmation");
         // The engine's guard answers the confirmed delete.
         app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
-
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.projects.is_empty()
+        });
         assert!(
             app.engine.sessions.iter().all(|s| s.id != "s1"),
             "the agent's record goes with the project",
@@ -11299,6 +11320,9 @@ mod tests {
             .unwrap();
 
         assert!(matches!(app.prompt, PromptState::None));
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.projects.is_empty()
+        });
         assert!(app.engine.projects.is_empty(), "the project is gone");
         assert!(app.engine.sessions.is_empty(), "its agent is gone");
         assert!(
@@ -11377,6 +11401,9 @@ mod tests {
             panic!("the dialog must publish its buttons for the mouse");
         };
         click(&mut app, confirm_button);
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.projects.is_empty()
+        });
         assert!(app.engine.projects.is_empty(), "Delete runs the cascade");
         // The removal runs on a worker once the agent has exited.
         drain_until(&mut app, "the worktree removal", |_| !worktree.exists());
@@ -11476,6 +11503,9 @@ mod tests {
 
         // Asked again with the true count on screen, the answer stands.
         app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.projects.is_empty()
+        });
         assert!(app.engine.projects.is_empty(), "the second answer deletes");
     }
 
@@ -12554,6 +12584,9 @@ mod tests {
         app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert!(matches!(app.prompt, PromptState::None));
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.projects.is_empty()
+        });
         assert!(app.engine.projects.is_empty(), "the project is gone");
         // The removal runs on a worker once the agent has exited.
         drain_until(&mut app, "the worktree removal", |_| !worktree.exists());
@@ -13701,6 +13734,9 @@ mod tests {
             .expect("project-2");
 
         app.run_delete_project(&project).expect("delete project-2");
+        drain_until(&mut app, "the project to be looked at", |app| {
+            app.engine.sessions.iter().all(|s| s.id != "s2")
+        });
 
         assert!(
             app.engine.sessions.iter().all(|s| s.id != "s2"),

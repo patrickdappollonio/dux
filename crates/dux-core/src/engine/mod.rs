@@ -20,6 +20,7 @@ mod pr_sync_control;
 mod project_base;
 mod providers_save;
 pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
+pub(crate) mod mount_check;
 pub(crate) mod pull_requests;
 mod reload_origin;
 pub(crate) mod removal;
@@ -126,6 +127,7 @@ pub use lifecycle::{
     detach_confirm_body, detach_confirm_prose, detach_forced_final, detach_not_running_message,
     detach_status_key, detached_agent_notice, format_shutdown_result, format_shutdown_start,
 };
+pub use mount_check::MountCheckSubject;
 pub(crate) use pending_removals::{
     OccupancyFacts, Occupant, StoppingProcesses, is_symlink, link_occupant_in, occupant_in,
     stored_occupant,

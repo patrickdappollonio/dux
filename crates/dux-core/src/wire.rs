@@ -2452,6 +2452,7 @@ impl Engine {
                 }
                 BeginDeleteSessionOutcome::Inline { .. }
                 | BeginDeleteSessionOutcome::NotFound
+                | BeginDeleteSessionOutcome::Checking { .. }
                 | BeginDeleteSessionOutcome::AsyncStarted { .. } => None,
             },
             _ => declined,
@@ -4831,6 +4832,7 @@ impl Engine {
             .resolve_in_handler(|o: &crate::engine::WebDeleteOutcome| delete_final(o));
         let op = op.with_scope(self.current_origin.clone());
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
+        let op_key = op.id().to_string();
         self.pending_delete_ops_web
             .insert(session_id.to_string(), op);
         // Snapshot the agent before it is vanished below: the completion authors the report from
@@ -4848,12 +4850,35 @@ impl Engine {
         // Vanish the session now: its PTY and terminals are already SIGTERMed and held for a reap.
         // Use the engine method, not `Command::FinishDeleteSession`, whose removal describes nothing yet.
         let _ = self.finish_delete_session(session_id);
+        // A client that followed the delete through its look for a mount follows
+        // it from here, and learns the agent went.
+        self.operations.hand_off(
+            &crate::engine::mount_check::delete_after_look_key(session_id),
+            &op_key,
+        );
+        self.operations.note(
+            &op_key,
+            &crate::operations::OperationNotes {
+                removed: vec![session_id.to_string()],
+                ..Default::default()
+            },
+        );
         vec![pending]
     }
 
     /// Drive a delete reaction to completion, used by `apply_wire` and the web actor's worker
     /// drain, so deletions finish without a view layer. Non-delete reactions return `[]`.
     pub fn drive_delete_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
+        match reaction {
+            EventReaction::Multi(items) => items
+                .iter()
+                .flat_map(|item| self.drive_delete_followup(item))
+                .collect(),
+            other => self.drive_one_delete_followup(other),
+        }
+    }
+
+    fn drive_one_delete_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
         match reaction {
             EventReaction::BeginDeleteSessionView(view) => {
                 match &view.outcome {
@@ -4870,6 +4895,9 @@ impl Engine {
                     // chose, so this is an error rather than a quiet info.
                     BeginDeleteSessionOutcome::Refused { message } => {
                         vec![WireStatus::new("error", message.clone())]
+                    }
+                    BeginDeleteSessionOutcome::Checking { busy } => {
+                        vec![WireStatus::from_update(busy)]
                     }
                     BeginDeleteSessionOutcome::AsyncStarted { busy_message } => {
                         self.start_async_delete(&view.session_id, busy_message)
@@ -12484,6 +12512,7 @@ mod tests {
             engine.project_is_being_deleted("p1"),
             "test premise: the project deletion is still running"
         );
+        crate::engine::test_support::finish_mount_check(&mut engine);
         // The removal's worker may finish before the reload's: wait for it and
         // queue its event ahead of the reload, the order the drain must survive.
         let removal = engine

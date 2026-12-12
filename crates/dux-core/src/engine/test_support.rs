@@ -398,6 +398,9 @@ pub(crate) fn delete_through_pipeline(
             anyhow::bail!("a tab of this agent is still launching")
         }
         BeginDeleteSessionOutcome::Refused { message } => anyhow::bail!("{message}"),
+        BeginDeleteSessionOutcome::Checking { .. } => {
+            anyhow::bail!("the delete is still looking for a mount")
+        }
         BeginDeleteSessionOutcome::Inline { removal } => {
             let finish = engine
                 .finish_delete_session(session_id)?
@@ -480,4 +483,27 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
         }
     }
     panic!("the removal never reported");
+}
+
+/// Process worker events until the look for a mount in a delete's worktrees
+/// ends, and answer the reaction that carries the delete on.
+pub(crate) fn finish_mount_check(engine: &mut Engine) -> crate::engine::EventReaction {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+        else {
+            continue;
+        };
+        let done = matches!(
+            event,
+            crate::worker::WorkerEvent::WorktreeMountsChecked { .. }
+        );
+        let reaction = engine.process_worker_event(event);
+        if done {
+            return reaction;
+        }
+    }
+    panic!("the look for a mount never ended");
 }

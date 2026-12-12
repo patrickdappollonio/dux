@@ -2478,11 +2478,19 @@ mod tests {
                 Some(id.as_str()),
                 "named after the delete's op"
             );
+            // The delete looks for a mount first; the client follows it on to
+            // the delete's own operation once that starts.
+            let looked = crate::engine::test_support::finish_mount_check(&mut engine);
+            let started = engine.drive_delete_followup(&looked);
+            let delete_key = started
+                .iter()
+                .find_map(|status| status.key.clone())
+                .expect("the delete's own keyed busy");
             let running = engine.operations.view(&id, Instant::now()).unwrap();
             assert_eq!(running.state, OperationState::Running);
             assert_eq!(running.removed, vec!["s1".to_string()]);
-            // Gone from the agents at once, and listed as being removed for as
-            // long as the record runs.
+            // Gone from the agents once the look ends, and listed as being
+            // removed for as long as the record runs.
             assert!(engine.sessions.iter().all(|s| s.id != "s1"));
             let removing: Vec<String> = engine
                 .operations
@@ -2517,7 +2525,7 @@ mod tests {
             );
 
             engine.operations.finish_by_key(
-                &id,
+                &delete_key,
                 StatusTone::Error,
                 "not a working tree",
                 None,
