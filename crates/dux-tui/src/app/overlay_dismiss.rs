@@ -4,7 +4,6 @@
 //! during render; a modal holding unsaved work refuses with a blink instead.
 
 use super::input::{contains_point, wheel_lines};
-use super::overlay_dismiss;
 use super::{App, ConfirmAnswer, PromptState, RefusalBlink};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -358,7 +357,7 @@ impl App {
         if self.help_scroll.is_none() {
             return false;
         }
-        if overlay_dismiss::click_outside_frame(self.overlay_layout.frame.get(), mouse) {
+        if click_outside_frame(self.overlay_layout.frame.get(), mouse) {
             self.close_help_overlay();
             return true;
         }
