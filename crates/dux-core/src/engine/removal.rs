@@ -633,6 +633,12 @@ impl Engine {
         let mut pending = HashSet::new();
         let mut paths = HashMap::new();
         let mut settled = Vec::new();
+        let project_op_key = self
+            .removal_coordination
+            .project_deletions
+            .get(project_id)
+            .and_then(|deletion| deletion.op.as_ref())
+            .map(|op| op.id().to_string());
         for session_id in session_ids {
             let path = self
                 .sessions
@@ -659,6 +665,15 @@ impl Engine {
             let outcome = match self.settle_agent_look_for_project(session_id) {
                 Some((cleared, outcome)) => {
                     settled.push(cleared);
+                    // The agent's own delete never starts here, so no surface
+                    // takes the client following it over; it follows the
+                    // project's deletion, which ends the agent with it.
+                    if let Some(key) = &project_op_key {
+                        self.operations.hand_off(
+                            &crate::engine::mount_check::delete_after_look_key(session_id),
+                            key,
+                        );
+                    }
                     outcome
                 }
                 None => self.begin_delete_session(
@@ -2051,6 +2066,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A client following the delete of an agent whose look its project's removal
+    /// settles follows the project's deletion instead, so its record ends with
+    /// the removal rather than waiting on a look nothing answers.
+    #[test]
+    fn a_followed_agent_delete_ends_when_its_project_removal_settles_its_look() {
+        let (mut engine, tmp) = test_engine();
+        let (_repo, _worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        // The removal starts with no client following it, so nothing it holds
+        // refuses the agent's delete the client asks for next.
+        engine
+            .apply(Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1-name".to_string(),
+            })
+            .expect("the project's removal starts");
+        let followed = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::DeleteSession {
+                    branches: None,
+                    session_id: "s-agent".to_string(),
+                    delete_worktree: true,
+                    delete_branch: Some(true),
+                    delete_folder: None,
+                },
+                crate::operations::OperationKind::AgentDelete,
+            )
+            .expect("the delete dispatches");
+        let followed_key = followed.operation_id.expect("the client's record is keyed");
+        let (agent_look, project_look) = both_mount_checks(&mut engine);
+        // The project's look settles the agent's look before its own answer
+        // arrives: the delete the client follows never answers on its own.
+        let _ = engine.process_worker_event(project_look);
+        let _ = engine.process_worker_event(agent_look);
+        let said = wait_until_nothing_runs(&mut engine);
+        // A surface ends the records waiting on a keyed final as it lands.
+        for status in &said {
+            if status.tone != StatusTone::Busy
+                && let Some(key) = &status.key
+            {
+                engine.operations.finish_by_key(
+                    key,
+                    status.tone,
+                    &status.message,
+                    status.segments.as_deref(),
+                    std::time::Instant::now(),
+                );
+            }
+        }
+
+        let view = engine
+            .operations
+            .view(&followed_key, std::time::Instant::now())
+            .expect("the client's record is held");
+        assert_ne!(
+            view.state,
+            crate::operations::OperationState::Running,
+            "the followed delete never ends: {view:?}"
+        );
+        assert!(
+            view.message.contains("and its agent"),
+            "the agent went with its project: {view:?}"
+        );
     }
 
     /// A project delete while an agent is being created in it waits for that
