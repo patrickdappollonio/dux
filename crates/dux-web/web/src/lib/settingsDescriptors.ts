@@ -497,7 +497,7 @@ export const SETTINGS: SettingDescriptor[] = [
     key: "ui.tab_reaches_agent",
     label: "Send Tab to the agent",
     description:
-      "In the terminal app, Tab and Shift-Tab are typed into the agent in the center pane instead of moving between panes. Off by default, because Tab has moved between panes since dux's first version. The pane chords (Ctrl-o and Ctrl-y unless you have rebound them) move between panes either way. The web terminal is unaffected: Tab always reaches the agent there.",
+      "In the terminal app, Tab and Shift-Tab are typed into the agent in the center pane instead of moving between panes. Off by default, because Tab has moved between panes since dux's first version. Your pane chords move between panes either way, whatever you have bound them to. The web terminal is unaffected: Tab always reaches the agent there.",
     surface: "tui",
     topic: "tui",
     control: { kind: "bool" },

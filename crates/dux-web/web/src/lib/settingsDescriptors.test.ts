@@ -430,6 +430,17 @@ describe("settingsDescriptors", () => {
     expect(d?.description, key).toContain("Preferences")
   })
 
+  // The pane chords can be rebound, so naming their default keys in the row
+  // would go stale the moment they are. The row still has to say that they keep
+  // moving between panes whichever way Tab is set.
+  it("describes Tab reaching the agent without naming a pane chord", () => {
+    const d = allSettingDescriptors().find((x) => x.key === "ui.tab_reaches_agent")
+    expect(d).toBeDefined()
+    expect(d!.description).not.toMatch(/Ctrl-o|Ctrl-y/)
+    expect(d!.description).toContain("pane chords")
+    expect(d!.description).toContain("either way")
+  })
+
   // The phone top bar is hidden by theater mode and by nothing else. A
   // preference for it would be a second flow for the same intent, and the two
   // could disagree about what is on screen, so no descriptor may name one.
