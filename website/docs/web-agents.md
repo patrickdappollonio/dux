@@ -266,6 +266,8 @@ heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree**
 - **Rename agent…** renames it, and its git branch too if you tick the box, exactly as in the
   terminal UI; see [renaming an agent](/docs/creating-agents#renaming-an-agent).
 - **Change agent provider…** and **Force recreate agent…**, covered below.
+- **Pull requests…**, which lists the agent's pull requests and lets you attach, hide,
+  detach and reorder them; see [the Pull requests dialog](/docs/web-git#the-pull-requests-dialog).
 - **New agent tab…**, **New terminal tab in the worktree** (or **in the folder**, for a
   standalone agent), and **Detach agent…** (only while something is running).
 - **Agent info…**, **Open editor here** or **in new tab**, and **Copy local path**.
@@ -277,8 +279,6 @@ These entries are about a branch dux manages, so a standalone agent does not get
 - **Fork agent…**.
 - The project's environment, [startup command](/docs/startup-commands), **Rerun startup
   command** and **Startup command logs…**.
-- **Pull requests…**, which lists the agent's pull requests and lets you attach, hide,
-  detach and reorder them; see [the Pull requests dialog](/docs/web-git#the-pull-requests-dialog).
 
 ![An agent's menu open beside its sidebar row, whose badge counts three pull requests: an Input group with Attach a file and Use virtual input at the top, then the Tabs and project, Running, Agent, Startup, Worktree and Remove groups, each under its own heading.](/screens/agent-session-menu.png)
 
