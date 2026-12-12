@@ -645,13 +645,21 @@ impl Engine {
                 .iter()
                 .find(|session| &session.id == session_id)
                 .map_or_default(|session| session.directory().to_string());
+            // A removal of this agent's worktree that is already running reports
+            // on its own as the delete it was asked to be: this deletion neither
+            // waits for it nor counts it among its own.
+            if self.pending_deletions.contains(session_id) {
+                self.finish_delete_session_memory(session_id);
+                self.closing_sessions.remove(session_id);
+                continue;
+            }
             // Mark as a cascade member first so immediate occupancy refusals use cascade wording.
             self.removal_coordination
                 .cascade_members
                 .insert(session_id.clone(), project_id.to_string());
-            // A delete of this agent that has already ended its look and begun
-            // its removal reports into this deletion rather than starting again
-            // over a worktree the first one is already removing.
+            // A delete of this agent that announced its removal has nothing to
+            // start again; it waits here, behind the processes it ends, and its
+            // removal completes as one agent of this deletion.
             if self.delete_is_under_way(session_id) {
                 pending.insert(session_id.clone());
                 paths.insert(session_id.clone(), path);
@@ -2066,6 +2074,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A project removed while one of its agents' worktree removal is already
+    /// running goes ahead and reports its own success at once, and that removal
+    /// finishes as the delete it was asked to be, naming its worktree removed.
+    #[test]
+    fn a_project_delete_past_a_running_agent_removal_reports_its_own_way() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        running_in(&mut engine, &worktrees[0]);
+        // The agent's own delete ends its look, so its removal is next.
+        engine
+            .apply(Command::BeginDeleteSession {
+                session_id: "s-agent".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                branches: None,
+                delete_folder: None,
+            })
+            .unwrap();
+        let _ = crate::engine::test_support::finish_mount_check(&mut engine);
+        // Its removal starts now, behind the processes it ended, and is running.
+        for group in std::mem::take(&mut engine.pending_group_removals) {
+            let _ = engine.dispatch_deferred_worktree_removal(group.removal);
+        }
+        assert!(engine.pending_deletions.contains("s-agent"));
+
+        engine
+            .apply(Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1-name".to_string(),
+            })
+            .unwrap();
+        // The project reports its own success rather than waiting for the
+        // removal already running.
+        let said = statuses(&crate::engine::test_support::finish_mount_check(
+            &mut engine,
+        ));
+        assert!(
+            said.iter().any(|status| status.tone == StatusTone::Info
+                && status.message.contains("and its agent")),
+            "the project reported its own success: {said:?}"
+        );
+        // That removal is left running, and finishes reporting as its own delete.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            for removal in engine.reap_terminating_ptys().removals {
+                let _ = engine.dispatch_deferred_worktree_removal(removal);
+            }
+            match engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(event) => {
+                    let hit = is_completion(&event);
+                    let reaction = engine.process_worker_event(event);
+                    if hit {
+                        break reaction;
+                    }
+                }
+                Err(_) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the removal never finished"
+                ),
+            }
+        };
+        assert!(
+            matches!(done, EventReaction::WorktreeRemoveSucceeded { .. }),
+            "the removal reported as its own delete: {done:?}"
+        );
+        assert!(!engine.pending_deletions.contains("s-agent"));
+        assert!(!worktrees[0].exists(), "its worktree was not removed");
+        assert!(!branch_exists(&repo, "agent"), "its branch was not removed");
     }
 
     /// A client following the delete of an agent whose look its project's removal
