@@ -56,9 +56,9 @@ dux has three nouns:
 - **Providers** are the CLIs that power agents. Claude, Codex, OpenCode, Copilot, and Grok
   ship configured out of the box, and you can wire up any other command yourself.
 
-The flow is: add a project, spin up an agent, pick a provider. dux creates the worktree,
-launches the CLI in a real terminal, and tracks the session so you can walk away and
-reconnect later.
+The flow is: add a project, spin up an agent. It starts on the project's default provider;
+dux creates the worktree, launches the CLI in a real terminal, and tracks the session so you
+can walk away and reconnect later.
 
 ## The three panes
 
