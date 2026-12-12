@@ -11996,7 +11996,10 @@ mod tests {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
         let text = err.to_string();
         assert!(
-            text.contains("was not removed: dux could not read inside deep"),
+            text.contains(&format!(
+                "was not removed: dux could not open {}",
+                closed.display()
+            )),
             "{text}"
         );
         assert!(

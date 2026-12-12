@@ -615,9 +615,7 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
         Ok(outer_fd) => outer_fd,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
         Err(err) => {
-            return Err(FolderKept::mount_trouble(format!(
-                "dux could not open the folder it is in ({err})"
-            )));
+            return Err(FolderKept::mount_trouble(could_not("open", outer, err)));
         }
     };
     // A link at the top is followed: git deletes what it points at, and a mount
@@ -632,19 +630,19 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
         // Nothing is there any more, or it is not a folder.
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Ok(()),
         Err(err) => {
-            return Err(FolderKept::mount_trouble(format!(
-                "dux could not open it ({err})"
-            )));
+            return Err(FolderKept::mount_trouble(could_not("open", path, err)));
         }
     };
     let unreadable = |err| {
-        FolderKept::mount_trouble(format!(
-            "dux could not tell which filesystem it is on ({err})"
-        ))
+        FolderKept::mount_trouble(crate::status_text![
+            "dux could not tell which filesystem ",
+            n(crate::home_path::shorten_home(path)),
+            format!(" is on ({err})")
+        ])
     };
     let filesystem = filesystem_of(Path::new(""), &dir).map_err(unreadable)?;
     match filesystem.is_on(filesystem_of(Path::new(".."), &outer_fd).map_err(unreadable)?) {
-        Some(true) => find_mount_inside(&dir, Path::new(""), filesystem, filesystem_of),
+        Some(true) => find_mount_inside(&dir, path, Path::new(""), filesystem, filesystem_of),
         Some(false) => Err(FolderKept {
             deleted_some: false,
             mounted: Some(PathBuf::new()),
@@ -655,28 +653,44 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
     }
 }
 
-// Looks for another filesystem mounted in `dir`, at `at` relative to the tree
-// dux will delete if there is none, without deleting anything.
+// What the search ran into at `folder`: the sentence names that folder.
+fn could_not(what: &str, folder: &Path, err: rustix::io::Errno) -> StatusText {
+    crate::status_text![
+        format!("dux could not {what} "),
+        n(crate::home_path::shorten_home(folder)),
+        format!(" ({err})")
+    ]
+}
+
+// Looks for another filesystem mounted in `dir`, at `at` relative to `root`
+// (the tree dux will delete if there is none), without deleting anything.
 fn find_mount_inside(
     dir: &OwnedFd,
+    root: &Path,
     at: &Path,
     filesystem: Filesystem,
     filesystem_of: FilesystemOf<'_>,
 ) -> Result<(), FolderKept> {
-    let unreadable = |at: &Path, err| {
-        FolderKept::mount_trouble(if at.as_os_str().is_empty() {
-            format!("dux could not read what is inside it ({err})")
+    let names = entry_names(dir).map_err(|err| {
+        let folder = if at.as_os_str().is_empty() {
+            root.to_path_buf()
         } else {
-            format!("dux could not read inside {} ({err})", at.display())
-        })
-    };
-    let names = entry_names(dir).map_err(|err| unreadable(at, err))?;
+            root.join(at)
+        };
+        FolderKept::mount_trouble(could_not("read inside", &folder, err))
+    })?;
     for name in names {
         let child_at = at.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
         let stat = match rustix::fs::statat(dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(rustix::io::Errno::NOENT) => continue,
-            Err(err) => return Err(unreadable(at, err)),
+            Err(err) => {
+                return Err(FolderKept::mount_trouble(could_not(
+                    "read",
+                    &root.join(&child_at),
+                    err,
+                )));
+            }
         };
         // A link is unlinked as a link, so what it points at is never entered.
         if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
@@ -690,18 +704,25 @@ fn find_mount_inside(
         ) {
             Ok(child) => child,
             Err(rustix::io::Errno::NOENT) => continue,
-            Err(err) => return Err(unreadable(at, err)),
+            Err(err) => {
+                return Err(FolderKept::mount_trouble(could_not(
+                    "open",
+                    &root.join(&child_at),
+                    err,
+                )));
+            }
         };
         let on = filesystem_of(&child_at, &child)
             .map(|found| found.is_on(filesystem))
             .map_err(|err| {
-                FolderKept::mount_trouble(format!(
-                    "dux could not tell which filesystem {} is on ({err})",
-                    child_at.display()
-                ))
+                FolderKept::mount_trouble(crate::status_text![
+                    "dux could not tell which filesystem ",
+                    n(crate::home_path::shorten_home(&root.join(&child_at))),
+                    format!(" is on ({err})")
+                ])
             })?;
         match on {
-            Some(true) => find_mount_inside(&child, &child_at, filesystem, filesystem_of)?,
+            Some(true) => find_mount_inside(&child, root, &child_at, filesystem, filesystem_of)?,
             Some(false) => {
                 return Err(FolderKept {
                     deleted_some: false,
@@ -1486,6 +1507,48 @@ mod tests {
         assert!(worktree.join("ours.txt").exists(), "nothing was deleted");
         assert!(worktree.join("deep/mnt/theirs.txt").exists());
         assert!(mount_inside(&worktree).is_ok());
+    }
+
+    /// A folder dux cannot open or read is named as a name chip, and it
+    /// is that folder, not the one it is in.
+    #[test]
+    fn a_folder_the_search_could_not_open_or_read_is_named_as_a_chip() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root reads every folder");
+            return;
+        }
+        let tmp = root();
+        let worktree = tmp.path().join("worktree");
+        let closed = worktree.join("deep/closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        let named = |kept: &FolderKept, verb: &str, folder: &Path| {
+            assert!(kept.mount_trouble, "{kept:?}");
+            let prose = kept.reason.prose().expect("built from segments");
+            let want = crate::home_path::shorten_home(folder);
+            assert!(
+                prose.segments().iter().any(
+                    |part| matches!(part, crate::prose::ProseSegment::Name { name, .. } if *name == want)
+                ),
+                "{want} is not a chip in {prose:?}"
+            );
+            assert!(
+                kept.reason.message().contains(verb),
+                "{}",
+                kept.reason.message()
+            );
+        };
+
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let opened = mount_inside(&worktree).unwrap_err();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        named(&opened, "could not open", &closed);
+
+        let deep = worktree.join("deep");
+        std::fs::set_permissions(&deep, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let read = mount_inside(&worktree).unwrap_err();
+        std::fs::set_permissions(&deep, std::fs::Permissions::from_mode(0o755)).unwrap();
+        named(&read, "could not read inside", &deep);
     }
 
     #[cfg(target_os = "linux")]
