@@ -81,7 +81,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: Some(|cx| {
             format!(
-                "`{}` spawns a new agent in the current worktree. The more, the merrier.",
+                "A fresh agent in the current worktree is one `{}` away. The more, the merrier.",
                 cx.key(Action::NewAgent)
             )
         }),
@@ -98,7 +98,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: Some("Each agent gets companion terminals. The `⋯` menu spawns as many as you like."),
         tui: Some(|cx| {
             format!(
-                "`{}` flips between agent and companion terminal. Two views, one worktree.",
+                "Agent or companion terminal? `{}` flips between the two. Two views, one worktree.",
                 cx.key(Action::ShowTerminal)
             )
         }),
@@ -107,7 +107,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: Some("Hover a changed file and hit `Stage`. Git add, minus the typing."),
         tui: Some(|cx| {
             format!(
-                "`{}` stages or unstages the selected file. Git add, minus the typing.",
+                "The selected file stages or unstages with `{}`. Git add, minus the typing.",
                 cx.key(Action::StageUnstage)
             )
         }),
@@ -118,7 +118,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: Some(|cx| {
             format!(
-                "`{}` forks the current agent into a brand new session. Cloning never felt so good.",
+                "Forking the current agent into a brand new session is one `{}` away. Cloning never felt so good.",
                 cx.key(Action::ForkAgent)
             )
         }),
@@ -127,7 +127,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: None,
         tui: Some(|cx| {
             format!(
-                "`{}` and `{}` hop between panes. Tab your way through everything.",
+                "Panes hop with `{}` and `{}`. Tab your way through everything.",
                 cx.key(Action::FocusNext),
                 cx.key(Action::FocusPrev)
             )
@@ -202,7 +202,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: None,
         tui: Some(|cx| {
             format!(
-                "The `{}` key toggles the left sidebar. Maximum screen real estate, minimum distractions.",
+                "The left sidebar folds away with `{}`. Maximum screen real estate, minimum distractions.",
                 cx.key(Action::ToggleSidebar)
             )
         }),
@@ -240,7 +240,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: Some(|cx| {
             format!(
-                "`{}` opens the project browser. Add worktrees from anywhere on disk.",
+                "The project browser opens with `{}`. Add worktrees from anywhere on disk.",
                 cx.key(Action::OpenProjectBrowser)
             )
         }),
@@ -249,7 +249,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: None,
         tui: Some(|cx| {
             format!(
-                "`{}` opens the help overlay, the full keybinding reference, right in the app.",
+                "The help overlay, the full keybinding reference, opens with `{}`, right in the app.",
                 cx.key(Action::ToggleHelp)
             )
         }),
@@ -404,7 +404,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     },
     WelcomeTip {
         web: Some(
-            "Need a plain shell before you've added a single project? `New standalone terminal in your home folder` in the launcher's `▾` menu opens one in your home directory, owned by nothing at all.",
+            "Need a plain shell before you've added a single project? `New standalone terminal` in the launcher's `▾` menu opens one in your home directory, owned by nothing at all.",
         ),
         tui: Some(|_cx| {
             "Need a plain shell before you've added a single project? `new-standalone-terminal` in the palette opens one in your home directory, owned by nothing at all.".into()
@@ -458,7 +458,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: Some(|cx| {
             format!(
-                "`{}` opens the selected file's diff, syntax highlighting included, no checkout required.",
+                "The selected file's diff opens with `{}`, syntax highlighting included, no checkout required.",
                 cx.key(Action::OpenDiff)
             )
         }),
@@ -617,7 +617,8 @@ mod tests {
     }
 
     /// The web's plain-shell tip names the launcher entry the browser really
-    /// draws; a `Terminals` divider does not exist before the first project.
+    /// draws: the launcher's row title, with no "in your home folder" tail it
+    /// never shows.
     #[test]
     fn the_web_plain_shell_tip_names_the_launchers_standalone_terminal() {
         let tip = web_tips()
@@ -625,13 +626,30 @@ mod tests {
             .find(|tip| tip.starts_with("Need a plain shell"))
             .expect("the plain-shell tip");
         assert!(
-            tip.contains("New standalone terminal in your home folder"),
-            "the tip names the launcher's entry: {tip}"
+            tip.contains("`New standalone terminal`"),
+            "the tip names the launcher's row title exactly: {tip}"
+        );
+        assert!(
+            !tip.contains("`New standalone terminal in your home folder`"),
+            "the launcher draws no such row title: {tip}"
         );
         assert!(
             !tip.contains("Terminals"),
             "the web draws no `Terminals` divider before the first project: {tip}"
         );
+    }
+
+    /// House style: a tip leads with the feature it is selling and keeps the
+    /// key reference secondary, so the opening words are never the key itself.
+    #[test]
+    fn no_tip_leads_with_a_key_label() {
+        for (i, tip) in rendered_tui_tips().iter().enumerate() {
+            let lead = tip.split('`').next().unwrap_or_default().trim();
+            assert!(
+                !lead.is_empty() && !lead.eq_ignore_ascii_case("the"),
+                "tip {i} opens on a key label instead of its feature: {tip}"
+            );
+        }
     }
 
     /// House style: em-dashes read as machine-written prose, so tip text uses
