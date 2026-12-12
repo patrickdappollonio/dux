@@ -25,15 +25,15 @@ use super::{
     RawBatchEnd, RawInputDispatch, RawInputFlow, RawInputPlan, RawScroll, RawSeqAction,
     RecentMouseClick, RecreateWorkingCopyFocus, RenameSessionFocus, RightSection, SearchableList,
     SelectionOrigin, StagedFiles, StandaloneFolder, StartupCommandLogFocus,
-    StartupCommandLogPrompt, TermGridPos, TerminalSelection, VisualRow, build_visual_rows,
-    exit_search_clearing_filter, manage_worktree_visual_rows, manager_selectable_rows,
-    pick_project_matches, project_worktree_visual_rows, selectable_project_worktree_indices,
+    StartupCommandLogPrompt, TermGridPos, TerminalSelection, exit_search_clearing_filter,
+    manage_worktree_visual_rows, manager_selectable_rows, pick_project_matches,
+    project_worktree_visual_rows, selectable_project_worktree_indices,
 };
 use crate::config::MacroSurface;
 use crate::git;
 use crate::keybindings::{Action, BindingScope, text_field_owns_key};
 use crate::model::{ChangedFile, SessionSurface};
-use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
+use crate::numeric::u32_to_u16_wrapping;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dux_core::engine::{Command, EventReaction, StatusUpdate, WaitedSave};
@@ -47,8 +47,6 @@ use dux_core::worker::{
 };
 use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
-use ratatui::prelude::{Modifier, Style};
-use ratatui::text::{Line, Span};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 /// Lines moved per mouse-wheel tick for local scrolling; a forwarded wheel event
@@ -192,23 +190,6 @@ pub(super) fn flip_randomized_name(
         input.clear();
     }
     *generated = None;
-}
-
-/// The most lines the input debugger keeps; older ones scroll away for good.
-pub(super) const DEBUG_INPUT_MAX_LINES: usize = 1_000;
-
-/// Drop the input debugger's oldest lines past [`DEBUG_INPUT_MAX_LINES`] and
-/// return the scroll offset that pins its newest line; an orphaned bytes row goes too.
-pub(super) fn trim_debug_input_lines(lines: &mut Vec<Line<'static>>) -> u16 {
-    let mut excess = lines.len().saturating_sub(DEBUG_INPUT_MAX_LINES);
-    if excess > 0 {
-        excess += lines[excess..]
-            .iter()
-            .take_while(|line| super::debug_input::is_bytes_row(line))
-            .count();
-    }
-    lines.drain(..excess);
-    u16::try_from(lines.len()).unwrap_or(u16::MAX)
 }
 
 /// What one raw sequence is to the fullscreen key reader.
@@ -3908,86 +3889,6 @@ impl App {
             let tab_id = self.focused_tab_id(&session_id);
             self.engine.note_agent_viewed(&tab_id);
         }
-    }
-
-    pub(super) fn handle_resource_monitor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
-        if let PromptState::ResourceMonitor {
-            scroll_offset,
-            selected_row,
-            expanded,
-            rows,
-            ..
-        } = &mut self.prompt
-        {
-            // Resolve the advertised close action, while Escape remains an
-            // unconditional way out if the configured binding is unusable.
-            let action = self
-                .bindings
-                .lookup(&key, BindingScope::Dialog)
-                .or_else(|| self.bindings.lookup(&key, BindingScope::Palette));
-            if key.code == KeyCode::Esc || matches!(action, Some(Action::CloseOverlay)) {
-                self.prompt = PromptState::None;
-                return Some(false);
-            }
-            let visual = build_visual_rows(rows, expanded);
-            let max_row = visual.len().saturating_sub(1);
-            // Row movement follows picker bindings. Paging and extremes remain
-            // literal because no dialog or palette actions represent them.
-            if matches!(action, Some(Action::MoveUp)) {
-                *selected_row = selected_row.saturating_sub(1);
-                *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
-                return Some(false);
-            }
-            if matches!(action, Some(Action::MoveDown)) {
-                *selected_row = (*selected_row + 1).min(max_row);
-                *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
-                return Some(false);
-            }
-            match key.code {
-                KeyCode::PageUp => {
-                    *selected_row = selected_row.saturating_sub(10);
-                }
-                KeyCode::PageDown => {
-                    *selected_row = (*selected_row + 10).min(max_row);
-                }
-                KeyCode::Home => {
-                    *selected_row = 0;
-                }
-                KeyCode::End => {
-                    *selected_row = max_row;
-                }
-                _ if matches!(action, Some(Action::Confirm))
-                    || matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) =>
-                {
-                    if let Some(VisualRow::Parent(idx)) = visual.get(*selected_row) {
-                        let stat = &rows[*idx];
-                        // A leaf's only child is itself; only a real breakdown
-                        // may expand, matching the rendered affordance.
-                        if let Some(pid) = stat.pid
-                            && stat.has_breakdown()
-                            && !expanded.remove(&pid)
-                        {
-                            expanded.insert(pid);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
-            return Some(false);
-        }
-
-        None
-    }
-
-    /// A key crossterm decoded while the debugger is open: one queued before
-    /// it took over reading, kind and all. Its bytes were never seen.
-    pub(super) fn handle_debug_input_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
-        if !self.input_debugger_open() {
-            return None;
-        }
-        self.record_debug_key(key, None);
-        Some(false)
     }
 
     fn close_kill_running_prompt(&mut self) {
@@ -9901,124 +9802,6 @@ impl App {
                 }
             }
         }
-    }
-
-    pub(super) fn handle_resource_monitor_mouse(
-        &mut self,
-        mouse: MouseEvent,
-        press: PressPlace,
-    ) -> Option<bool> {
-        let PromptState::ResourceMonitor {
-            scroll_offset,
-            selected_row,
-            expanded,
-            rows,
-            ..
-        } = &mut self.prompt
-        else {
-            return None;
-        };
-        if press == PressPlace::Outside {
-            return None;
-        }
-
-        let visual = build_visual_rows(rows, expanded);
-        let max_row = visual.len().saturating_sub(1);
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if let OverlayMouseLayout::ResourceMonitor {
-                    list,
-                    items,
-                    offset,
-                } = self.overlay_layout.active
-                    && let Some(index) =
-                        Self::overlay_row_at(list, offset, items, mouse.column, mouse.row)
-                {
-                    *selected_row = index;
-                    if let Some(VisualRow::Parent(row_idx)) = visual.get(index) {
-                        let stat = &rows[*row_idx];
-                        if let Some(pid) = stat.pid
-                            && stat.has_breakdown()
-                            && !expanded.remove(&pid)
-                        {
-                            expanded.insert(pid);
-                        }
-                    }
-                }
-            }
-            MouseEventKind::ScrollUp => {
-                *selected_row = selected_row.saturating_sub(3);
-            }
-            MouseEventKind::ScrollDown => {
-                *selected_row = (*selected_row + 3).min(max_row);
-            }
-            _ => {}
-        }
-        *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
-        Some(false)
-    }
-
-    pub(super) fn handle_debug_input_mouse(
-        &mut self,
-        mouse: MouseEvent,
-        press: PressPlace,
-    ) -> Option<bool> {
-        let PromptState::DebugInput {
-            lines,
-            scroll_offset,
-        } = &mut self.prompt
-        else {
-            return None;
-        };
-        if press == PressPlace::Outside {
-            return None;
-        }
-
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                // At the bottom the offset names the pinned sentinel, so the
-                // notch starts from the log's top row rather than one past it.
-                let bottom = match self.overlay_layout.active {
-                    OverlayMouseLayout::DebugInput { log } => {
-                        usize_to_u16_wrapping(lines.len().saturating_sub(usize::from(log.height)))
-                    }
-                    _ => usize_to_u16_wrapping(lines.len()),
-                };
-                *scroll_offset = (*scroll_offset).min(bottom).saturating_sub(wheel_lines());
-                return Some(false);
-            }
-            MouseEventKind::ScrollDown => {
-                *scroll_offset = scroll_offset
-                    .saturating_add(wheel_lines::<u16>())
-                    .min(u16::try_from(lines.len()).unwrap_or(u16::MAX));
-                return Some(false);
-            }
-            _ => {}
-        }
-
-        // `MouseEventKind`'s debug text is ASCII, so padding by characters is
-        // padding by cells.
-        let kind_label = format!("{:?}", mouse.kind);
-        let width = super::debug_input::LABEL_COLUMN_WIDTH;
-        let mut spans = super::debug_input::debug_row_prefix(
-            &self.theme,
-            "Mouse",
-            super::debug_input::RowStart::Now,
-        );
-        spans.extend([
-            Span::styled(
-                format!("{kind_label:<width$}"),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" │ "),
-            Span::styled(
-                format!("col={} row={}", mouse.column, mouse.row),
-                Style::default().add_modifier(Modifier::DIM),
-            ),
-        ]);
-        lines.push(Line::from(spans));
-        *scroll_offset = trim_debug_input_lines(lines);
-        Some(false)
     }
 
     pub(super) fn handle_startup_command_logs_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
@@ -17603,7 +17386,7 @@ not_a_real_action = ["x"]
             lines: Vec::new(),
             scroll_offset: 0,
         };
-        for _ in 0..super::DEBUG_INPUT_MAX_LINES + 10 {
+        for _ in 0..crate::app::debug_input::DEBUG_INPUT_MAX_LINES + 10 {
             app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
                 .unwrap();
         }
@@ -17614,7 +17397,7 @@ not_a_real_action = ["x"]
         else {
             panic!("the debugger stays open");
         };
-        assert_eq!(lines.len(), super::DEBUG_INPUT_MAX_LINES);
+        assert_eq!(lines.len(), crate::app::debug_input::DEBUG_INPUT_MAX_LINES);
         assert_eq!(
             usize::from(*scroll_offset),
             lines.len(),
@@ -37378,20 +37161,6 @@ cyan = "#00ffff"
         open_input_debugger(&mut app);
         app.record_debug_input_bytes(b"\x1b[27u");
         assert!(matches!(app.prompt, PromptState::None));
-    }
-
-    /// The debugger's reader never types into a program, even over a live,
-    /// typeable agent.
-    #[test]
-    fn the_input_debugger_writes_nothing_to_the_agent_under_it() {
-        let mut app = app_with_minimized_typeable_caret_child("");
-        app.set_extended_keys(crate::keybindings::ExtendedKeys::On);
-        open_input_debugger(&mut app);
-        app.record_debug_input_bytes(b"\x1b[108;6uab\x1b[13;2u\x1b[200~text\x1b[201~");
-        app.record_debug_input_bytes(b"\x1b[27u");
-        assert!(matches!(app.prompt, PromptState::None));
-        tap_center(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
-        wait_for_grid_row(&mut app, "READYz");
     }
 
     #[test]

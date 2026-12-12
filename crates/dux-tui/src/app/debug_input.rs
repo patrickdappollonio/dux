@@ -7,16 +7,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::Local;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::components::ellipsis::pad_to_width;
 use super::components::wrap_lines::display_width;
-use super::input::{ESC_AMBIGUITY_TIMEOUT, trim_debug_input_lines};
-use super::{App, PromptState};
+use super::input::{ESC_AMBIGUITY_TIMEOUT, PressPlace, wheel_lines};
+use super::{App, OverlayMouseLayout, PromptState, VisualRow, build_visual_rows};
 use crate::host_keys::Host;
-use crate::keybindings::BindingScope;
+use crate::keybindings::{Action, BindingScope};
+use crate::numeric::usize_to_u16_wrapping;
 use crate::raw_input::{
     BRACKET_PASTE_END, BRACKET_PASTE_START, ParsedSequence, UNFINISHED_PASTE_WAIT,
 };
@@ -271,6 +275,22 @@ fn undecodable_hint(seq: &[u8], host: Host) -> Option<&'static str> {
              tmux 3.5 or newer, set -s extended-keys-format csi-u there"
         }
     })
+}
+/// The most lines the input debugger keeps; older ones scroll away for good.
+pub(super) const DEBUG_INPUT_MAX_LINES: usize = 1_000;
+
+/// Drop the input debugger's oldest lines past [`DEBUG_INPUT_MAX_LINES`] and
+/// return the scroll offset that pins its newest line; an orphaned bytes row goes too.
+pub(super) fn trim_debug_input_lines(lines: &mut Vec<Line<'static>>) -> u16 {
+    let mut excess = lines.len().saturating_sub(DEBUG_INPUT_MAX_LINES);
+    if excess > 0 {
+        excess += lines[excess..]
+            .iter()
+            .take_while(|line| super::debug_input::is_bytes_row(line))
+            .count();
+    }
+    lines.drain(..excess);
+    u16::try_from(lines.len()).unwrap_or(u16::MAX)
 }
 
 impl App {
@@ -631,6 +651,204 @@ impl App {
         }
         Line::from(spans)
     }
+
+    pub(super) fn handle_resource_monitor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        if let PromptState::ResourceMonitor {
+            scroll_offset,
+            selected_row,
+            expanded,
+            rows,
+            ..
+        } = &mut self.prompt
+        {
+            // Resolve the advertised close action, while Escape remains an
+            // unconditional way out if the configured binding is unusable.
+            let action = self
+                .bindings
+                .lookup(&key, BindingScope::Dialog)
+                .or_else(|| self.bindings.lookup(&key, BindingScope::Palette));
+            if key.code == KeyCode::Esc || matches!(action, Some(Action::CloseOverlay)) {
+                self.prompt = PromptState::None;
+                return Some(false);
+            }
+            let visual = build_visual_rows(rows, expanded);
+            let max_row = visual.len().saturating_sub(1);
+            // Row movement follows picker bindings. Paging and extremes remain
+            // literal because no dialog or palette actions represent them.
+            if matches!(action, Some(Action::MoveUp)) {
+                *selected_row = selected_row.saturating_sub(1);
+                *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
+                return Some(false);
+            }
+            if matches!(action, Some(Action::MoveDown)) {
+                *selected_row = (*selected_row + 1).min(max_row);
+                *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
+                return Some(false);
+            }
+            match key.code {
+                KeyCode::PageUp => {
+                    *selected_row = selected_row.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    *selected_row = (*selected_row + 10).min(max_row);
+                }
+                KeyCode::Home => {
+                    *selected_row = 0;
+                }
+                KeyCode::End => {
+                    *selected_row = max_row;
+                }
+                _ if matches!(action, Some(Action::Confirm))
+                    || matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) =>
+                {
+                    if let Some(VisualRow::Parent(idx)) = visual.get(*selected_row) {
+                        let stat = &rows[*idx];
+                        // A leaf's only child is itself; only a real breakdown
+                        // may expand, matching the rendered affordance.
+                        if let Some(pid) = stat.pid
+                            && stat.has_breakdown()
+                            && !expanded.remove(&pid)
+                        {
+                            expanded.insert(pid);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
+            return Some(false);
+        }
+
+        None
+    }
+
+    /// A key crossterm decoded while the debugger is open: one queued before
+    /// it took over reading, kind and all. Its bytes were never seen.
+    pub(super) fn handle_debug_input_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        if !self.input_debugger_open() {
+            return None;
+        }
+        self.record_debug_key(key, None);
+        Some(false)
+    }
+
+    pub(super) fn handle_resource_monitor_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        press: PressPlace,
+    ) -> Option<bool> {
+        let PromptState::ResourceMonitor {
+            scroll_offset,
+            selected_row,
+            expanded,
+            rows,
+            ..
+        } = &mut self.prompt
+        else {
+            return None;
+        };
+        if press == PressPlace::Outside {
+            return None;
+        }
+
+        let visual = build_visual_rows(rows, expanded);
+        let max_row = visual.len().saturating_sub(1);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let OverlayMouseLayout::ResourceMonitor {
+                    list,
+                    items,
+                    offset,
+                } = self.overlay_layout.active
+                    && let Some(index) =
+                        Self::overlay_row_at(list, offset, items, mouse.column, mouse.row)
+                {
+                    *selected_row = index;
+                    if let Some(VisualRow::Parent(row_idx)) = visual.get(index) {
+                        let stat = &rows[*row_idx];
+                        if let Some(pid) = stat.pid
+                            && stat.has_breakdown()
+                            && !expanded.remove(&pid)
+                        {
+                            expanded.insert(pid);
+                        }
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                *selected_row = selected_row.saturating_sub(3);
+            }
+            MouseEventKind::ScrollDown => {
+                *selected_row = (*selected_row + 3).min(max_row);
+            }
+            _ => {}
+        }
+        *scroll_offset = usize_to_u16_wrapping((*selected_row).saturating_sub(5));
+        Some(false)
+    }
+
+    pub(super) fn handle_debug_input_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        press: PressPlace,
+    ) -> Option<bool> {
+        let PromptState::DebugInput {
+            lines,
+            scroll_offset,
+        } = &mut self.prompt
+        else {
+            return None;
+        };
+        if press == PressPlace::Outside {
+            return None;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                // At the bottom the offset names the pinned sentinel, so the
+                // notch starts from the log's top row rather than one past it.
+                let bottom = match self.overlay_layout.active {
+                    OverlayMouseLayout::DebugInput { log } => {
+                        usize_to_u16_wrapping(lines.len().saturating_sub(usize::from(log.height)))
+                    }
+                    _ => usize_to_u16_wrapping(lines.len()),
+                };
+                *scroll_offset = (*scroll_offset).min(bottom).saturating_sub(wheel_lines());
+                return Some(false);
+            }
+            MouseEventKind::ScrollDown => {
+                *scroll_offset = scroll_offset
+                    .saturating_add(wheel_lines::<u16>())
+                    .min(u16::try_from(lines.len()).unwrap_or(u16::MAX));
+                return Some(false);
+            }
+            _ => {}
+        }
+
+        // `MouseEventKind`'s debug text is ASCII, so padding by characters is
+        // padding by cells.
+        let kind_label = format!("{:?}", mouse.kind);
+        let width = super::debug_input::LABEL_COLUMN_WIDTH;
+        let mut spans = super::debug_input::debug_row_prefix(
+            &self.theme,
+            "Mouse",
+            super::debug_input::RowStart::Now,
+        );
+        spans.extend([
+            Span::styled(
+                format!("{kind_label:<width$}"),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" │ "),
+            Span::styled(
+                format!("col={} row={}", mouse.column, mouse.row),
+                Style::default().add_modifier(Modifier::DIM),
+            ),
+        ]);
+        lines.push(Line::from(spans));
+        *scroll_offset = trim_debug_input_lines(lines);
+        Some(false)
+    }
 }
 
 /// A key's label as the bindings write it.
@@ -656,16 +874,19 @@ mod tests {
     use ratatui::text::{Line, Span};
 
     use super::{
-        BYTES_ROW_GUTTER, DEBUG_TIME_FORMAT, UNFINISHED_PASTE_WAIT, caret, escape_label, hex,
-        key_details, key_label, undecodable_hint,
+        BYTES_ROW_GUTTER, DEBUG_INPUT_MAX_LINES, DEBUG_TIME_FORMAT, UNFINISHED_PASTE_WAIT, caret,
+        escape_label, hex, key_details, key_label, trim_debug_input_lines, undecodable_hint,
     };
     use crate::app::components::wrap_lines::display_width;
-    use crate::app::input::{DEBUG_INPUT_MAX_LINES, trim_debug_input_lines};
-    use crate::app::test_support::{default_bindings, test_app};
+    use crate::app::test_support::{
+        app_with_minimized_typeable_caret_child, default_bindings, open_input_debugger, tap_center,
+        test_app, wait_for_grid_row,
+    };
     use crate::app::text_input::TextInput;
     use crate::app::{App, FocusPane, InputTarget, PromptState, RunInputReader};
     use crate::host_keys::{Host, TmuxReport};
     use crate::key_decode::decode_key;
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     fn open(app: &mut App) {
         app.prompt = PromptState::DebugInput {
@@ -1064,5 +1285,19 @@ mod tests {
             assert_eq!(app.run_input_reader(), RunInputReader::Structured);
             assert_eq!(app.terminal_input.take_bytes(), rest);
         }
+    }
+
+    /// The debugger's reader never types into a program, even over a live,
+    /// typeable agent.
+    #[test]
+    fn the_input_debugger_writes_nothing_to_the_agent_under_it() {
+        let mut app = app_with_minimized_typeable_caret_child("");
+        app.set_extended_keys(crate::keybindings::ExtendedKeys::On);
+        open_input_debugger(&mut app);
+        app.record_debug_input_bytes(b"\x1b[108;6uab\x1b[13;2u\x1b[200~text\x1b[201~");
+        app.record_debug_input_bytes(b"\x1b[27u");
+        assert!(matches!(app.prompt, PromptState::None));
+        tap_center(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
+        wait_for_grid_row(&mut app, "READYz");
     }
 }
