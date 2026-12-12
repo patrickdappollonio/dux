@@ -4817,6 +4817,7 @@ mod picker_lists;
 mod plain_folder_tests;
 mod render;
 mod reorder;
+mod resize;
 mod row_card;
 mod row_changes;
 mod sessions;
