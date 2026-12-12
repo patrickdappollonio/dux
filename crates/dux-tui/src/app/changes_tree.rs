@@ -2,17 +2,24 @@
 //! whole is expanded, and the workers that list, stage, unstage or delete one off
 //! the UI thread, since a folder can hold tens of thousands of files.
 
+use super::input::{MouseTarget, cursor_from_single_line_click};
+use super::mouse_events::wheel_lines;
+use super::row_card::changes_agent_row;
 use super::{
-    App, ExpandedFolderSeen, FolderListing, FolderOp, FolderOpDone, ListingStatus,
-    PendingFolderListing, PendingFolderOp, PendingPlainDiscard, RightSection,
+    App, ConfirmFocus, DiscardFileFate, ExpandedFolderSeen, FocusPane, FolderListing, FolderOp,
+    FolderOpDone, FullscreenOverlay, InputTarget, ListingStatus, MouseClickTarget,
+    PendingFolderListing, PendingFolderOp, PendingPlainDiscard, PromptState, RightSection,
 };
 use crate::git;
-use crate::keybindings::Action;
+use crate::keybindings::{Action, BindingScope};
 use crate::model::ChangedFile;
 use crate::statusline::StatusTone;
 use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use dux_core::engine::{EventReaction, StatusUpdate};
 use dux_core::git::ChangesSide;
 use dux_core::model::{ChangedFileKind, folder_count_label, total_file_count};
+use dux_core::pty::ScrollDirection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -212,6 +219,30 @@ fn layout_rows(
             slots.push(RowSlot::Loading { depth: depth + 1 });
         }
     }
+}
+
+/// The furthest a diff of `visual_lines` wrapped rows scrolls in a pane
+/// `height` rows tall: its last row on the pane's last row.
+pub(super) fn diff_max_scroll(visual_lines: usize, height: u16) -> usize {
+    visual_lines.saturating_sub(usize::from(height.max(1)))
+}
+
+/// What a successful commit says; `push_key` is `Some` only when the agent can
+/// push, because a standalone agent has no branch and would be refused.
+fn commit_success_message(push_key: Option<&str>) -> String {
+    match push_key {
+        Some(key) => format!("Changes committed successfully. Press {key} to push to remote."),
+        None => "Changes committed successfully in this agent's folder.".to_string(),
+    }
+}
+
+/// Which of the selected agent's git verdicts a changes-panel action needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitUse {
+    /// A change to the repository (stage, discard, commit).
+    Mutation,
+    /// A read for the changes panel (a diff).
+    Read,
 }
 
 impl App {
@@ -1387,6 +1418,542 @@ impl App {
             }
         }
     }
+
+    fn handle_files_search_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.clear_files_search();
+                return;
+            }
+            KeyCode::Enter => {
+                self.files_search_active = false;
+                return;
+            }
+            _ => {}
+        }
+        if self.files_search.handle_key(key) {
+            let query = self.files_search.text.clone();
+            let found_match = self.update_files_search(query);
+            if !found_match && self.has_files_search() {
+                self.set_info("No file matches the current search.");
+            }
+        }
+    }
+
+    pub(super) fn handle_files_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.files_search_active {
+            self.handle_files_search_key(key);
+            return Ok(());
+        }
+
+        if let Some(action) = self.bindings.lookup(&key, BindingScope::Files) {
+            if changes_agent_row(action) && self.refuse_row_change() {
+                return Ok(());
+            }
+            match action {
+                Action::MoveDown if self.right_section != RightSection::CommitInput => {
+                    let len = self.current_files_len();
+                    if self.files_index + 1 < len {
+                        self.files_index += 1;
+                    }
+                }
+                Action::MoveUp
+                    if self.right_section != RightSection::CommitInput && self.files_index > 0 =>
+                {
+                    self.files_index -= 1;
+                }
+                Action::StageUnstage if self.right_section != RightSection::CommitInput => {
+                    self.toggle_stage_selected_file()?;
+                }
+                Action::CommitChanges => {
+                    if self.selected_session_is_plain_folder() {
+                        let _ = self.changes_worktree_for_selection();
+                    } else if !self.engine.staged_files.is_empty() {
+                        self.execute_commit()?;
+                    }
+                }
+                Action::OpenDiff => {
+                    if self.right_section == RightSection::CommitInput {
+                        if !self.engine.staged_files.is_empty() && !self.refuse_row_change() {
+                            self.input_target = InputTarget::CommitMessage;
+                        }
+                    } else {
+                        self.open_diff_for_selected_file();
+                    }
+                }
+                Action::DiscardChanges if self.right_section != RightSection::CommitInput => {
+                    self.confirm_discard_selected_file();
+                }
+                Action::EngageCommitInput => {
+                    if self.selected_session_is_plain_folder() {
+                        let _ = self.changes_worktree_for_selection();
+                    } else if !self.engine.staged_files.is_empty() {
+                        self.input_target = InputTarget::CommitMessage;
+                    }
+                }
+                Action::PushToRemote => {
+                    self.push_to_remote()?;
+                }
+                Action::PullFromRemote => {
+                    self.pull_from_remote()?;
+                }
+                Action::SearchFiles => {
+                    self.files_search_active = true;
+                }
+                Action::SearchNext if !self.advance_files_search_match() => {
+                    self.set_info("No active file search matches.");
+                }
+                _ => {}
+            }
+        } else if key.code == KeyCode::Esc && self.has_files_search() {
+            self.clear_files_search();
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_commit_input_key(&mut self, key: KeyEvent) {
+        // Exit actions are dispatched via bindings; text input stays hardcoded.
+        if let Some(Action::ExitCommitInput) = self.bindings.lookup(&key, BindingScope::CommitInput)
+        {
+            self.input_target = InputTarget::None;
+            return;
+        }
+        // The advertised "empty the focused full-text field" key: the commit pane
+        // is such a field, but `TextInput` does not answer the binding, so this does.
+        if let Some(Action::ClearTextField) = self.bindings.lookup(&key, BindingScope::CommitInput)
+        {
+            self.commit_input.clear();
+            return;
+        }
+        // TextInput handles Enter (newline), Up/Down (line nav), and all
+        // editing keys in multiline mode.
+        self.commit_input.handle_key(key);
+    }
+
+    fn toggle_stage_selected_file(&mut self) -> Result<()> {
+        if self.selected_session().is_none() {
+            self.set_error("Select a session first.");
+            return Ok(());
+        }
+        let Some(worktree) = self.changes_worktree_for_selection() else {
+            return Ok(());
+        };
+        if self.right_section == RightSection::CommitInput {
+            return Ok(());
+        }
+        let Some(file) = self.selected_changed_file() else {
+            return Ok(());
+        };
+        // A folder can hold tens of thousands of files, so staging it is a worker's
+        // job, never this thread's. Staging a worktree of this repository would
+        // record a link, so only a stage stops; unstaging is fine.
+        if self.right_section == RightSection::Unstaged
+            && file.kind == dux_core::model::ChangedFileKind::LinkedWorktree
+        {
+            let path = file.path.clone();
+            self.set_error(dux_core::prose::Prose::new().name(format!("{path}/")).text(
+                " is a worktree of this same repository; staging it would record a link \
+                         to it, not its files. Manage it from the worktree manager.",
+            ));
+            return Ok(());
+        }
+        if file.is_folder() {
+            let folder = file.clone();
+            let op = match self.right_section {
+                RightSection::Staged => FolderOp::Unstage,
+                _ => FolderOp::Stage,
+            };
+            // A folder holding only repositories stages nothing; the core refuses it
+            // too, and this spares a worker that could not keep its word.
+            if let (FolderOp::Stage, dux_core::model::ChangedFileKind::Directory(contents)) =
+                (op, &folder.kind)
+                && contents.file_count == 0
+            {
+                self.set_info(git::nothing_in_folder_prose(
+                    &folder.path,
+                    contents.nested_repositories,
+                    contents.linked_worktrees,
+                    git::FolderAction::Stage,
+                ));
+                return Ok(());
+            }
+            self.start_folder_op(op, &folder);
+            return Ok(());
+        }
+        let path = file.path.clone();
+        let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
+            return Ok(());
+        };
+        let reaction = match self.right_section {
+            RightSection::Unstaged => self.row_stage_file(&session_id, worktree, path),
+            RightSection::Staged => self.row_unstage_file(&session_id, worktree, path),
+            RightSection::CommitInput => return Ok(()),
+        };
+        let Some(reaction) = reaction.transpose()? else {
+            return Ok(());
+        };
+        // The stage runs on a worker, whose completion reads the listing again.
+        self.apply_reaction(reaction);
+        // If the section we were in is now empty, move to the other one.
+        if self.right_section == RightSection::Staged && self.engine.staged_files.is_empty() {
+            self.right_section = RightSection::Unstaged;
+            self.clamp_files_cursor();
+        } else if self.right_section == RightSection::Unstaged
+            && self.engine.unstaged_files.is_empty()
+        {
+            self.right_section = RightSection::Staged;
+            self.clamp_files_cursor();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn confirm_discard_selected_file(&mut self) {
+        match self.right_section {
+            RightSection::Unstaged => {}
+            RightSection::Staged => {
+                self.set_error("Unstage the file first to discard changes.");
+                return;
+            }
+            RightSection::CommitInput => return,
+        }
+        let Some(file) = self.selected_changed_file() else {
+            return;
+        };
+        // Two folders a delete would not act on get a sentence, not a dialog: one
+        // holding only their own repositories (which the delete keeps) and a worktree
+        // of this repository (which the worktree manager removes).
+        match &file.kind {
+            // The bare repositories a delete keeps count as repositories of
+            // their own here: their files are all it would otherwise take.
+            dux_core::model::ChangedFileKind::Directory(contents)
+                if contents.deletable_files() == 0 =>
+            {
+                self.set_info(git::nothing_in_folder_prose(
+                    &file.path,
+                    contents.nested_repositories + contents.bare_repositories.len(),
+                    contents.linked_worktrees,
+                    git::FolderAction::Delete,
+                ));
+                return;
+            }
+            dux_core::model::ChangedFileKind::LinkedWorktree => {
+                let path = file.path.clone();
+                self.set_error(dux_core::prose::Prose::new().name(format!("{path}/")).text(
+                    " is a worktree of this same repository, not a repository of its own; \
+                             remove it from the worktree manager so git forgets it too.",
+                ));
+                return;
+            }
+            dux_core::model::ChangedFileKind::File
+            | dux_core::model::ChangedFileKind::Symlink
+            | dux_core::model::ChangedFileKind::Directory(_)
+            | dux_core::model::ChangedFileKind::LazyDirectory { .. }
+            | dux_core::model::ChangedFileKind::NestedRepository => {}
+        }
+        let plain_folder = self.selected_session_is_plain_folder();
+        let (file_path, kind) = (file.path.clone(), file.kind.clone());
+        // An untracked file is deleted from disk, a tracked one restored; the
+        // dialog says which, from the row's status ("??" for an untracked
+        // file, "?" for one inside an untracked folder). The status is read
+        // again when the discard runs.
+        let fate = if matches!(file.status.trim(), "?" | "??") {
+            DiscardFileFate::Delete
+        } else {
+            DiscardFileFate::Restore
+        };
+        self.prompt = PromptState::ConfirmDiscardFile {
+            file_path,
+            kind,
+            plain_folder,
+            fate,
+            focus: ConfirmFocus::Cancel,
+        };
+    }
+
+    pub(crate) fn execute_commit(&mut self) -> Result<()> {
+        if self.selected_session().is_none() {
+            self.set_error("Select a session first.");
+            return Ok(());
+        }
+        let Some(worktree) = self.changes_worktree_for_selection() else {
+            return Ok(());
+        };
+        let message = self.commit_input.text.clone();
+        // An empty message needs no git. Nothing staged is decided against live status
+        // by the shared core preflight on the commit's worker; this thread never runs git.
+        if message.trim().is_empty() {
+            self.set_error(dux_core::engine::COMMIT_EMPTY_MESSAGE);
+            return Ok(());
+        }
+        // Offer the push hint only where pushing is possible: a standalone agent has
+        // no branch, and advertising the key would walk the user into a refusal.
+        let push_key = self
+            .selected_session()
+            .filter(|session| session.supports_branch_git())
+            .map(|_| self.bindings.label_for(Action::PushToRemote));
+        let success_message = commit_success_message(push_key.as_deref());
+        let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
+            return Ok(());
+        };
+        let Some(reaction) = self
+            .row_commit(&session_id, worktree, message.clone(), success_message)
+            .transpose()?
+        else {
+            return Ok(());
+        };
+        // The typed message is cleared when the commit's final says it landed; the
+        // changes list is read again when the worker finishes.
+        if let EventReaction::Status(StatusUpdate {
+            tone: StatusTone::Busy,
+            key: Some(key),
+            ..
+        }) = &reaction
+        {
+            self.pending_commit = Some((key.clone(), message));
+        }
+        self.apply_reaction(reaction);
+        Ok(())
+    }
+
+    /// The directory a changes-panel action may run git in: a managed worktree, or
+    /// a standalone agent's folder when it is itself a repository. Sets the status
+    /// and answers `None` on refusal; the web's `git_routes` twin reads the same verdict.
+    pub(crate) fn changes_worktree_for_selection(&mut self) -> Option<PathBuf> {
+        self.selection_changes_directory(GitUse::Mutation)
+    }
+
+    /// The same directory for a changes-panel read (a file diff). Keeping reads and
+    /// mutations apart lets them diverge when they must, and a stale `WorkingRepo`
+    /// verdict cannot render a plain folder's files as fully added.
+    pub(crate) fn diff_worktree_for_selection(&mut self) -> Option<PathBuf> {
+        self.selection_changes_directory(GitUse::Read)
+    }
+
+    /// `git_use` picks which of the two engine predicates decides. Both set the
+    /// folder's own refusal sentence and answer `None`.
+    fn selection_changes_directory(&mut self, git_use: GitUse) -> Option<PathBuf> {
+        let session_id = self.selected_session()?.id.clone();
+        let access = self.engine.session_git_access(&session_id)?;
+        let allowed = if git_use == GitUse::Mutation {
+            access.mutations_allowed()
+        } else {
+            access.changes_panel_works()
+        };
+        if !allowed {
+            self.set_error(
+                access
+                    .quiet_reason()
+                    .unwrap_or_else(|| "dux cannot work with git in this folder.".to_string()),
+            );
+            return None;
+        }
+        Some(access.directory().to_path_buf())
+    }
+
+    fn push_to_remote(&mut self) -> Result<()> {
+        let Some(session) = self.selected_session() else {
+            self.set_error("Select a session first.");
+            return Ok(());
+        };
+        // Push publishes a branch, which a standalone agent lacks; the same gate the
+        // HTTP route uses, so a key and a curl refuse in the same words.
+        let session_id = session.id.clone();
+        let worktree = match self.engine.branch_git_workspace(
+            &session_id,
+            "push",
+            dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
+        ) {
+            Ok(managed) => PathBuf::from(managed.worktree_path.clone()),
+            Err(err) => {
+                self.set_error(err.to_string());
+                return Ok(());
+            }
+        };
+        let Some(reaction) = self.row_push(&session_id, worktree).transpose()? else {
+            return Ok(());
+        };
+        self.apply_reaction(reaction);
+        Ok(())
+    }
+
+    fn pull_from_remote(&mut self) -> Result<()> {
+        let Some(session) = self.selected_session() else {
+            self.set_error("Select a session first.");
+            return Ok(());
+        };
+        // The same workspace gate the wire's git routes use: pulling publishes into a
+        // managed branch, and a standalone agent has none.
+        let session_id = session.id.clone();
+        let managed = match self.engine.branch_git_workspace(
+            &session_id,
+            "pull into",
+            dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
+        ) {
+            Ok(managed) => managed.clone(),
+            Err(err) => {
+                self.set_error(err.to_string());
+                return Ok(());
+            }
+        };
+        let Some(reaction) = self
+            .row_pull(
+                &session_id,
+                PathBuf::from(managed.worktree_path.clone()),
+                "Pulling latest changes from remote\u{2026}"
+                    .to_string()
+                    .into(),
+                "Pull already in progress for this worktree. Wait for the current pull to finish."
+                    .to_string()
+                    .into(),
+            )
+            .transpose()?
+        else {
+            return Ok(());
+        };
+        self.apply_reaction(reaction);
+        Ok(())
+    }
+
+    fn open_selected_file_diff_from_mouse(&mut self) {
+        self.open_diff_for_selected_file();
+    }
+
+    fn set_file_selection(&mut self, section: RightSection, index: Option<usize>) {
+        self.focus = FocusPane::Files;
+        self.input_target = InputTarget::None;
+        self.fullscreen_overlay = FullscreenOverlay::None;
+        self.right_section = section;
+        if let Some(index) = index {
+            self.files_index = index;
+        }
+        self.clamp_files_cursor();
+    }
+
+    fn engage_commit_input(&mut self) {
+        if self.refuse_row_change() {
+            return;
+        }
+        self.focus = FocusPane::Files;
+        self.right_section = RightSection::CommitInput;
+        self.input_target = InputTarget::CommitMessage;
+        self.fullscreen_overlay = FullscreenOverlay::None;
+    }
+
+    fn set_commit_cursor_from_mouse(&mut self, column: u16, row: u16) {
+        let Some(text_area) = self.mouse_layout.commit_text_area else {
+            self.commit_input.move_end();
+            return;
+        };
+        let display_row = usize::from(row.saturating_sub(text_area.y));
+        let display_col = usize::from(column.saturating_sub(text_area.x));
+        self.commit_input
+            .set_cursor_from_display_pos(display_row, display_col);
+    }
+
+    /// Land the caret in the changes list's search row. The renderer pads it
+    /// with the two-cell `"/ "` prefix.
+    fn set_files_search_cursor_from_mouse(&mut self, column: u16) {
+        let Some(text_area) = self.mouse_layout.files_search else {
+            return;
+        };
+        self.files_search.cursor = cursor_from_single_line_click(
+            &self.files_search.text,
+            self.files_search.cursor,
+            text_area,
+            2,
+            column,
+        );
+    }
+
+    pub(super) fn scroll_commit_input(&mut self, direction: ScrollDirection) {
+        let delta = if direction == ScrollDirection::Down {
+            wheel_lines::<isize>()
+        } else {
+            -wheel_lines::<isize>()
+        };
+        self.commit_input.scroll_by(delta);
+    }
+
+    pub(super) fn scroll_file_selection(
+        &mut self,
+        section: RightSection,
+        direction: ScrollDirection,
+    ) {
+        self.set_file_selection(section, Some(self.files_index));
+        if self.right_section == RightSection::CommitInput {
+            return;
+        }
+
+        let len = self.current_files_len();
+        if len == 0 {
+            return;
+        }
+
+        if direction == ScrollDirection::Down {
+            if self.files_index + 1 < len {
+                self.files_index += 1;
+            }
+        } else if self.files_index > 0 {
+            self.files_index -= 1;
+        }
+    }
+
+    pub(super) fn handle_files_pointer_target(
+        &mut self,
+        target: MouseTarget,
+        mouse: MouseEvent,
+    ) -> bool {
+        match target {
+            MouseTarget::FilesPane => {
+                self.focus = FocusPane::Files;
+                self.input_target = InputTarget::None;
+                self.fullscreen_overlay = FullscreenOverlay::None;
+            }
+            MouseTarget::UnstagedFile(index) => {
+                self.set_file_selection(RightSection::Unstaged, index);
+                if index.is_some() {
+                    let double_click =
+                        self.register_mouse_click(MouseClickTarget::UnstagedPane, index);
+                    if double_click {
+                        self.open_selected_file_diff_from_mouse();
+                    }
+                }
+            }
+            MouseTarget::StagedFile(index) => {
+                self.set_file_selection(RightSection::Staged, index);
+                if index.is_some() {
+                    let double_click =
+                        self.register_mouse_click(MouseClickTarget::StagedPane, index);
+                    if double_click {
+                        self.open_selected_file_diff_from_mouse();
+                    }
+                }
+            }
+            MouseTarget::FilesSearch => {
+                self.focus = FocusPane::Files;
+                self.input_target = InputTarget::None;
+                self.fullscreen_overlay = FullscreenOverlay::None;
+                self.files_search_active = true;
+                self.set_files_search_cursor_from_mouse(mouse.column);
+            }
+            MouseTarget::CommitChrome => {
+                self.set_file_selection(RightSection::CommitInput, None);
+            }
+            MouseTarget::CommitText => {
+                let ready_to_edit = self.focus == FocusPane::Files
+                    && self.right_section == RightSection::CommitInput
+                    && self.input_target != InputTarget::CommitMessage;
+                if ready_to_edit || self.input_target == InputTarget::CommitMessage {
+                    self.engage_commit_input();
+                    self.set_commit_cursor_from_mouse(mouse.column, mouse.row);
+                } else {
+                    self.set_file_selection(RightSection::CommitInput, None);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// The worker's half of a folder operation: stage, unstage or delete `path`
@@ -1460,11 +2027,22 @@ fn delete_untracked_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{default_bindings, run_git, test_app};
-    use crate::app::{CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, PromptState};
+    use crate::app::LeftItem;
+    use crate::app::test_support::*;
+    use crate::app::{
+        AgentSession, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, PromptState, TextInput,
+    };
     use crate::keybindings::HintContext;
+    use crate::model::{ProviderKind, SessionStatus};
+    use chrono::Utc;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use dux_core::engine::InFlightKey;
+    use ratatui::layout::Rect;
+    use ratatui::text::Line;
     use ratatui::{Terminal, backend::TestBackend};
+    use std::fmt::Write as _;
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn folder(path: &str, status: &str, file_count: usize) -> ChangedFile {
@@ -3511,6 +4089,1039 @@ mod tests {
         assert_eq!(
             app.status.text(),
             "Could not stage \"src/ui\": permission denied."
+        );
+    }
+
+    /// The commit success message advertises the push key only where pushing can
+    /// succeed: a standalone agent has no branch, so it must not name a push key
+    /// that refuses one keystroke later.
+    #[test]
+    fn the_commit_success_message_only_advertises_a_push_that_can_happen() {
+        let managed = commit_success_message(Some("Ctrl-u"));
+        assert!(
+            managed.contains("Ctrl-u") && managed.contains("push"),
+            "got: {managed}"
+        );
+
+        let standalone = commit_success_message(None);
+        assert!(
+            standalone.contains("committed successfully"),
+            "still says the commit worked, got: {standalone}"
+        );
+        assert!(
+            !standalone.to_lowercase().contains("push"),
+            "and never points at a push that will be refused, got: {standalone}"
+        );
+    }
+
+    #[test]
+    fn refresh_selected_project_blocks_repeat_presses_while_pull_is_running() {
+        let mut app = test_app(default_bindings());
+        // Flat model: project actions resolve the selected AGENT's project, so
+        // select the seeded session's row rather than a (now-absent) project header.
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|i| matches!(i, LeftItem::Session(_)))
+            .expect("session row");
+
+        app.refresh_selected_project()
+            .expect("start project refresh");
+        app.refresh_selected_project()
+            .expect("repeat refresh should not error");
+
+        let repo_path = app.engine.projects[0].path.clone();
+        assert_eq!(
+            app.engine.project_folder_action(&repo_path),
+            Some(dux_core::engine::ProjectFolderAction::Pull)
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Warning);
+        assert!(
+            app.status
+                .text()
+                .starts_with("dux is already pulling for project"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// The key-driven git actions go through the same workspace gate the HTTP
+    /// routes do, so a keystroke and a curl refuse a standalone agent for the
+    /// same reason and in the same words. Push in particular publishes a
+    /// BRANCH, which is the half that does not exist here.
+    #[test]
+    fn push_and_pull_keys_refuse_a_standalone_agent_with_the_shared_sentence() {
+        let folder = tempfile::tempdir().expect("folder");
+        for action in ["push", "pull"] {
+            let mut app = test_app(default_bindings());
+            select_standalone_agent(&mut app, folder.path());
+            if action == "push" {
+                app.push_to_remote().expect("the refusal is not an error");
+            } else {
+                app.pull_from_remote().expect("the refusal is not an error");
+            }
+            assert_eq!(
+                app.status.tone(),
+                crate::statusline::StatusTone::Error,
+                "{action} must refuse: {}",
+                app.status.text()
+            );
+            assert!(
+                app.status.text().contains("standalone agent"),
+                "{action} must say what this agent is: {}",
+                app.status.text()
+            );
+            assert!(
+                app.status.text().contains("as a project"),
+                "{action} must point somewhere: {}",
+                app.status.text()
+            );
+        }
+    }
+
+    /// The changes-panel actions are FOLDER driven, not agent driven: they
+    /// refuse in a folder with no repository, and the refusal is the folder's
+    /// own sentence rather than a git error about a repository nobody named.
+    #[test]
+    fn staging_keys_refuse_a_folder_with_no_repository_in_its_own_words() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut app = test_app(default_bindings());
+        select_standalone_agent(&mut app, folder.path());
+        app.engine.folder_repo_statuses.insert(
+            app.engine.sessions[0].id.clone(),
+            dux_core::git::FolderRepoStatus::NoRepo,
+        );
+
+        app.commit_input = TextInput::with_text("a message".to_string());
+        app.execute_commit().expect("the refusal is not an error");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status.text().contains("no git repository"),
+            "got {}",
+            app.status.text()
+        );
+        assert!(
+            !app.status.text().to_lowercase().contains("busy"),
+            "a folder with no repository is never a busy one: {}",
+            app.status.text()
+        );
+    }
+
+    /// Closing the diff retires the spinner straight away: the wait it was
+    /// explaining is over from the user's point of view, whatever the worker is
+    /// still doing.
+    #[test]
+    fn closing_the_diff_retires_its_pending_request() {
+        let repo = tempfile::tempdir().expect("repo");
+        let mut app = test_app(default_bindings());
+        select_a_modified_file_in_a_repo(&mut app, repo.path());
+
+        app.open_diff_for_selected_file();
+        assert!(app.pending_diff.is_some());
+
+        app.close_diff_view();
+
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+        assert!(app.pending_diff.is_none(), "the request is abandoned");
+    }
+
+    #[test]
+    fn pull_from_remote_blocks_repeat_presses_while_pull_is_running() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 1;
+
+        app.pull_from_remote().expect("start session pull");
+        app.pull_from_remote()
+            .expect("repeat pull should not error");
+
+        let repo_path = app.engine.sessions[0]
+            .managed_worktree()
+            .expect("managed test session")
+            .to_string();
+        assert!(app.engine.is_in_flight(&InFlightKey::Pull(repo_path)));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Warning);
+        assert!(app.status.text().contains("already in progress"));
+    }
+
+    /// The `refresh-changes` palette command has to actually ASK GIT AGAIN. The
+    /// test seeds a bogus changed file that only a real recompute can dislodge,
+    /// and pins the counts the final status reports, so deleting the refresh
+    /// leaves the ghost in place and the message wrong.
+    #[test]
+    fn refresh_changes_command_recomputes_the_lists_and_reports_the_counts() {
+        let mut app = test_app(default_bindings());
+        init_git_repo_with_modified_file(&app, "tracked.txt", "before\n", "after\n");
+        let ghost = changed_file("ghost.txt", " M", 0, 0);
+        app.engine.staged_files = vec![ghost.clone()];
+        app.engine.unstaged_files = vec![ghost];
+
+        app.execute_command("refresh-changes")
+            .expect("refresh changes");
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert!(
+            app.engine.staged_files.is_empty(),
+            "the seeded staged ghost must be gone, got: {:?}",
+            app.engine.staged_files
+        );
+        assert_eq!(
+            app.engine
+                .unstaged_files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tracked.txt"],
+            "the recompute must report what git actually says"
+        );
+        assert!(
+            app.status.message().contains("0 staged, 1 unstaged"),
+            "the final must report the counts it just computed, got: {}",
+            app.status.message()
+        );
+    }
+
+    /// The git read must happen on a worker, never on the interface thread: a
+    /// repository another process has locked would otherwise freeze the whole
+    /// TUI, and this command exists precisely for "I just did something in a
+    /// shell", which is when a lock is most likely. The observable contract is
+    /// that the call RETURNS with its busy still open and the lists untouched;
+    /// only a later drain carries the answer.
+    #[test]
+    fn refresh_changes_command_reads_git_on_a_worker_not_on_the_ui_thread() {
+        let mut app = test_app(default_bindings());
+        init_git_repo_with_modified_file(&app, "tracked.txt", "before\n", "after\n");
+
+        app.execute_command("refresh-changes")
+            .expect("refresh changes");
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Busy,
+            "the command must return while the read is still in flight, got: {}",
+            app.status.message()
+        );
+        assert!(
+            app.engine.unstaged_files.is_empty(),
+            "nothing may be computed inline, got: {:?}",
+            app.engine.unstaged_files
+        );
+
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+        assert_eq!(
+            app.engine
+                .unstaged_files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tracked.txt"],
+            "the worker's answer must land on the drain"
+        );
+    }
+
+    /// A refresh whose watch moved while git was reading has nothing to report:
+    /// the engine drops that answer as stale, so the lists never took it, and
+    /// counting them would report the previous agent's numbers under this
+    /// agent's name. The busy still has to go.
+    #[test]
+    fn refresh_changes_that_lost_its_watch_retires_the_busy_without_reporting() {
+        let mut app = test_app(default_bindings());
+        init_git_repo_with_modified_file(&app, "tracked.txt", "before\n", "after\n");
+
+        app.execute_command("refresh-changes")
+            .expect("refresh changes");
+        // The user moves on before the answer lands.
+        *app.engine.watched_worktree.lock().expect("watch lock") =
+            Some(std::path::PathBuf::from("/tmp/dux-some-other-worktree"));
+        drain_until(&mut app, "stale changed-files refresh to clear", |app| {
+            app.pending_changed_files_refresh.is_none()
+        });
+
+        assert!(
+            !app.status.message().contains("refreshed"),
+            "a dropped answer must not be reported, got: {}",
+            app.status.message()
+        );
+        assert!(
+            app.status
+                .snapshot()
+                .iter()
+                .all(|s| s.tone != crate::statusline::StatusTone::Busy.as_wire()),
+            "no keyed busy may be left open"
+        );
+    }
+
+    /// A git that could not answer is not an empty answer. Swallowing the error
+    /// reports "0 staged, 0 unstaged", which tells the user their worktree is
+    /// clean when dux has no idea what is in it.
+    #[test]
+    fn refresh_changes_command_reports_a_git_failure_as_a_failure() {
+        let mut app = test_app(default_bindings());
+        // A directory that EXISTS and is not a repository, so git answers with
+        // an error. A directory that is GONE is a different thing with a verdict
+        // of its own, and its own refusal. Outside the fixture's own repository,
+        // or git walks up and answers about that one.
+        let not_a_repo = tempfile::tempdir().expect("a plain directory");
+        app.engine.sessions[0]
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = not_a_repo.path().to_string_lossy().into_owned();
+
+        app.execute_command("refresh-changes")
+            .expect("refresh changes");
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "a git failure must read as a failure, got: {}",
+            app.status.message()
+        );
+        assert!(
+            !app.status.message().contains("0 staged, 0 unstaged"),
+            "a failure must never be reported as a clean worktree, got: {}",
+            app.status.message()
+        );
+        assert!(
+            app.status
+                .snapshot()
+                .iter()
+                .all(|s| s.tone != crate::statusline::StatusTone::Busy.as_wire()),
+            "no keyed busy may be left open"
+        );
+    }
+
+    #[test]
+    fn slash_search_selects_first_match_and_n_advances() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.engine.unstaged_files = vec![
+            changed_file("src/lib.rs", "M", 1, 0),
+            changed_file("src/main.rs", "M", 2, 1),
+        ];
+        app.engine.staged_files = vec![changed_file("tests/main.rs", "A", 3, 0)];
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in ['m', 'a', 'i', 'n'] {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+
+        assert!(app.files_search_active);
+        assert_eq!(app.files_search.text, "main");
+        assert_eq!(app.right_section, RightSection::Unstaged);
+        assert_eq!(app.files_index, 1);
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.right_section, RightSection::Staged);
+        assert_eq!(app.files_index, 0);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.right_section, RightSection::Unstaged);
+        assert_eq!(app.files_index, 1);
+    }
+
+    #[test]
+    fn enter_opens_selected_file_diff_from_files_pane() {
+        let mut app = test_app(default_bindings());
+        init_git_repo_with_modified_file(
+            &app,
+            "src/main.rs",
+            "fn main() {}\n",
+            "fn main() { println!(\"hi\"); }\n",
+        );
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.focus, FocusPane::Center);
+        assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
+    }
+
+    #[test]
+    fn mouse_click_right_row_focuses_and_selects_unstaged_file() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.engine.unstaged_files = vec![
+            changed_file("a.txt", "M", 1, 0),
+            changed_file("b.txt", "M", 2, 1),
+        ];
+        app.focus = FocusPane::Center;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 2));
+
+        assert_eq!(app.focus, FocusPane::Files);
+        assert_eq!(app.right_section, RightSection::Unstaged);
+        assert_eq!(app.files_index, 1);
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+    }
+
+    #[test]
+    fn mouse_click_staged_row_focuses_and_selects_that_section() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.engine.staged_files = vec![
+            changed_file("a.txt", "M", 1, 0),
+            changed_file("b.txt", "M", 2, 1),
+        ];
+        app.focus = FocusPane::Center;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 10));
+
+        assert_eq!(app.focus, FocusPane::Files);
+        assert_eq!(app.right_section, RightSection::Staged);
+        assert_eq!(app.files_index, 1);
+    }
+
+    /// After another agent is selected, both of its changes lists draw from
+    /// their first file, whether the pane was shown or hidden during the switch.
+    #[test]
+    fn another_agents_changes_lists_start_at_their_top() {
+        let files = |prefix: &str| {
+            (0..60)
+                .map(|index| changed_file(&format!("{prefix}{index}.txt"), "M", 1, 0))
+                .collect::<Vec<_>>()
+        };
+        let first_drawn = |app: &App, rows: &str, section: RightSection| {
+            let list = match section {
+                RightSection::Staged => app.mouse_layout.staged_list,
+                _ => app.mouse_layout.unstaged_list,
+            }
+            .expect("the list is drawn");
+            let row = rows.lines().nth(usize::from(list.y)).unwrap_or_default();
+            drawn_changes_file(row)
+                .unwrap_or_else(|| panic!("{section:?}'s first row draws a file; got: {row}"))
+        };
+        for hidden in [false, true] {
+            let mut app = test_app(default_bindings());
+            let mut second = app.engine.sessions[0].clone();
+            second.id = "session-2".to_string();
+            app.engine.sessions.push(second);
+            app.rebuild_left_items();
+            app.selected_left = 1;
+            app.engine.unstaged_files = files("f");
+            app.engine.staged_files = files("f");
+            app.focus = FocusPane::Files;
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                app.right_section = section;
+                app.files_index = 59;
+                let rows = screen(&render_at(&mut app, 120, 40));
+                assert!(
+                    first_drawn(&app, &rows, section) > 0,
+                    "test premise: {section:?} is scrolled down"
+                );
+            }
+
+            app.focus = FocusPane::Left;
+            app.panes.right_hidden = hidden;
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+            assert_eq!(
+                app.selected_session().map(|session| session.id.as_str()),
+                Some("session-2"),
+                "test premise: the other agent is selected"
+            );
+            app.engine.unstaged_files = files("g");
+            app.engine.staged_files = files("g");
+            if hidden {
+                render_at(&mut app, 120, 40);
+                app.panes.right_hidden = false;
+            }
+
+            let rows = screen(&render_at(&mut app, 120, 40));
+            for section in [RightSection::Unstaged, RightSection::Staged] {
+                assert_eq!(
+                    first_drawn(&app, &rows, section),
+                    0,
+                    "hidden during the switch: {hidden}; {section:?} starts at its top"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mouse_wheel_routes_through_the_staged_file_section() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.engine.staged_files = (0..3)
+            .map(|index| changed_file(&format!("{index}.txt"), "M", 1, 0))
+            .collect();
+        app.files_index = 0;
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 79, 10));
+
+        assert_eq!(app.focus, FocusPane::Files);
+        assert_eq!(app.right_section, RightSection::Staged);
+        assert_eq!(app.files_index, 1);
+    }
+
+    #[test]
+    fn mouse_click_right_pane_chrome_focuses_files_pane() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.focus = FocusPane::Left;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 99, 0));
+
+        assert_eq!(app.focus, FocusPane::Files);
+    }
+
+    #[test]
+    fn mouse_journey_can_switch_files_sections_by_clicking_rows() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.engine.unstaged_files = vec![changed_file("a.txt", "M", 1, 0)];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 3, 0)];
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
+        assert_eq!(app.right_section, RightSection::Unstaged);
+        assert_eq!(app.files_index, 0);
+        assert_eq!(app.focus, FocusPane::Files);
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 9));
+        assert_eq!(app.right_section, RightSection::Staged);
+        assert_eq!(app.files_index, 0);
+        assert_eq!(app.focus, FocusPane::Files);
+    }
+
+    #[test]
+    fn mouse_double_click_unstaged_file_row_opens_diff() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        init_git_repo_with_modified_file(
+            &app,
+            "src/main.rs",
+            "fn main() {}\n",
+            "fn main() { println!(\"hi\"); }\n",
+        );
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
+        app.selected_left = 1;
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
+
+        assert_eq!(app.focus, FocusPane::Center);
+        assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
+    }
+
+    /// Double-clicking a file when focus starts on Center must open the diff,
+    /// even though the first click gives the pane its focus between them.
+    #[test]
+    fn mouse_double_click_unstaged_file_opens_diff_from_center_focus() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        init_git_repo_with_modified_file(
+            &app,
+            "src/main.rs",
+            "fn main() {}\n",
+            "fn main() { println!(\"hi\"); }\n",
+        );
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
+        app.selected_left = 1;
+
+        // Focus starts on the center pane (agent output), NOT on Files.
+        app.focus = FocusPane::Center;
+        app.right_section = RightSection::Unstaged;
+
+        // The unstaged list's rows, with the hint bar's two rows reserved.
+        // Rows 1..19 (height 18).
+        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 18));
+
+        // First click selects the file and moves focus to Files.
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
+        assert_eq!(app.focus, FocusPane::Files);
+        assert!(!matches!(app.center_mode, CenterMode::Diff { .. }));
+
+        // Second click at the same position must still detect the double-click,
+        // whichever frame the run loop drew in between.
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
+        assert_eq!(app.focus, FocusPane::Center);
+        assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
+    }
+
+    #[test]
+    fn mouse_wheel_center_diff_scrolls_lines() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.center_mode = CenterMode::Diff {
+            lines: Arc::new(vec![
+                Line::from("one"),
+                Line::from("two"),
+                Line::from("three"),
+            ]),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: String::new(),
+            rel_path: String::new(),
+        };
+        app.last_diff_height = 2;
+        app.last_diff_visual_lines = 10;
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 30, 5));
+
+        match app.center_mode {
+            CenterMode::Diff { scroll, .. } => assert_eq!(scroll, 3),
+            CenterMode::Agent => panic!("expected diff mode"),
+        }
+    }
+
+    #[test]
+    fn center_keyboard_scroll_actions_keep_their_distinct_diff_steps() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Diff {
+            lines: Arc::new(vec![Line::from("diff")]),
+            scroll: 4,
+            gutter_width: 0,
+            worktree_path: String::new(),
+            rel_path: String::new(),
+        };
+        app.last_diff_height = 2;
+        app.last_diff_visual_lines = 10;
+
+        for (key, expected) in [
+            (KeyCode::PageDown, 6),
+            (KeyCode::Down, 7),
+            (KeyCode::End, 8),
+            (KeyCode::Up, 7),
+            (KeyCode::PageUp, 5),
+            (KeyCode::Home, 0),
+        ] {
+            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE))
+                .unwrap();
+            match app.center_mode {
+                CenterMode::Diff { scroll, .. } => assert_eq!(scroll, expected),
+                CenterMode::Agent => panic!("expected diff mode"),
+            }
+        }
+    }
+
+    #[test]
+    fn center_agent_actions_are_inert_while_a_diff_is_open() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        open_fake_diff(&mut app);
+
+        for key in [
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        ] {
+            app.handle_key(key).unwrap();
+            assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
+            assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+            assert!(matches!(app.prompt, PromptState::None));
+        }
+    }
+
+    #[test]
+    fn left_move_down_closes_open_diff_when_moving_between_agents() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.push(AgentSession {
+            id: "session-2".to_string(),
+            slot_tab_id: "session-2-slot".to_string(),
+            provider: ProviderKind::from_str("codex"),
+            title: None,
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Managed(
+                dux_core::model::ManagedWorkspace {
+                    project_id: app.engine.projects[0].id.clone(),
+                    project_path: Some(app.engine.projects[0].path.clone()),
+                    source_branch: "main".to_string(),
+                    branch_name: "agent-branch-2".to_string(),
+                    initial_branch: "agent-branch-2".to_string(),
+                    branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                    worktree_path: app
+                        .engine
+                        .paths
+                        .worktrees_root
+                        .to_string_lossy()
+                        .to_string(),
+                },
+            ),
+        });
+        app.rebuild_left_items();
+        app.selected_left = 1;
+        app.focus = FocusPane::Left;
+        open_fake_diff(&mut app);
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.selected_left, 2);
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+    }
+
+    #[test]
+    fn left_move_up_closes_open_diff() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 1;
+        app.focus = FocusPane::Left;
+        open_fake_diff(&mut app);
+
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.selected_left, 0);
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+    }
+
+    #[test]
+    fn mouse_click_different_left_row_closes_open_diff() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.selected_left = 1;
+        open_fake_diff(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2, 1));
+
+        assert_eq!(app.selected_left, 0);
+        assert!(matches!(app.center_mode, CenterMode::Agent));
+    }
+
+    #[test]
+    fn mouse_click_same_left_row_preserves_open_diff() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.selected_left = 1;
+        app.focus = FocusPane::Left;
+        open_fake_diff(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2, 2));
+
+        assert_eq!(app.selected_left, 1);
+        assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
+    }
+
+    #[test]
+    fn mouse_click_commit_text_first_click_only_focuses_commit_input() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.commit_input = TextInput::with_text("hello world".to_string());
+        app.focus = FocusPane::Center;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 15));
+
+        assert_eq!(app.focus, FocusPane::Files);
+        assert_eq!(app.right_section, RightSection::CommitInput);
+        assert_eq!(app.input_target, InputTarget::None);
+    }
+
+    #[test]
+    fn mouse_click_commit_text_second_click_enters_edit_mode_and_moves_cursor() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.commit_input = TextInput::with_text("abc\ndef".to_string());
+        app.commit_input.cursor = 0;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 16));
+        assert_eq!(app.input_target, InputTarget::None);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 16));
+
+        assert_eq!(app.input_target, InputTarget::CommitMessage);
+        assert!(app.commit_input.cursor > 0);
+    }
+
+    #[test]
+    fn mouse_journey_commit_chrome_then_text_enters_editing() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.commit_input = TextInput::with_text("hello".to_string());
+        app.focus = FocusPane::Center;
+
+        // Click inside the commit block (below the border row that the divider
+        // occupies) so that the first click focuses the commit section.
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 15));
+        assert_eq!(app.focus, FocusPane::Files);
+        assert_eq!(app.right_section, RightSection::CommitInput);
+        assert_eq!(app.input_target, InputTarget::None);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 16));
+        assert_eq!(app.input_target, InputTarget::CommitMessage);
+    }
+
+    #[test]
+    fn mouse_wheel_commit_text_scrolls_commit_viewport() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        app.commit_input = TextInput::with_text((0..20).fold(String::new(), |mut text, i| {
+            let _ = writeln!(text, "line {i}");
+            text
+        }))
+        .with_multiline(4);
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 80, 15));
+
+        assert!(app.commit_input.scroll_offset() > 0);
+        assert_eq!(app.right_section, RightSection::CommitInput);
+    }
+
+    /// The discard confirm must classify tracked-vs-untracked against LIVE git
+    /// status at confirm time, not trust a flag snapshotted when the prompt
+    /// opened. Here a file is untracked when the prompt opens but becomes
+    /// tracked-and-clean before the user confirms: the confirm re-checks live
+    /// status, finds nothing to discard, and leaves the file on disk.
+    #[test]
+    fn discard_confirm_reclassifies_live_and_does_not_delete_a_now_tracked_file() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .to_path_buf();
+        std::fs::create_dir_all(&worktree).expect("worktree dir");
+        let git = |args: &[&str]| {
+            dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&worktree)
+                .output()
+                .expect("git");
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        // Seed one commit so HEAD exists.
+        std::fs::write(worktree.join("seed.txt"), "seed\n").expect("seed");
+        git(&["add", "seed.txt"]);
+        git(&["commit", "-m", "initial"]);
+
+        // A brand-new UNTRACKED file: this is what the changes pane shows as "?".
+        std::fs::write(worktree.join("ghost.txt"), "ghost\n").expect("write ghost");
+        app.engine.unstaged_files = vec![changed_file("ghost.txt", "?", 1, 0)];
+        app.selected_left = 1;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+
+        // Open the confirm prompt while the file is still untracked.
+        app.confirm_discard_selected_file();
+        assert!(matches!(app.prompt, PromptState::ConfirmDiscardFile { .. }));
+
+        // The worktree changes between prompt-open and confirm: the file is now
+        // committed (tracked and clean), so there is nothing to discard.
+        git(&["add", "ghost.txt"]);
+        git(&["commit", "-m", "track ghost"]);
+
+        app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "the live check refuses: {}",
+            app.status.text()
+        );
+        assert!(
+            worktree.join("ghost.txt").exists(),
+            "a file that became tracked-and-clean between prompt-open and confirm must NOT be deleted by discard",
+        );
+    }
+
+    /// Commit refuses an empty message via the shared core preflight (rendered
+    /// with the TUI's own copy).
+    #[test]
+    fn execute_commit_refuses_an_empty_message() {
+        let mut app = test_app(default_bindings());
+        std::fs::create_dir_all(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .expect("worktree dir");
+        app.selected_left = 1;
+        app.commit_input.text = "   ".to_string();
+
+        app.execute_commit().expect("execute_commit");
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(app.status.text().contains("Enter a commit message first"));
+    }
+
+    /// Commit reads LIVE git status for the nothing-staged refusal, not the cached
+    /// `staged_files` list: a stale non-empty cache must not let the commit
+    /// proceed to a failing `git commit`.
+    #[test]
+    fn execute_commit_refuses_nothing_staged_from_live_status_not_the_stale_cache() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .to_path_buf();
+        std::fs::create_dir_all(&worktree).expect("worktree dir");
+        let git = |args: &[&str]| {
+            dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&worktree)
+                .output()
+                .expect("git");
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "initial"]);
+        // Worktree is now clean (nothing staged), but the in-memory cache is STALE
+        // and still lists a staged file.
+        app.engine.staged_files = vec![changed_file("a.txt", "M", 1, 0)];
+        app.selected_left = 1;
+        app.commit_input.text = "a real message".to_string();
+
+        app.execute_commit().expect("execute_commit");
+        // The live check runs on the commit's worker; its refusal is the final.
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status.text().contains("No staged changes to commit"),
+            "the live status check must refuse the commit despite the stale cache, got: {}",
+            app.status.text(),
+        );
+        assert_eq!(
+            app.commit_input.text, "a real message",
+            "a refused commit keeps the typed message"
+        );
+    }
+
+    /// While a commit runs on its worker the box stays editable, and a message
+    /// typed for the NEXT commit is kept when the first one lands.
+    #[test]
+    fn a_message_typed_while_a_commit_runs_survives_its_final() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .to_path_buf();
+        std::fs::create_dir_all(&worktree).expect("worktree dir");
+        let git = |args: &[&str]| {
+            dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&worktree)
+                .output()
+                .expect("git");
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");
+        git(&["add", "a.txt"]);
+        app.selected_left = 1;
+        app.commit_input.text = "the first commit".to_string();
+        app.execute_commit().expect("execute_commit");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        // The user starts writing the next message while the first commits.
+        app.commit_input.text = "the second commit, half typed".to_string();
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+        assert_eq!(
+            app.commit_input.text, "the second commit, half typed",
+            "the first commit's final wiped a message typed after it was sent"
+        );
+    }
+
+    /// A commit runs on a worker: the busy goes up at once, and the typed
+    /// message is cleared only when the final says the commit landed.
+    #[test]
+    fn execute_commit_clears_the_message_when_the_commit_lands() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .to_path_buf();
+        std::fs::create_dir_all(&worktree).expect("worktree dir");
+        let git = |args: &[&str]| {
+            dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&worktree)
+                .output()
+                .expect("git");
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");
+        git(&["add", "a.txt"]);
+        app.selected_left = 1;
+        app.commit_input.text = "the first commit".to_string();
+
+        app.execute_commit().expect("execute_commit");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        assert_eq!(
+            app.commit_input.text, "the first commit",
+            "kept until the commit lands"
+        );
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Info,
+            "{}",
+            app.status.text()
+        );
+        assert!(app.commit_input.text.is_empty(), "cleared once it landed");
+        assert!(app.pending_commit.is_none());
+    }
+
+    #[test]
+    fn clear_text_field_empties_the_commit_message_pane() {
+        let mut app = test_app(default_bindings());
+        app.commit_input.set_text("hello world".to_string());
+        app.input_target = InputTarget::CommitMessage;
+
+        let clear = clear_text_field_key(&app);
+        app.handle_key(clear).expect("clear");
+
+        assert_eq!(
+            app.commit_input.text, "",
+            "the commit pane is a full-text field and must answer the advertised key"
+        );
+        assert_eq!(app.commit_input.cursor, 0);
+        assert_eq!(
+            app.input_target,
+            InputTarget::CommitMessage,
+            "clearing must not leave the field"
         );
     }
 }
