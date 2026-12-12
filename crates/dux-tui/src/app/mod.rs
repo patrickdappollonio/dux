@@ -4793,6 +4793,7 @@ mod input;
 mod loading;
 pub(crate) mod modal;
 mod overlay_dismiss;
+mod palette;
 mod pr_clone;
 mod pull_requests;
 pub(crate) use pr_clone::{PrCloneAwaiting, PrCloneFolderAnswer, PrEdit, PullRequestClone};
