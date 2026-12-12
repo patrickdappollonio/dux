@@ -1,7 +1,7 @@
 //! The agents list pane: selection, filtering, cursor moves and activation of
 //! an agent's or a terminal's row.
 
-use super::input::MouseTarget;
+use super::MouseTarget;
 use super::row_card::changes_agent_row;
 use super::{
     App, CenterMode, FocusPane, FullscreenOverlay, InputTarget, LaunchView, LeftItem,

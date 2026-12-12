@@ -4528,6 +4528,139 @@ pub(crate) enum DraggedDivider {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseTarget {
+    LeftPane,
+    LeftRow(usize),
+    Center,
+    FilesPane,
+    UnstagedFile(Option<usize>),
+    StagedFile(Option<usize>),
+    CommitChrome,
+    CommitText,
+    /// The changes list's search row: a click puts the caret in the field.
+    FilesSearch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptMouseTarget {
+    CommandInput,
+    CommandItem(usize),
+    BrowseProjectInput,
+    PickProjectInput,
+    StartupCommandLogsInput,
+    BrowseProjectItem(usize),
+    /// The search field of the standalone picker's project chooser.
+    StandaloneChooserInput,
+    /// A row of the standalone picker's project chooser, by its place in the
+    /// drawn list.
+    StandaloneChooserItem(usize),
+    PickEditorItem(usize),
+    PickProjectWorktreeItem(usize),
+    ManageWorktreeItem(usize),
+    ConfirmDeleteWorktreeCancel,
+    ConfirmDeleteWorktreeConfirm,
+    LeftoverFolderActionItem(usize),
+    ConfirmDeleteLeftoverFolderCancel,
+    ConfirmDeleteLeftoverFolderConfirm,
+    PickProjectItem(usize),
+    ProjectActionItem(usize),
+    ChangeBaseBranchInput,
+    ChangeBaseBranchItem(usize),
+    ConfirmChangeBaseBranchCancel,
+    ConfirmChangeBaseBranchConfirm,
+    ProjectInfoClose,
+    ChangeThemeItem(usize),
+    ChangeAgentProviderItem(usize),
+    ChangeDefaultProviderItem(usize),
+    ChangeProjectDefaultProviderItem(usize),
+    SetTailscaleModeItem(usize),
+    /// A row of the Pull requests modal, by its place in the drawn list.
+    PullRequestItem(usize),
+    RuntimeKillInput,
+    RuntimeKillItem(usize),
+    RuntimeKillCancel,
+    RuntimeKillHovered,
+    RuntimeKillSelected,
+    RuntimeKillVisible,
+    ConfirmKillCancel,
+    ConfirmKillConfirm,
+    ConfirmDeleteCancel,
+    ConfirmDeleteConfirm,
+    ConfirmDeleteTerminalCancel,
+    ConfirmDeleteTerminalConfirm,
+    ConfirmCloseTabCancel,
+    ConfirmCloseTabConfirm,
+    ConfirmStopTabCancel,
+    ConfirmStopTabConfirm,
+    ConfirmDetachAgentCancel,
+    ConfirmDetachAgentConfirm,
+    ConfirmRecreateWorkingCopyCancel,
+    ConfirmRecreateWorkingCopyConfirm,
+    ConfirmCheckoutDefaultBranchCancel,
+    ConfirmCheckoutDefaultBranchConfirm,
+    ConfirmDeleteProjectCancel,
+    ConfirmDeleteProjectConfirm,
+    ConfirmRemoveProjectCancel,
+    ConfirmRemoveProjectConfirm,
+    ConfirmDeleteMacroCancel,
+    ConfirmDeleteMacroConfirm,
+    ConfirmQuitCancel,
+    ConfirmQuitConfirm,
+    ConfirmDiscardCancel,
+    ConfirmDiscardConfirm,
+    ConfirmCreateInitialCommitCancel,
+    ConfirmCreateInitialCommitConfirm,
+    ConfirmInitRepoCancel,
+    ConfirmInitRepoConfirm,
+    ConfirmNonDefaultBranchCancel,
+    ConfirmNonDefaultBranchAdd,
+    ConfirmUseExistingBranchCancel,
+    ConfirmUseExistingBranchUse,
+    ConfigReloadFailedClose,
+    ConfigReloadFailedApply,
+    AddProjectFailedOk,
+    AgentInfoClose,
+    FirstLoadPrimary,
+    FirstLoadSecondary,
+    /// The welcome screen's footer address: a link, so pressing it opens the
+    /// site rather than leaving the screen.
+    FirstLoadLink,
+    StartupCommandLogItem(usize),
+    StartupCommandLogsClose,
+    StartupCommandInput,
+    Checkbox(OverlayCheckboxId),
+    RenameInput,
+    NameNewAgentInput,
+    CloneAddressInput,
+    CloneDestinationInput,
+    CloneAgentNameInput,
+    PullRequestInput,
+    PullRequestChooseProject,
+    CloneChooseExisting,
+    AttachPullRequestInput,
+    NameStandaloneAgentInput,
+    NameStandaloneAgentUseExisting,
+    MacroNameInput,
+    MacroTextInput,
+    /// Index into `MacroSurface`'s `Agent, Terminal, Both` order.
+    MacroSurfaceOption(usize),
+    MacroListItem(usize),
+    MacroCancel,
+    MacroSave,
+    ConfigureFieldCancel,
+    ConfigureFieldSave,
+}
+
+/// Whether the screen shows the windowed layout or one maximized surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaneLayout {
+    /// The windowed layout, with every pane on screen.
+    Windowed,
+    /// A fullscreen surface.
+    Maximized,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MouseClickTarget {
     LeftPane,
     CenterPane,
@@ -4824,6 +4957,7 @@ mod loading;
 mod macros;
 pub(crate) mod modal;
 mod mouse_events;
+mod mouse_targets;
 mod overlay_dismiss;
 mod palette;
 mod paste;

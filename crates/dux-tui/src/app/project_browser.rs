@@ -1,10 +1,10 @@
 //! The folder browser: path editor, completion, add-project outcome, browse
 //! list and error dialog.
 
-use super::input::{contains_point, cursor_from_single_line_click};
 use super::keys::is_reverse_tab;
 use super::modal::binding_lookup_is_suppressed;
 use super::mouse_events::wheel_lines;
+use super::mouse_targets::{contains_point, cursor_from_single_line_click};
 use super::standalone_chooser::PickerHalf;
 use super::text_input::TextInput;
 use super::{

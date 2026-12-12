@@ -3,10 +3,10 @@
 
 use super::components::next_focus;
 use super::components::wrap_lines::cluster_width;
-use super::input::{contains_point, cursor_from_single_line_click};
 use super::macros::configure_project_text_input_mut;
 use super::modal::focus_move_step;
 use super::mouse_events::wheel_lines;
+use super::mouse_targets::{contains_point, cursor_from_single_line_click};
 use super::{
     App, ConfigureFieldFocus, FullscreenOverlay, InputTarget, MouseClickTarget, OverlayMouseLayout,
     PromptState, StartupCommandLogFocus, StartupCommandLogPrompt, exit_search_clearing_filter,

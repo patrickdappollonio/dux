@@ -3,8 +3,8 @@
 
 use super::changes_tree::diff_max_scroll;
 use super::components::FocusStep;
-use super::input::{contains_point, relative_point};
 use super::mouse_events::{DOUBLE_CLICK_THRESHOLD, MOUSE_WHEEL_LINES, wheel_lines};
+use super::mouse_targets::{contains_point, relative_point};
 use super::row_card::changes_agent_row;
 use super::selection::snapshot_cell_columns;
 use super::terminal_links::{LinkPressDecision, sgr_button_code};

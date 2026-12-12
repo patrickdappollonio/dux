@@ -1,6 +1,6 @@
 use super::components::{FocusStep, next_focus};
-use super::input::cursor_from_single_line_click;
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, focus_move_step, modal_key_step};
+use super::mouse_targets::cursor_from_single_line_click;
 use super::text_input::TextInput;
 use super::{
     App, BranchOfferAnswer, BrowsePurpose, CenterMode, ChangeAgentProviderMode,

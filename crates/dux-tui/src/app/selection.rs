@@ -2,7 +2,7 @@
 //! selection that follows its text, and the text a copy takes.
 
 use super::components::wrap_lines::cluster_width;
-use super::input::{relative_point, relative_point_clamped};
+use super::mouse_targets::{relative_point, relative_point_clamped};
 use super::startup_log::{startup_log_row_glyphs, startup_log_selection_row};
 use super::{
     App, CenterMode, FullscreenOverlay, OverlayMouseLayout, PromptState, SelectionOrigin,

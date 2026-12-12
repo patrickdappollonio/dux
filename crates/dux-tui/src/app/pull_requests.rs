@@ -11,10 +11,11 @@ use ratatui::prelude::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, ListItem, Paragraph};
 
+use super::PaneLayout;
 use super::components::ellipsis::{ellipsize_spans, fit_to_width, pad_to_width};
 use super::components::{FocusStep, Hint, PickerList, labelled_name, modal_hint_line, next_focus};
-use super::input::{PaneLayout, contains_point, cursor_from_single_line_click};
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
+use super::mouse_targets::{contains_point, cursor_from_single_line_click};
 use super::{
     App, MouseClickTarget, OverlayMouseLayout, ProjectChooserIntent, PromptState,
     PullRequestInputFocus, PullRequestsPrompt, PullRequestsView,

@@ -1,7 +1,7 @@
 //! The command palette: opening it, its keys, its selection and caret, and
 //! running the row it shows.
 
-use super::input::cursor_from_single_line_click;
+use super::mouse_targets::cursor_from_single_line_click;
 use super::{
     App, MouseClickTarget, OverlayMouseLayout, PaletteOpenedOver, PromptState, TextInput,
     UI_HINT_KEY,

@@ -4,7 +4,7 @@
 
 use super::MouseReporting;
 use super::center::{should_forward_page, should_forward_wheel};
-use super::input::contains_point;
+use super::mouse_targets::contains_point;
 use super::pty_ownership::PtyWrite;
 use super::terminal_links::{TerminalPressAction, decide_terminal_press, sgr_button_code};
 use super::{

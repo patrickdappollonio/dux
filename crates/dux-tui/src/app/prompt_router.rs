@@ -1,8 +1,8 @@
 //! The modal entry point: form, monitoring, picker and notice keys, prompt and
 //! button mouse dispatch, and the button target mapping.
 
+use super::PromptMouseTarget;
 use super::components::{ButtonPressedTarget, PressedButton};
-use super::input::PromptMouseTarget;
 use super::macros::configure_focus;
 use super::overlay_dismiss;
 use super::settings::provider_picker_kind;

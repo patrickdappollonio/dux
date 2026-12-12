@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-use super::input::cursor_from_single_line_click;
 use super::modal::binding_lookup_is_suppressed;
+use super::mouse_targets::cursor_from_single_line_click;
 use super::{App, MouseClickTarget, OverlayMouseLayout, PromptState};
 use crate::keybindings::{Action, BindingScope};
 use crate::statusline::StatusTone;

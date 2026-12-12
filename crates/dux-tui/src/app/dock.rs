@@ -3,7 +3,7 @@
 //! dock), remembered per agent, and the take-over card hides the dock entirely.
 
 use super::components::wrap_lines::display_width;
-use super::input::contains_point;
+use super::mouse_targets::contains_point;
 use super::render::TabStripItem;
 use super::reorder::{MoveDir, move_in_order};
 use super::{
@@ -810,7 +810,7 @@ impl App {
     /// A press on the dock's chrome: a word of the layout control, or a dock
     /// pill, which shows that terminal, gives the dock focus and arms a drag.
     pub(super) fn handle_dock_chrome_press(&mut self, column: u16, row: u16) -> bool {
-        let hit = |rect: &Rect| super::input::contains_point(*rect, column, row);
+        let hit = |rect: &Rect| super::mouse_targets::contains_point(*rect, column, row);
         if let Some(layout) = self
             .mouse_layout
             .layout_control
@@ -846,7 +846,7 @@ impl App {
         let Some(other) = self.mouse_layout.other_term else {
             return;
         };
-        if !super::input::contains_point(other, column, row) {
+        if !super::mouse_targets::contains_point(other, column, row) {
             return;
         }
         let part = match self.focused_part() {
@@ -874,7 +874,7 @@ impl App {
         let Some(other) = self.mouse_layout.other_term else {
             return false;
         };
-        if !super::input::contains_point(other, column, row) {
+        if !super::mouse_targets::contains_point(other, column, row) {
             return false;
         }
         let part = match self.focused_part() {

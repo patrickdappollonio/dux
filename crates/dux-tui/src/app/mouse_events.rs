@@ -1,11 +1,12 @@
 //! Mouse dispatch: click registration, pointer targets, wheel routing, and
 //! the mouse reports a centre pane forwards to its child.
 
-use super::input::{MouseTarget, PaneLayout, contains_point};
+use super::mouse_targets::contains_point;
 use super::{
     App, CenterMode, FocusPane, FullscreenOverlay, MouseClickTarget, PromptState, RecentMouseClick,
     RightSection,
 };
+use super::{MouseTarget, PaneLayout};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use dux_core::pty::ScrollDirection;
 use std::time::{Duration, Instant};

@@ -2,8 +2,9 @@
 //! whole is expanded, and the workers that list, stage, unstage or delete one off
 //! the UI thread, since a folder can hold tens of thousands of files.
 
-use super::input::{MouseTarget, cursor_from_single_line_click};
+use super::MouseTarget;
 use super::mouse_events::wheel_lines;
+use super::mouse_targets::cursor_from_single_line_click;
 use super::row_card::changes_agent_row;
 use super::{
     App, ConfirmFocus, DiscardFileFate, ExpandedFolderSeen, FocusPane, FolderListing, FolderOp,

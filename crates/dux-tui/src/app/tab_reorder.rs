@@ -3,7 +3,7 @@
 //! terminal dock's strip. The stored order survives a restart, a strip reorders
 //! within itself only, and the agent's first-tab slot never changes here.
 
-use super::input::contains_point;
+use super::mouse_targets::contains_point;
 use super::reorder::{MoveDir, move_in_order, move_to_target};
 use super::{App, DrawnTabStrip, PillStrip, TabDragState};
 use crossterm::event::MouseEvent;

@@ -4,8 +4,8 @@
 
 use std::sync::mpsc::TryRecvError;
 
-use super::input::cursor_from_single_line_click;
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
+use super::mouse_targets::cursor_from_single_line_click;
 use super::{
     App, BranchHolder, BranchListingAnswer, BranchListingOutcome, ChangeBaseBranchPrompt,
     ClickCount, ConfirmAnswer, ConfirmChangeBaseBranchPrompt, ConfirmFocus, FullscreenOverlay,

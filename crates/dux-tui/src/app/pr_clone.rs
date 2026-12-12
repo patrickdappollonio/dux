@@ -3,8 +3,8 @@
 //! on the press, and an answer that changes the form waits for another press.
 
 use super::components::{FocusStep, next_focus};
-use super::input::cursor_from_single_line_click;
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
+use super::mouse_targets::cursor_from_single_line_click;
 use super::sessions::flip_randomized_name;
 use super::text_input::TextInput;
 use super::{

@@ -887,7 +887,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::input::PromptMouseTarget;
+    use crate::app::PromptMouseTarget;
     use crate::app::test_support::*;
     use crate::app::{CenterMode, FocusPane, FullscreenOverlay, OverlayMouseLayout};
     use crate::keybindings::RuntimeBindings;

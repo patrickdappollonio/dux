@@ -1,7 +1,7 @@
 //! Manual reordering of the agents list's rows, from the `move-agent-*` and
 //! `move-terminal-*` palette commands and the mouse drag.
 
-use super::input::MouseTarget;
+use super::MouseTarget;
 use super::{AgentSortMode, App, LeftRow, ListSearchOrder, RowDragState};
 use crossterm::event::MouseEvent;
 use dux_core::engine::Command;

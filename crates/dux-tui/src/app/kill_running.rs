@@ -1,8 +1,8 @@
 //! The Kill Running prompt: its keys, search, footer actions, hover and the
 //! sentence a finished kill puts on the status line.
 
-use super::input::cursor_from_single_line_click;
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
+use super::mouse_targets::cursor_from_single_line_click;
 use super::{
     App, FocusStep, KillRunningFocus, KillRunningFooterAction, KillRunningPrompt,
     OverlayMouseLayout, PromptState, SearchableList,

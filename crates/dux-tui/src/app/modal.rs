@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Widget;
 
 use super::components::FocusStep;
-use super::input::contains_point;
+use super::mouse_targets::contains_point;
 use super::text_input::TextInput;
 use super::{App, OverlayMouseLayout, PromptState};
 use crate::keybindings::{Action, text_field_owns_key};
