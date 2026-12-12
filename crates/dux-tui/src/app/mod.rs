@@ -64,7 +64,7 @@ pub(crate) use dux_core::worker::{
 };
 #[cfg(test)]
 pub(crate) use dux_core::worker::{
-    AgentLaunchReadyData, CreateAgentBranchInspection, ProcessInfo, PullTarget, ResourceKind,
+    AgentLaunchReadyData, CreateAgentBranchInspection, ProcessInfo, ResourceKind,
 };
 
 /// The one status key for the interface's current-state hint: there is only one
@@ -4825,6 +4825,7 @@ pub(crate) use pr_clone::{PrFolder, PrReviewQuestion};
 #[cfg(test)]
 mod input_handover_tests;
 mod project_actions;
+mod project_browser;
 mod pty_ownership;
 mod redraw;
 pub(crate) use redraw::RedrawGate;
