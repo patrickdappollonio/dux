@@ -1,6 +1,11 @@
 //! Dragging a pane divider, the resize keys, and the pane widths the config
 //! carries between runs.
 
+use super::{App, DockLayout, DraggedDivider, FocusPane};
+use crate::keybindings::{Action, BindingScope};
+use crate::numeric::u32_to_u16_wrapping;
+use crossterm::event::KeyEvent;
+
 const MIN_LEFT_WIDTH_PCT: u16 = 14;
 
 const MAX_LEFT_WIDTH_PCT: u16 = 38;
@@ -38,11 +43,6 @@ fn pct_from_columns(columns: u16, total_width: u16) -> u16 {
         ((u32::from(columns) * 100) + (u32::from(total_width) / 2)) / u32::from(total_width),
     )
 }
-
-use super::{App, DockLayout, DraggedDivider, FocusPane};
-use crate::keybindings::{Action, BindingScope};
-use crate::numeric::u32_to_u16_wrapping;
-use crossterm::event::KeyEvent;
 
 impl App {
     pub(super) fn handle_resize_key(&mut self, key: KeyEvent) {

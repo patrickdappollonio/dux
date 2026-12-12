@@ -1,6 +1,10 @@
 //! Clicking a link in terminal output: the press decision, the click held
 //! until its release, the opener, and the OSC 8 report the child sees.
 
+use super::input::MouseReporting;
+use super::{App, CenterMode, FullscreenOverlay};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
 /// What one mouse press over the terminal grid means, given the cell's OSC 8
 /// link. Shared by `handle_mouse` and the raw path; twin of the web's `linkPressAction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,10 +98,6 @@ pub(super) fn sgr_button_code(button: MouseButton) -> u16 {
         MouseButton::Right => 2,
     }
 }
-
-use super::input::MouseReporting;
-use super::{App, CenterMode, FullscreenOverlay};
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 impl App {
     /// Answer one mouse event against a pending link press, swallowing it from the
