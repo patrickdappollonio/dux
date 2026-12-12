@@ -9,8 +9,9 @@ use super::{
     App, ChangeAgentProviderMode, CompanionTerminal, DraggedDivider, FullscreenOverlay,
     InputTarget, PromptState, TerminalOwnerRef,
 };
-use crate::keybindings::Action;
+use crate::keybindings::{Action, BindingScope};
 use crate::model::SessionSurface;
+use crossterm::event::{KeyCode, KeyEvent};
 use dux_core::ids::TabIdRef;
 use dux_core::pty_owners::RowKey;
 
@@ -718,6 +719,19 @@ impl App {
             self.fullscreen_overlay = FullscreenOverlay::None;
         }
         self.mark_frame_dirty();
+    }
+
+    pub(super) fn handle_agent_info_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        if !matches!(self.prompt, PromptState::AgentInfo(_)) {
+            return None;
+        }
+        let action = self.bindings.lookup(&key, BindingScope::Dialog);
+        if matches!(action, Some(Action::Confirm | Action::CloseOverlay))
+            || key.code == KeyCode::Char(' ')
+        {
+            self.prompt = PromptState::None;
+        }
+        Some(false)
     }
 }
 

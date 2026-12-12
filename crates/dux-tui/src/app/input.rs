@@ -5485,19 +5485,6 @@ impl App {
         Some(false)
     }
 
-    pub(super) fn handle_agent_info_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
-        if !matches!(self.prompt, PromptState::AgentInfo(_)) {
-            return None;
-        }
-        let action = self.bindings.lookup(&key, BindingScope::Dialog);
-        if matches!(action, Some(Action::Confirm | Action::CloseOverlay))
-            || key.code == KeyCode::Char(' ')
-        {
-            self.prompt = PromptState::None;
-        }
-        Some(false)
-    }
-
     pub(super) fn handle_confirm_kill_running_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::ConfirmKillRunning(prompt) = &mut self.prompt else {
             return None;
