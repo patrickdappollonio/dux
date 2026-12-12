@@ -4823,7 +4823,6 @@ mod row_card;
 mod row_changes;
 mod scrollback;
 mod sessions;
-#[cfg(test)]
 mod standalone_chooser;
 mod tab_reorder;
 mod terminal_links;

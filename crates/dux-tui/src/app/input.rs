@@ -6,6 +6,7 @@ use super::modal::{
 use super::overlay_dismiss;
 use super::pty_ownership::{PtyDriver, PtyWrite};
 use super::row_card::changes_agent_row;
+use super::standalone_chooser::PickerHalf;
 use super::terminal_links::{
     LinkPressDecision, TerminalPressAction, decide_terminal_press, sgr_button_code,
 };
@@ -316,15 +317,6 @@ pub(super) enum MouseTarget {
     CommitText,
     /// The changes list's search row: a click puts the caret in the field.
     FilesSearch,
-}
-
-/// The two halves of the standalone picker that can hold the keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PickerHalf {
-    /// The project chooser at the top.
-    Chooser,
-    /// The folder explorer below it.
-    Explorer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8093,208 +8085,6 @@ impl App {
         }
         if let Some(dir) = browse_to {
             self.engine.spawn_browser_entries(&dir);
-        }
-    }
-
-    /// Give the keys to one half of the standalone picker. A chooser that is
-    /// not drawn never has them.
-    pub(super) fn focus_standalone_picker(&mut self, half: PickerHalf) {
-        if let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &mut self.prompt
-        {
-            project_chooser.focused = half == PickerHalf::Chooser && project_chooser.is_shown();
-        }
-    }
-
-    /// Whether the standalone picker's project chooser is drawn, and whether
-    /// it has the keys. It is not drawn while the path editor is up.
-    pub(super) fn standalone_chooser_focus(&self) -> Option<bool> {
-        match &self.prompt {
-            PromptState::BrowseProjects {
-                project_chooser,
-                editing_path: false,
-                ..
-            } if project_chooser.is_shown() => Some(project_chooser.focused),
-            _ => None,
-        }
-    }
-
-    /// A key while the standalone picker's project chooser has focus, resolved
-    /// through the same scopes as the project chooser's own keys.
-    pub(super) fn handle_standalone_chooser_key(&mut self, key: KeyEvent) {
-        let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &self.prompt
-        else {
-            return;
-        };
-        let searching = project_chooser.list.searching;
-        let action = if binding_lookup_is_suppressed(
-            key,
-            if searching {
-                crate::app::modal::TextFieldFocus::Field
-            } else {
-                crate::app::modal::TextFieldFocus::Elsewhere
-            },
-            self.extended_keys,
-        ) {
-            None
-        } else {
-            self.bindings
-                .lookup(&key, BindingScope::ProjectChooser)
-                .or_else(|| self.bindings.lookup(&key, BindingScope::Palette))
-        };
-        if action == Some(Action::Confirm) {
-            self.pick_standalone_chooser_entry();
-            return;
-        }
-        let mut close = false;
-        let mut explorer_key = false;
-        if let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &mut self.prompt
-        {
-            match action {
-                Some(Action::CloseOverlay) => {
-                    if !project_chooser.list.exit_search_clearing_filter() {
-                        close = true;
-                    }
-                }
-                Some(Action::SearchToggle) if !searching => project_chooser.list.begin_search(),
-                // Past the last row, the way down leads into the explorer.
-                // Not mid-search, where the keys stay with the query.
-                Some(Action::MoveDown) => {
-                    if !project_chooser.move_cursor(ScrollDirection::Down) && !searching {
-                        project_chooser.focused = false;
-                    }
-                }
-                Some(Action::MoveUp) => {
-                    project_chooser.move_cursor(ScrollDirection::Up);
-                }
-                _ if searching => {
-                    project_chooser
-                        .list
-                        .edit_filter(|filter| filter.handle_key(key));
-                }
-                _ => explorer_key = self.bindings.lookup(&key, BindingScope::Browser).is_some(),
-            }
-        }
-        if explorer_key {
-            // A browser key pressed while it lacks the keys says where they
-            // are; a warning, so it is read before the status line's text.
-            let switch = self.bindings.label_for(Action::FocusNext);
-            self.set_warning(format!(
-                "The project list has the keys, so that key did nothing. Press {switch} to \
-                 move to the folder browser, where it works.",
-            ));
-        }
-        if close {
-            self.prompt = PromptState::None;
-        }
-    }
-
-    /// Pick the highlighted project shortcut: the explorer moves to its folder
-    /// and takes the keys; an unpickable row says why in core's words.
-    fn pick_standalone_chooser_entry(&mut self) {
-        let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &self.prompt
-        else {
-            return;
-        };
-        let Some(entry) = project_chooser.highlighted().cloned() else {
-            return;
-        };
-        if !entry.is_pickable() {
-            let reason = entry.pick_refusal().unwrap_or("it is not available");
-            self.set_status_text(
-                StatusTone::Warning,
-                dux_core::status_text![
-                    "Project ",
-                    q(&entry.name),
-                    format!(
-                        " cannot be picked here: {reason}. Pick another project, or browse to a \
-                         folder below."
-                    )
-                ],
-            );
-            return;
-        }
-        let new_dir = PathBuf::from(&entry.path);
-        if let PromptState::BrowseProjects {
-            current_dir,
-            entries,
-            loading,
-            selected,
-            filter,
-            searching,
-            project_chooser,
-            ..
-        } = &mut self.prompt
-        {
-            project_chooser.list.exit_search_clearing_filter();
-            project_chooser.focused = false;
-            current_dir.clone_from(&new_dir);
-            entries.clear();
-            *loading = true;
-            *selected = 0;
-            *searching = false;
-            filter.clear();
-        }
-        self.engine.spawn_browser_entries(&new_dir);
-        let add = self.bindings.label_for(Action::AddCurrentDir);
-        self.set_info(format!(
-            "The folder browser is now in project \"{}\"'s folder. {add} runs a standalone agent \
-             there: it uses the folder only, not the project's environment variables or startup \
-             command.",
-            entry.name
-        ));
-    }
-
-    /// A click on the project chooser's `index`th visible row gives the
-    /// chooser the keys and selects the row; a double click picks it.
-    pub(super) fn click_standalone_chooser_item(&mut self, index: usize) {
-        // Its own click target: the explorer below counts its clicks apart.
-        let double_click =
-            self.register_mouse_click(MouseClickTarget::StandaloneChooser, Some(index));
-        if let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &mut self.prompt
-        {
-            project_chooser.focused = true;
-            if index < project_chooser.visible().len() {
-                project_chooser.list.selected = index;
-            }
-        }
-        if double_click {
-            self.pick_standalone_chooser_entry();
-        }
-    }
-
-    /// Land the caret in the project chooser's `/`-search field. The renderer
-    /// pads it with the two-cell `"/ "` prefix.
-    pub(super) fn set_standalone_chooser_filter_cursor_from_mouse(&mut self, column: u16) {
-        let OverlayMouseLayout::BrowseProjects {
-            chooser:
-                Some(crate::app::ChooserMouseLayout {
-                    input: Some(input_area),
-                    ..
-                }),
-            ..
-        } = self.overlay_layout.active
-        else {
-            return;
-        };
-        if let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &mut self.prompt
-        {
-            let filter = &mut project_chooser.list.filter;
-            filter.cursor =
-                cursor_from_single_line_click(&filter.text, filter.cursor, input_area, 2, column);
-            project_chooser.list.searching = true;
-            project_chooser.focused = true;
         }
     }
 
@@ -39082,36 +38872,6 @@ cyan = "#00ffff"
         assert!(
             cause.contains("config.toml"),
             "the sentence keeps the cause the save reported: {text}"
-        );
-    }
-
-    /// The project picker names the project it cannot use as a chip.
-    #[test]
-    fn picker_statuses_draw_the_project_as_a_chip() {
-        let mut app = test_app(default_bindings());
-        app.open_standalone_agent_browser();
-        if let PromptState::BrowseProjects {
-            project_chooser, ..
-        } = &mut app.prompt
-        {
-            project_chooser.entries = vec![crate::app::ProjectChooserEntry {
-                id: "project-1".to_string(),
-                name: "demo".to_string(),
-                path: "/tmp/demo".to_string(),
-                shown_folder: "/tmp/demo".to_string(),
-                agent_count: 0,
-                path_missing: true,
-                base_branch: None,
-                orphaned: false,
-                shortcut: Some(dux_core::standalone_shortcuts::ShortcutCheck::Failed),
-            }];
-            project_chooser.focused = true;
-        }
-        app.pick_standalone_chooser_entry();
-        assert!(
-            status_chip_names(&app, "picker refusal").contains(&"demo".to_string()),
-            "{}",
-            app.status.text()
         );
     }
 
