@@ -15,7 +15,7 @@ On a desktop-width screen it is three panes.
 
 ![The dux web workspace on a desktop screen: the sidebar of agents and terminals on the left, the running agent's terminal in the middle, and the list of changed files on the right.](/screens/web-workspace-layout.png#full)
 
-**The collapsible left sidebar** lists your agents and your project and standalone terminals in one list, titled **Agents & Terminals**, with the dormant agents tucked into a collapsible Inactive tail. Toggle it with `Ctrl-b` (`Cmd-b` on a Mac). It carries:
+**The collapsible left sidebar** lists your agents and your project and standalone terminals in one list, titled **Agents & Terminals**, with the dormant agents tucked into a collapsible Inactive tail. Fold it away with the fold button in its header; the button on the rail it leaves behind brings it back. It carries:
 
 - A sort control (Active first by default, or by recently updated, recently created, name, or a manual drag order). Drag rows to arrange them by hand.
 - A search box that filters the list, and also finds an agent by a pull request number or address or by its repository (see [the search](/docs/ordering-the-sidebar)).

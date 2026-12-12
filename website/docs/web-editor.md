@@ -94,7 +94,7 @@ The header names what the editor is rooted at (**Editor for** the agent, or the 
 
 Drag the divider to resize the explorer pane, or collapse it with the toggle at the left end of the header. Your width (in pixels) and collapsed state are remembered in the browser, so the editor reopens the way you left it in the overlay and in its own tab alike.
 
-Save with the button or with `Ctrl+S` / `Cmd+S`. A toast confirms the write, and renaming, moving and deleting each confirm with a toast naming what happened. A new file or folder needs none, since it shows up as a row in the tree and a new file opens in a tab. All four say plainly when something went wrong.
+Save with the **Save** button in the header. A toast confirms the write, and renaming, moving and deleting each confirm with a toast naming what happened. A new file or folder needs none, since it shows up as a row in the tree and a new file opens in a tab. All four say plainly when something went wrong.
 
 ### The status bar
 
