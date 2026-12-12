@@ -948,3 +948,38 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
     // 5. Reaching git-only actions by key refuses each with the shared words.
     refuse_git_only_keys_in_a_plain_folder(&mut fx);
 }
+
+/// The actions the command palette lists for the selected agent.
+fn palette_actions(app: &App) -> Vec<Action> {
+    app.filtered_palette_commands("")
+        .into_iter()
+        .map(|binding| binding.action)
+        .collect()
+}
+
+/// A standalone agent's folder never offers fork, whatever git makes of the
+/// folder, while a managed worktree keeps the command as always.
+#[test]
+fn only_a_managed_worktree_lists_the_fork_command() {
+    let mut fx = plain_fixture();
+    // The folder the user chose is a repository's top level here, so it is no
+    // longer a plain folder and this is the case the plain-folder rule missed.
+    let _ = fx
+        .app
+        .engine
+        .record_folder_repo_status("chosen", FolderRepoStatus::WorkingRepo);
+    for standalone in ["chosen", "made"] {
+        select_session(&mut fx.app, standalone);
+        let actions = palette_actions(&fx.app);
+        assert!(
+            !actions.contains(&Action::ForkAgent),
+            "a standalone agent at {standalone} must list no fork, got {actions:?}"
+        );
+    }
+
+    select_session(&mut fx.app, "session-1");
+    assert!(
+        palette_actions(&fx.app).contains(&Action::ForkAgent),
+        "a managed worktree keeps the fork command"
+    );
+}

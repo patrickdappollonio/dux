@@ -372,6 +372,9 @@ enum PromptMouseTarget {
     AgentInfoClose,
     FirstLoadPrimary,
     FirstLoadSecondary,
+    /// The welcome screen's footer address: a link, so pressing it opens the
+    /// site rather than leaving the screen.
+    FirstLoadLink,
     StartupCommandLogItem(usize),
     StartupCommandLogsClose,
     StartupCommandInput,
@@ -551,6 +554,7 @@ impl ButtonPressedTarget {
             }
             PromptMouseTarget::FirstLoadPrimary => Some(ButtonPressedTarget::FirstLoadPrimary),
             PromptMouseTarget::FirstLoadSecondary => Some(ButtonPressedTarget::FirstLoadSecondary),
+            PromptMouseTarget::FirstLoadLink => Some(ButtonPressedTarget::FirstLoadLink),
             PromptMouseTarget::StartupCommandLogsClose => {
                 Some(ButtonPressedTarget::StartupCommandLogsClose)
             }
@@ -8215,6 +8219,7 @@ impl App {
             OverlayMouseLayout::FirstLoad {
                 primary_button,
                 secondary_button,
+                link,
             } => click_target(
                 &[
                     (primary_button, PromptMouseTarget::FirstLoadPrimary),
@@ -8222,7 +8227,11 @@ impl App {
                 ],
                 column,
                 row,
-            ),
+            )
+            .or_else(|| {
+                link.filter(|link| contains_point(*link, column, row))
+                    .map(|_| PromptMouseTarget::FirstLoadLink)
+            }),
             OverlayMouseLayout::PullRequestInput {
                 input,
                 choose_project,
@@ -11551,6 +11560,7 @@ impl App {
             | PromptMouseTarget::ConfirmChangeBaseBranchConfirm
             | PromptMouseTarget::FirstLoadPrimary
             | PromptMouseTarget::FirstLoadSecondary
+            | PromptMouseTarget::FirstLoadLink
             | PromptMouseTarget::StartupCommandLogsClose => {
                 debug_assert!(
                     false,
@@ -11784,6 +11794,7 @@ impl App {
                 }
                 self.activate_first_load_button()
             }
+            ButtonPressedTarget::FirstLoadLink => self.activate_first_load_link(),
         }
     }
 

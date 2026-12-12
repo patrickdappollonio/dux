@@ -163,7 +163,10 @@ impl App {
         match prompt.actions.get(prompt.selected).copied() {
             Some(LeftoverFolderAction::CopyPath) => {
                 self.prompt = PromptState::ManageWorktrees(prompt.previous.clone());
-                self.copy_to_clipboard(&prompt.folder.path.to_string_lossy(), "folder path");
+                self.copy_to_clipboard(
+                    &prompt.folder.path.to_string_lossy(),
+                    "Folder's path copied to clipboard.",
+                );
             }
             Some(LeftoverFolderAction::DeleteFolder) => {
                 let delete_branches =
@@ -1154,6 +1157,20 @@ mod tests {
             "closing the actions puts the manager back, got {:?}",
             app.prompt
         );
+    }
+
+    /// Copying a left-over folder's path confirms with a sentence, the same
+    /// shape every other path copy uses.
+    #[test]
+    fn copying_a_left_over_folders_path_says_folder_path_copied() {
+        let mut app = test_app(default_bindings());
+        app.clipboard = crate::clipboard::Clipboard::from_fn(|_| Ok(()));
+        open_manager_on_leftovers(&mut app, vec![leftover("stuck", &["feat"], None, None)]);
+        app.activate_manager_selection();
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        let message = wait_for_status(&mut app, "Folder's path copied to clipboard.");
+        assert_eq!(message, "Folder's path copied to clipboard.");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
     }
 
     #[test]

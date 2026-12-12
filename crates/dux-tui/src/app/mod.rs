@@ -4218,10 +4218,12 @@ pub(crate) enum OverlayMouseLayout {
     AgentInfo {
         close_button: Rect,
     },
-    /// The first-load modal's one-row pill buttons.
+    /// The first-load modal's one-row pill buttons, and its footer address when
+    /// it is drawn.
     FirstLoad {
         primary_button: Rect,
         secondary_button: Rect,
+        link: Option<Rect>,
     },
     ChangeAgentProvider {
         list: Rect,
@@ -6624,6 +6626,13 @@ impl App {
                     && !self.pr_attach_pending_on_selection()
                     && self.selected_session().is_some()
             }
+            // A standalone agent has no branch features at all, so its fork command is
+            // absent rather than disabled, whether or not its folder is a repository.
+            // With no agent selected there is no folder to lack them, and the row stays
+            // as it was.
+            Action::ForkAgent => self
+                .selected_session()
+                .is_none_or(dux_core::model::AgentSession::supports_branch_git),
             // Offered only in the one state it exists for, and hidden rather than disabled: the
             // repair would otherwise sit in the palette promising nothing needs it.
             Action::RecreateWorkingCopy => self

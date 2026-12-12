@@ -5475,7 +5475,8 @@ impl App {
         block.render(area, frame.buffer_mut());
         let inner = self.render_no_branch_notice(frame, inner, section);
 
-        let (search_area, list_area, hint_area) = self.files_list_areas(inner, focus, hint);
+        let (search_area, list_area, hint_area) =
+            self.files_list_areas(inner, section, focus, hint);
 
         if let Some(search_area) = search_area {
             self.render_files_search_row(frame, search_area);
@@ -5643,11 +5644,18 @@ impl App {
     fn files_list_areas(
         &self,
         inner: Rect,
+        section: RightSection,
         focus: FocusState,
         hint: HintRow,
     ) -> (Option<Rect>, Rect, Option<Rect>) {
-        let show_search =
-            focus == FocusState::Focused && (self.files_search_active || self.has_files_search());
+        // The filter is the pane's, but its row belongs to the section that takes
+        // keys: a filter that is set keeps that row's space while the pane is not
+        // focused, so the click that gives the pane focus moves no file row.
+        let show_search = if self.has_files_search() {
+            self.right_section == section
+        } else {
+            focus == FocusState::Focused && self.files_search_active
+        };
         let (search_area, list_inner) = if show_search && inner.height >= 4 {
             let [sa, la] = Layout::default()
                 .direction(Direction::Vertical)
@@ -9524,6 +9532,7 @@ impl App {
         self.overlay_layout.active = OverlayMouseLayout::FirstLoad {
             primary_button: rendered.primary_button,
             secondary_button: rendered.secondary_button,
+            link: rendered.footer_link,
         };
     }
 
@@ -32319,6 +32328,185 @@ mod tests {
                 "the double click opened no file; the row under the pointer is {under_the_pointer:?}"
             ),
         }
+    }
+
+    /// A changes app whose unfocused pane has a search filter set and lists
+    /// `count` files above `staged` staged ones.
+    fn filtered_changes_list_app(count: usize, staged: usize) -> App {
+        let mut app = changes_list_app(count);
+        app.engine.staged_files = (0..staged)
+            .map(|index| {
+                crate::app::test_support::changed_file(&format!("staged{index}.txt"), "M", 1, 0)
+            })
+            .collect();
+        app.files_search.set_text("file".to_string());
+        app.update_files_search("file".to_string());
+        app.focus = FocusPane::Center;
+        app.right_section = RightSection::Unstaged;
+        app
+    }
+
+    /// The text a changes list draws across `row`.
+    fn changes_row_text(buffer: &ratatui::buffer::Buffer, list: Rect, row: u16) -> String {
+        (list.x..list.x + list.width)
+            .map(|x| buffer[(x, row)].symbol())
+            .collect()
+    }
+
+    /// A filter that is set keeps its search row's space in the section it
+    /// belongs to, while the pane is not focused; the other section gets no
+    /// second copy of the row.
+    #[test]
+    fn a_filter_set_keeps_its_search_row_while_the_pane_is_unfocused() {
+        let app = filtered_changes_list_app(40, 0);
+        let inner = Rect::new(0, 0, 40, 10);
+
+        let (search, list, hint) = app.files_list_areas(
+            inner,
+            RightSection::Unstaged,
+            FocusState::Unfocused,
+            HintRow::Shown,
+        );
+        let search = search.expect("a filter that is set must keep its row, focused or not");
+        assert_eq!(search.height, 2, "the row keeps its own line and rule");
+        assert_eq!(
+            list.height,
+            inner.height - 2 - 2,
+            "the row and the hint bar each keep two lines"
+        );
+        let hint = hint.expect("the hint bar keeps its two lines");
+        assert_eq!(hint.height, 2);
+        assert_eq!(
+            hint.y,
+            list.y + list.height,
+            "the hint bar sits under the rows"
+        );
+
+        let (staged_search, ..) = app.files_list_areas(
+            inner,
+            RightSection::Staged,
+            FocusState::Unfocused,
+            HintRow::Hidden,
+        );
+        assert_eq!(
+            staged_search, None,
+            "the search row belongs to the section it was opened in"
+        );
+    }
+
+    /// A filter that is set keeps the row where it is when the pane gains focus,
+    /// so a double click opens the file the pointer is over rather than the row
+    /// that moved under it.
+    #[test]
+    fn a_double_click_with_a_filter_set_opens_the_row_under_the_pointer() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = filtered_changes_list_app(40, 0);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the changes list publishes its rows");
+        // A row well inside the list: the click that gives the pane focus must
+        // not slide the rows, so the second click lands on the same file.
+        let (column, row) = (list.x + 1, list.y + 3);
+        let before = changes_row_text(terminal.backend().buffer(), list, row);
+
+        click(&mut app, column, row);
+        assert_eq!(
+            app.focus,
+            FocusPane::Files,
+            "the first click gives the pane its focus"
+        );
+
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let after = changes_row_text(terminal.backend().buffer(), list, row);
+        assert_eq!(
+            after, before,
+            "giving the pane focus must not move the row under the pointer"
+        );
+
+        click(&mut app, column, row);
+        match &app.center_mode {
+            CenterMode::Diff { rel_path, .. } => assert!(
+                after.contains(rel_path.as_str()),
+                "the row under the pointer is {after:?}, but {rel_path} opened"
+            ),
+            CenterMode::Agent => {
+                panic!("the double click opened no file; the row under the pointer is {after:?}")
+            }
+        }
+    }
+
+    /// A staged section above the list leaves it fewer rows, and a filter set in
+    /// the filtered pane keeps the click on the same row there too.
+    #[test]
+    fn a_double_click_beside_a_staged_section_opens_the_row_under_the_pointer() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = filtered_changes_list_app(40, 3);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the changes list publishes its rows");
+        let (column, row) = (list.x + 1, list.y + 3);
+        let before = changes_row_text(terminal.backend().buffer(), list, row);
+        assert_ne!(before.trim(), "", "the list draws a row under the pointer");
+
+        click(&mut app, column, row);
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let after = changes_row_text(terminal.backend().buffer(), list, row);
+        assert_eq!(
+            after, before,
+            "giving the pane focus must not move the row under the pointer"
+        );
+
+        click(&mut app, column, row);
+        match &app.center_mode {
+            CenterMode::Diff { rel_path, .. } => assert!(
+                after.contains(rel_path.as_str()),
+                "the row under the pointer is {after:?}, but {rel_path} opened"
+            ),
+            CenterMode::Agent => {
+                panic!("the double click opened no file; the row under the pointer is {after:?}")
+            }
+        }
+    }
+
+    /// A pane with no room for the hint bar draws none, focused or not: the rows
+    /// keep every line the pane has.
+    #[test]
+    fn a_changes_pane_too_short_for_the_hint_bar_shows_none() {
+        let app = changes_list_app(1);
+        let inner = Rect::new(0, 0, 40, 3);
+        for focus in [FocusState::Focused, FocusState::Unfocused] {
+            let (search, list, hint) =
+                app.files_list_areas(inner, RightSection::Unstaged, focus, HintRow::Shown);
+            assert_eq!(hint, None, "a short pane shows no hint bar while {focus:?}");
+            assert_eq!(search, None, "and no search row while {focus:?}");
+            assert_eq!(list, inner, "the rows keep every line while {focus:?}");
+        }
+        // The staged section's own list never reserves the hint bar in any case.
+        let (_, _, hint) = app.files_list_areas(
+            inner,
+            RightSection::Staged,
+            FocusState::Focused,
+            HintRow::Hidden,
+        );
+        assert_eq!(hint, None, "a hidden hint bar takes no line");
     }
 
     /// The changes pane's hint bar is painted in the dimmed hint colors while the

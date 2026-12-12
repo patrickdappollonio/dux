@@ -159,6 +159,8 @@ pub(crate) enum ButtonPressedTarget {
     /// one-row accent-filled pills), but they ride the same press machinery.
     FirstLoadPrimary,
     FirstLoadSecondary,
+    /// The welcome screen's footer address, which opens the site and stays.
+    FirstLoadLink,
     /// The take-over card's single button; the card is not a modal, so its press
     /// is tracked in its own field rather than in `App::pressed_button`.
     TakeOverCard,

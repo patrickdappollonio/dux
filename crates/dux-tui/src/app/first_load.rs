@@ -477,14 +477,16 @@ pub(crate) fn button_rects(row: Rect, labels: [&str; 2]) -> [Rect; 2] {
 }
 
 /// The button row: two pills, the focused one taking the accent fill, plus the
-/// footer address right-aligned and dimmed when it fits.
+/// footer address right-aligned and dimmed when it fits. The address's own rect
+/// comes back with the line: it is a link the mouse can press, and only the row
+/// knows where it landed.
 pub(crate) fn button_row(
     labels: [&str; 2],
     focus: FirstLoadButton,
     link: Option<&str>,
-    width: u16,
+    row: Rect,
     colors: &FirstLoadColors,
-) -> Line<'static> {
+) -> (Line<'static>, Option<Rect>) {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, label) in labels.iter().enumerate() {
         if i > 0 {
@@ -497,19 +499,27 @@ pub(crate) fn button_row(
         };
         spans.push(Span::styled(format!(" {label} "), style));
     }
-    if let Some(link) = link {
+    let link_rect = link.and_then(|link| {
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
         let link_len = link.chars().count();
-        if used + 2 + link_len <= usize::from(width) {
-            let pad = usize::from(width) - used - link_len;
-            spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(
-                link.to_string(),
-                Style::default().fg(colors.dim),
-            ));
+        if used + 2 + link_len > usize::from(row.width) {
+            return None;
         }
-    }
-    Line::from(spans)
+        let pad = usize::from(row.width) - used - link_len;
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            link.to_string(),
+            Style::default().fg(colors.dim),
+        ));
+        let width = u16::try_from(link_len).unwrap_or(u16::MAX).min(row.width);
+        Some(Rect {
+            x: row.x.saturating_add(row.width - width),
+            y: row.y,
+            width,
+            height: 1,
+        })
+    });
+    (Line::from(spans), link_rect)
 }
 
 /// Rows the modal spends on chrome: the border ring, the blank at the content
@@ -533,6 +543,9 @@ pub(crate) fn modal_area(area: Rect) -> Rect {
 pub(crate) struct FirstLoadRender {
     pub(crate) primary_button: Rect,
     pub(crate) secondary_button: Rect,
+    /// The footer address, when it is drawn: the one click target that is not a
+    /// button, because pressing it leaves the screen open.
+    pub(crate) footer_link: Option<Rect>,
     /// Visible height of the content pane, in rows.
     pub(crate) content_height: u16,
     /// Total content lines at the rendered width.
@@ -632,20 +645,16 @@ pub(crate) fn render_modal(
     .render(sep, frame.buffer_mut());
 
     let labels = prompt.buttons();
-    let link = prompt.footer_link();
-    Paragraph::new(button_row(
-        labels,
-        prompt.focus,
-        link.as_deref(),
-        buttons.width,
-        &colors,
-    ))
-    .render(buttons, frame.buffer_mut());
+    let address = prompt.footer_link();
+    let (line, footer_link) =
+        button_row(labels, prompt.focus, address.as_deref(), buttons, &colors);
+    Paragraph::new(line).render(buttons, frame.buffer_mut());
 
     let [primary_button, secondary_button] = button_rects(buttons, labels);
     FirstLoadRender {
         primary_button,
         secondary_button,
+        footer_link,
         content_height: content.height,
         content_lines: total,
     }
@@ -1014,6 +1023,21 @@ impl App {
         false
     }
 
+    /// Open the welcome screen's address in the browser, leaving the screen open:
+    /// the address is not a button that leaves, so the person can still add a
+    /// project or close it afterwards.
+    pub(crate) fn activate_first_load_link(&mut self) -> bool {
+        let PromptState::FirstLoad(prompt) = &self.prompt else {
+            return false;
+        };
+        let Some(url) = prompt.footer_link() else {
+            return false;
+        };
+        let success = dux_core::status_text!["Opened ", n(&url), " in your default browser."];
+        self.open_url_in_browser(url, success);
+        false
+    }
+
     /// Scroll the modal's content by `delta` lines, clamped to the last rendered
     /// content extent.
     pub(crate) fn scroll_first_load(&mut self, delta: i32) {
@@ -1324,21 +1348,29 @@ mod tests {
     fn the_welcome_button_row_shows_its_address_only_when_it_fits() {
         let colors = colors();
         let labels = FirstLoadPrompt::welcome(sample_welcome(), SeenNote::Skip).buttons();
-        let wide = button_row(
+        let row = Rect::new(2, 9, 80, 1);
+        let (wide, link) = button_row(
             labels,
             FirstLoadButton::Primary,
             Some("https://x.dev/v1"),
-            80,
+            row,
             &colors,
         );
         let wide_text: String = wide.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(wide_text.contains("https://x.dev/v1"), "{wide_text}");
+        // The address's own click target ends at the row's right edge.
+        let link = link.expect("the drawn address is a click target");
+        assert_eq!(link.height, 1);
+        assert_eq!(usize::from(link.width), "https://x.dev/v1".chars().count());
+        assert_eq!(link.x + link.width, row.x + row.width);
+        assert_eq!(link.y, row.y);
 
-        let narrow = button_row(
+        let narrow_row = Rect { width: 30, ..row };
+        let (narrow, link) = button_row(
             labels,
             FirstLoadButton::Primary,
             Some("https://x.dev/v1"),
-            30,
+            narrow_row,
             &colors,
         );
         let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
@@ -1347,6 +1379,7 @@ mod tests {
             "the link must be dropped rather than wrap: {narrow_text}"
         );
         assert!(narrow_text.contains("Add a project"));
+        assert_eq!(link, None, "a dropped address is no click target");
     }
 
     /// The "Open full notes" button is itself the link, and measurement showed the
@@ -1369,11 +1402,11 @@ mod tests {
             "the welcome screen's address must stay"
         );
         for width in [10u16, 30, 80, 200, 500] {
-            let row = button_row(
+            let (row, link) = button_row(
                 prompt.buttons(),
                 FirstLoadButton::Primary,
                 prompt.footer_link().as_deref(),
-                width,
+                Rect::new(0, 0, width, 1),
                 &colors,
             );
             let text: String = row.spans.iter().map(|s| s.content.as_ref()).collect();
@@ -1381,6 +1414,7 @@ mod tests {
                 !text.contains("http"),
                 "a URL leaked into the what's-new button row at width {width}: {text}"
             );
+            assert_eq!(link, None, "and nothing there is a click target");
         }
     }
 
@@ -1797,10 +1831,16 @@ mod tests {
             OverlayMouseLayout::FirstLoad {
                 primary_button,
                 secondary_button,
+                link,
             } => {
                 assert!(primary_button.width > 0 && primary_button.height == 1);
                 assert!(secondary_button.width > 0);
                 assert!(secondary_button.x > primary_button.x + primary_button.width);
+                let link = link.expect("the welcome screen's address is a click target");
+                assert!(
+                    link.x > secondary_button.x + secondary_button.width,
+                    "the address is a target of its own, clear of the pills"
+                );
             }
             other => panic!("expected the first-load overlay layout, got {other:?}"),
         }
@@ -2592,6 +2632,74 @@ mod tests {
             "a click on Close must dismiss the modal, got {:?}",
             app.prompt
         );
+    }
+
+    /// The address beside the welcome screen's buttons is a link: a click opens
+    /// the site in the browser and says so, and the screen stays open so the
+    /// person can still add a project or close it.
+    #[test]
+    fn a_click_on_the_welcome_address_opens_the_site_and_keeps_the_screen() {
+        let mut app = test_app(default_bindings());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.url_opener = std::sync::Arc::new(move |url: &str| {
+            let _ = tx.send(url.to_string());
+            Ok(())
+        });
+        app.prompt =
+            PromptState::FirstLoad(FirstLoadPrompt::welcome(sample_welcome(), SeenNote::Write));
+
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let url = dux_core::urls::WEBSITE;
+        let row_text = |row: u16| -> String {
+            (0..buf.area.width)
+                .map(|x| buf[(x, row)].symbol())
+                .collect()
+        };
+        let row = (0..buf.area.height)
+            .find(|y| row_text(*y).contains(url))
+            .expect("the welcome screen draws its address");
+        let text = row_text(row);
+        let byte = text.find(url).expect("the address is on the row");
+        let column = u16::try_from(text[..byte].chars().count()).expect("a column fits");
+
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.handle_mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the opener is asked for the site"),
+            url
+        );
+        assert!(
+            matches!(app.prompt, PromptState::FirstLoad(_)),
+            "the welcome screen stays open, got {:?}",
+            app.prompt
+        );
+        let sentence = format!("Opened {url} in your default browser.");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.status.text() != sentence {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the open never answered; status: {}",
+                app.status.text()
+            );
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]

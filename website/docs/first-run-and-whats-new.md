@@ -31,7 +31,8 @@ Underneath sit the same three steps: add a project, create an agent, launch. The
 - **Two buttons** close it out. One opens the project picker so you can add your first
   project right there; the other simply closes the screen.
 - **The address of [getdux.app](https://getdux.app)** sits alongside them so you know
-  where to find the rest.
+  where to find the rest. Clicking it opens the site in your browser and leaves the
+  screen open.
 - **The frame itself** tells you which key closes the screen.
 
 Here is the whole thing on a fresh install, rubber duck included:
