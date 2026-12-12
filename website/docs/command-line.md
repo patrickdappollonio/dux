@@ -205,7 +205,9 @@ Every `ls` prints an aligned table with a header row. Two flags change that:
 
 - `--format json` prints one JSON array of objects, with more fields than the table has
   room for.
-- `-q` prints only the ids, one per line, ready for `xargs`.
+- `-q` prints only each row's id, one per line, ready for `xargs`. What counts as the id
+  depends on the row: an agent, tab, terminal or project id, a variable or provider name, a
+  worktree's path, a branch name, or a pull request's link.
 
 `dux agents ls`, for example, has the columns `ID`, `NAME`, `PROJECT`, `WORKTREE`,
 `PROVIDER`, `STATE`, `TABS` (running of total) and `BROWSERS`. An agent's state is
