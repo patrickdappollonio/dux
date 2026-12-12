@@ -573,8 +573,14 @@ fn end_processes_left_in(
     }) {
         return Err(RemovalError::InTheWay(prose));
     }
-    crate::engine::end_agent_processes_before_removal(processes, registry, requested)
-        .map_err(RemovalError::Failed)
+    // The folder is deleted whole by git, so a mount at or inside it is found
+    // before anything there is ended.
+    crate::engine::end_agent_processes_before_removal(processes, registry, requested).map_err(
+        |err| match err.downcast::<git::WorktreeMounted>() {
+            Ok(mounted) => RemovalError::Mounted(mounted.prose()),
+            Err(err) => RemovalError::Failed(format!("{err:#}")),
+        },
+    )
 }
 
 /// A removal the engine admitted: decided against live sessions and the registry,

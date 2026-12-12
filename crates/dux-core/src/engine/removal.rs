@@ -1189,9 +1189,45 @@ mod tests {
         assert!(!worktree.exists(), "the recreated copy is removed too");
     }
 
+    /// A process the agent started in `folder`: a session leader, as a
+    /// provider's shell is, so the removal counts it as the agent's.
+    fn spawn_sleeper(folder: &Path) -> std::process::Child {
+        let mut sleeper = std::process::Command::new("sh");
+        sleeper
+            .args(["-c", "sleep 30"])
+            .current_dir(folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: `setsid` is async-signal-safe and touches no Rust state.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            sleeper.pre_exec(|| {
+                rustix::process::setsid().map_err(std::io::Error::from)?;
+                Ok(())
+            });
+        }
+        sleeper.spawn().expect("spawn a process in the worktree")
+    }
+
+    /// The removal's view of the process `sleeper` runs, which it would end.
+    fn processes_running(sleeper: &std::process::Child) -> crate::engine::RemovalProcesses {
+        let sessions = vec![crate::process_sessions::ProcessSession::started_now(
+            sleeper.id(),
+        )];
+        let snapshot = std::sync::Arc::new(std::sync::OnceLock::new());
+        let _ = snapshot.set(crate::process_sessions::snapshot(&sessions));
+        crate::engine::RemovalProcesses {
+            sessions,
+            snapshot,
+            grace: Duration::ZERO,
+        }
+    }
+
     /// Deleting an agent whose worktree holds another filesystem mounted inside
-    /// it keeps the worktree: git's `--force` would delete what is on the other
-    /// filesystem, so the refusal names the mount and its folder.
+    /// it keeps the worktree and the agent's process: git's `--force` would
+    /// delete what is on the other filesystem, so the mount is found before
+    /// anything in the folder is ended.
     #[test]
     fn a_delete_keeps_a_worktree_with_a_mount_inside_it() {
         let (mut engine, tmp) = test_engine();
@@ -1199,6 +1235,8 @@ mod tests {
         let worktree = worktrees[0].clone();
         std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
         std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+        let mut sleeper = spawn_sleeper(&worktree);
+        let processes = processes_running(&sleeper);
         let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
         let claim = engine.removal_coordination.ops.announce_removal(&worktree);
         let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
@@ -1207,7 +1245,7 @@ mod tests {
             &engine.projects[0].path,
             &managed,
             &crate::branch_history::BranchPlan::legacy(&managed, None, None),
-            &crate::engine::RemovalProcesses::none(),
+            &processes,
             crate::engine::RemovalCoordinationInputs {
                 claim,
                 wait: Duration::from_secs(1),
@@ -1230,7 +1268,73 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Unmount it and try again"), "{text}");
+        assert!(
+            sleeper.try_wait().unwrap().is_none(),
+            "the agent's process was ended"
+        );
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
         assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
+        assert!(branch_exists(&repo, "agent"), "its branch is kept too");
+    }
+
+    /// Deleting an agent while dux cannot tell whether a mount is inside its
+    /// worktree keeps the worktree and the agent's process, and the refusal
+    /// says what the search ran into rather than blaming the system.
+    #[test]
+    fn a_delete_whose_mount_cannot_be_told_says_why_and_ends_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root reads every folder");
+            return;
+        }
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        let closed = worktree.join("deep/closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut sleeper = spawn_sleeper(&worktree);
+        let processes = processes_running(&sleeper);
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let claim = engine.removal_coordination.ops.announce_removal(&worktree);
+        let refused = crate::engine::perform_deferred_removal(
+            "s-agent",
+            &engine.projects[0].path,
+            &managed,
+            &crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            &processes,
+            crate::engine::RemovalCoordinationInputs {
+                claim,
+                wait: Duration::from_secs(1),
+                waiting_tx: None,
+                registry: engine.process_registry.clone(),
+                live: engine.process_registry.clone(),
+                db_path: engine.paths.sessions_db_path.clone(),
+            },
+        )
+        .expect_err("a worktree dux cannot read is kept");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let text = refused.message();
+        assert!(
+            text.contains("was not removed: dux could not read inside deep"),
+            "{text}"
+        );
+        assert!(
+            text.contains("so dux cannot tell whether another filesystem is mounted in it"),
+            "{text}"
+        );
+        assert!(text.contains("Fix that and try again"), "{text}");
+        assert!(!text.contains("on this system"), "{text}");
+        assert!(!text.contains("Unmount"), "{text}");
+        assert!(
+            sleeper.try_wait().unwrap().is_none(),
+            "the agent's process was ended"
+        );
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(worktree.exists(), "{text}");
         assert!(branch_exists(&repo, "agent"), "its branch is kept too");
     }
 

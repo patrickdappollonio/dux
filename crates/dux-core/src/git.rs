@@ -3940,6 +3940,10 @@ pub(crate) struct WorktreeMounted {
     /// Where the mount is, relative to the worktree (empty for the worktree
     /// itself), when dux found one.
     mounted: Option<PathBuf>,
+    /// What the search for a mount ran into, when that is why dux cannot tell
+    /// whether there is one: the cause, with no trailing period. `None` when
+    /// nothing said which filesystem the folders are on.
+    mount_untold: Option<crate::status_text::StatusText>,
 }
 
 impl WorktreeMounted {
@@ -3948,11 +3952,12 @@ impl WorktreeMounted {
         Self {
             worktree: worktree.to_path_buf(),
             mounted: kept.mounted.clone(),
+            mount_untold: kept.mount_trouble.then(|| kept.reason.clone()),
         }
     }
 
-    /// The refusal as one sentence: the worktree, where the mount is, and the
-    /// instruction to unmount it.
+    /// The refusal as one sentence: the worktree, where the mount is (or what
+    /// dux could not read to tell), and what to do about it.
     pub(crate) fn prose(&self) -> crate::prose::Prose {
         let mut prose = crate::prose::Prose::new()
             .text("The worktree at ")
@@ -3968,10 +3973,21 @@ impl WorktreeMounted {
                 prose.push_text(". Unmount it and try again.");
             }
             None => {
-                prose.push_text(
-                    "dux cannot tell on this system whether another filesystem is mounted in it. \
-                     Check for one mounted at or inside it, unmount it, and try again.",
-                );
+                if let Some(reason) = &self.mount_untold {
+                    prose = match reason.prose() {
+                        Some(reason) => prose.then(reason.clone()),
+                        None => prose.text(reason.message()),
+                    };
+                    prose.push_text(
+                        ", so dux cannot tell whether another filesystem is mounted in it. Fix \
+                         that and try again.",
+                    );
+                } else {
+                    prose.push_text(
+                        "dux cannot tell on this system whether another filesystem is mounted in \
+                         it. Check for one mounted at or inside it, unmount it, and try again.",
+                    );
+                }
             }
         }
         prose
@@ -11932,18 +11948,69 @@ mod tests {
         assert!(wt.join("ours.txt").exists());
     }
 
-    /// A removal refused because dux cannot tell whether there is a mount says
-    /// so and still names the worktree and what to do.
+    /// A removal refused because nothing says which filesystem the folders are
+    /// on names the system as the reason, and says how to check for a mount.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_worktree_whose_mount_cannot_be_told_is_refused_and_says_so() {
-        let kept = crate::agent_folders::FolderKept::untouched(
-            "dux could not tell which filesystem it is on (EIO)",
+    fn a_worktree_whose_mount_cannot_be_told_says_the_system_cannot_tell() {
+        let repo = init_test_repo();
+        let wt = add_worktree(repo.path(), "untold");
+        std::fs::write(wt.join("ours.txt"), "keep").unwrap();
+        let err = {
+            let _untold = crate::agent_folders::mount_untold_at(&[""]);
+            remove_worktree_keep_branch(repo.path(), &wt)
+                .expect_err("a worktree dux cannot tell about is kept")
+        };
+        let text = err.to_string();
+        assert!(text.contains("was not removed:"), "{text}");
+        assert!(text.contains("on this system"), "{text}");
+        assert!(
+            text.contains("Check for one mounted at or inside it, unmount it, and try again"),
+            "{text}"
         );
-        let refused = WorktreeMounted::from_kept(Path::new("/work/p1-name/agent"), &kept);
-        let text = refused.to_string();
-        assert!(text.contains("/work/p1-name/agent"), "{text}");
-        assert!(text.contains("dux cannot tell"), "{text}");
-        assert!(text.contains("unmount it, and try again."), "{text}");
+        assert!(wt.join("ours.txt").exists(), "nothing there was deleted");
+        assert!(
+            worktree_is_registered(repo.path(), &wt),
+            "git still lists the worktree"
+        );
+    }
+
+    /// A removal refused because dux could not read inside the worktree says
+    /// what it ran into, so the user is told to fix that and not to unmount
+    /// anything, and nothing there is deleted.
+    #[test]
+    fn a_worktree_whose_mount_cannot_be_told_says_what_the_search_ran_into() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root reads every folder");
+            return;
+        }
+        let repo = init_test_repo();
+        let wt = add_worktree(repo.path(), "closed");
+        let closed = wt.join("deep/closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::write(wt.join("ours.txt"), "keep").unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = remove_worktree_keep_branch(repo.path(), &wt)
+            .expect_err("a worktree dux cannot read is kept");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = err.to_string();
+        assert!(
+            text.contains("was not removed: dux could not read inside deep"),
+            "{text}"
+        );
+        assert!(
+            text.contains("so dux cannot tell whether another filesystem is mounted in it"),
+            "{text}"
+        );
+        assert!(text.contains("Fix that and try again"), "{text}");
+        assert!(!text.contains("on this system"), "{text}");
+        assert!(!text.contains("Unmount"), "{text}");
+        assert!(wt.join("ours.txt").exists(), "nothing there was deleted");
+        assert!(
+            worktree_is_registered(repo.path(), &wt),
+            "git still lists the worktree"
+        );
     }
 
     /// A removal git refuses while it still lists the worktree (a lock that a

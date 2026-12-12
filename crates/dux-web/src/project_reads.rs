@@ -1471,6 +1471,45 @@ mod tests {
         }
     }
 
+    /// A worktree kept because another filesystem is mounted inside it, and a
+    /// left-over folder kept for the same reason, answer the browser as
+    /// refused: nothing was deleted, and no amount of waiting removes the
+    /// mount, so the reason cannot be "in the way".
+    #[tokio::test]
+    async fn a_mounted_removal_answers_refused() {
+        let prose = || {
+            Prose::new()
+                .text("The worktree at ")
+                .name("/tmp/wt/foo")
+                .text(" was not removed: another filesystem is mounted inside it at ")
+                .name("/tmp/wt/foo/sub")
+                .text(". Unmount it and try again.")
+        };
+        let cases = [
+            worktree_error_response(
+                "/tmp/wt/foo",
+                dux_core::worktree_manager::RemovalError::Mounted(prose()),
+            ),
+            leftover_outcome_response(
+                "/tmp/wt/foo",
+                dux_core::leftover_folders::LeftoverRemovalOutcome::Mounted { prose: prose() },
+            ),
+        ];
+        for resp in cases {
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(
+                header_str(&headers, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "{body}"
+            );
+            assert_eq!(body["error"], "refused", "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn leftover_outcome_response_maps_declined_busy_and_failed_outcomes() {
         use dux_core::leftover_folders::LeftoverRemovalOutcome as O;

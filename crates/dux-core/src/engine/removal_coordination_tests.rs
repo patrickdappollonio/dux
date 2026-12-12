@@ -614,9 +614,45 @@ fn a_second_delete_of_an_agent_being_removed_is_refused_with_the_first_operation
     );
 }
 
+/// A process the folder's agent started there: a session leader, as a
+/// provider's shell is, so the removal counts it as one dux started.
+fn spawn_sleeper(folder: &Path) -> std::process::Child {
+    let mut sleeper = std::process::Command::new("sh");
+    sleeper
+        .args(["-c", "sleep 30"])
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and touches no Rust state.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        sleeper.pre_exec(|| {
+            rustix::process::setsid().map_err(std::io::Error::from)?;
+            Ok(())
+        });
+    }
+    sleeper.spawn().expect("spawn a process in the worktree")
+}
+
+/// The removal's view of the process `sleeper` runs, which it would end.
+fn processes_running(sleeper: &std::process::Child) -> crate::engine::RemovalProcesses {
+    let sessions = vec![crate::process_sessions::ProcessSession::started_now(
+        sleeper.id(),
+    )];
+    let snapshot = std::sync::Arc::new(std::sync::OnceLock::new());
+    let _ = snapshot.set(crate::process_sessions::snapshot(&sessions));
+    crate::engine::RemovalProcesses {
+        sessions,
+        snapshot,
+        grace: Duration::ZERO,
+    }
+}
+
 /// The worktree manager never hands a worktree with another filesystem mounted
-/// inside it to `git worktree remove --force`: the removal is refused with the
-/// sentence that names the mount, and nothing there is deleted.
+/// inside it to `git worktree remove --force`, and never ends a process there
+/// first: the removal is refused with the sentence that names the mount, and
+/// nothing there is ended or deleted.
 #[test]
 fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalError};
@@ -639,14 +675,16 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     );
     std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
     std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
+    let mut sleeper = spawn_sleeper(&worktree);
 
-    let ticket = match engine
+    let mut ticket = match engine
         .admit_manager_removal("p1", &worktree, BranchRemoval::Keep)
         .expect("known project")
     {
         RemovalAdmission::Admitted(ticket) => ticket,
         RemovalAdmission::Refused(outcome) => panic!("a free worktree is admitted: {outcome:?}"),
     };
+    ticket.processes = processes_running(&sleeper);
     let refused = {
         let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
         ticket
@@ -664,6 +702,12 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     );
     assert!(text.contains("Unmount it and try again"), "{text}");
     assert!(matches!(refused, RemovalError::Mounted(_)), "{refused:?}");
+    assert!(
+        sleeper.try_wait().unwrap().is_none(),
+        "the folder's process was ended"
+    );
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
     assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
     assert!(
         registered_worktrees(&repo).contains(&worktree),

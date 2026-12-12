@@ -350,6 +350,9 @@ pub struct FolderKept {
     /// Where another filesystem is mounted, relative to the path dux was asked
     /// about (empty for that path itself), when that is why dux stopped.
     pub mounted: Option<PathBuf>,
+    /// Whether the search for a mount at or inside it ran into what `reason`
+    /// says, rather than nothing saying which filesystem the folders are on.
+    pub mount_trouble: bool,
     /// Why, as the end of a sentence about the folder.
     pub reason: StatusText,
 }
@@ -366,6 +369,18 @@ impl FolderKept {
         Self {
             deleted_some: false,
             mounted: None,
+            mount_trouble: false,
+            reason: reason.into(),
+        }
+    }
+
+    /// Kept whole because the search for a mount ran into `reason`, so dux
+    /// cannot tell whether there is one.
+    fn mount_trouble(reason: impl Into<StatusText>) -> Self {
+        Self {
+            deleted_some: false,
+            mounted: None,
+            mount_trouble: true,
             reason: reason.into(),
         }
     }
@@ -433,6 +448,7 @@ impl FolderKept {
         Self {
             deleted_some,
             mounted,
+            mount_trouble: false,
             reason,
         }
     }
@@ -580,7 +596,8 @@ fn remove_tree_without_crossing_mounts_with(
 /// # Errors
 ///
 /// Why dux found a mount or cannot tell whether there is one, with
-/// [`FolderKept::mounted`] naming it; nothing was deleted.
+/// [`FolderKept::mounted`] naming it and [`FolderKept::mount_trouble`] saying
+/// what the search ran into; nothing was deleted.
 pub fn mount_inside(path: &Path) -> Result<(), FolderKept> {
     mount_inside_with(path, &filesystem_at)
 }
@@ -598,7 +615,7 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
         Ok(outer_fd) => outer_fd,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
         Err(err) => {
-            return Err(FolderKept::untouched(format!(
+            return Err(FolderKept::mount_trouble(format!(
                 "dux could not open the folder it is in ({err})"
             )));
         }
@@ -615,13 +632,13 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
         // Nothing is there any more, or it is not a folder.
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Ok(()),
         Err(err) => {
-            return Err(FolderKept::untouched(format!(
+            return Err(FolderKept::mount_trouble(format!(
                 "dux could not open it ({err})"
             )));
         }
     };
     let unreadable = |err| {
-        FolderKept::untouched(format!(
+        FolderKept::mount_trouble(format!(
             "dux could not tell which filesystem it is on ({err})"
         ))
     };
@@ -631,6 +648,7 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
         Some(false) => Err(FolderKept {
             deleted_some: false,
             mounted: Some(PathBuf::new()),
+            mount_trouble: false,
             reason: "another filesystem is mounted on it, and dux never deletes inside one".into(),
         }),
         None => Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),
@@ -646,7 +664,7 @@ fn find_mount_inside(
     filesystem_of: FilesystemOf<'_>,
 ) -> Result<(), FolderKept> {
     let unreadable = |at: &Path, err| {
-        FolderKept::untouched(if at.as_os_str().is_empty() {
+        FolderKept::mount_trouble(if at.as_os_str().is_empty() {
             format!("dux could not read what is inside it ({err})")
         } else {
             format!("dux could not read inside {} ({err})", at.display())
@@ -677,7 +695,7 @@ fn find_mount_inside(
         let on = filesystem_of(&child_at, &child)
             .map(|found| found.is_on(filesystem))
             .map_err(|err| {
-                FolderKept::untouched(format!(
+                FolderKept::mount_trouble(format!(
                     "dux could not tell which filesystem {} is on ({err})",
                     child_at.display()
                 ))
@@ -688,6 +706,7 @@ fn find_mount_inside(
                 return Err(FolderKept {
                     deleted_some: false,
                     mounted: Some(child_at.clone()),
+                    mount_trouble: false,
                     reason: crate::status_text![
                         "another filesystem is mounted inside it at ",
                         q(child_at.display()),
@@ -774,16 +793,41 @@ impl Filesystem {
 
 type FilesystemOf<'a> = &'a dyn Fn(&Path, &OwnedFd) -> rustix::io::Result<Filesystem>;
 
-// The filesystem `dir` is on, or another one a test stands in at `at` (a path
+// What a test stands in for at a path: another filesystem mounted there, or a
+// filesystem number nothing can tell.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandIn {
+    Mounted,
+    #[cfg(target_os = "linux")]
+    Untold,
+}
+
+// The filesystem `dir` is on, or what a test stands in at `at` (a path
 // relative to the tree dux is deleting); a real mount needs root.
 #[cfg(any(test, feature = "test-support"))]
 fn filesystem_at(at: &Path, dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
-    if MOUNTED_IN_A_TEST.with(|mounted| mounted.borrow().iter().any(|here| here == at)) {
-        let mut found = filesystem_of(dir)?;
-        found.device ^= 1;
-        return Ok(found);
+    let stand_in = STAND_IN_A_TEST.with(|stand_in| {
+        stand_in
+            .borrow()
+            .iter()
+            .find(|(here, _)| here.as_path() == at)
+            .map(|(_, stand_in)| *stand_in)
+    });
+    match stand_in {
+        Some(StandIn::Mounted) => {
+            let mut found = filesystem_of(dir)?;
+            found.device ^= 1;
+            Ok(found)
+        }
+        #[cfg(target_os = "linux")]
+        Some(StandIn::Untold) => {
+            let mut found = filesystem_of(dir)?;
+            found.mount = Mount::Unknown;
+            Ok(found)
+        }
+        None => filesystem_of(dir),
     }
-    filesystem_of(dir)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -793,9 +837,10 @@ fn filesystem_at(_at: &Path, dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// The folders a test says another filesystem is mounted on, at paths
-    /// relative to the tree dux is deleting.
-    static MOUNTED_IN_A_TEST: std::cell::RefCell<Vec<PathBuf>> =
+    /// What a test stands in for at paths relative to the tree dux is
+    /// deleting: another filesystem mounted there, or a filesystem number
+    /// nothing can tell.
+    static STAND_IN_A_TEST: std::cell::RefCell<Vec<(PathBuf, StandIn)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -808,11 +853,31 @@ thread_local! {
 #[must_use]
 pub fn mounted_at(mounted: &[&str]) -> MountedForTests {
     let at: Vec<PathBuf> = mounted.iter().map(PathBuf::from).collect();
-    MOUNTED_IN_A_TEST.with(|here| here.borrow_mut().extend(at.iter().cloned()));
+    STAND_IN_A_TEST.with(|here| {
+        here.borrow_mut()
+            .extend(at.iter().map(|at| (at.clone(), StandIn::Mounted)));
+    });
     MountedForTests(at)
 }
 
-/// The stand-in mounts [`mounted_at`] records, forgotten when it drops.
+/// Stands in for a kernel that cannot say which filesystem the folders
+/// `untold` names are on, relative to the tree dux is deleting, so a check
+/// there cannot tell whether a mount is inside it, while the guard lives.
+/// Compiled only for tests and for the `test-support` feature, so none of it
+/// ships.
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+#[must_use]
+pub fn mount_untold_at(untold: &[&str]) -> MountedForTests {
+    let at: Vec<PathBuf> = untold.iter().map(PathBuf::from).collect();
+    STAND_IN_A_TEST.with(|here| {
+        here.borrow_mut()
+            .extend(at.iter().map(|at| (at.clone(), StandIn::Untold)));
+    });
+    MountedForTests(at)
+}
+
+/// The stand-ins `mounted_at` and `mount_untold_at` record, forgotten when it
+/// drops.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct MountedForTests(Vec<PathBuf>);
@@ -820,10 +885,10 @@ pub struct MountedForTests(Vec<PathBuf>);
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for MountedForTests {
     fn drop(&mut self) {
-        MOUNTED_IN_A_TEST.with(|mounted| {
-            mounted
+        STAND_IN_A_TEST.with(|stand_in| {
+            stand_in
                 .borrow_mut()
-                .retain(|here| !self.0.iter().any(|at| at == here));
+                .retain(|(here, _)| !self.0.iter().any(|at| at == here));
         });
     }
 }

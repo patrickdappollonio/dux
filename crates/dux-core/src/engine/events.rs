@@ -858,11 +858,11 @@ pub(crate) fn perform_deferred_removal_in(
             }
             return Err(KeptReason::AlreadyInstructs(message));
         }
+        // git deletes everything under the worktree, so a mount at or inside it
+        // is found before anything there is ended.
         let processes_ended =
             end_agent_processes_before_removal(processes, &registry, &managed.worktree_path)
-                .map_err(|msg| {
-                    KeptReason::NeedsInstruction(crate::prose::Prose::from(msg.as_str()))
-                });
+                .map_err(|err| classify_removal_error(place, &err));
         let leading = match claim {
             crate::worktree_ops::RemovalClaim::Lead(leading) => lease.insert(leading),
             crate::worktree_ops::RemovalClaim::Join(join) => {
@@ -1496,12 +1496,25 @@ const REMOVAL_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_sec
 
 /// End everything dux started for a deleted agent before its worktree is
 /// removed, or say why the removal is not going ahead. An `Err` keeps the
-/// worktree, naming what refused to die. Blocking: runs on the removal worker.
+/// worktree: a [`crate::git::WorktreeMounted`] when another filesystem is
+/// mounted at or inside it, or the sentence naming what refused to die.
+/// Blocking: runs on the removal worker.
+///
+/// A mount is found first, so nothing there is ended for a removal that will
+/// be refused.
 pub(crate) fn end_agent_processes_before_removal(
     processes: &crate::engine::RemovalProcesses,
     registry: &crate::process_sessions::AgentProcessRegistry,
     worktree_path: &str,
-) -> Result<(), String> {
+) -> Result<(), anyhow::Error> {
+    // A mount is never something to end processes for: the folder and what
+    // runs in it are kept together.
+    if let Err(kept) = crate::agent_folders::mount_inside(std::path::Path::new(worktree_path)) {
+        return Err(anyhow::Error::new(crate::git::WorktreeMounted::from_kept(
+            std::path::Path::new(worktree_path),
+            &kept,
+        )));
+    }
     let deadline = std::time::Instant::now() + REMOVAL_SNAPSHOT_WAIT;
     let mut snapshot = loop {
         if let Some(found) = processes.snapshot.get() {
@@ -1539,7 +1552,7 @@ pub(crate) fn end_agent_processes_before_removal(
         crate::process_sessions::PurgeOutcome::Survivors(rows) => {
             let message = survivors_kept_worktree_message(worktree_path, &rows);
             logger::warn(&message);
-            Err(message)
+            Err(anyhow::Error::msg(message))
         }
         crate::process_sessions::PurgeOutcome::Unreadable(why) => {
             let path = crate::home_path::shorten_home(std::path::Path::new(worktree_path));
@@ -1549,7 +1562,7 @@ pub(crate) fn end_agent_processes_before_removal(
                  that nothing is still writing into it. Try the delete again in a moment."
             );
             logger::warn(&message);
-            Err(message)
+            Err(anyhow::Error::msg(message))
         }
     }
 }
