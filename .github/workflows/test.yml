@@ -81,7 +81,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
 
-      # Node is required, not incidental: the test run builds dux-web and its frontend,
+      # Node is required, not incidental: `cargo test` builds dux-web and its frontend,
       # at the same version pr.yml uses so the two cannot drift.
       - uses: actions/setup-node@v4
         with:
@@ -91,11 +91,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
-      # nextest runs each test in its own process. The version is in the prebuilt
-      # binary's URL, so pinning it pins what CI runs.
-      - name: Install cargo-nextest
-        run: curl -LsSf https://get.nexte.st/0.9.152/linux | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
-
       # dux's bootstrap commit adopts a plain folder under whatever git identity it
       # can see; a hosted runner has none, so the adoption test needs this one.
       - name: Give git the identity a developer's machine has
@@ -103,11 +98,7 @@ jobs:
           git config --global user.name "dux ci"
           git config --global user.email "ci@getdux.app"
       - name: Run tests
-        run: cargo nextest run --workspace --profile ci
-
-      # nextest does not run documentation tests.
-      - name: Run documentation tests
-        run: cargo test --doc --workspace
+        run: cargo test
 
   # The browser UI's lint and unit tests, in their own job so they run beside the
   # Rust jobs; this covers direct pushes, which pr.yml does not.
@@ -137,7 +128,7 @@ jobs:
         run: npm run test
 
   # The macOS half of the platform-split code is invisible to the Ubuntu jobs:
-  # cfg(target_os) hides it, so clippy --all-targets and the tests run it here.
+  # cfg(target_os) hides it, so clippy --all-targets and cargo test run it here.
   clippy-test-macos:
     name: Clippy and test (macOS)
     runs-on: macos-latest
@@ -150,7 +141,7 @@ jobs:
           components: clippy
 
       # Node for the frontend build, same reasoning and version as every other
-      # Rust job: clippy and the tests both run crates/dux-web/build.rs.
+      # Rust job: clippy and cargo test both run crates/dux-web/build.rs.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -158,11 +149,6 @@ jobs:
           cache-dependency-path: crates/dux-web/web/package-lock.json
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-
-      # nextest runs each test in its own process. The version is in the prebuilt
-      # binary's URL, so pinning it pins what CI runs.
-      - name: Install cargo-nextest
-        run: curl -LsSf https://get.nexte.st/0.9.152/mac | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
 
       - name: Run clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
@@ -228,9 +214,7 @@ jobs:
           sample > /dev/null 2>&1 &
           sampler=$!
           status=0
-          cargo nextest run --workspace --profile ci || status=$?
-          # nextest does not run documentation tests.
-          cargo test --doc --workspace || status=$?
+          cargo test || status=$?
           pkill -P "$sampler" > /dev/null 2>&1 || true
           kill "$sampler" > /dev/null 2>&1 || true
           wait "$sampler" > /dev/null 2>&1 || true
