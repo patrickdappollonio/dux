@@ -1,4 +1,3 @@
-use super::components;
 use super::components::wrap_lines::cluster_width;
 use super::components::{ButtonPressedTarget, FocusStep, PressedButton, next_focus};
 use super::modal::{
@@ -1107,24 +1106,6 @@ impl App {
         Ok(KeyRoute::Continue)
     }
 
-    pub(super) fn takeover_card_owns_center_key(&self) -> bool {
-        self.focus == FocusPane::Center
-            && !self.resize_mode
-            && matches!(self.center_mode, CenterMode::Agent)
-            && self.card_covers_center()
-    }
-
-    pub(super) fn handle_takeover_card_key(&mut self, key: KeyEvent, claim: KeyClaim) -> bool {
-        let presses_button = self.bindings.lookup(&key, BindingScope::Center)
-            == Some(Action::FocusAgent)
-            || (key.code == KeyCode::Char(' ') && key.modifiers.is_empty());
-        if presses_button {
-            self.take_over_focused_pty();
-            return true;
-        }
-        claim == KeyClaim::Typing && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
-    }
-
     pub(super) fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
         let typing_owns_key = crate::keybindings::center_typing_owns_key(
             &key,
@@ -1696,43 +1677,6 @@ impl App {
             _ => return Ok(false),
         }
         Ok(true)
-    }
-
-    /// The tab keys with the dock focused, or on a terminal row: they walk
-    /// its pills.
-    pub(super) fn handle_dock_tab_action(&mut self, action: Action) -> bool {
-        use super::reorder::MoveDir;
-        let terminal_row = self.selected_row_first_tab().is_some();
-        let index = match action {
-            Action::SelectTab1 => Some(0),
-            Action::SelectTab2 => Some(1),
-            Action::SelectTab3 => Some(2),
-            Action::SelectTab4 => Some(3),
-            Action::SelectTab5 => Some(4),
-            Action::SelectTab6 => Some(5),
-            Action::SelectTab7 => Some(6),
-            Action::SelectTab8 => Some(7),
-            Action::SelectTab9 => Some(8),
-            _ => None,
-        };
-        if let Some(index) = index {
-            self.focus_dock_index(index);
-            return true;
-        }
-        match action {
-            Action::NextTab => self.focus_dock_relative(FocusStep::Forward),
-            Action::PrevTab => self.focus_dock_relative(FocusStep::Backward),
-            Action::NewTab if terminal_row => self.add_terminal_row_tab(),
-            Action::NewTab => self.show_companion_terminal(),
-            Action::CloseTab => self.confirm_close_focused_terminal(),
-            Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
-            Action::MakeTabFirst if terminal_row => self.refuse_make_row_tab_first(),
-            Action::MakeTabFirst => self.refuse_make_terminal_first(),
-            Action::MoveTabLeft => self.move_dock_terminal(MoveDir::Up),
-            Action::MoveTabRight => self.move_dock_terminal(MoveDir::Down),
-            _ => return false,
-        }
-        true
     }
 
     fn handle_center_agent_action(&mut self, action: Action, key: KeyEvent) -> Result<()> {
@@ -12323,131 +12267,6 @@ impl App {
         let term_area = self.mouse_layout.focused_term?;
         let (col, row) = relative_point_clamped(term_area, screen_col, screen_row);
         Some(TermGridPos { row, col })
-    }
-
-    /// The dormant-tab card's Start session button, pressed with a mouse; only the
-    /// button's own gesture is consumed, unlike the take-over card's wider handler.
-    pub(crate) fn handle_dormant_card_mouse(&mut self, mouse: MouseEvent) -> bool {
-        let Some(button) = self.mouse_layout.dormant_tab_button else {
-            // The card can vanish under the pointer, so an in-flight press dies
-            // with its button rather than firing at whatever is there now.
-            self.dormant_tab_press = None;
-            return false;
-        };
-        let on_button = |mouse: &MouseEvent| {
-            crate::app::modal::click_target(&[(button, ())], mouse.column, mouse.row).is_some()
-        };
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) if on_button(&mouse) => {
-                self.focus = FocusPane::Center;
-                self.dormant_tab_press = Some(components::PressedButton {
-                    target: ButtonPressedTarget::DormantTabCard,
-                    inside: true,
-                });
-                true
-            }
-            MouseEventKind::Drag(_) if self.dormant_tab_press.is_some() => {
-                let inside = on_button(&mouse);
-                if let Some(press) = self.dormant_tab_press.as_mut() {
-                    press.inside = inside;
-                }
-                true
-            }
-            MouseEventKind::Up(_) if self.dormant_tab_press.is_some() => {
-                let held = self
-                    .dormant_tab_press
-                    .take()
-                    .is_some_and(|press| press.inside);
-                if held && on_button(&mouse) {
-                    self.start_focused_dormant_tab();
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Launch whatever dormant tab the card is currently about. The same act the
-    /// focus-agent binding performs, so the button and the key cannot diverge.
-    fn start_focused_dormant_tab(&mut self) {
-        if self.refuse_row_change() {
-            return;
-        }
-        if self.selected_agent_stopped_beside_dock() {
-            self.start_stopped_agent();
-            return;
-        }
-        let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
-            return;
-        };
-        let tab_id = self.focused_tab_id(&session_id);
-        self.launch_focused_extra_tab(&session_id, &tab_id, LaunchView::Minimized);
-    }
-
-    /// The take-over card's answer to one mouse event: its button takes the
-    /// terminal over and everything else over the covered area is swallowed.
-    pub(crate) fn handle_takeover_card_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if !self.card_covers_center() {
-            // The card can vanish under the pointer: this surface takes over, or
-            // a launch started here claims the pty, between press and release.
-            self.takeover_press = None;
-            return false;
-        }
-        if self.mouse_drag.is_some() {
-            // A pane divider grabbed beside the card is dragged across it.
-            return false;
-        }
-        let on_button = |app: &Self, mouse: &MouseEvent| {
-            app.mouse_layout.takeover_button.is_some_and(|rect| {
-                crate::app::modal::click_target(&[(rect, ())], mouse.column, mouse.row).is_some()
-            })
-        };
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) if on_button(self, &mouse) => {
-                self.focus = FocusPane::Center;
-                self.takeover_press = Some(components::PressedButton {
-                    target: ButtonPressedTarget::TakeOverCard,
-                    inside: true,
-                });
-                true
-            }
-            MouseEventKind::Drag(_) if self.takeover_press.is_some() => {
-                let inside = on_button(self, &mouse);
-                if let Some(press) = self.takeover_press.as_mut() {
-                    press.inside = inside;
-                }
-                true
-            }
-            MouseEventKind::Up(_) if self.takeover_press.is_some() => {
-                let held = self.takeover_press.take().is_some_and(|press| press.inside);
-                if held && on_button(self, &mouse) {
-                    self.take_over_focused_pty();
-                }
-                true
-            }
-            _ => {
-                if matches!(mouse.kind, MouseEventKind::Up(_)) {
-                    // A drag can predate the card, so the release retires the
-                    // selection rather than leaving one stuck to a hidden grid.
-                    self.terminal_selection = None;
-                }
-                // Over an agent's stack the card covers every part, so nothing
-                // under it can be focused, selected, scrolled or followed.
-                let covered_area = if self.drawing_agent_stack() {
-                    self.mouse_layout.card_cover
-                } else {
-                    self.mouse_layout.focused_term
-                };
-                let covered =
-                    covered_area.is_some_and(|rect| contains_point(rect, mouse.column, mouse.row));
-                if covered && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                    // A click on a pane still focuses it, which is the one thing
-                    // a click on the covered area may still do.
-                    self.focus = FocusPane::Center;
-                }
-                covered
-            }
-        }
     }
 
     pub(super) fn handle_terminal_selection_mouse(&mut self, mouse_ev: MouseEvent) {
