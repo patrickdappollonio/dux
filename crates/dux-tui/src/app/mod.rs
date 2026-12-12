@@ -4812,6 +4812,7 @@ mod input;
 mod keys;
 mod kill_running;
 mod loading;
+mod macros;
 pub(crate) mod modal;
 mod mouse_events;
 mod overlay_dismiss;

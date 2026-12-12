@@ -23,7 +23,7 @@ use super::components::{PickerList, PickerListLayout, SelectionLook, render_scro
 use super::confirm_dialog::{
     ConfirmButton, ConfirmDialog, clip_to, confirm_inner_width, stack_rows,
 };
-use super::input::{configure_project_text_input, configure_project_text_input_mut};
+use super::macros::{configure_project_text_input, configure_project_text_input_mut};
 use super::pr_clone::{PrFolder, PrReviewQuestion, PullRequestClone};
 use super::pty_ownership::PtyTakeoverCard;
 use super::text_input::TextInput;
