@@ -198,7 +198,7 @@ asks you to confirm, and nothing closes until you do. Where the menu entry is un
 on an agent's only tab or on a tab of an agent or terminal another device is driving, the middle click does
 nothing. It never selects the tab or reorders the strip.
 
-A separate **Detach agent** action stops every one of the agent's tabs at once and parks
+A separate **Detach agent…** action stops every one of the agent's tabs at once and parks
 it in Projects. Deleting the agent takes every tab with it. See
 [Detaching an agent](/docs/web-agents#detaching-an-agent) for what detaching does and how
 long it waits.
@@ -243,7 +243,7 @@ it; on the web the entry is greyed out with the reason.
 To end a tab's session without throwing the tab away, stop it instead. dux asks first,
 then ends the tab's process; the tab stays in the strip, dormant, ready to start again.
 
-- **On the web:** **Stop tab** in a running tab's menu.
+- **On the web:** **Stop tab…** in a running tab's menu.
 - **In the terminal UI:** the `stop-agent-tab` palette command, which acts on the focused
   tab.
 - **From the command line:** `dux agents tabs stop <agent> <tab>`.
