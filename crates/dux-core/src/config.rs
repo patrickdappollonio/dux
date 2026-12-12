@@ -983,10 +983,10 @@ pub struct ServerConfig {
     /// until a slot frees. Default 32. `0` blocks this class until the server
     /// restarts. Changing it needs a server restart.
     pub max_websocket_agent_connections: u32,
-    /// Maximum concurrent terminal-PTY WebSocket connections, the standalone
-    /// scratch-terminal stream. Past it, upgrades are rejected with HTTP 503 until
-    /// a slot frees. Default 64. `0` blocks this class until the server restarts.
-    /// Changing it needs a server restart.
+    /// Maximum concurrent terminal-PTY WebSocket connections, the pool an agent's,
+    /// a project's and a standalone terminal draw from. Past it, upgrades are
+    /// rejected with HTTP 503 until a slot frees. Default 64. `0` blocks this class
+    /// until the server restarts. Changing it needs a server restart.
     pub max_websocket_terminal_connections: u32,
     /// Maximum concurrent extra-tab PTY WebSocket connections across all agents;
     /// tab sockets draw from this pool, not the agent-PTY pool. Past it, tab-socket

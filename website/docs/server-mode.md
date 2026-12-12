@@ -606,7 +606,7 @@ The details:
 | `shutdown_timeout_seconds` | `30` | Seconds to wait for agents and terminals to save state on shutdown. |
 | `max_websocket_events_connections` | `32` | Cap on the status/event sockets (one per browser tab). |
 | `max_websocket_agent_connections` | `32` | Cap on agent-PTY sockets. |
-| `max_websocket_terminal_connections` | `64` | Cap on companion-terminal PTY sockets. |
+| `max_websocket_terminal_connections` | `64` | Cap on terminal-PTY sockets; one pool serves an agent's, a project's and a standalone terminal alike. |
 | `max_websocket_tab_connections` | `64` | Cap on extra-tab PTY sockets across all agents. |
 | `max_websocket_tabs_per_agent` | `8` | Per-agent fairness sub-quota on that tab pool. |
 | `file_drop_max_bytes` | `104857600` | Largest single file or pasted image you can drop onto a pane (100 MiB). |

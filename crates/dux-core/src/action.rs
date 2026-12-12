@@ -185,7 +185,7 @@ pub enum Action {
     ToggleResizeMode,
     /// Toggle the projects sidebar.
     ToggleSidebar,
-    /// Toggle the git pane.
+    /// Toggle the Changes pane.
     ToggleGitPane,
     /// Toggle the help overlay.
     ToggleHelp,
@@ -734,7 +734,7 @@ impl Action {
             Action::OpenPalette => "Open the command palette.",
             Action::ToggleResizeMode => "Enter resize mode to resize side panes.",
             Action::ToggleSidebar => "Toggle the projects sidebar.",
-            Action::ToggleGitPane => "Toggle the git pane.",
+            Action::ToggleGitPane => "Toggle the Changes pane.",
             Action::ToggleHelp => "Toggle the help overlay.",
             Action::Quit => "Quit the application.",
             Action::CloseOverlay => "Close the current overlay or dialog.",

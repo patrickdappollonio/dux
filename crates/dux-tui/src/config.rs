@@ -564,7 +564,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "right_width_pct",
             comment: Some(CommentSource::Static(
-                "# Percentage of the terminal width for the right (files/diff) pane (5-80).",
+                "# Percentage of the terminal width for the right (files/diff) pane (14-50).",
             )),
             value_fn: |c| FieldValue::U16(c.ui.right_width_pct),
         },
@@ -690,7 +690,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "pr_history_branches_per_cycle",
             comment: Some(CommentSource::Static(
-                "# How many of an agent's earlier branches each pull-request poll asks\n# GitHub about, beside the branch it is on now. dux tracks the pull\n# requests of every branch an agent's worktree has been on; the earlier\n# branches take turns, least recently asked first, so each one is asked\n# again within a bounded number of polls. The project's default branch is\n# never one of them. Set to 0 to ask only about the current branch.\n# Any other value is clamped to at most 50, and dux logs a warning when it\n# clamps one.",
+                "# How many of an agent's earlier branches each pull-request poll asks\n# GitHub about, beside the branch it is on now. dux tracks the pull\n# requests of every branch an agent's worktree has been on; the earlier\n# branches take turns, least recently asked first, so each one is asked\n# again within a bounded number of polls. The project's leading branch is\n# never one of them. Set to 0 to ask only about the current branch.\n# Any other value is clamped to at most 50, and dux logs a warning when it\n# clamps one.",
             )),
             value_fn: |c| FieldValue::U16(c.ui.pr_history_branches_per_cycle),
         },
@@ -711,7 +711,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "terminal_font_family",
             comment: Some(CommentSource::Static(
-                "# Web UI only: name a font installed on the VIEWING device (the browser's\n# machine, not the server's) to use in the web terminal, e.g. \"Fira Code\" or\n# \"Cascadia Code\". It is placed AHEAD of dux's own bundled terminal font, so\n# the bundled font still fills in any glyph (box drawing, blocks, braille,\n# arrows, powerline) your chosen font lacks. Leave empty (the default) to use\n# only the bundled font. Only letters, digits, spaces and _ - , ' \" are kept\n# in the name, up to 200 characters; anything else is left out. The TUI is\n# unaffected: it always uses your host terminal's own font. Change it at\n# runtime from the web UI's Preferences dialog.",
+                "# Web UI only: name a font installed on the VIEWING device (the browser's\n# machine, not the server's) to use in the web terminal, e.g. \"Fira Code\" or\n# \"Cascadia Code\". It is placed AHEAD of dux's own bundled terminal font, so\n# the bundled font still fills in any glyph (box drawing, blocks, braille,\n# arrows, powerline) your chosen font lacks. Leave empty (the default) to use\n# only the bundled font. Only ASCII letters, digits, spaces and _ - , ' \" are\n# kept in the name, up to 200 characters; anything else is left out. The TUI is\n# unaffected: it always uses your host terminal's own font. Change it at\n# runtime from the web UI's Preferences dialog.",
             )),
             value_fn: |c| FieldValue::Str(c.ui.terminal_font_family.clone()),
         },
@@ -1379,11 +1379,12 @@ fn config_schema() -> Vec<ConfigEntry> {
             key: "max_websocket_terminal_connections",
             comment: Some(CommentSource::Static(
                 "# Maximum number of concurrent TERMINAL-PTY WebSocket connections to\n\
-                 # `dux server`. This is the standalone scratch-terminal stream. Once\n\
-                 # this many are live, further connections are refused with HTTP 503\n\
-                 # until a slot frees. A value of 0 PERMANENTLY blocks this connection\n\
-                 # class until the server restarts. Changing this needs a server restart\n\
-                 # to take effect (a reload of the running server cannot resize the cap).",
+                 # `dux server`. One pool serves an agent's, a project's and a\n\
+                 # standalone terminal alike. Once this many are live, further\n\
+                 # connections are refused with HTTP 503 until a slot frees. A value\n\
+                 # of 0 PERMANENTLY blocks this connection class until the server\n\
+                 # restarts. Changing this needs a server restart to take effect (a\n\
+                 # reload of the running server cannot resize the cap).",
             )),
             value_fn: |c| {
                 FieldValue::Usize(u32_to_usize(c.server.max_websocket_terminal_connections))
@@ -2956,6 +2957,35 @@ mod tests {
             assert!(
                 rendered.contains(phrase),
                 "the rendered [logging] block never says {phrase:?}"
+            );
+        }
+    }
+
+    /// The config file is the documentation, so each comment must state the rule
+    /// the code applies: the leading branch is left out of PR history, a drag
+    /// keeps the right pane in its range, and font names keep ASCII only.
+    #[test]
+    fn the_canonical_template_states_the_branch_width_and_font_rules() {
+        let rendered = render_default_config();
+        for phrase in [
+            "The project's leading branch is\n# never one of them",
+            "right (files/diff) pane (14-50)",
+            "Only ASCII letters, digits, spaces",
+            "One pool serves an agent's, a project's and a",
+        ] {
+            assert!(
+                rendered.contains(phrase),
+                "the template never says {phrase:?}"
+            );
+        }
+        for stale in [
+            "The project's default branch is\n# never one of them",
+            "(5-80)",
+            "the standalone scratch-terminal stream",
+        ] {
+            assert!(
+                !rendered.contains(stale),
+                "the template still says {stale:?}"
             );
         }
     }
