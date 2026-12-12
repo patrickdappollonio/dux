@@ -6588,9 +6588,11 @@ impl App {
         self.engine.spawn_resource_stats_worker();
     }
 
-    /// True for actions that require a git repository or managed branch and are
-    /// absent (never shown in hints, help, or the command palette) while a
-    /// plain-folder standalone agent is selected.
+    /// True for actions that require a git repository and are absent (never
+    /// shown in hints, help, or the command palette) while a plain-folder
+    /// standalone agent is selected. An action that needs a branch rather than
+    /// a repository is absent for every standalone agent, and lives in
+    /// [`Self::is_standalone_absent_action`].
     pub(crate) fn is_git_only_action(action: Action) -> bool {
         matches!(
             action,
@@ -6600,15 +6602,12 @@ impl App {
                 | Action::ExitCommitInput
                 | Action::PushToRemote
                 | Action::PullFromRemote
-                | Action::ForkAgent
-                | Action::RerunStartupCommandOnAgent
-                | Action::RecreateWorkingCopy
         )
     }
 
     /// True for actions that require a managed worktree and are absent (never
-    /// shown in the command palette) while a standalone agent is selected,
-    /// whether its folder is a repository or not.
+    /// shown in hints, help, or the command palette) while a standalone agent is
+    /// selected, whether its folder is a repository or not.
     pub(crate) fn is_standalone_absent_action(action: Action) -> bool {
         matches!(
             action,

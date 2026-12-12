@@ -16,7 +16,7 @@ use super::{
     App, CenterMode, ConfirmAnswer, ConfirmFocus, FocusPane, FullscreenOverlay, InputTarget,
     PromptState, RightSection,
 };
-use crate::keybindings::{Action, HintContext};
+use crate::keybindings::{Action, BINDING_DEFS, HintContext};
 
 struct PlainFixture {
     app: App,
@@ -997,4 +997,64 @@ fn only_a_managed_worktree_lists_the_fork_command() {
             "a managed worktree keeps {present:?}, got {actions:?}"
         );
     }
+    assert!(
+        !actions.contains(&Action::RecreateWorkingCopy),
+        "a managed worktree whose folder is still there has no recreate-working-copy command: \
+         it exists only while the folder is gone. got {actions:?}"
+    );
+}
+
+/// The plain-folder list may only add what the standalone list does not already
+/// hide, since a plain folder is always a standalone agent.
+#[test]
+fn no_action_is_listed_as_both_git_only_and_standalone_absent() {
+    let actions = BINDING_DEFS.iter().map(|def| def.action).chain(
+        dux_core::palette::PALETTE_COMMANDS
+            .iter()
+            .map(|command| command.action),
+    );
+    for action in actions {
+        assert!(
+            !(App::is_git_only_action(action) && App::is_standalone_absent_action(action)),
+            "{action:?} is absent for a plain folder and for every standalone agent at once, \
+             so the plain-folder list repeats what the standalone list already hides"
+        );
+    }
+}
+
+/// A standalone agent's folder can be a repository, but a repository does not
+/// give the agent a branch: its hints and help overlay hide what the palette
+/// already hides for it.
+#[test]
+fn a_standalone_agent_in_a_repository_hides_the_branch_commands_from_hints_and_help() {
+    let mut fx = plain_fixture();
+    let _ = fx
+        .app
+        .engine
+        .record_folder_repo_status("chosen", FolderRepoStatus::WorkingRepo);
+    select_session(&mut fx.app, "chosen");
+
+    let left_labels: Vec<&str> = fx
+        .app
+        .footer_hints_for(HintContext::LeftSession)
+        .iter()
+        .map(|(_, label)| *label)
+        .collect();
+    assert!(
+        !left_labels.contains(&"Fork"),
+        "a standalone agent has no branch to fork into a worktree, so its hints must not offer \
+         Fork, got {left_labels:?}"
+    );
+    let help_text: String = fx
+        .app
+        .help_content_lines(100)
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !help_text.contains("Fork selected agent"),
+        "a standalone agent has no branch to fork into a worktree, so its help must not list \
+         Fork"
+    );
 }

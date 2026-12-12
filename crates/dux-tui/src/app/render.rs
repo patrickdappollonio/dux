@@ -6105,10 +6105,12 @@ impl App {
         let covered = self.terminals_hidden_by_card();
         let card_key = covered && matches!(ctx, HintContext::Center);
         let plain_folder = self.selected_session_is_plain_folder();
+        let standalone = self.selected_session_is_standalone();
         let mut hints = self.bindings.hints_for(ctx, |action| {
             !(covered && super::row_card::changes_agent_row(action)
                 || card_key && action == Action::FocusAgent
-                || plain_folder && Self::is_git_only_action(action))
+                || plain_folder && Self::is_git_only_action(action)
+                || standalone && Self::is_standalone_absent_action(action))
         });
         if matches!(ctx, HintContext::Files) {
             self.name_the_folder_key(&mut hints);
@@ -6225,9 +6227,11 @@ impl App {
     /// Every help section of the key bindings, one row per binding.
     fn push_help_keybindings(&self, lines: &mut Vec<Line<'static>>) {
         let plain_folder = self.selected_session_is_plain_folder();
-        let help_bindings = self
-            .bindings
-            .help_sections_filtered(|action| !(plain_folder && Self::is_git_only_action(action)));
+        let standalone = self.selected_session_is_standalone();
+        let help_bindings = self.bindings.help_sections_filtered(|action| {
+            !(plain_folder && Self::is_git_only_action(action)
+                || standalone && Self::is_standalone_absent_action(action))
+        });
         for (i, (section, bindings)) in help_bindings.iter().enumerate() {
             if i > 0 {
                 lines.push(Line::from(""));
