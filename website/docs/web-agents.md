@@ -310,8 +310,8 @@ a tab on the default provider or a new terminal, whether or not the strip is sho
   after that it starts like any first tab, when you click its pill or the agent opens on it.
 
 There is no privileged "main" tab. The agent's first tab wears a small pin while there are
-two or more tabs: it is the tab that starts when you open a stopped agent, wherever you
-drag it.
+two or more tabs: opening a stopped agent starts it only when it was the tab last on screen,
+wherever you drag it.
 Closing it hands its place to the leftmost remaining tab, and only an agent's very last tab
 refuses to close (detach the agent instead).
 

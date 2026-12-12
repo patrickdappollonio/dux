@@ -66,7 +66,7 @@ import { WorkingGlyph } from "@/components/WorkingGlyph"
 import type { AgentTabView, SessionView } from "@/lib/types"
 
 const FIRST_TAB_HINT =
-  "The agent's first tab: the one that starts when you open a stopped agent."
+  "The agent's first tab: opening a stopped agent starts it only when it was the tab last on screen."
 
 // Provider-tab strip for an agent; stays interactive for tab selection above
 // the take-over card while gating all mutations on row ownership.

@@ -420,7 +420,8 @@ describe("AgentTabsStrip on a row another device drives", () => {
 })
 
 describe("AgentTabsStrip order and the first-tab pin", () => {
-  const PIN = "The agent's first tab: the one that starts when you open a stopped agent."
+  const PIN =
+    "The agent's first tab: opening a stopped agent starts it only when it was the tab last on screen."
 
   function threeTabs(slot: string): SessionView {
     const base = session()
