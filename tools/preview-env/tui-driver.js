@@ -221,7 +221,7 @@ async function addProject(absolutePath, label) {
   // proves an absolute path is shown without pinning which one.
   await waitFor("Add Project: /")
   await browseTo(absolutePath)
-  await waitFor(`Added project "${label}" to workspace`, 20000)
+  await waitFor(`Added project ${label} to workspace`, 20000)
 }
 
 // Open the command palette, type one command's exact name, and run it; every
@@ -320,7 +320,7 @@ async function createStandaloneAgent(absolutePath, label) {
   // The provider question opens on the global default; confirming it keeps that.
   await waitFor("New Standalone Agent Provider", 20000)
   sendKeys("Enter")
-  await waitFor(`agent "${label}" running`, 60000)
+  await waitFor(`Created standalone agent ${label} running`, 60000)
   await sleep(600)
 }
 
