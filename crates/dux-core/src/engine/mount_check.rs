@@ -203,4 +203,30 @@ impl Engine {
             })),
         ])
     }
+
+    /// The look for a mount of `session_id`'s project covered the agent's
+    /// worktree and found none there either: settle the agent's own look as
+    /// passed and answer the status reaction and the delete that carries on,
+    /// so it ends with the project instead of outliving it.
+    pub(crate) fn settle_agent_look_for_project(
+        &mut self,
+        session_id: &str,
+    ) -> Option<(EventReaction, BeginDeleteSessionOutcome)> {
+        let pending = self.removal_coordination.mount_checks.remove(session_id)?;
+        self.closing_sessions.remove(session_id);
+        let look_key = pending.op.id().to_string();
+        let settled = pending.op.resolve(&Ok(())).into_reaction();
+        // A client following the delete goes on following it past the look.
+        self.operations
+            .hand_off(&look_key, &delete_after_look_key(session_id));
+        Some((
+            settled,
+            self.begin_delete_session_after_mount_check(
+                session_id,
+                pending.worktree,
+                &pending.branches,
+                pending.folder_on_delete,
+            ),
+        ))
+    }
 }

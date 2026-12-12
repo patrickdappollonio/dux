@@ -582,7 +582,8 @@ impl Engine {
                 },
             );
         }
-        let (pending, paths) = self.start_cascade_agent_deletions(project_id, &session_ids);
+        let (pending, paths, settled) =
+            self.start_cascade_agent_deletions(project_id, &session_ids);
         let records_failure = self
             .session_store
             .remove_project_records(project_id)
@@ -615,7 +616,8 @@ impl Engine {
             deletion.agents = session_ids.len();
             deletion.persist_failure = records_failure.or(config_failure);
         }
-        let mut reactions = vec![EventReaction::RebuildLeftItems];
+        let mut reactions = settled;
+        reactions.push(EventReaction::RebuildLeftItems);
         if let Some(busy) = still_writing {
             reactions.push(EventReaction::Status(busy));
         }
@@ -627,9 +629,10 @@ impl Engine {
         &mut self,
         project_id: &str,
         session_ids: &[String],
-    ) -> (HashSet<String>, HashMap<String, String>) {
+    ) -> (HashSet<String>, HashMap<String, String>, Vec<EventReaction>) {
         let mut pending = HashSet::new();
         let mut paths = HashMap::new();
+        let mut settled = Vec::new();
         for session_id in session_ids {
             let path = self
                 .sessions
@@ -640,11 +643,31 @@ impl Engine {
             self.removal_coordination
                 .cascade_members
                 .insert(session_id.clone(), project_id.to_string());
-            match self.begin_delete_session(
-                session_id,
-                crate::engine::WorktreeOnDelete::Remove,
-                None,
-            ) {
+            // A delete of this agent that has already ended its look and begun
+            // its removal reports into this deletion rather than starting again
+            // over a worktree the first one is already removing.
+            if self.delete_is_under_way(session_id) {
+                pending.insert(session_id.clone());
+                paths.insert(session_id.clone(), path);
+                self.finish_delete_session_memory(session_id);
+                self.closing_sessions.remove(session_id);
+                continue;
+            }
+            // The project's look covered this agent's worktree too, so a delete
+            // of it that is still looking ends the agent here instead of
+            // outliving the project with a look nothing answers.
+            let outcome = match self.settle_agent_look_for_project(session_id) {
+                Some((cleared, outcome)) => {
+                    settled.push(cleared);
+                    outcome
+                }
+                None => self.begin_delete_session(
+                    session_id,
+                    crate::engine::WorktreeOnDelete::Remove,
+                    None,
+                ),
+            };
+            match outcome {
                 BeginDeleteSessionOutcome::AsyncStarted { .. } => {
                     pending.insert(session_id.clone());
                     paths.insert(session_id.clone(), path);
@@ -664,7 +687,14 @@ impl Engine {
             self.finish_delete_session_memory(session_id);
             self.closing_sessions.remove(session_id);
         }
-        (pending, paths)
+        (pending, paths, settled)
+    }
+
+    /// Whether a delete of this agent is already under way: its worktree
+    /// removal announced, or running.
+    fn delete_is_under_way(&self, session_id: &str) -> bool {
+        self.removal_coordination.claims.contains_key(session_id)
+            || self.pending_deletions.contains(session_id)
     }
 
     /// Save the project list without the project being deleted.
@@ -1458,23 +1488,28 @@ mod tests {
         seen
     }
 
-    /// An agent with a live provider tab and a companion terminal in `worktree`.
-    fn running_in(engine: &mut Engine, worktree: &Path) {
-        engine.providers.insert(
-            crate::ids::TabId::new("s-agent-slot"),
-            crate::engine::test_support::spawn_cat(worktree),
-        );
+    /// An agent with a live provider tab and a companion terminal in `worktree`,
+    /// answering the process number of each.
+    fn running_in(engine: &mut Engine, worktree: &Path) -> Vec<u32> {
+        let tab = crate::engine::test_support::spawn_cat(worktree);
+        let tab_process = tab.process_session().expect("a session").sid;
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s-agent-slot"), tab);
+        let terminal = crate::engine::test_support::spawn_cat(worktree);
+        let terminal_process = terminal.process_session().expect("a session").sid;
         engine.companion_terminals.insert(
             "term-1".to_string(),
             crate::model::CompanionTerminal {
                 owner: crate::model::TerminalOwner::Session("s-agent".to_string()),
                 label: "shell".to_string(),
                 foreground_cmd: None,
-                client: crate::engine::test_support::spawn_cat(worktree),
+                client: terminal,
                 sort_order: 1,
                 created_at: chrono::Utc::now(),
             },
         );
+        vec![tab_process, terminal_process]
     }
 
     /// Whether every program of the agent still runs, and nothing was handed to
@@ -1495,8 +1530,9 @@ mod tests {
     }
 
     /// Deleting an agent whose worktree is refused for a mount leaves the agent
-    /// exactly as it was: its tab and its terminal keep running and it stays in
-    /// the list, because the mount is found before anything is ended.
+    /// exactly as it was: its tab, its terminal and its startup command keep
+    /// running and it stays in the list, because the mount is found before
+    /// anything is ended.
     #[test]
     fn a_delete_refused_for_a_mount_leaves_the_agent_running_and_listed() {
         let (mut engine, tmp) = test_engine();
@@ -1504,6 +1540,18 @@ mod tests {
         let worktree = worktrees[0].clone();
         std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
         running_in(&mut engine, &worktree);
+        let run = engine
+            .process_registry
+            .begin_startup_run("s-agent")
+            .expect("no startup command runs yet");
+        let mut startup = spawn_sleeper(&worktree);
+        assert!(
+            !run.register_session(
+                crate::process_sessions::ProcessSession::started_now(startup.id()),
+                &worktree,
+            ),
+            "the agent was already deleted"
+        );
         let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
 
         engine
@@ -1536,7 +1584,15 @@ mod tests {
                 && !engine.pending_deletions.contains("s-agent"),
             "the agent can be used and deleted again"
         );
+        assert!(
+            engine.process_registry.startup_running("s-agent")
+                && startup.try_wait().unwrap().is_none(),
+            "the agent's startup command was ended by the refusal"
+        );
         assert!(worktree.join("deep/mnt").exists());
+        drop(run);
+        let _ = startup.kill();
+        let _ = startup.wait();
     }
 
     /// A delete whose worktree has no mount in it ends nothing while it looks,
@@ -1783,6 +1839,218 @@ mod tests {
             "the agent was asked to stop"
         );
         assert!(worktrees[0].exists(), "and its worktree waits for it");
+    }
+
+    /// The two looks for a mount still running — the agent's own, and its
+    /// project's — each as the worker answered it.
+    fn both_mount_checks(engine: &mut Engine) -> (WorkerEvent, WorkerEvent) {
+        use crate::engine::mount_check::MountCheckSubject;
+        let mut agent = None;
+        let mut project = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while agent.is_none() || project.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a look for a mount never answered"
+            );
+            let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            if matches!(
+                &event,
+                WorkerEvent::WorktreeMountsChecked {
+                    subject: MountCheckSubject::Agent(_),
+                    ..
+                }
+            ) && agent.is_none()
+            {
+                agent = Some(event);
+            } else if matches!(
+                &event,
+                WorkerEvent::WorktreeMountsChecked {
+                    subject: MountCheckSubject::Project(_),
+                    ..
+                }
+            ) && project.is_none()
+            {
+                project = Some(event);
+            } else {
+                let _ = engine.process_worker_event(event);
+            }
+        }
+        (agent.unwrap(), project.unwrap())
+    }
+
+    /// Every status key these reactions clear.
+    fn cleared_keys(reactions: &[EventReaction]) -> Vec<String> {
+        let mut keys = Vec::new();
+        for reaction in reactions {
+            match reaction {
+                EventReaction::ClearStatus(key) => keys.push(key.clone()),
+                EventReaction::Multi(all) => keys.extend(cleared_keys(all)),
+                _ => {}
+            }
+        }
+        keys
+    }
+
+    /// Drive the reaper and the removals until the project's deletion has
+    /// reported and nothing it asked to stop is left, answering the statuses the
+    /// deletion said on the way.
+    fn wait_until_nothing_runs(engine: &mut Engine) -> Vec<StatusUpdate> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut said = Vec::new();
+        loop {
+            for removal in engine.reap_terminating_ptys().removals {
+                let _ = engine.dispatch_deferred_worktree_removal(removal);
+            }
+            if engine.terminating_ptys.is_empty()
+                && engine.pending_group_removals.is_empty()
+                && !engine.project_is_being_deleted("p1")
+            {
+                return said;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the deletion never finished"
+            );
+            if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+                said.extend(statuses(&engine.process_worker_event(event)));
+            }
+        }
+    }
+
+    /// A project removed while the delete of one of its agents is still looking
+    /// for a mount ends that agent too, whichever of the two looks answers
+    /// first: its tab, its terminal and its worktree go, and its own look
+    /// settles instead of leaving a status behind.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one body drives both orders the two looks can answer in, each with the agent's live programs"
+    )]
+    #[test]
+    fn a_project_removed_while_an_agent_looks_for_a_mount_leaves_nothing_running() {
+        for the_agent_looks_first in [true, false] {
+            let (mut engine, tmp) = test_engine();
+            let (_repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+            let pids = running_in(&mut engine, &worktrees[0]);
+            // A startup command is another program dux started for the agent.
+            let session = engine.sessions[0].clone();
+            let startup = crate::startup::StartupCommandRun {
+                project: engine.projects[0].clone(),
+                managed: session.workspace.as_managed().unwrap().clone(),
+                session,
+                command: "sleep 30".to_string(),
+                terminal: crate::config::StartupCommandTerminalConfig {
+                    command: "sh".to_string(),
+                    args: vec!["-c".to_string()],
+                },
+                env: Vec::new(),
+            };
+            let paths = engine.paths.clone();
+            let registry = engine.process_registry.clone();
+            let run = std::thread::spawn(move || {
+                crate::startup::run_startup_command(&paths, startup, &registry)
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while engine
+                .process_registry
+                .startup_session_of("s-agent")
+                .is_none()
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the startup command never started"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let begun = engine
+                .apply(Command::BeginDeleteSession {
+                    session_id: "s-agent".to_string(),
+                    delete_worktree: true,
+                    delete_branch: None,
+                    branches: None,
+                    delete_folder: None,
+                })
+                .unwrap();
+            let EventReaction::BeginDeleteSessionView(view) = begun else {
+                panic!("the delete answers at once");
+            };
+            let BeginDeleteSessionOutcome::Checking { busy } = view.outcome else {
+                panic!(
+                    "a worktree delete looks for a mount first: {:?}",
+                    view.outcome
+                );
+            };
+            let look_key = busy.key.clone().expect("the busy is keyed");
+
+            engine
+                .apply(Command::DeleteProject {
+                    project_id: "p1".to_string(),
+                    project_name: "p1-name".to_string(),
+                })
+                .unwrap();
+
+            let (agent_look, project_look) = both_mount_checks(&mut engine);
+            let looks = if the_agent_looks_first {
+                [agent_look, project_look]
+            } else {
+                [project_look, agent_look]
+            };
+            let said: Vec<EventReaction> = looks
+                .into_iter()
+                .map(|event| engine.process_worker_event(event))
+                .collect();
+            let reported = wait_until_nothing_runs(&mut engine);
+
+            assert!(
+                cleared_keys(&said).contains(&look_key),
+                "the agent's look left the status {look_key} behind: {said:?}"
+            );
+            assert!(
+                !engine.delete_is_looking_for_a_mount("s-agent"),
+                "the agent's look is still pending"
+            );
+            let stopped = std::time::Instant::now() + Duration::from_secs(10);
+            while engine.process_registry.startup_running("s-agent") {
+                assert!(
+                    std::time::Instant::now() < stopped,
+                    "the agent's startup command still runs"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = run.join();
+            assert!(engine.providers.is_empty(), "a tab of the agent still runs");
+            assert!(
+                engine.companion_terminals.is_empty(),
+                "a terminal of the agent still runs"
+            );
+            assert!(
+                engine.sessions.is_empty() && engine.projects.is_empty(),
+                "the agent or its project is still listed"
+            );
+            assert!(
+                engine.terminating_ptys.is_empty() && engine.pending_group_removals.is_empty(),
+                "a program of the agent is still ending"
+            );
+            assert!(
+                reported
+                    .iter()
+                    .all(|status| status.tone != StatusTone::Error && !status.sticky),
+                "the deletion did not report that it went through: {reported:?}"
+            );
+            assert!(
+                !worktrees[0].exists(),
+                "its worktree is still on disk (the agent's look first: {the_agent_looks_first}; \
+                 the deletion said {reported:?})"
+            );
+            for pid in pids {
+                assert!(
+                    !crate::file_drop::process_can_answer(pid),
+                    "a program of the agent (pid {pid}) still runs"
+                );
+            }
+        }
     }
 
     /// A project delete while an agent is being created in it waits for that
