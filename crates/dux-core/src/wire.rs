@@ -6065,10 +6065,9 @@ impl Engine {
             .iter()
             .any(|project| crate::project_browser::known_path_key(&project.path) == validated)
         {
-            anyhow::bail!(
-                "\"{}\" is already registered as a project.",
-                validated.display()
-            );
+            anyhow::bail!(crate::answer::Refused::prose(
+                crate::add_project_prose::already_registered_prose(validated)
+            ));
         }
         Ok(())
     }
@@ -15188,7 +15187,19 @@ mod tests {
             .expect_err("already a project");
         assert_eq!(
             refused.to_string(),
-            "\"/srv/repo\" is already registered as a project."
+            "/srv/repo is already registered as a project."
+        );
+        let reasoned = crate::answer::reason_of(&refused);
+        assert!(
+            reasoned.segments.as_deref().is_some_and(|segments| {
+                segments.iter().any(|segment| {
+                    matches!(
+                        segment,
+                        crate::prose::ProseSegment::Name { name, .. } if name == "/srv/repo"
+                    )
+                })
+            }),
+            "the folder is a chip on both surfaces, not quoted text: {reasoned:?}"
         );
     }
 

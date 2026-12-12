@@ -1724,9 +1724,11 @@ impl App {
                 return;
             }
             git::CommitState::Indeterminate => {
-                self.set_error(format!(
-                    "Couldn't determine the commit state of \"{path}\"; not creating an initial commit. Check the repository and retry."
-                ));
+                self.set_error(dux_core::status_text![
+                    "Couldn't determine the commit state of ",
+                    q(path),
+                    "; not creating an initial commit. Check the repository and retry."
+                ]);
                 return;
             }
         }
@@ -1736,9 +1738,11 @@ impl App {
                 path.to_string(),
             ))
         {
-            self.set_warning(format!(
-                "An initial commit is already being created for \"{path}\". Please wait for it to finish."
-            ));
+            self.set_warning(dux_core::status_text![
+                "An initial commit is already being created for ",
+                q(path),
+                ". Please wait for it to finish."
+            ]);
             return;
         }
         let add = dux_core::worker::InitialCommitAdd {
@@ -1788,9 +1792,11 @@ impl App {
                 path.to_string(),
             ))
         {
-            self.set_warning(format!(
-                "A repository is already being initialized in \"{path}\". Please wait for it to finish."
-            ));
+            self.set_warning(dux_core::status_text![
+                "A repository is already being initialized in ",
+                q(path),
+                ". Please wait for it to finish."
+            ]);
             return;
         }
         let add = dux_core::worker::InitialCommitAdd {
@@ -13897,5 +13903,68 @@ mod tests {
             )),
             "the warning must name the bound confirm and cancel keys: {warning}"
         );
+    }
+
+    /// The three initial-commit refusals name a folder dux did not write, so
+    /// the status line draws it as a chip and the plain text keeps its quotes.
+    #[test]
+    fn the_initial_commit_statuses_name_their_folder_as_a_chip() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let path = "/tmp/standalone-folder";
+        let name = "notes".to_string();
+        let assert_chip = |app: &App, expected: &str| {
+            let Some((_, _, text)) = app.status.most_recent_tui_status() else {
+                panic!("the status line holds the refusal");
+            };
+            let chips: Vec<String> = text.prose().map_or_default(|prose| {
+                prose
+                    .segments()
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                        dux_core::prose::ProseSegment::Text(_) => None,
+                    })
+                    .collect()
+            });
+            assert!(
+                chips.iter().any(|chip| chip == expected),
+                "the folder must be a chip, got {chips:?} in {:?}",
+                text.message()
+            );
+            assert!(
+                text.message().contains(&format!("\"{expected}\"")),
+                "the plain text keeps its quotes: {}",
+                text.message()
+            );
+        };
+
+        app.continue_create_initial_commit(
+            path,
+            name.clone(),
+            "main".to_string(),
+            "main".to_string(),
+            git::CommitState::Indeterminate,
+        );
+        assert_chip(&app, path);
+
+        assert!(
+            app.engine
+                .mark_in_flight(dux_core::engine::InFlightKey::InitialCommit(
+                    path.to_string()
+                )),
+            "the folder is marked in flight"
+        );
+        app.continue_create_initial_commit(
+            path,
+            name.clone(),
+            "main".to_string(),
+            "main".to_string(),
+            git::CommitState::Unborn,
+        );
+        assert_chip(&app, path);
+
+        app.dispatch_init_repo(path, name);
+        assert_chip(&app, path);
     }
 }

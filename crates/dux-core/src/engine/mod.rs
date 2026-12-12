@@ -6174,12 +6174,18 @@ impl Engine {
     ) -> anyhow::Result<(crate::worker::CreateAgentRequest, StatusText)> {
         let folder = PathBuf::from(folder.trim());
         if !folder.is_absolute() {
-            anyhow::bail!(
-                "A standalone agent needs an absolute path to the folder it should run in; \
-                 \"{}\" is relative, and dux has no working directory to resolve it against \
-                 on your behalf.",
-                folder.display()
-            );
+            anyhow::bail!(crate::answer::Refused::prose(
+                crate::prose::Prose::new()
+                    .text(
+                        "A standalone agent needs an absolute path to the folder it should run \
+                         in; "
+                    )
+                    .quoted(folder.display().to_string())
+                    .text(
+                        " is relative, and dux has no working directory to resolve it against \
+                         on your behalf."
+                    )
+            ));
         }
         // Coding CLIs resume conversation history per directory, so a second agent in one would
         // pick up the first one's. Canonical paths are compared against every agent, worktrees included.
@@ -6189,15 +6195,20 @@ impl Engine {
         )
         .and_then(|index| self.sessions.get(index))
         {
-            anyhow::bail!(
-                "Agent \"{}\" is already working in \"{}\". Coding CLIs resume their \
-                 conversation history per directory, so a second agent there would silently \
-                 pick up the first one's conversation. Add that folder as a project instead if \
-                 you want several agents working on it: agents in a project each get their own \
-                 worktree, so their conversations stay separate.",
-                existing.display_label(),
-                crate::home_path::shorten_home(&folder)
-            );
+            anyhow::bail!(crate::answer::Refused::prose(
+                crate::prose::Prose::new()
+                    .text("Agent ")
+                    .quoted(existing.display_label())
+                    .text(" is already working in ")
+                    .quoted(crate::home_path::shorten_home(&folder))
+                    .text(
+                        ". Coding CLIs resume their conversation history per directory, so a \
+                         second agent there would silently pick up the first one's conversation. \
+                         Add that folder as a project instead if you want several agents working \
+                         on it: agents in a project each get their own worktree, so their \
+                         conversations stay separate."
+                    )
+            ));
         }
         // No branch is created here, but the name follows every agent's rules, and
         // this is the check the command line cannot route around.
@@ -8756,6 +8767,65 @@ mod tests {
         engine
             .plan_standalone_agent(&folder, "", Some(&configured))
             .expect("a configured provider is accepted");
+    }
+
+    /// The folder a standalone create is refused for is a name dux did not
+    /// write, so the refusal carries it as a chip on both surfaces.
+    #[test]
+    fn a_relative_standalone_folder_is_named_as_a_chip() {
+        let (engine, _tmp) = test_engine();
+        let err = engine
+            .plan_standalone_agent("notes", "", None)
+            .expect_err("a relative folder is refused");
+        assert!(
+            err.to_string().contains("\"notes\" is relative"),
+            "the plain sentence keeps its quotes, got: {err}"
+        );
+        let reasoned = crate::answer::reason_of(&err);
+        assert!(
+            reasoned.segments.as_deref().is_some_and(|segments| {
+                segments.iter().any(|segment| {
+                    matches!(
+                        segment,
+                        crate::prose::ProseSegment::Name { name, quoted: true } if name == "notes"
+                    )
+                })
+            }),
+            "the folder is a chip on both surfaces, not quoted text: {reasoned:?}"
+        );
+    }
+
+    /// The agent and folder an occupied standalone folder is refused for are
+    /// names dux did not write, so both are chips on both surfaces.
+    #[test]
+    fn an_occupied_standalone_folder_names_the_agent_and_folder_as_chips() {
+        let (mut engine, tmp) = test_engine();
+        let folder = tmp.path().join("plain");
+        std::fs::create_dir_all(&folder).expect("folder");
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_standalone_session(
+                "sa1",
+                folder.to_str().expect("utf-8 folder"),
+            ));
+        let err = engine
+            .plan_standalone_agent(folder.to_str().expect("utf-8 folder"), "", None)
+            .expect_err("a folder another agent works in is refused");
+        let reasoned = crate::answer::reason_of(&err);
+        let chips: Vec<&str> = reasoned
+            .segments
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            chips.contains(&"sa1-title") && chips.iter().any(|chip| chip.contains("plain")),
+            "the agent and the folder are chips, not quoted text: {reasoned:?}"
+        );
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's
