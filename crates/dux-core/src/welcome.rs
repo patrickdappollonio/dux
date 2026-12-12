@@ -98,7 +98,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: Some("Each agent gets companion terminals. The `⋯` menu spawns as many as you like."),
         tui: Some(|cx| {
             format!(
-                "Need a shell beside your agent? `{}` opens its companion terminal, in the same worktree.",
+                "Need a shell beside your agent? `{}` opens its companion terminal in the agent's directory.",
                 cx.key(Action::ShowTerminal)
             )
         }),
