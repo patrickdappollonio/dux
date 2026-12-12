@@ -53,10 +53,12 @@ local config behave exactly as they do in the main checkout.
 
 Every creation path that makes a branch ends at a naming prompt, and there the name IS
 the branch name. Any name git accepts for a branch works, so a pull request's head branch
-can always name its agent, whatever it is called:
+can almost always name its agent, whatever it is called:
 
 - **Refused as you type:** spaces become dashes, and the characters git never allows in a
-  branch name (`~ ^ : ? * [ \` and control characters) don't go in at all.
+  branch name (`~ ^ : ? * [ \` and control characters) don't go in at all, nor do
+  bidirectional control characters, which git allows but which would make one name render
+  as another.
 - **Checked when you confirm:** no `..` or `@{`, it can't be `@` or `HEAD`, it can't
   start with `-`, start or end with `/`, contain `//` or end with `.`, and no part
   between slashes may start with `.` or end with `.lock`.
@@ -114,9 +116,9 @@ run `new-agent` and pick a project from the chooser (every project is listed, in
 ones with no agents yet). Either way dux checks that project's current branch, then opens
 the naming prompt.
 
-On both surfaces the project list is ordered by what you touched most recently, so a
-project you just added, or one that just received an agent, sits at the top. In the
-terminal UI every project chooser shares that order, the ones for
+On both surfaces the project list is ordered by when each project was added, or when its
+newest agent was, so a project you just added, or one that just received an agent, sits at
+the top. In the terminal UI every project chooser shares that order, the ones for
 [managing projects](#managing-a-project), browsing worktrees and opening a project
 terminal included.
 
@@ -1205,7 +1207,8 @@ Toggle every level without editing the file. In the terminal UI,
 `toggle-project-auto-reopen-agents` flips the selected project's setting and
 `toggle-agent-auto-reopen` flips a single agent's. In the browser, the global switch is a
 **Preferences…** row, the project one is in **Project settings…**, and an agent's own is
-**Enable/Disable agent auto-reopen** on its `⋯` menu. From a shell, `dux projects set
+**Enable agent auto-reopen** or **Disable agent auto-reopen** on its `⋯` menu, whichever
+the agent's state calls for. From a shell, `dux projects set
 <project> --auto-reopen` or `--no-auto-reopen` and `dux agents set <agent> --auto-reopen`
 or `--no-auto-reopen` do the same. Changes take effect the next time dux starts.
 
