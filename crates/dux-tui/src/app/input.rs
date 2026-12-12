@@ -4424,13 +4424,6 @@ mod tests {
         assert!(matches!(app.prompt, PromptState::None));
     }
 
-    // ── The dual-mode configure modals: engage, commit, abandon ─────────────
-    //
-    // The three `Configure*` modals hold a full-text field, so Enter is content
-    // once the field is engaged and cannot also be "submit". These tests pin the
-    // replacement contract: the confirm key ENGAGES the field, typing alone does
-    // not, and the modal still has a reachable way to both commit and abandon.
-
     #[test]
     fn rename_tab_cycles_focus_and_only_space_flips_the_checkbox() {
         let mut app = test_app(default_bindings());
@@ -14203,8 +14196,6 @@ mod tests {
              the agent from pull request #3."
         );
     }
-
-    // ── Pickers confirm by picking, not by a button ─────────────────────────
 
     // ── One search behaviour everywhere ─────────────────────────────────────
     //

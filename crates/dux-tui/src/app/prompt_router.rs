@@ -905,6 +905,8 @@ mod tests {
         }
     }
 
+    // ── Pickers confirm by picking, not by a button ─────────────────────────
+
     /// Every click inside a provider picker must resolve to a row or to
     /// nothing. Walking every cell of the modal's frame, rather than the rects
     /// of former buttons, fails the test when a button is added anywhere.

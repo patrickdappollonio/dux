@@ -912,6 +912,13 @@ mod tests {
         assert_eq!(macro_edit(&app).surface, before);
     }
 
+    // ── The dual-mode configure modals: engage, commit, abandon ─────────────
+    //
+    // The three `Configure*` modals hold a full-text field, so Enter is content
+    // once the field is engaged and cannot also be "submit". These tests pin the
+    // replacement contract: the confirm key ENGAGES the field, typing alone does
+    // not, and the modal still has a reachable way to both commit and abandon.
+
     #[test]
     fn configure_modal_confirm_engages_the_field_instead_of_saving() {
         for which in CONFIGURE_MODALS {
