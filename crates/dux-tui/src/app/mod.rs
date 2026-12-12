@@ -201,6 +201,15 @@ enum KeyClaim {
     Dux,
 }
 
+/// Where a mouse press landed relative to the open overlay's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PressPlace {
+    /// Outside the frame, which dismisses most overlays.
+    Outside,
+    /// Inside it.
+    Inside,
+}
+
 /// Whether the child asked for mouse reporting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MouseReporting {
@@ -4819,6 +4828,7 @@ mod overlay_dismiss;
 mod palette;
 mod paste;
 mod pr_clone;
+mod prompt_router;
 mod pull_requests;
 pub(crate) use pr_clone::{PrCloneAwaiting, PrCloneFolderAnswer, PullRequestClone};
 #[cfg(test)]
