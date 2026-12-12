@@ -12,10 +12,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, ListItem, Paragraph};
 
 use super::components::ellipsis::{ellipsize_spans, fit_to_width, pad_to_width};
-use super::components::{Hint, PickerList, labelled_name, modal_hint_line};
-use super::{App, OverlayMouseLayout, PromptState, PullRequestsPrompt, PullRequestsView};
+use super::components::{FocusStep, Hint, PickerList, labelled_name, modal_hint_line, next_focus};
+use super::input::{PaneLayout, contains_point, cursor_from_single_line_click};
+use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
+use super::{
+    App, MouseClickTarget, OverlayMouseLayout, ProjectChooserIntent, PromptState,
+    PullRequestInputFocus, PullRequestsPrompt, PullRequestsView,
+};
 use crate::keybindings::{Action, BindingScope};
 use crate::model::{AgentPr, PrKey, PrState};
+use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
 /// The pull request the band shows, with where it sits in the agent's order.
 pub(crate) struct BandPr<'a> {
@@ -895,6 +901,264 @@ impl App {
         };
         super::render::right_align_line(left, right, u16::try_from(width).unwrap_or(u16::MAX), 2)
     }
+    pub(super) fn handle_pull_request_input_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
+        let PromptState::PullRequestInput { focus, .. } = &self.prompt else {
+            return None;
+        };
+        let field_focused = *focus == PullRequestInputFocus::Input;
+        let action = if binding_lookup_is_suppressed(
+            key,
+            if field_focused {
+                crate::app::modal::TextFieldFocus::Field
+            } else {
+                crate::app::modal::TextFieldFocus::Elsewhere
+            },
+            self.extended_keys,
+        ) {
+            None
+        } else {
+            self.bindings.lookup(&key, BindingScope::Dialog)
+        };
+        match modal_key_step(
+            action,
+            key,
+            if field_focused {
+                crate::app::modal::TextFieldFocus::Field
+            } else {
+                crate::app::modal::TextFieldFocus::Elsewhere
+            },
+        ) {
+            ModalKeyStep::Close => {
+                self.prompt = PromptState::None;
+                self.pending_pr_reference = None;
+                self.invalidate_pull_request_resolution();
+            }
+            ModalKeyStep::Confirm if field_focused => self.confirm_pull_request_input(),
+            ModalKeyStep::Confirm => {
+                self.open_pull_request_project_picker();
+            }
+            ModalKeyStep::ActivateFocus if !field_focused => {
+                self.open_pull_request_project_picker();
+            }
+            ModalKeyStep::ActivateFocus => {}
+            ModalKeyStep::MoveFocus(direction) => self.focus_next_pull_request_control(direction),
+            ModalKeyStep::FallThroughToField => {
+                if field_focused
+                    && let PromptState::PullRequestInput { input, .. } = &mut self.prompt
+                {
+                    input.handle_key(key);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    pub(super) fn handle_attach_pull_request_input_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
+        if !matches!(self.prompt, PromptState::AttachPullRequestInput { .. }) {
+            return None;
+        }
+        let action = if binding_lookup_is_suppressed(
+            key,
+            crate::app::modal::TextFieldFocus::Field,
+            self.extended_keys,
+        ) {
+            None
+        } else {
+            self.bindings.lookup(&key, BindingScope::Dialog)
+        };
+        match modal_key_step(action, key, crate::app::modal::TextFieldFocus::Field) {
+            // Back to the Pull requests modal it was opened from, as it was.
+            ModalKeyStep::Close => self.close_attach_pull_request_prompt(),
+            ModalKeyStep::Confirm => self.confirm_attach_pull_request_input(),
+            ModalKeyStep::MoveFocus(_) | ModalKeyStep::ActivateFocus => {}
+            ModalKeyStep::FallThroughToField => {
+                if let PromptState::AttachPullRequestInput { input, .. } = &mut self.prompt {
+                    input.handle_key(key);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    pub(super) fn set_pull_request_cursor_from_mouse(&mut self, column: u16) {
+        let OverlayMouseLayout::PullRequestInput {
+            input: input_area, ..
+        } = self.overlay_layout.active
+        else {
+            return;
+        };
+        if let PromptState::PullRequestInput { input, focus, .. } = &mut self.prompt {
+            // The single-line renderer pads by one leading space.
+            input.cursor =
+                cursor_from_single_line_click(&input.text, input.cursor, input_area, 1, column);
+            // Focus follows the click, or the caret the click just placed would
+            // sit in a field that takes no keystrokes.
+            *focus = PullRequestInputFocus::Input;
+        }
+    }
+
+    pub(super) fn set_attach_pull_request_cursor_from_mouse(&mut self, column: u16) {
+        let OverlayMouseLayout::AttachPullRequestInput { input: input_area } =
+            self.overlay_layout.active
+        else {
+            return;
+        };
+        if let PromptState::AttachPullRequestInput { input, .. } = &mut self.prompt {
+            // The single-line renderer pads by one leading space. No focus to
+            // move: the field is the modal's only control and always has it.
+            input.cursor =
+                cursor_from_single_line_click(&input.text, input.cursor, input_area, 1, column);
+        }
+    }
+
+    /// Confirm on the reference field: with a project chosen this is the
+    /// project-first lookup, otherwise dux resolves the project from the reference.
+    pub(crate) fn confirm_pull_request_input(&mut self) {
+        let (project, raw_input) = match &self.prompt {
+            PromptState::PullRequestInput { project, input, .. } => {
+                (project.clone(), input.text.trim().to_string())
+            }
+            _ => return,
+        };
+        match project {
+            Some(project) => {
+                self.dispatch_pull_request_lookup(project, raw_input);
+            }
+            None => {
+                self.dispatch_pull_request_reference(raw_input);
+            }
+        }
+    }
+
+    /// Confirm on the attach modal's reference field: an empty one is refused in
+    /// place; otherwise the engine's resolve→attach op reports through `drain_events`.
+    pub(crate) fn confirm_attach_pull_request_input(&mut self) {
+        let (session_id, raw_input) = match &self.prompt {
+            PromptState::AttachPullRequestInput {
+                session_id, input, ..
+            } => (session_id.clone(), input.text.trim().to_string()),
+            _ => return,
+        };
+        if raw_input.is_empty() {
+            let has_own_repo = self.attach_pull_request_has_own_repo(&session_id);
+            let msg = if has_own_repo {
+                "Enter a GitHub PR URL, owner/repo#123, or a PR number."
+            } else {
+                "Enter a GitHub PR URL or owner/repo#123."
+            };
+            self.set_error(msg);
+            return;
+        }
+        self.prompt = PromptState::None;
+        match self
+            .engine
+            .dispatch_attach_pull_request(&session_id, &raw_input)
+        {
+            Ok((_op_id, pending)) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+            }
+            Err(err) => self.set_engine_error(&err),
+        }
+    }
+
+    /// The modal's secondary action: hand over to the project selector and come
+    /// back in project-first mode, keeping whatever has been typed.
+    pub(crate) fn open_pull_request_project_picker(&mut self) {
+        let typed = match &self.prompt {
+            PromptState::PullRequestInput { input, .. } => input.text.trim().to_string(),
+            _ => String::new(),
+        };
+        self.pending_pr_reference = if typed.is_empty() { None } else { Some(typed) };
+        // Stepping out to the picker supersedes any resolution still out.
+        self.invalidate_pull_request_resolution();
+        {
+            self.open_project_chooser(ProjectChooserIntent::FromPr);
+        }
+    }
+
+    /// Focus order for the Create-Agent-From-PR modal; the project action is a
+    /// conditional stop, so with a project chosen focus stays in the field.
+    fn focus_next_pull_request_control(&mut self, direction: FocusStep) {
+        let has_project = matches!(
+            self.prompt,
+            PromptState::PullRequestInput {
+                project: Some(_),
+                ..
+            }
+        );
+        if let PromptState::PullRequestInput { focus, .. } = &mut self.prompt {
+            *focus = next_focus(
+                &[
+                    (PullRequestInputFocus::Input, true),
+                    (PullRequestInputFocus::ChooseProject, !has_project),
+                ],
+                *focus,
+                direction,
+            );
+        }
+    }
+
+    /// A click selects a pull request (or branch) row; a second click on the
+    /// same row opens it, as the confirm key does. Headings take no click.
+    pub(super) fn click_pull_request_item(&mut self, index: usize) {
+        let Some(selectable) = self.pull_request_modal_selectable_at(index) else {
+            return;
+        };
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        self.set_pull_requests_cursor(selectable);
+        if double_click {
+            self.open_selected_pull_request();
+        }
+    }
+
+    /// Answer one mouse event against a pending press on the pull-request banner,
+    /// opening on release inside the same band, as the web banner's anchor does.
+    pub(super) fn handle_pending_pr_banner_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let Some(pressed) = self.pending_pr_banner_press else {
+            return false;
+        };
+        match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.pending_pr_banner_press = None;
+                if self.mouse_layout.pr_banner == Some(pressed)
+                    && contains_point(pressed, mouse.column, mouse.row)
+                {
+                    self.open_current_pr_in_browser();
+                }
+                true
+            }
+            // The drag belongs to the gesture: it is how a user slides off the
+            // band to cancel, and it must not start anything else on the way.
+            MouseEventKind::Drag(MouseButton::Left) => true,
+            // A new press, or the wrong button coming up, means the release
+            // this record waited for is never arriving.
+            MouseEventKind::Down(_) | MouseEventKind::Up(_) => {
+                self.pending_pr_banner_press = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// A left press on the band, whatever modifiers are held, arms the open for
+    /// its release, and nothing of it is forwarded to the child.
+    pub(super) fn handle_pr_banner_press(&mut self, mouse: MouseEvent, layout: PaneLayout) -> bool {
+        if layout == PaneLayout::Windowed
+            && let Some(band) = self.mouse_layout.pr_banner
+            && contains_point(band, mouse.column, mouse.row)
+        {
+            self.last_mouse_click = None;
+            self.pending_pr_banner_press = Some(band);
+            return true;
+        }
+        false
+    }
 }
 
 /// "first seen Nov 3, 14:02" in local time, from the RFC 3339 the branch list
@@ -916,11 +1180,19 @@ fn first_seen_words(at: Option<&str>) -> String {
 mod tests {
     use super::*;
     use crate::app::FocusPane;
-    use crate::app::test_support::{default_bindings, found_pr, screen, test_app};
+    use crate::app::TextInput;
+    use crate::app::test_support::{
+        click_band, default_bindings, forwarded_echo, found_pr, install_mouse_forward_child,
+        install_mouse_layout, install_pr_banner, key, mouse, nothing_opened, opened_url,
+        recording_opener, reference_first_modal, register_pr_lookup_op, resolved,
+        resolved_pull_request, screen, test_app, wait_for_status,
+    };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use dux_core::worker::WorkerEvent;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use std::sync::Arc;
 
     /// Three pull requests on the fixture agent in a known automatic order:
     /// #418 open and newest, acme/infra#77 open and attached, #415 merged.
@@ -1622,6 +1894,533 @@ mod tests {
             }),
             "TUI status line must carry prose segments for chips: {:?}",
             app.status.snapshot()
+        );
+    }
+    /// A left click anywhere on the coloured band opens the pull request, the
+    /// way the web banner is one link across the whole strip. The gesture is
+    /// dux's own chrome: no focus moves, and a mouse-tracking child sees
+    /// nothing of it.
+    #[test]
+    fn a_left_click_on_the_pr_banner_opens_the_pull_request() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        let url = install_pr_banner(&mut app);
+        app.focus = FocusPane::Left;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 19));
+        nothing_opened(&rx);
+        assert!(
+            app.pending_pr_banner_press.is_some(),
+            "the press arms the gesture; the release is what opens"
+        );
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 19));
+
+        assert_eq!(opened_url(&rx), url);
+        assert_eq!(app.focus, FocusPane::Left, "the press moves no focus");
+        assert_eq!(
+            app.center_mouse_forward, None,
+            "the band is not the child's grid"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let rendered = forwarded_echo(&app);
+        assert!(
+            !rendered.contains("[<"),
+            "nothing about the banner reaches the child; got {rendered:?}"
+        );
+        let message = wait_for_status(&mut app, "Opened PR");
+        assert!(
+            message.contains("owner/repo#42"),
+            "the outcome names the pull request; got {message:?}"
+        );
+    }
+
+    /// A launcher that cannot start is reported on the same keyed status the
+    /// palette command uses, naming the address so it can be copied by hand.
+    #[test]
+    fn a_banner_press_reports_a_launcher_that_will_not_start() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        let url = install_pr_banner(&mut app);
+        app.url_opener = Arc::new(|_url: &str| Err(anyhow::anyhow!("no such file or directory")));
+
+        click_band(&mut app, 30, 19);
+
+        let message = wait_for_status(&mut app, "Could not open");
+        assert!(
+            message.contains(&url) && message.contains("no such file or directory"),
+            "the failure names the address and the error; got {message:?}"
+        );
+    }
+
+    /// A press that slides off the band before the button comes up opens
+    /// nothing, the way letting go beside a link in a browser does.
+    #[test]
+    fn a_press_that_slides_off_the_band_opens_nothing() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+        let rx = recording_opener(&mut app);
+        install_pr_banner(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 19));
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 30, 12));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 12));
+
+        nothing_opened(&rx);
+        assert!(app.pending_pr_banner_press.is_none(), "the record is spent");
+    }
+
+    /// A lookup that answers after the user started another one by pasting a
+    /// link opens nothing: they stopped waiting for the first when they pasted.
+    #[test]
+    fn a_lookup_that_answers_after_a_link_lookup_started_opens_nothing() {
+        let mut app = test_app(default_bindings());
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+
+        // The user pastes a link while that lookup is still out, which starts a
+        // lookup of its own.
+        app.open_new_agent_from_pr_prompt();
+        reference_first_modal(&mut app, "acme/widget#1");
+        app.confirm_pull_request_input();
+        assert!(
+            app.pending_pr_reference_op.is_some(),
+            "test premise: the paste started a lookup"
+        );
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the paste closed the modal"
+        );
+
+        // The older lookup's answer lands, carrying its own key.
+        app.apply_reaction(dux_core::engine::EventReaction::OpenNewAgentPromptForPr {
+            pr: Box::new(resolved_pull_request(&project, 42, "feature/second")),
+            status_op_id: Some(op_id),
+        });
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the lookup the user walked away from must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// A lookup by link that ends without starting a project lookup leaves
+    /// nothing behind: a later answer to a lookup this screen did not start
+    /// still opens its prompt.
+    #[test]
+    fn a_link_lookup_that_ends_leaves_a_later_foreign_answer_free_to_open() {
+        type EndLinkLookup = fn(&mut App);
+        let endings: [(&str, EndLinkLookup); 2] = [
+            ("was invalidated", |app| {
+                app.invalidate_pull_request_resolution();
+            }),
+            ("failed", |app| {
+                // Restamped so the real resolution worker's own reply is stale
+                // and cannot race this one.
+                app.pending_pr_reference_op = Some("generation-1".to_string());
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestReferenceResolved {
+                        raw_input: "acme/widget#1".to_string(),
+                        repository: "acme/widget".to_string(),
+                        result: Err("gh api failed".to_string()),
+                        offer: None,
+                        clone_unavailable: None,
+                        status_op_id: Some("generation-1".to_string()),
+                    })
+                    .expect("queue the failure");
+                app.drain_events();
+            }),
+        ];
+        let answers: [(&str, Option<&str>); 2] = [
+            ("an answer with no id", None),
+            ("an answer from the browser", Some("op-from-the-browser")),
+        ];
+        for (ending, end) in endings {
+            for (answer, status_op_id) in answers {
+                let mut app = test_app(default_bindings());
+                app.engine.github_integration_enabled = true;
+                app.engine.gh_status = dux_core::model::GhStatus::Available;
+                let project = app.engine.projects[0].clone();
+                app.open_new_agent_from_pr_prompt();
+                reference_first_modal(&mut app, "acme/widget#1");
+                app.confirm_pull_request_input();
+                assert!(
+                    app.pending_pr_reference_op.is_some(),
+                    "test premise: the paste started a lookup"
+                );
+                end(&mut app);
+                assert!(
+                    app.pending_pr_reference_op.is_none(),
+                    "test premise: the link lookup {ending}"
+                );
+                assert!(
+                    matches!(app.prompt, PromptState::None),
+                    "test premise: nothing is open once the link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+
+                app.engine
+                    .worker_tx
+                    .send(WorkerEvent::PullRequestResolved {
+                        result: Ok(resolved_pull_request(&project, 42, "feature/later")),
+                        status_op_id: status_op_id.map(str::to_string),
+                    })
+                    .expect("send the later answer");
+                app.drain_events();
+
+                assert!(
+                    matches!(app.prompt, PromptState::NameNewAgent { .. }),
+                    "{answer} must open its prompt after a link lookup {ending}, got {:?}",
+                    app.prompt
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_number_with_no_project_is_refused_inline_and_the_modal_stays_open() {
+        let mut app = test_app(default_bindings());
+        reference_first_modal(&mut app, "123");
+        app.confirm_pull_request_input();
+
+        let status = app.status.text();
+        assert!(
+            status.contains("does not say which repository"),
+            "a bare number names nothing, and the message must say so: {status}"
+        );
+        assert!(
+            status.contains("choose an existing project"),
+            "and it must point at the way out: {status}"
+        );
+    }
+
+    #[test]
+    fn unreadable_text_is_refused_inline_before_any_worker_runs() {
+        let mut app = test_app(default_bindings());
+        reference_first_modal(&mut app, "not a reference");
+        app.confirm_pull_request_input();
+        assert!(
+            app.status.text().contains("Enter a pull request URL"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn the_secondary_action_reaches_the_project_picker_and_keeps_what_was_typed() {
+        let mut app = test_app(default_bindings());
+        reference_first_modal(&mut app, "acme/widget#7");
+        app.open_pull_request_project_picker();
+
+        assert!(
+            matches!(
+                app.prompt,
+                PromptState::PickProject {
+                    intent: ProjectChooserIntent::FromPr,
+                    ..
+                }
+            ),
+            "the secondary action opens the existing project selector, got {:?}",
+            app.prompt
+        );
+        assert_eq!(app.pending_pr_reference.as_deref(), Some("acme/widget#7"));
+
+        // Picking a project comes back in project-first mode with the reference
+        // still in the field.
+        app.confirm_project_chooser_selection().expect("pick");
+        match &app.prompt {
+            PromptState::PullRequestInput { project, input, .. } => {
+                assert!(
+                    project.is_some(),
+                    "picking a project makes it project-first"
+                );
+                assert_eq!(input.text, "acme/widget#7");
+            }
+            other => panic!("expected the PR modal, got {other:?}"),
+        }
+        assert_eq!(app.pending_pr_reference, None);
+    }
+
+    #[test]
+    fn focus_moves_between_the_field_and_the_secondary_action_only_when_it_is_offered() {
+        let mut app = test_app(default_bindings());
+        reference_first_modal(&mut app, "");
+        app.handle_key(key(KeyCode::Tab)).expect("move focus");
+        assert!(matches!(
+            app.prompt,
+            PromptState::PullRequestInput {
+                focus: crate::app::PullRequestInputFocus::ChooseProject,
+                ..
+            }
+        ));
+        app.handle_key(key(KeyCode::Tab)).expect("move focus back");
+        assert!(matches!(
+            app.prompt,
+            PromptState::PullRequestInput {
+                focus: crate::app::PullRequestInputFocus::Input,
+                ..
+            }
+        ));
+
+        // Project-first: the secondary action is not offered, so focus cannot
+        // leave the field.
+        let project = app.engine.projects[0].clone();
+        app.prompt = PromptState::PullRequestInput {
+            project: Some(project),
+            input: TextInput::new(),
+            focus: crate::app::PullRequestInputFocus::Input,
+        };
+        app.handle_key(key(KeyCode::Tab)).expect("move focus");
+        assert!(matches!(
+            app.prompt,
+            PromptState::PullRequestInput {
+                focus: crate::app::PullRequestInputFocus::Input,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_typed_host_the_policy_does_not_allow_is_refused_before_any_project_is_asked() {
+        let mut app = test_app(default_bindings());
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        app.engine
+            .set_github_host_policy(dux_core::gh::GithubHostPolicy::Hosts(
+                ["github.com".to_string()].into_iter().collect(),
+            ));
+        reference_first_modal(&mut app, "https://gitlab.com/acme/widget/pull/1");
+        app.confirm_pull_request_input();
+
+        let status = app.status.text();
+        assert!(
+            status.contains("gitlab.com"),
+            "the real problem is the host, and the first message must say so: {status}"
+        );
+        assert!(
+            status.contains("gh auth login"),
+            "and point at the fix: {status}"
+        );
+        assert!(
+            !status.contains("No project"),
+            "sending the user to the project picker first buries the real error: {status}"
+        );
+        assert!(
+            matches!(app.prompt, PromptState::PullRequestInput { .. }),
+            "the modal stays open so the reference can be corrected in place, got {:?}",
+            app.prompt
+        );
+        assert!(
+            app.pending_pr_reference_op.is_none(),
+            "no worker was started"
+        );
+    }
+
+    #[test]
+    fn a_resolution_the_user_walked_away_from_lands_on_nothing() {
+        // Submit a reference, cancel while it is still out, open a new modal
+        // for a different one, and only then let the first answer arrive.
+        // Nothing can recall a reply already in flight, so the only defence is
+        // that it no longer matches the generation this screen is waiting for.
+        let mut app = test_app(default_bindings());
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        let project = app.engine.projects[0].clone();
+
+        reference_first_modal(&mut app, "acme/widget#1");
+        app.confirm_pull_request_input();
+        let stale_op = app
+            .pending_pr_reference_op
+            .clone()
+            .expect("the first submit stamps a generation");
+
+        // Cancel, then open a new dialog for a different reference.
+        app.handle_key(key(KeyCode::Esc)).expect("cancel");
+        assert!(matches!(app.prompt, PromptState::None));
+        app.open_new_agent_from_pr_prompt();
+        reference_first_modal(&mut app, "acme/gadget#2");
+
+        // Now the first resolution finally answers, with a project it matched.
+        // Queued on the real worker channel and drained by the real loop, so
+        // the guard is exercised where it actually sits.
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestReferenceResolved {
+                raw_input: "acme/widget#1".to_string(),
+                repository: "acme/widget".to_string(),
+                result: Ok(resolved(vec![project])),
+                offer: None,
+                clone_unavailable: None,
+                status_op_id: Some(stale_op),
+            })
+            .expect("queue the late reply");
+        app.drain_events();
+
+        assert!(
+            app.dispatched_pr_lookups.is_empty(),
+            "a superseded answer must not create anything: {:?}",
+            app.dispatched_pr_lookups
+        );
+        assert!(
+            matches!(app.prompt, PromptState::PullRequestInput { .. }),
+            "and it must not close the dialog the user is now looking at, got {:?}",
+            app.prompt
+        );
+        match &app.prompt {
+            PromptState::PullRequestInput { input, .. } => {
+                assert_eq!(input.text, "acme/gadget#2", "nor replace what they typed");
+            }
+            other => panic!("expected the PR modal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_project_first_path_still_dispatches_the_lookup_unchanged() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.begin_pr_agent_for_project(project);
+        match &app.prompt {
+            PromptState::PullRequestInput { project, .. } => {
+                assert!(
+                    project.is_some(),
+                    "the project menu path stays project-first"
+                );
+            }
+            other => panic!("expected the PR modal, got {other:?}"),
+        }
+        if let PromptState::PullRequestInput { input, .. } = &mut app.prompt {
+            input.set_text("123".to_string());
+        }
+        app.confirm_pull_request_input();
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "a bare number with a project chosen goes to the lookup exactly as before"
+        );
+    }
+
+    #[test]
+    fn mouse_click_pull_request_input_moves_caret_to_the_clicked_column() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.prompt = PromptState::PullRequestInput {
+            focus: crate::app::PullRequestInputFocus::Input,
+            project: Some(project),
+            input: TextInput::with_text("https://x/pull/12".to_string()),
+        };
+
+        // The rect only exists once the modal has rendered, and the click
+        // coordinate is derived FROM that rect, never from a string index,
+        // which would read the wrong cell once box drawing is in play.
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+
+        let OverlayMouseLayout::PullRequestInput { input, .. } = app.overlay_layout.active else {
+            panic!(
+                "the PR modal must publish its input rect, got {:?}",
+                app.overlay_layout.active
+            );
+        };
+
+        // The field renders one leading space, so text character N sits at
+        // inner.x + 1 + N.
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            input.x + 1 + 4,
+            input.y,
+        ));
+
+        match &app.prompt {
+            PromptState::PullRequestInput { input, .. } => assert_eq!(input.cursor, 4),
+            other => panic!("expected pull-request prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn confirm_attach_pull_request_shows_engine_refusal_through_set_engine_error() {
+        use crate::statusline::StatusTone;
+        use dux_core::prose::ProseSegment;
+
+        let mut app = test_app(default_bindings());
+        let mut standalone = app.selected_session().expect("selected session").clone();
+        standalone.id = "s-solo".to_string();
+        standalone.slot_tab_id = "s-solo-slot".to_string();
+        standalone.title = Some("solo".to_string());
+        standalone.workspace =
+            dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: "/tmp/solo".to_string(),
+                origin: dux_core::model::FolderOrigin::Chosen,
+            });
+        app.engine.sessions.push(standalone);
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+
+        let back = || crate::app::PullRequestsPrompt {
+            session_id: "s-solo".to_string(),
+            view: crate::app::PullRequestsView::PullRequests,
+            cursor: 0,
+            show_hidden: false,
+        };
+        let mut input = TextInput::default();
+        input.set_text("#42".to_string());
+        app.prompt = PromptState::AttachPullRequestInput {
+            session_id: "s-solo".to_string(),
+            input,
+            back: back(),
+        };
+        let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
+        app.confirm_attach_pull_request_input();
+        assert_eq!(
+            crate::app::ENGINE_REFUSAL_STATUS_CALLS.get(),
+            calls_before + 1,
+            "confirming a refused PR attach must show the refusal through the shared helper"
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("attach PR refusal status");
+        let segments = status_text
+            .segments()
+            .expect("attach PR refusal must carry prose segments");
+        assert!(
+            segments.contains(&ProseSegment::Name {
+                name: "solo".to_string(),
+                quoted: true,
+            }),
+            "agent name must be a chip segment: {segments:?}"
+        );
+
+        // Plain error (gh disabled) falls through to plain status text.
+        app.engine.github_integration_enabled = false;
+        let mut input = TextInput::default();
+        input.set_text("#42".to_string());
+        app.prompt = PromptState::AttachPullRequestInput {
+            session_id: "s-solo".to_string(),
+            input,
+            back: back(),
+        };
+        let calls_before = crate::app::ENGINE_REFUSAL_STATUS_CALLS.get();
+        app.confirm_attach_pull_request_input();
+        assert_eq!(
+            crate::app::ENGINE_REFUSAL_STATUS_CALLS.get(),
+            calls_before + 1,
+            "confirming a failed PR attach must route plain errors through the shared helper"
+        );
+        assert_eq!(app.status.tone(), StatusTone::Error);
+        assert!(
+            app.status.text().contains("GitHub integration"),
+            "{}",
+            app.status.text()
         );
     }
 }
