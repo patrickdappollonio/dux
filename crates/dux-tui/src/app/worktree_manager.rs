@@ -9,12 +9,16 @@
 
 use super::{
     App, ConfirmAnswer, ConfirmDeleteLeftoverFolderPrompt, ConfirmDeleteWorktreePrompt,
-    DeleteWorktreeFocus, FullscreenOverlay, InputTarget, LeftoverFolderAction,
-    LeftoverFolderActionsPrompt, ManageWorktreesPrompt, ManagerSelection, ProjectActionsPrompt,
-    PromptState, WorktreesFinalOutcome,
+    CreateAgentRequest, DeleteWorktreeFocus, FullscreenOverlay, InputTarget, LeftoverFolderAction,
+    LeftoverFolderActionsPrompt, Listing, ManageWorktreeVisualRow, ManageWorktreesPrompt,
+    ManagerSelection, MouseClickTarget, ProjectActionsPrompt, ProjectWorktreeVisualRow,
+    PromptState, WorktreesFinalOutcome, manage_worktree_visual_rows, manager_selectable_rows,
+    project_worktree_visual_rows, selectable_project_worktree_indices,
 };
+use crate::keybindings::{Action, BindingScope};
 use crate::model::Project;
 use crate::statusline::StatusTone;
+use crossterm::event::KeyEvent;
 
 impl App {
     /// Per-project body for `ManageWorktrees`: opens the manager and spawns the
@@ -367,6 +371,357 @@ impl App {
         let reaction = self.engine.spawn_status_op(op, move || ticket.run());
         self.apply_reaction(reaction);
     }
+
+    /// Close the worktree manager, back onto the action list it was opened
+    /// from.
+    pub(super) fn close_worktree_manager(&mut self) {
+        let return_to = match &mut self.prompt {
+            PromptState::ManageWorktrees(prompt) => prompt.return_to.take(),
+            _ => None,
+        };
+        self.prompt = PromptState::None;
+        self.return_to_project_actions(return_to);
+    }
+
+    pub(super) fn handle_pick_editor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        let PromptState::PickEditor {
+            editors, selected, ..
+        } = &mut self.prompt
+        else {
+            return None;
+        };
+        match self.bindings.lookup(&key, BindingScope::Palette) {
+            Some(Action::CloseOverlay) => {
+                self.prompt = PromptState::None;
+                // The picker's instruction goes with the picker.
+                self.clear_prompt_hint();
+            }
+            Some(Action::MoveDown) if *selected + 1 < editors.len() => *selected += 1,
+            Some(Action::MoveUp) if *selected > 0 => *selected -= 1,
+            Some(Action::Confirm) => self.open_selected_pick_editor(),
+            _ => {}
+        }
+        Some(false)
+    }
+
+    pub(super) fn handle_manage_worktrees_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        let PromptState::ManageWorktrees(prompt) = &mut self.prompt else {
+            return None;
+        };
+        // Selection skips rows that cannot be acted on.
+        match self.bindings.lookup(&key, BindingScope::Palette) {
+            Some(Action::CloseOverlay) => self.close_worktree_manager(),
+            Some(Action::MoveDown) => {
+                let selectable = manager_selectable_rows(&prompt.entries, &prompt.leftovers);
+                if let Some(current) = prompt.selected
+                    && let Some(position) = selectable.iter().position(|row| *row == current)
+                    && let Some(next) = selectable.get(position + 1)
+                {
+                    prompt.selected = Some(*next);
+                } else if prompt.selected.is_none() {
+                    prompt.selected = selectable.into_iter().next();
+                }
+            }
+            Some(Action::MoveUp) => {
+                let selectable = manager_selectable_rows(&prompt.entries, &prompt.leftovers);
+                if let Some(current) = prompt.selected
+                    && let Some(position) = selectable.iter().position(|row| *row == current)
+                    && position > 0
+                {
+                    prompt.selected = Some(selectable[position - 1]);
+                } else if prompt.selected.is_none() {
+                    prompt.selected = selectable.into_iter().next();
+                }
+            }
+            Some(Action::Confirm) => self.activate_manager_selection(),
+            _ => {}
+        }
+        Some(false)
+    }
+
+    pub(super) fn handle_leftover_folder_actions_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> Option<bool> {
+        let PromptState::LeftoverFolderActions(prompt) = &mut self.prompt else {
+            return None;
+        };
+        let rows = prompt.actions.len();
+        match self.bindings.lookup(&key, BindingScope::Palette) {
+            Some(Action::CloseOverlay) => self.close_leftover_folder_actions(),
+            Some(Action::MoveDown) if prompt.selected + 1 < rows => prompt.selected += 1,
+            Some(Action::MoveUp) if prompt.selected > 0 => prompt.selected -= 1,
+            Some(Action::Confirm) => self.activate_leftover_folder_action(),
+            _ => {}
+        }
+        Some(false)
+    }
+
+    pub(super) fn handle_pick_project_worktree_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
+        let PromptState::PickProjectWorktree(prompt) = &mut self.prompt else {
+            return None;
+        };
+        match self.bindings.lookup(&key, BindingScope::Palette) {
+            Some(Action::CloseOverlay) => self.prompt = PromptState::None,
+            Some(Action::MoveDown) => {
+                let selectable = selectable_project_worktree_indices(&prompt.entries);
+                if let Some(current) = prompt.selected
+                    && let Some(position) = selectable.iter().position(|idx| *idx == current)
+                    && let Some(next) = selectable.get(position + 1)
+                {
+                    prompt.selected = Some(*next);
+                } else if prompt.selected.is_none() {
+                    prompt.selected = selectable.into_iter().next();
+                }
+            }
+            Some(Action::MoveUp) => {
+                let selectable = selectable_project_worktree_indices(&prompt.entries);
+                if let Some(current) = prompt.selected
+                    && let Some(position) = selectable.iter().position(|idx| *idx == current)
+                    && position > 0
+                {
+                    prompt.selected = Some(selectable[position - 1]);
+                } else if prompt.selected.is_none() {
+                    prompt.selected = selectable.into_iter().next();
+                }
+            }
+            Some(Action::Confirm) => self.open_selected_project_worktree_agent_prompt(),
+            _ => {}
+        }
+        Some(false)
+    }
+
+    fn set_pick_editor_selection(&mut self, index: usize) {
+        let count = match &self.prompt {
+            PromptState::PickEditor { editors, .. } => editors.len(),
+            _ => 0,
+        };
+        if count == 0 {
+            return;
+        }
+        if let PromptState::PickEditor { selected, .. } = &mut self.prompt {
+            *selected = index.min(count.saturating_sub(1));
+        }
+    }
+
+    fn open_selected_pick_editor(&mut self) {
+        let (editor, worktree, label) = if let PromptState::PickEditor {
+            session_label,
+            worktree_path,
+            editors,
+            selected,
+        } = &self.prompt
+        {
+            (
+                editors.get(*selected).cloned(),
+                worktree_path.clone(),
+                session_label.clone(),
+            )
+        } else {
+            return;
+        };
+        self.prompt = PromptState::None;
+        // The picker's instruction goes with the picker, so whatever the open
+        // says takes the line rather than queueing behind it.
+        self.clear_prompt_hint();
+        if let Some(editor) = editor
+            && let Err(e) = self.open_worktree_in_editor(&worktree, &label, &editor)
+        {
+            self.set_error(format!("{e:#}"));
+        }
+    }
+
+    /// Land the manager's cursor on a clicked selectable row, ignoring headers,
+    /// empty rows and rows an agent holds; returns whether it landed.
+    fn set_manage_worktree_selection_from_visual_row(&mut self, visual_index: usize) -> bool {
+        let selection = match &self.prompt {
+            PromptState::ManageWorktrees(prompt) => {
+                let rows = manage_worktree_visual_rows(
+                    &prompt.entries,
+                    &prompt.leftovers,
+                    if prompt.loading {
+                        Listing::Loading
+                    } else {
+                        Listing::Loaded
+                    },
+                    prompt.error.as_deref(),
+                );
+                rows.get(visual_index).and_then(|row| match row {
+                    ManageWorktreeVisualRow::Entry(index)
+                        if prompt.entries.get(*index).is_some_and(
+                            dux_core::worktree_manager::ManagedWorktree::is_removable,
+                        ) =>
+                    {
+                        Some(ManagerSelection::Worktree(*index))
+                    }
+                    ManageWorktreeVisualRow::Leftover(index) => {
+                        Some(ManagerSelection::Leftover(*index))
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let Some(selection) = selection else {
+            return false;
+        };
+        if let PromptState::ManageWorktrees(prompt) = &mut self.prompt {
+            prompt.selected = Some(selection);
+        }
+        true
+    }
+
+    fn set_project_worktree_selection_from_visual_row(&mut self, visual_index: usize) {
+        let entry_index = match &self.prompt {
+            PromptState::PickProjectWorktree(prompt) => {
+                let rows = project_worktree_visual_rows(
+                    &prompt.entries,
+                    if prompt.loading {
+                        Listing::Loading
+                    } else {
+                        Listing::Loaded
+                    },
+                    prompt.error.as_deref(),
+                );
+                rows.get(visual_index).and_then(|row| match row {
+                    ProjectWorktreeVisualRow::Entry(index)
+                        if prompt
+                            .entries
+                            .get(*index)
+                            .is_some_and(dux_core::worker::ProjectWorktreeEntry::is_selectable) =>
+                    {
+                        Some(*index)
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let Some(entry_index) = entry_index else {
+            return;
+        };
+        if let PromptState::PickProjectWorktree(prompt) = &mut self.prompt {
+            prompt.selected = Some(entry_index);
+        }
+    }
+
+    fn open_selected_project_worktree_agent_prompt(&mut self) {
+        let (project, entry) = match &self.prompt {
+            PromptState::PickProjectWorktree(prompt) => {
+                let Some(selected) = prompt.selected else {
+                    self.set_error("No available worktree is selected.");
+                    return;
+                };
+                let Some(entry) = prompt.entries.get(selected).cloned() else {
+                    self.set_error("No available worktree is selected.");
+                    return;
+                };
+                if !entry.is_selectable() {
+                    self.set_error("That worktree already has an agent.");
+                    return;
+                }
+                (prompt.project.clone(), entry)
+            }
+            _ => return,
+        };
+
+        let request = if entry.is_external() {
+            CreateAgentRequest::ForkExternalWorktree {
+                project,
+                source_worktree_path: entry.path.clone(),
+                source_label: entry.display_name(),
+                source_branch: entry.branch_name.clone(),
+                custom_name: Some(entry.display_name()),
+            }
+        } else {
+            // A detached managed worktree has no branch to name the agent
+            // after: the list's "detached <sha>" stand-in is a row label, not a
+            // branch. Refuse with the engine's sentence, which its own create
+            // step would otherwise only say after the name is typed.
+            if entry.branch.is_none() {
+                self.set_error(dux_core::route_checks::no_branch_checked_out_prose(
+                    &entry.path.to_string_lossy(),
+                ));
+                return;
+            }
+            let managed_root = self.engine.paths.worktrees_root.join(&project.name);
+            let default_name = entry
+                .path
+                .strip_prefix(&managed_root)
+                .ok()
+                .map(|relative| relative.to_string_lossy().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| entry.display_name());
+            CreateAgentRequest::ExistingManagedWorktree {
+                project,
+                worktree_path: entry.path.clone(),
+                branch_name: entry.branch_name.clone(),
+                custom_name: Some(default_name),
+            }
+        };
+        {
+            self.open_name_new_agent_prompt_for_request(request);
+        }
+    }
+
+    /// The worktree manager's two "also delete the branch" boxes: the
+    /// worktree removal's and the left-over folder delete's.
+    pub(super) fn toggle_worktree_manager_branch_box(&mut self) {
+        match &mut self.prompt {
+            PromptState::ConfirmDeleteWorktree(prompt) if prompt.has_branch_checkbox() => {
+                prompt.delete_branch = !prompt.delete_branch;
+                prompt.focus = DeleteWorktreeFocus::Checkbox;
+            }
+            PromptState::ConfirmDeleteLeftoverFolder(prompt) if prompt.has_branch_checkbox() => {
+                prompt.delete_branches = !prompt.delete_branches;
+                prompt.focus = DeleteWorktreeFocus::Checkbox;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn click_editor_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        self.set_pick_editor_selection(index);
+        if double_click {
+            self.open_selected_pick_editor();
+        }
+    }
+
+    pub(super) fn click_project_worktree_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        self.set_project_worktree_selection_from_visual_row(index);
+        if double_click {
+            self.open_selected_project_worktree_agent_prompt();
+        }
+    }
+
+    pub(super) fn click_manage_worktree_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        let landed = self.set_manage_worktree_selection_from_visual_row(index);
+        if landed && double_click {
+            self.activate_manager_selection();
+        }
+    }
+
+    /// A click on a left-over folder's action row selects it; a double click
+    /// runs it, like every other picker.
+    pub(super) fn click_leftover_folder_action_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        let PromptState::LeftoverFolderActions(prompt) = &mut self.prompt else {
+            return;
+        };
+        if index >= prompt.actions.len() {
+            return;
+        }
+        prompt.selected = index;
+        if double_click {
+            self.activate_leftover_folder_action();
+        }
+    }
 }
 
 /// The final for a manager removal failure, sharing the worktree-manager prose
@@ -479,10 +834,12 @@ fn leftover_removal_final(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{default_bindings, test_app};
-    use crate::app::{
-        Listing, ManageWorktreeVisualRow, manage_worktree_visual_rows, removable_worktree_indices,
+    use crate::app::test_support::{
+        default_bindings, install_pick_editor_overlay, mouse, test_app,
     };
+    use crate::app::{PickProjectWorktreePrompt, ProjectWorktreeEntry, removable_worktree_indices};
+    use crate::editor::{DetectedEditor, EditorKind};
+    use crossterm::event::{MouseButton, MouseEventKind};
     use dux_core::worktree_manager::ManagedWorktree;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::path::PathBuf;
@@ -1973,5 +2330,301 @@ mod tests {
             "expected {path:?} as a chip in {:?}",
             prose.segments()
         );
+    }
+
+    /// Confirming the editor picker must take its instruction off the line in the
+    /// same act, not a frame later when the run loop's backstop notices. The
+    /// outcome of the very thing the instruction was describing is what goes
+    /// there next, and on a queued line it would otherwise wait behind it.
+    #[test]
+    fn confirming_the_editor_picker_puts_its_outcome_on_the_line_at_once() {
+        // Deliberately the SUCCESS path, with a harmless real binary standing in
+        // for an editor. A failure would prove nothing here: an error pre-empts
+        // and drops the waiting infos, so it would take the instruction off the
+        // line whether or not this path clears it. Only a success queues, and a
+        // success is where the user would have read "Choose an editor" for six
+        // seconds after already choosing one.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::PickEditor {
+            session_label: "agent-branch".to_string(),
+            worktree_path: dir.path().to_string_lossy().to_string(),
+            editors: vec![dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::VsCode,
+                label: "Visual Studio Code",
+                config_key: "vscode",
+                command: "true".to_string(),
+            }],
+            selected: 0,
+        };
+        app.set_prompt_hint("Choose an editor and press Enter to open the selected worktree.");
+        assert!(app.status.message().contains("Choose an editor"));
+
+        app.open_selected_pick_editor();
+
+        assert!(matches!(app.prompt, PromptState::None), "the picker closes");
+        let message = app.status.message();
+        assert!(
+            message.contains("Opened agent"),
+            "the outcome is on the line with no tick in between: {message}"
+        );
+    }
+
+    #[test]
+    fn external_worktree_default_name_overrides_randomized_default() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default = true;
+        let project = app.engine.projects[0].clone();
+        let worktree_path = PathBuf::from("/tmp/external-checkout");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path,
+                branch_name: "feature".to_string(),
+                branch: Some("feature".to_string()),
+                is_managed_by_dux: false,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                randomize_name,
+                randomized_name,
+                ..
+            } => {
+                assert_eq!(input.text, "external-checkout");
+                assert!(!*randomize_name);
+                assert!(randomized_name.is_none());
+            }
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn managed_worktree_default_name_overrides_randomized_default() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default = true;
+        let project = app.engine.projects[0].clone();
+        let worktree_path = app
+            .engine
+            .paths
+            .worktrees_root
+            .join("demo")
+            .join("managed-name");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path,
+                branch_name: "feature/other-name".to_string(),
+                branch: Some("feature/other-name".to_string()),
+                is_managed_by_dux: true,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                randomize_name,
+                randomized_name,
+                ..
+            } => {
+                assert_eq!(input.text, "managed-name");
+                assert!(!*randomize_name);
+                assert!(randomized_name.is_none());
+            }
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mouse_click_pick_editor_row_selects_then_double_click_opens_editor() {
+        let mut app = test_app(default_bindings());
+        std::fs::create_dir_all(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        )
+        .expect("worktree");
+        app.prompt = PromptState::PickEditor {
+            session_label: "agent-branch".to_string(),
+            worktree_path: app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session")
+                .to_string(),
+            editors: vec![DetectedEditor {
+                kind: EditorKind::VsCode,
+                label: "VS Code",
+                config_key: "vscode",
+                command: "true".to_string(),
+            }],
+            selected: 0,
+        };
+        install_pick_editor_overlay(&mut app, 1);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, 8));
+        assert!(matches!(
+            app.prompt,
+            PromptState::PickEditor { selected: 0, .. }
+        ));
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, 8));
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(app.status.text().contains("Opened agent"));
+    }
+
+    /// A worktree with a detached HEAD is refused with the engine's own
+    /// sentence, so no agent is named after the list's "detached <sha>" label.
+    #[test]
+    fn selecting_a_detached_worktree_is_refused_with_the_engines_sentence() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree_path = app
+            .engine
+            .paths
+            .worktrees_root
+            .join("demo")
+            .join("detached");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path.clone(),
+                branch_name: "detached 1234abc".to_string(),
+                branch: None,
+                is_managed_by_dux: true,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_eq!(
+            app.status.text(),
+            dux_core::route_checks::no_branch_checked_out_prose(&worktree_path.to_string_lossy())
+                .plain()
+        );
+        let (_, _, refusal) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal status");
+        let segments = refusal
+            .segments()
+            .expect("the refusal must keep the engine's prose");
+        assert!(
+            segments.contains(&dux_core::prose::ProseSegment::Name {
+                name: worktree_path.to_string_lossy().into_owned(),
+                quoted: false,
+            }),
+            "the worktree must be drawn as a name chip: {segments:?}"
+        );
+        assert!(
+            matches!(app.prompt, PromptState::PickProjectWorktree(_)),
+            "the picker stays open, with no agent named after the stand-in"
+        );
+    }
+
+    #[test]
+    fn selecting_external_worktree_opens_name_prompt_with_fork_request() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree_path = PathBuf::from("/tmp/external-checkout");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path.clone(),
+                branch_name: "feature".to_string(),
+                branch: Some("feature".to_string()),
+                is_managed_by_dux: false,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        match &app.prompt {
+            PromptState::NameNewAgent { request, input, .. } => match request {
+                CreateAgentRequest::ForkExternalWorktree {
+                    source_worktree_path,
+                    source_branch,
+                    ..
+                } => {
+                    assert_eq!(source_worktree_path, &worktree_path);
+                    assert_eq!(source_branch, "feature");
+                    assert_eq!(input.text, "external-checkout");
+                }
+                other => panic!("expected ForkExternalWorktree request, got {other:?}"),
+            },
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn selecting_managed_orphan_worktree_opens_name_prompt() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let worktree_path = app.engine.paths.worktrees_root.join("demo").join("orphan");
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: worktree_path.clone(),
+                branch_name: "orphan".to_string(),
+                branch: Some("orphan".to_string()),
+                is_managed_by_dux: true,
+                existing_session_id: None,
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: Some(0),
+            error: None,
+        });
+
+        app.open_selected_project_worktree_agent_prompt();
+
+        match &app.prompt {
+            PromptState::NameNewAgent { request, input, .. } => match request {
+                CreateAgentRequest::ExistingManagedWorktree {
+                    project,
+                    worktree_path: selected_path,
+                    branch_name,
+                    ..
+                } => {
+                    assert_eq!(project.id, app.engine.projects[0].id);
+                    assert_eq!(selected_path, &worktree_path);
+                    assert_eq!(branch_name, "orphan");
+                    assert_eq!(input.text, "orphan");
+                }
+                other => panic!("expected ExistingManagedWorktree request, got {other:?}"),
+            },
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
     }
 }

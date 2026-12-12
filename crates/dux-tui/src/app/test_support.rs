@@ -3202,3 +3202,11 @@ pub(crate) fn wait_for_paste_echo(app: &crate::app::App, needle: &str) -> String
     }
     panic!("the child never echoed {needle:?}; grid was: {rendered:?}");
 }
+
+pub(crate) fn install_pick_editor_overlay(app: &mut App, items: usize) {
+    app.overlay_layout.active = OverlayMouseLayout::PickEditor {
+        list: Rect::new(19, 8, 62, 6),
+        items,
+        offset: 0,
+    };
+}
