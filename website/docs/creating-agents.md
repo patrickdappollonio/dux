@@ -52,7 +52,7 @@ local config behave exactly as they do in the main checkout.
 ## Naming an agent
 
 Every creation path that makes a branch ends at a naming prompt, and there the name IS
-the branch name. Any name git accepts for a branch works, so a pull request's head branch
+the branch name. Nearly any name git accepts for a branch works, so a pull request's head branch
 can almost always name its agent, whatever it is called:
 
 - **Refused as you type:** spaces become dashes, and the characters git never allows in a
@@ -1026,7 +1026,7 @@ nothing and leaves the folder untouched.
   Notes! (2026)` becomes `My-Notes-2026`). A folder with nothing usable in its name gives
   `standalone-agent`. The same happens when you clear the name later when renaming.
 - **Typed:** it follows the same rules as any agent's name, even though no branch is
-  created: any name git accepts for a branch, with spaces becoming dashes as you type.
+  created: nearly any name git accepts for a branch, with spaces becoming dashes as you type.
   See [Naming an agent](#naming-an-agent).
 
 What a standalone agent does NOT have:
