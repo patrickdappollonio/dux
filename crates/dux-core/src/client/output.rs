@@ -6,11 +6,11 @@ use std::path::Path;
 
 use super::{CliError, Exit};
 
-/// One row of a list: its id (what `-q` prints), the table's cells in header
-/// order, and the object `--format json` prints for it.
+/// One row of a list: the value that identifies it (what `-q` prints), the
+/// table's cells in header order, and the object `--format json` prints for it.
 #[derive(Clone, Debug)]
 pub struct Row {
-    /// The row's id, which `-q` prints.
+    /// The value that identifies the row, which `-q` prints.
     pub id: String,
     /// The table's cells, in header order.
     pub cells: Vec<String>,
@@ -35,22 +35,22 @@ pub enum Shape {
     Table,
     /// One JSON array of objects.
     Json,
-    /// The ids, one per line.
+    /// What identifies each row, one per line.
     Ids,
 }
 
-/// Whether `-q` asked for the ids alone.
+/// Whether `-q` asked for only what identifies each row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdsOnly {
     /// No `-q`: the format decides.
     No,
-    /// `-q`: the ids, one per line.
+    /// `-q`: what identifies each row, one per line.
     Yes,
 }
 
 impl Shape {
     /// The shape a list prints in: `format` (a table or JSON), unless `-q`
-    /// asks for the ids whatever the format says.
+    /// asks for what identifies each row whatever the format says.
     pub fn of(format: Shape, ids_only: IdsOnly) -> Self {
         match ids_only {
             IdsOnly::Yes => Shape::Ids,
