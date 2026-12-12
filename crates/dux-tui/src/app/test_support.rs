@@ -3081,3 +3081,21 @@ pub(crate) fn status_chip_names(app: &App, context: &str) -> Vec<String> {
         })
         .collect()
 }
+
+pub(crate) fn install_browser_overlay(app: &mut App, items: usize) {
+    app.overlay_layout.active = OverlayMouseLayout::BrowseProjects {
+        input: Some(Rect::new(15, 4, 70, 1)),
+        list: Rect::new(15, 6, 70, 8),
+        items,
+        offset: 0,
+        chooser: None,
+    };
+}
+
+pub(crate) fn install_change_theme_overlay(app: &mut App, items: usize) {
+    app.overlay_layout.active = OverlayMouseLayout::ChangeTheme {
+        list: Rect::new(11, 9, 58, 10),
+        items,
+        offset: 0,
+    };
+}

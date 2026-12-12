@@ -1,7 +1,9 @@
 //! Manual reordering of the agents list's rows, from the `move-agent-*` and
 //! `move-terminal-*` palette commands and the mouse drag.
 
-use super::{AgentSortMode, App, LeftRow, ListSearchOrder};
+use super::input::MouseTarget;
+use super::{AgentSortMode, App, LeftRow, ListSearchOrder, RowDragState};
+use crossterm::event::MouseEvent;
 use dux_core::engine::Command;
 use dux_core::flat_list::FlatRow;
 
@@ -279,11 +281,104 @@ impl App {
         }
         self.set_info("Reordered the agents list. Sorting is now manual.");
     }
+
+    /// Arm a drag-to-reorder gesture on the pressed row; it becomes a drag only
+    /// when the pointer reaches another row, and an un-reorderable row arms nothing.
+    pub(super) fn arm_row_drag(&mut self, index: usize) {
+        if self.panes.left_collapsed {
+            // The collapsed rail is a column of glyphs: there is no room to show a
+            // row being carried or a gap opening, so it does not drag.
+            self.row_drag = None;
+            return;
+        }
+        self.row_drag = self.row_drag_id(index).map(|source_id| RowDragState {
+            source: index,
+            source_id,
+            hover: None,
+            hover_id: None,
+            promoted: false,
+        });
+    }
+
+    /// What is in row `index` when a drag may pick it up or drop onto it; `None`
+    /// makes the tail, the toggle and an out-of-range index unreachable.
+    fn row_drag_id(&self, index: usize) -> Option<LeftRow> {
+        if !self.is_reorderable_left_item(index) {
+            return None;
+        }
+        self.left_rows.get(index).cloned()
+    }
+
+    /// The row the pointer is over, drop target or not: the promotion threshold
+    /// asks about the rect, not whether a drop there would mean anything.
+    fn row_drag_target_row(&self, mouse: MouseEvent) -> Option<usize> {
+        match self.mouse_target(mouse.column, mouse.row) {
+            Some(MouseTarget::LeftRow(index)) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Track the pointer while a row drag is armed: the gesture becomes a drag the
+    /// moment it leaves the source row, and `hover` is `None` where a drop means nothing.
+    pub(super) fn continue_row_drag(&mut self, mouse: MouseEvent) {
+        let Some(mut drag) = self.row_drag.clone() else {
+            return;
+        };
+        let over_row = self.row_drag_target_row(mouse);
+        if !drag.promoted {
+            let still_home = over_row == Some(drag.source);
+            if still_home {
+                return;
+            }
+            drag.promoted = true;
+            // The press is a drag now, so it can no longer be half a double click;
+            // the mouse-click record is cleared before the next press can pair with it.
+            self.last_mouse_click = None;
+        }
+        let target = over_row
+            .filter(|index| *index != drag.source)
+            .and_then(|index| self.row_drag_id(index).map(|id| (index, id)));
+        drag.hover = target.as_ref().map(|(index, _)| *index);
+        drag.hover_id = target.map(|(_, id)| id);
+        self.row_drag = Some(drag);
+    }
+
+    /// Retire the row drag on release and apply the reorder when it ended on a
+    /// drop target, handing the engine the whole list the web would send.
+    pub(super) fn finish_row_drag(&mut self) {
+        let Some(drag) = self.row_drag.take() else {
+            return;
+        };
+        if !drag.promoted {
+            return;
+        }
+        let (Some(hover), Some(target_id)) = (drag.hover, drag.hover_id.clone()) else {
+            return;
+        };
+        // The list can be rebuilt under a held button, so the gesture is keyed by
+        // id; a source row that changed drops the drag quietly rather than moving the wrong row.
+        if self.row_drag_id(drag.source).as_ref() != Some(&drag.source_id)
+            || self.row_drag_id(hover).as_ref() != Some(&target_id)
+        {
+            return;
+        }
+        if self.refuse_reorder_during_search() {
+            return;
+        }
+        let baseline = self.list_drag_baseline();
+        let next = super::reorder::move_to_target(&baseline, &drag.source_id, &target_id);
+        self.apply_list_order(&baseline, &next, &drag.source_id);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::app::TextInput;
+    use crate::app::test_support::*;
+    use chrono::Utc;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
     /// The marker boundary and the drop must agree: for every source/hover pair,
     /// the row the drop actually lands on the far side of is the row the boundary
@@ -404,5 +499,808 @@ mod tests {
     #[test]
     fn an_out_of_range_index_leaves_the_order_unchanged() {
         assert_eq!(move_in_order(&["a", "b"], 5, MoveDir::Up), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn the_second_press_of_a_double_click_arms_no_drag() {
+        let mut app = drag_test_app();
+        let x = app.mouse_layout.left_list.x;
+        let y = left_row_y(&app, 1);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+
+        assert!(
+            app.row_drag.is_none(),
+            "the activating press must not leave a gesture behind",
+        );
+    }
+
+    #[test]
+    fn a_press_on_the_inactive_toggle_arms_no_drag() {
+        let mut app = drag_test_app();
+        let x = app.mouse_layout.left_list.x;
+        // Item 3 is the Inactive toggle (three active agents above it).
+        let y = left_row_y(&app, 3);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+
+        assert!(app.row_drag.is_none(), "the tail toggle is not draggable");
+    }
+
+    #[test]
+    fn a_live_drag_over_the_inactive_tail_or_back_home_has_no_drop_target() {
+        let mut app = drag_test_app();
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        // Over the Inactive toggle: not a drop target.
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 3),
+        ));
+        assert_eq!(app.row_drag.as_ref().expect("live").hover, None);
+
+        // Back over the source row: dropping there would mean nothing either.
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        assert_eq!(app.row_drag.as_ref().expect("live").hover, None);
+    }
+
+    #[test]
+    fn a_host_resize_retires_a_live_row_drag() {
+        let mut app = drag_test_app();
+        app.row_drag = Some(crate::app::RowDragState {
+            source: 0,
+            source_id: LeftRow::Agent("s1".to_string()),
+            hover: Some(1),
+            hover_id: Some(LeftRow::Agent("s2".to_string())),
+            promoted: true,
+        });
+
+        app.handle_terminal_event(crossterm::event::Event::Resize(80, 24));
+
+        assert!(app.row_drag.is_none());
+    }
+
+    #[test]
+    fn focus_loss_retires_a_live_row_drag() {
+        let mut app = drag_test_app();
+        app.row_drag = Some(crate::app::RowDragState {
+            source: 0,
+            source_id: LeftRow::Agent("s1".to_string()),
+            hover: Some(1),
+            hover_id: Some(LeftRow::Agent("s2".to_string())),
+            promoted: true,
+        });
+
+        app.handle_terminal_event(crossterm::event::Event::FocusLost);
+
+        assert!(app.row_drag.is_none());
+    }
+
+    #[test]
+    fn a_keystroke_retires_a_live_row_drag() {
+        let mut app = drag_test_app();
+        app.row_drag = Some(crate::app::RowDragState {
+            source: 0,
+            source_id: LeftRow::Agent("s1".to_string()),
+            hover: Some(1),
+            hover_id: Some(LeftRow::Agent("s2".to_string())),
+            promoted: true,
+        });
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+            .expect("key handled");
+
+        assert!(app.row_drag.is_none());
+    }
+
+    #[test]
+    fn escape_cancels_a_live_row_drag_and_goes_no_further() {
+        let mut app = drag_test_app();
+        app.selected_left = 1;
+        app.row_drag = Some(crate::app::RowDragState {
+            source: 1,
+            source_id: LeftRow::Agent("s2".to_string()),
+            hover: Some(2),
+            hover_id: Some(LeftRow::Agent("s3".to_string())),
+            promoted: true,
+        });
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("key handled");
+
+        assert!(app.row_drag.is_none(), "the cancel key retires the gesture");
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s1", "s2", "s3", "s4"],
+            "cancelling restores nothing because nothing had changed yet",
+        );
+    }
+
+    #[test]
+    fn a_new_press_replaces_a_live_row_drag() {
+        let mut app = drag_test_app();
+        let x = app.mouse_layout.left_list.x;
+        app.row_drag = Some(crate::app::RowDragState {
+            source: 0,
+            source_id: LeftRow::Agent("s1".to_string()),
+            hover: Some(2),
+            hover_id: Some(LeftRow::Agent("s3".to_string())),
+            promoted: true,
+        });
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+
+        let drag = app
+            .row_drag
+            .as_ref()
+            .expect("the new press arms its own gesture");
+        assert_eq!(drag.source, 2);
+        assert!(!drag.promoted);
+        assert_eq!(drag.hover, None);
+    }
+
+    #[test]
+    fn the_drag_baseline_follows_the_displayed_order_and_stays_verbatim_in_manual() {
+        let mut app = drag_test_app();
+        // Stored order s1, s2, s3, s4 with s4 detached.
+        app.engine.config.ui.agent_sort = "name_desc".to_string();
+        assert_eq!(
+            app.list_drag_baseline(),
+            ["s3", "s2", "s1", "s4"].map(|id| LeftRow::Agent(id.to_string())),
+            "a computed sort shows the sorted main list, then the quiet tail",
+        );
+
+        app.engine.config.ui.agent_sort = "manual".to_string();
+        assert_eq!(
+            app.list_drag_baseline(),
+            ["s1", "s2", "s3", "s4"].map(|id| LeftRow::Agent(id.to_string())),
+            "manual takes the stored order verbatim, as the web's drags do",
+        );
+    }
+
+    #[test]
+    fn a_drop_is_refused_while_the_search_has_reordered_the_list() {
+        let mut app = filtered_by_repository("active", "infra");
+        install_mouse_layout(&mut app);
+        let x = app.mouse_layout.left_list.x;
+
+        // Drag the first row shown (s2) onto the second (s1).
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+
+        assert_eq!(stored_order(&app), vec!["s1", "s2", "s3", "s4"]);
+        assert_eq!(app.engine.config.ui.agent_sort, "active");
+        assert_eq!(
+            app.status.message(),
+            dux_core::agent_search::REORDER_REFUSED_DURING_SEARCH
+        );
+    }
+
+    #[test]
+    fn a_drop_on_another_row_reorders_the_whole_list_and_switches_to_manual() {
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        let x = app.mouse_layout.left_list.x;
+
+        // Drag the first agent onto the third row and release there.
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s2", "s3", "s1", "s4"],
+            "the dropped agent takes the target's slot and the quiet agent keeps its place",
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            Some("Reordered the agents list. Sorting is now manual.".to_string()),
+        );
+        assert!(app.row_drag.is_none(), "the drop retires the gesture");
+    }
+
+    #[test]
+    fn a_drop_back_on_the_source_row_reorders_nothing_and_says_nothing() {
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        // Back home before releasing.
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["s1", "s2", "s3", "s4"]);
+        assert_eq!(
+            app.engine.config.ui.agent_sort, "active",
+            "a drop that changes nothing must not take the list off its sort",
+        );
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            None,
+            "nothing happened, so nothing is announced",
+        );
+    }
+
+    #[test]
+    fn a_drop_under_a_live_filter_still_sends_every_agent() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        for id in ["alpha", "zulu", "alto"] {
+            app.engine
+                .sessions
+                .push(filter_test_session(id, id, "p1", now));
+        }
+        let mut quiet = filter_test_session("omega", "omega", "p1", now);
+        quiet.status = crate::model::SessionStatus::Detached;
+        app.engine.sessions.push(quiet);
+        app.engine.config.ui.agent_sort = "active".to_string();
+        // A query that leaves two rows on screen and hides the other two.
+        app.agent_filter = Some(TextInput::with_text("al".to_string()));
+        app.rebuild_left_items();
+        install_mouse_layout(&mut app);
+        assert_eq!(app.left_items().len(), 2, "only alpha and alto are visible");
+
+        let x = app.mouse_layout.left_list.x;
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["alto", "alpha", "zulu", "omega"],
+            "the persisted order is total: the rows the query hides keep their places",
+        );
+    }
+
+    #[test]
+    fn a_drop_in_a_computed_sort_mode_reorders_what_the_screen_shows() {
+        let mut app = drag_test_app();
+        // Name-descending display order is s3, s2, s1 over a stored s1, s2, s3.
+        app.engine.config.ui.agent_sort = "name_desc".to_string();
+        app.rebuild_left_items();
+        let x = app.mouse_layout.left_list.x;
+
+        // Drag the top row (s3 on screen) onto the third row (s1 on screen).
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s2", "s1", "s3", "s4"],
+            "the move is computed against the displayed order, not the stored one",
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+    }
+
+    #[test]
+    fn a_drop_on_another_terminal_row_reorders_the_terminals() {
+        let mut app = terminal_drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+
+        // Drag the third terminal onto the first row.
+        drag_left_row(&mut app, 2, 0);
+
+        assert_eq!(list_terminal_order(&app), vec!["t3", "t1", "t2"]);
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            Some("Reordered the agents list. Sorting is now manual.".to_string()),
+        );
+        assert_eq!(
+            app.selected_terminal_row().as_deref(),
+            Some("t3"),
+            "the selection follows the terminal that moved",
+        );
+    }
+
+    #[test]
+    fn a_terminal_dropped_on_an_agent_row_lands_among_the_agents() {
+        let mut app = terminal_drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+
+        // t1 travels down onto s2, so it lands in the gap below s2.
+        drag_left_row(&mut app, 0, 4);
+
+        assert_eq!(
+            app.left_rows[..6],
+            [
+                LeftRow::Terminal("t2".to_string()),
+                LeftRow::Terminal("t3".to_string()),
+                LeftRow::Agent("s1".to_string()),
+                LeftRow::Agent("s2".to_string()),
+                LeftRow::Terminal("t1".to_string()),
+                LeftRow::Agent("s3".to_string()),
+            ],
+        );
+        let agents: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            agents,
+            vec!["s1", "s2", "s3", "s4"],
+            "moving a terminal leaves the agents' stored order alone",
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+    }
+
+    #[test]
+    fn an_agent_dropped_on_a_terminal_row_moves_past_it() {
+        let mut app = terminal_drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+
+        // s1 travels up onto t2, so it lands in the gap above t2.
+        drag_left_row(&mut app, 3, 1);
+
+        assert_eq!(
+            app.left_rows[..6],
+            [
+                LeftRow::Terminal("t1".to_string()),
+                LeftRow::Agent("s1".to_string()),
+                LeftRow::Terminal("t2".to_string()),
+                LeftRow::Terminal("t3".to_string()),
+                LeftRow::Agent("s2".to_string()),
+                LeftRow::Agent("s3".to_string()),
+            ],
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+    }
+
+    #[test]
+    fn a_terminal_drop_under_a_live_filter_still_keeps_every_terminal_in_order() {
+        let mut app = terminal_drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        // Only t1 and t3 match the query, so the list shows those two while t2
+        // stays in the order underneath.
+        for (id, label) in [("t1", "alpha one"), ("t2", "shell"), ("t3", "alpha three")] {
+            if let Some(terminal) = app.engine.companion_terminals.get_mut(id) {
+                terminal.label = label.to_string();
+            }
+        }
+        app.agent_filter = Some(TextInput::with_text("alpha".to_string()));
+        app.rebuild_left_items();
+        assert_eq!(
+            app.left_rows,
+            vec![
+                LeftRow::Terminal("t1".to_string()),
+                LeftRow::Terminal("t3".to_string()),
+            ],
+            "only the matching terminals are rows",
+        );
+
+        drag_left_row(&mut app, 1, 0);
+
+        assert_eq!(
+            list_terminal_order(&app),
+            vec!["t3", "t1", "t2"],
+            "the hidden terminal keeps its place in the total order",
+        );
+    }
+
+    #[test]
+    fn a_press_anywhere_retires_a_gesture_whose_release_never_arrived() {
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        let x = app.mouse_layout.left_list.x;
+
+        // A real drag, and then no release: the release landed somewhere that
+        // swallowed it (the take-over card covering the center pane is the case
+        // this really happens in, covered by
+        // `a_release_swallowed_by_the_card_cannot_reorder_later`).
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        assert!(app.row_drag.is_some(), "the gesture is live");
+
+        // An unrelated click in another pane. Its press must retire the stale
+        // gesture, so its release reorders nothing.
+        let files = app.mouse_layout.unstaged_list.expect("files pane rect");
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            files.x,
+            files.y,
+        ));
+        assert!(
+            app.row_drag.is_none(),
+            "a new press retires the old gesture"
+        );
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            files.x,
+            files.y,
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s1", "s2", "s3", "s4"],
+            "a click in another pane must never finish an abandoned drag",
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "active");
+    }
+
+    #[test]
+    fn an_agent_list_that_changes_under_a_drag_drops_nothing() {
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+
+        // The list is rebuilt under the pointer while the button is still down
+        // (an agent attaches, exits, or arrives), so every row index the gesture
+        // is holding now names a different agent.
+        app.engine.sessions.swap(0, 1);
+        app.rebuild_left_items();
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s2", "s1", "s3", "s4"],
+            "only the change that happened under the drag is in the order",
+        );
+        assert_eq!(
+            app.engine.config.ui.agent_sort, "active",
+            "a refused drop must not take the list off its sort",
+        );
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            None,
+            "a gesture the list outran is dropped quietly",
+        );
+    }
+
+    #[test]
+    fn a_terminal_list_that_changes_under_a_drag_drops_nothing() {
+        let mut app = terminal_drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        // A fourth terminal, so that losing one still leaves every row index the
+        // gesture holds IN range but pointing at a different terminal.
+        add_terminal(&mut app, "t4", dux_core::model::TerminalOwner::Standalone);
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 2),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+
+        // A terminal exits while the button is down, so the rows shift up.
+        app.engine.companion_terminals.remove("t1");
+        app.rebuild_left_items();
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+
+        assert_eq!(
+            list_terminal_order(&app),
+            vec!["t2", "t3", "t4"],
+            "the survivors keep their order; no row the gesture never named is moved",
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "active");
+    }
+
+    #[test]
+    fn leaving_the_source_row_promotes_the_gesture_even_with_nothing_under_it() {
+        let mut app = drag_test_app();
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        // Straight onto the Inactive toggle, which is not a drop target: the
+        // gesture is a drag now, it just has nowhere to land.
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 3),
+        ));
+
+        let drag = app.row_drag.as_ref().expect("gesture still live");
+        assert!(drag.promoted, "the pointer left the row it pressed on");
+        assert_eq!(drag.hover, None, "there is nothing there to drop onto");
+        assert!(
+            app.last_mouse_click.is_none(),
+            "a promoted press can no longer pair into a double click",
+        );
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 3),
+        ));
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["s1", "s2", "s3", "s4"],
+            "a drop on nothing moves nothing"
+        );
+    }
+
+    #[test]
+    fn the_collapsed_rail_arms_no_drag() {
+        let mut app = drag_test_app();
+        app.panes.left_collapsed = true;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            app.mouse_layout.left_list.x,
+            left_row_y(&app, 0),
+        ));
+
+        assert!(
+            app.row_drag.is_none(),
+            "the rail is too narrow to show a row moving, so it does not drag",
+        );
+    }
+
+    #[test]
+    fn apply_list_order_reorders_flips_to_manual_and_follows_the_agent() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        for id in ["s1", "s2", "s3"] {
+            app.engine
+                .sessions
+                .push(filter_test_session(id, id, "p1", now));
+        }
+        app.engine.config.ui.agent_sort = "active".to_string();
+        app.rebuild_left_items();
+        let rows = |ids: &[&str]| -> Vec<LeftRow> {
+            ids.iter()
+                .map(|id| LeftRow::Agent((*id).to_string()))
+                .collect()
+        };
+
+        app.apply_list_order(
+            &rows(&["s1", "s2", "s3"]),
+            &rows(&["s3", "s1", "s2"]),
+            &LeftRow::Agent("s3".to_string()),
+        );
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["s3", "s1", "s2"]);
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s3"));
+    }
+
+    #[test]
+    fn apply_list_order_is_a_no_op_when_the_order_matches_its_baseline() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        for id in ["s1", "s2"] {
+            app.engine
+                .sessions
+                .push(filter_test_session(id, id, "p1", now));
+        }
+        app.engine.config.ui.agent_sort = "active".to_string();
+        app.rebuild_left_items();
+        let baseline = vec![
+            LeftRow::Agent("s1".to_string()),
+            LeftRow::Agent("s2".to_string()),
+        ];
+
+        app.apply_list_order(&baseline, &baseline, &baseline[0]);
+
+        assert_eq!(
+            app.engine.config.ui.agent_sort, "active",
+            "an unchanged order must not take the list off its computed sort",
+        );
+    }
+
+    #[test]
+    fn execute_command_routes_move_agent_top_to_the_handler() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        app.engine
+            .sessions
+            .push(filter_test_session("s1", "b1", "p1", now));
+        app.engine
+            .sessions
+            .push(filter_test_session("s2", "b2", "p1", now));
+        app.engine
+            .sessions
+            .push(filter_test_session("s3", "b3", "p1", now));
+        app.engine.config.ui.agent_sort = "manual".to_string();
+        app.rebuild_left_items();
+        app.selected_left = 2; // s3
+
+        app.execute_command("move-agent-top").unwrap();
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["s3", "s1", "s2"]);
+    }
+
+    #[test]
+    fn move_agent_up_at_the_top_is_a_no_op() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        app.engine
+            .sessions
+            .push(filter_test_session("s1", "b1", "p1", now));
+        app.engine
+            .sessions
+            .push(filter_test_session("s2", "b2", "p1", now));
+        app.engine.config.ui.agent_sort = "active".to_string();
+        app.rebuild_left_items();
+        app.selected_left = 0; // s1, already at the top
+
+        app.move_selected_agent(crate::app::reorder::MoveDir::Up);
+
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["s1", "s2"]);
+        // A no-op move must not flip an unrelated sort mode to manual.
+        assert_eq!(app.engine.config.ui.agent_sort, "active");
+    }
+
+    /// Press on row `from`, drag onto row `to`, and release there.
+    fn drag_left_row(app: &mut App, from: usize, to: usize) {
+        let x = app.mouse_layout.left_list.x;
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(app, from),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(app, to),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(app, to),
+        ));
+    }
+
+    /// The terminal rows in the order the whole list holds them, every row
+    /// included whatever a live query hides.
+    fn list_terminal_order(app: &App) -> Vec<String> {
+        app.list_drag_baseline()
+            .into_iter()
+            .filter_map(|row| match row {
+                LeftRow::Terminal(id) => Some(id),
+                LeftRow::Agent(_) | LeftRow::InactiveToggle => None,
+            })
+            .collect()
+    }
+
+    /// Three standalone terminals, rows of the agents list ahead of the agents
+    /// (no terminal names an agent to follow yet), under the same synthetic
+    /// one-row-per-item mouse layout: t1, t2, t3, s1, s2, s3, then the tail.
+    fn terminal_drag_test_app() -> App {
+        let mut app = drag_test_app();
+        for id in ["t1", "t2", "t3"] {
+            add_terminal(&mut app, id, dux_core::model::TerminalOwner::Standalone);
+        }
+        app
     }
 }
