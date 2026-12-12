@@ -352,39 +352,45 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
               : `Actions for ${item.name.trim()}`,
           sheetTitle: item.name.trim() || "Untitled provider",
           groups: [
-            [
-              {
-                label: "Duplicate",
-                icon: <Copy />,
-                onSelect: () => {
-                  const copyKey = Math.max(nextItemKey, nextKey(items))
-                  const duplicated = duplicateProvider(items, item.key, copyKey)
-                  if (!duplicated) return
-                  setNextItemKey(copyKey + 1)
-                  setItems(duplicated.items)
-                  controller.current?.selectAndFocus(duplicated.key, {
-                    filter: item.built_in ? "all" : undefined,
-                    clearSearch: true,
-                  })
-                },
-              },
-            ],
-            [
-              item.built_in
-                ? {
-                    label: "Put back the shipped values…",
-                    icon: <RotateCcw />,
-                    disabled: !differsFromShipped(item),
-                    opensDialog: true,
-                    onSelect: () => setResetKey(item.key),
-                  }
-                : {
-                    label: "Delete…",
-                    icon: <Trash2 />,
-                    opensDialog: true,
-                    onSelect: () => setDeleteKey(item.key),
+            {
+              heading: "Provider",
+              items: [
+                {
+                  label: "Duplicate",
+                  icon: <Copy />,
+                  onSelect: () => {
+                    const copyKey = Math.max(nextItemKey, nextKey(items))
+                    const duplicated = duplicateProvider(items, item.key, copyKey)
+                    if (!duplicated) return
+                    setNextItemKey(copyKey + 1)
+                    setItems(duplicated.items)
+                    controller.current?.selectAndFocus(duplicated.key, {
+                      filter: item.built_in ? "all" : undefined,
+                      clearSearch: true,
+                    })
                   },
-            ],
+                },
+              ],
+            },
+            {
+              heading: item.built_in ? "Shipped values" : "Remove",
+              items: [
+                item.built_in
+                  ? {
+                      label: "Put back the shipped values…",
+                      icon: <RotateCcw />,
+                      disabled: !differsFromShipped(item),
+                      opensDialog: true,
+                      onSelect: () => setResetKey(item.key),
+                    }
+                  : {
+                      label: "Delete…",
+                      icon: <Trash2 />,
+                      opensDialog: true,
+                      onSelect: () => setDeleteKey(item.key),
+                    },
+              ],
+            },
           ],
         })}
         deleteAction={{

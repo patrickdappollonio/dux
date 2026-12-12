@@ -618,6 +618,11 @@ describe("ProvidersDialog built-in and custom actions", () => {
     const filter = screen.getByRole("radiogroup", { name: "Show providers" })
     await click(within(filter).getByRole("radio", { name: /Built in/ }))
     await click(screen.getByRole("button", { name: "Actions for claude" }))
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Provider", "Shipped values"])
     const resetDisabled = await screen.findByRole("menuitem", {
       name: "Put back the shipped values…",
     })
@@ -1151,6 +1156,19 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     await settle()
     expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(document.activeElement).toBe(row("aider"))
+  })
+
+  it("names the provider its menu belongs to, then heads each group", async () => {
+    phone = true
+    render(<ProvidersDialog />)
+    await settle()
+    await click(screen.getByRole("button", { name: "Actions for aider" }))
+    await screen.findByRole("menuitem", { name: "Duplicate" })
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["aider", "Remove"])
   })
 
   it("lets Scrolling choices wrap cleanly without overflow and sizes Dropped file paths from phone layout rather than sm:", async () => {

@@ -576,6 +576,11 @@ describe("MacrosDialog editor", () => {
     await click(screen.getByRole("button", { name: "Actions for Build" }))
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
     expect(items).toEqual(["Duplicate", "Move to top", "Delete…"])
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Macro", "Remove"])
     expect(row("Build").getAttribute("aria-selected")).toBe("false")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "Review")
 
@@ -821,6 +826,19 @@ describe("MacrosDialog on a phone", () => {
     await click(screen.getByRole("button", { name: "Back to all macros" }))
     expect(within(row("Build")).getByText("Unsaved changes:")).toBeTruthy()
     expect(saveMacrosMock).not.toHaveBeenCalled()
+  })
+
+  it("names the macro its menu belongs to, then heads each group", async () => {
+    phone = true
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    await click(screen.getByRole("button", { name: "Actions for Build" }))
+    await screen.findByRole("menuitem", { name: "Duplicate" })
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Build", "Remove"])
   })
 
   it("opens straight on the macro edits set aside were left on", () => {

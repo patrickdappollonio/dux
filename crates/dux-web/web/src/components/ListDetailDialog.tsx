@@ -92,10 +92,16 @@ export interface ListDetailMenuItem {
   onSelect: () => void
 }
 
+export interface ListDetailMenuGroup {
+  heading: string
+  items: readonly ListDetailMenuItem[]
+}
+
 export interface ListDetailMenu {
   label: string
+  /** The entry's name, heading its menu on a phone where the sheet has no title. */
   sheetTitle: string
-  groups: readonly (readonly ListDetailMenuItem[])[]
+  groups: readonly ListDetailMenuGroup[]
 }
 
 /** The footer's danger action for the selected entry; absent when it cannot delete one. */
@@ -1082,7 +1088,7 @@ function placedMenus(menus: (ListDetailMenu | null)[]): (ListDetailMenu | null)[
 
 function rowMenu(menu: ListDetailMenu | null): ListDetailMenu | null {
   if (menu === null) return null
-  const groups = menu.groups.filter((group) => group.length > 0)
+  const groups = menu.groups.filter((group) => group.items.length > 0)
   return groups.length === 0 ? null : { ...menu, groups }
 }
 
@@ -1326,31 +1332,31 @@ function EntryActionsMenu({
           return !keep
         }}
       >
-        {phone ? (
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>{menu.sheetTitle}</DropdownMenuLabel>
-          </DropdownMenuGroup>
-        ) : null}
         {menu.groups.map((group, groupIndex) => (
           <Fragment key={groupIndex}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
-            {group.map((entry) => (
-              <DropdownMenuItem
-                key={entry.label}
-                disabled={entry.disabled}
-                onClick={() => {
-                  if (entry.opensDialog) {
-                    confirming.current = true
-                    onActionTrigger(trigger.current)
-                    trigger.current?.focus({ preventScroll: true })
-                  }
-                  entry.onSelect()
-                }}
-              >
-                {entry.icon}
-                {entry.label}
-              </DropdownMenuItem>
-            ))}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>
+                {phone && groupIndex === 0 ? menu.sheetTitle : group.heading}
+              </DropdownMenuLabel>
+              {group.items.map((entry) => (
+                <DropdownMenuItem
+                  key={entry.label}
+                  disabled={entry.disabled}
+                  onClick={() => {
+                    if (entry.opensDialog) {
+                      confirming.current = true
+                      onActionTrigger(trigger.current)
+                      trigger.current?.focus({ preventScroll: true })
+                    }
+                    entry.onSelect()
+                  }}
+                >
+                  {entry.icon}
+                  {entry.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
           </Fragment>
         ))}
       </DropdownMenuContent>

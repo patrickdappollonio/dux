@@ -607,6 +607,35 @@ ssh command of your own.
 > someone may be intercepting the connection. Do not replace the recorded key until
 > whoever runs the server confirms the change.
 
+## Pane layout (`[ui]`)
+
+The terminal UI opens with these defaults, and dragging a divider writes the new
+value back to `config.toml`:
+
+```toml
+[ui]
+left_width_pct = 20  # the left pane's initial width
+right_width_pct = 23  # the right (files and diff) pane's initial width
+terminal_dock_pct = 50  # the share of the center pane an agent's terminal dock takes
+empty_project_separator_min_projects = 5  # 0 never separates them
+staged_pane_height_pct = 50  # the share of the right pane the staged and commit sections take
+commit_pane_height_pct = 40  # the share of the staged section the commit message input takes
+```
+
+- `left_width_pct` and `right_width_pct` are percentages of the terminal's width. A
+  drag keeps the left pane between 14 and 38 and the right pane between 14 and 50,
+  and the center pane always keeps at least 20%.
+- `terminal_dock_pct` is a percentage of the center pane's height, and a drag stops
+  at 10-80. Drag it to an edge to show the agent or its terminal alone.
+- `staged_pane_height_pct` and `commit_pane_height_pct` are percentages of the right
+  pane and of its staged section, and a drag stops both at 10-80. The rest of the
+  right pane goes to the unstaged changes list, and the rest of the staged section
+  goes to the staged changes list.
+- `empty_project_separator_min_projects` is the project count at which projects with
+  no agents move below a **Projects with no agents** divider. `0` never adds it.
+
+The web UI keeps its own split in each browser, so these values do not move it.
+
 ## How long messages stay (`[ui]`)
 
 ```toml

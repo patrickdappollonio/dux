@@ -476,6 +476,32 @@ function RowSearchLine({ line }: { line: MatchLine }) {
   )
 }
 
+// The rounded strip both a row of agents and a row of terminals sits on.
+function FlatRowShell({
+  selected,
+  picked,
+  children,
+}: {
+  selected: boolean
+  picked: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      data-slot="flat-row-shell"
+      className={cn(
+        "relative flex items-stretch rounded-md pr-1 transition-colors",
+        REVEAL_ROW,
+        "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        selected && "bg-sidebar-accent text-sidebar-accent-foreground",
+        picked && ACTIVE_ROW_RING,
+      )}
+    >
+      {children}
+    </div>
+  )
+}
+
 function AgentFlatRow({
   session,
   projectName,
@@ -541,17 +567,7 @@ function AgentFlatRow({
       data-sidebar-row={agentRowKey(session.id)}
       className={cn("flex flex-col", isDragging && "z-10 rounded-md shadow-lg")}
     >
-      <div
-        className={cn(
-          // The wrapper owns the highlight so it spans both lines and the trailing
-          // ⋯; the button below is transparent and fills the row.
-          "relative flex items-stretch rounded-md pr-1 transition-colors",
-          REVEAL_ROW,
-          "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          agentSelected && "bg-sidebar-accent text-sidebar-accent-foreground",
-          picked && ACTIVE_ROW_RING,
-        )}
-      >
+      <FlatRowShell selected={agentSelected} picked={picked}>
         <SimpleTooltip
           content={
             <AgentVitalsTooltip
@@ -639,7 +655,7 @@ function AgentFlatRow({
             />
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
+      </FlatRowShell>
     </div>
   )
 }
@@ -693,71 +709,68 @@ function TerminalFlatRow({
       ref={setNodeRef}
       style={style}
       data-sidebar-row={terminalRowKey(terminal)}
-      className={cn(
-        "relative flex items-stretch rounded-md pr-1 transition-colors",
-        REVEAL_ROW,
-        "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-        active && "bg-sidebar-accent text-sidebar-accent-foreground",
-        picked && ACTIVE_ROW_RING,
-        isDragging && "z-10 shadow-lg",
-      )}
+      // The lift belongs on the element carrying the drag transform: a transform
+      // makes its own stacking context, so a z-index inside it cannot rise.
+      className={cn(isDragging && "z-10 rounded-md shadow-lg")}
     >
-      <button
-        {...dragProps}
-        type="button"
-        id={pickId}
-        onClick={() => onSelect(terminalRowLanding(terminal.id), owner)}
-        className="flex min-w-0 flex-1 touch-manipulation items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10"
-      >
-        <WorkingGlyph
-          icon={SquareTerminal}
-          working={working}
-          frameRef={frameRef}
-          frameClassName="mt-0.5"
-          className="size-4 text-muted-foreground"
-        />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex items-center gap-2">
-            <SimpleTooltip
-              content={title !== terminal.label ? terminal.label : null}
-              side="right"
-            >
-              <RowName text={title} query={query} />
-            </SimpleTooltip>
-            {terminal.typing ? <TypingCaret /> : null}
-          </span>
-          <RowLineTwo>
-            {isStandalone ? (
-              <StandaloneTag label={ownerLabel} query={query} />
-            ) : (
-              <span className="flex min-w-0 shrink items-baseline gap-1">
-                <span aria-hidden>↳</span>
-                <span className="min-w-0 truncate">
-                  <HighlightedText text={ownerLabel} query={query} />
-                </span>
-              </span>
-            )}
-            <Dot className="text-muted-foreground" />
-            <RowStateWord key={word.label} ref={wordRef} word={word} working={working} />
-            <RowTabCount count={tabCount} />
-          </RowLineTwo>
-        </span>
-      </button>
-      <DropdownMenu>
-        <EllipsisMenuTrigger
-          placement="row"
-          reveal="hover-or-focus"
-          fit="compact"
-          aria-label="Terminal actions"
-        />
-        <DropdownMenuContent side="right" align="start">
-          <PaneMenuBody
-            subject={{ kind: "terminal", terminalId: terminal.id, owner }}
-            // Settings lives in the surrounding shell's cog outside this menu.
-            settingsDrill={false}
+      <FlatRowShell selected={active} picked={picked}>
+        <button
+          {...dragProps}
+          type="button"
+          id={pickId}
+          onClick={() => onSelect(terminalRowLanding(terminal.id), owner)}
+          className="flex min-w-0 flex-1 touch-manipulation items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10"
+        >
+          <WorkingGlyph
+            icon={SquareTerminal}
+            working={working}
+            frameRef={frameRef}
+            frameClassName="mt-0.5"
+            className="size-4 text-muted-foreground"
           />
-        </DropdownMenuContent>
-      </DropdownMenu>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex items-center gap-2">
+              <SimpleTooltip
+                content={title !== terminal.label ? terminal.label : null}
+                side="right"
+              >
+                <RowName text={title} query={query} />
+              </SimpleTooltip>
+              {terminal.typing ? <TypingCaret /> : null}
+            </span>
+            <RowLineTwo>
+              {isStandalone ? (
+                <StandaloneTag label={ownerLabel} query={query} />
+              ) : (
+                <span className="flex min-w-0 shrink items-baseline gap-1">
+                  <span aria-hidden>↳</span>
+                  <span className="min-w-0 truncate">
+                    <HighlightedText text={ownerLabel} query={query} />
+                  </span>
+                </span>
+              )}
+              <Dot className="text-muted-foreground" />
+              <RowStateWord key={word.label} ref={wordRef} word={word} working={working} />
+              <RowTabCount count={tabCount} />
+            </RowLineTwo>
+          </span>
+        </button>
+        <DropdownMenu>
+          <EllipsisMenuTrigger
+            placement="row"
+            reveal="hover-or-focus"
+            fit="compact"
+            aria-label="Terminal actions"
+          />
+          <DropdownMenuContent side="right" align="start">
+            <PaneMenuBody
+              subject={{ kind: "terminal", terminalId: terminal.id, owner }}
+              // Settings lives in the surrounding shell's cog outside this menu.
+              settingsDrill={false}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </FlatRowShell>
     </div>
   )
 }

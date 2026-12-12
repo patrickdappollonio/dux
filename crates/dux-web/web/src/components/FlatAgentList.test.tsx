@@ -41,15 +41,18 @@ vi.mock("@dnd-kit/core", () => ({
 vi.mock("@dnd-kit/sortable", () => ({
   SortableContext: ({ children }: { children: React.ReactNode }) => children,
   verticalListSortingStrategy: {},
-  useSortable: () => ({
+  useSortable: (sortable: { id: string }) => ({
     attributes: { role: "button", "aria-roledescription": "sortable" },
     listeners: {},
     setNodeRef: () => {},
     transform: null,
     transition: undefined,
-    isDragging: false,
+    isDragging: mockDraggingRows.includes(sortable.id),
   }),
 }))
+
+// The row ids the sortable stub reports as being dragged right now.
+let mockDraggingRows: string[] = []
 
 const reorderAgentsMock = vi.fn()
 const reorderTerminalsMock = vi.fn()
@@ -229,6 +232,7 @@ const handlers = {
 
 beforeEach(() => {
   dragEndHandlers.length = 0
+  mockDraggingRows = []
   reorderAgentsMock.mockClear()
   reorderTerminalsMock.mockClear()
   placeTerminalsInListMock.mockClear()
@@ -284,9 +288,39 @@ describe("FlatAgentList terminal rows", () => {
     mockState = { ...withRow(), selectedTarget: { kind: "terminal", terminalId: "b", owner: { kind: "standalone" } } } as DuxState
     const { container } = render(<FlatAgentList handlers={handlers} />)
     const row = container.querySelector('[data-sidebar-row="terminal-row:trow-1"]')!
-    expect(row.classList.contains("bg-sidebar-accent")).toBe(true)
+    expect(
+      row.querySelector('[data-slot="flat-row-shell"]')!.classList.contains("bg-sidebar-accent"),
+    ).toBe(true)
     fireEvent.click(row.querySelector("button")!)
     expect(handlers.onSelectTerminal).toHaveBeenCalledWith("c", { kind: "standalone" })
+  })
+
+  it("draws an agent row and a terminal row through the same shared row shell", () => {
+    mockState = makeState("name")
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const shell = (row: string) =>
+      container.querySelector(`[data-sidebar-row="${row}"] [data-slot="flat-row-shell"]`)
+    const agent = shell("agent:alpha")
+    const terminal = shell("terminal:t-a")
+    expect(agent).toBeTruthy()
+    expect(terminal).toBeTruthy()
+    expect(agent!.className).toBe(terminal!.className)
+  })
+
+  it("lifts a dragged row, for either row kind, from the element that carries the transform", () => {
+    mockState = makeState("name")
+    mockDraggingRows = ["agent:alpha", "terminal:t-a"]
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    for (const key of mockDraggingRows) {
+      const outer = container.querySelector(`[data-sidebar-row="${key}"]`)!
+      const shell = outer.querySelector('[data-slot="flat-row-shell"]')!
+      expect([...outer.classList], `${key}: the row rises`).toContain("z-10")
+      expect([...outer.classList], `${key}: its shadow rises with it`).toContain("shadow-lg")
+      expect(
+        [...shell.classList],
+        `${key}: a z-index inside the transform's own stacking context cannot rise`,
+      ).not.toContain("z-10")
+    }
   })
 
   it("closes every tab of the row from the row's Close…, and a lone terminal as before", async () => {
