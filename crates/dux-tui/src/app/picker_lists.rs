@@ -720,7 +720,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                 last_label: last(&labels),
                 empty: logs(&[]),
                 empty_text: "No logs",
-                row_height: crate::app::input::STARTUP_LOG_ROW_HEIGHT,
+                row_height: crate::app::startup_log::STARTUP_LOG_ROW_HEIGHT,
             }
         }
         "ResourceMonitor" => {

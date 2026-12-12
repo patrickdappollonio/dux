@@ -1989,7 +1989,7 @@ pub(crate) fn startup_log_rows<'a>(
     if wrap_width == width && !kept.is_empty() {
         std::borrow::Cow::Borrowed(kept)
     } else {
-        std::borrow::Cow::Owned(crate::app::input::startup_command_log_visual_lines(
+        std::borrow::Cow::Owned(crate::app::startup_log::startup_command_log_visual_lines(
             content, width,
         ))
     }
@@ -4840,6 +4840,7 @@ mod sessions;
 mod settings;
 mod sidebar;
 mod standalone_chooser;
+mod startup_log;
 mod tab_reorder;
 mod terminal_links;
 mod terminal_row_tabs;

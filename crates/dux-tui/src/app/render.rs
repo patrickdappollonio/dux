@@ -484,14 +484,14 @@ fn paint_startup_log_rows(
             Style::default().fg(theme.text_fg)
         };
         let y = term_area.y + usize_to_u16_wrapping(row);
-        for (col, glyph) in crate::app::input::startup_log_row_glyphs(line) {
+        for (col, glyph) in crate::app::startup_log::startup_log_row_glyphs(line) {
             if col >= term_area.width {
                 break;
             }
             let log_row = scroll.saturating_add(u32::from(usize_to_u16_wrapping(row)));
             let selected = selection.is_some_and(|selection| {
                 selection.anchor != selection.end
-                    && crate::app::input::startup_log_selection_row(base, log_row)
+                    && crate::app::startup_log::startup_log_selection_row(base, log_row)
                         .is_some_and(|row| selection.contains(row, col))
             });
             let style = if selected {
@@ -12460,7 +12460,7 @@ impl App {
                 // third line would silently select the wrong run.
                 debug_assert_eq!(
                     lines.len(),
-                    usize::from(crate::app::input::STARTUP_LOG_ROW_HEIGHT)
+                    usize::from(crate::app::startup_log::STARTUP_LOG_ROW_HEIGHT)
                 );
                 ListItem::new(lines)
             })
@@ -12564,7 +12564,7 @@ impl App {
             .enumerate()
         {
             let y = body_inner.y + usize_to_u16_wrapping(display_row);
-            for (display_col, glyph) in crate::app::input::startup_log_row_glyphs(line) {
+            for (display_col, glyph) in crate::app::startup_log::startup_log_row_glyphs(line) {
                 if display_col >= body_inner.width {
                     break;
                 }
@@ -12573,7 +12573,7 @@ impl App {
                     scroll_offset.saturating_add(u32::from(usize_to_u16_wrapping(display_row)));
                 let selected = selection.is_some_and(|selection| {
                     selection.anchor != selection.end
-                        && crate::app::input::startup_log_selection_row(
+                        && crate::app::startup_log::startup_log_selection_row(
                             self.startup_log_selection_base,
                             log_row,
                         )
@@ -28368,7 +28368,7 @@ mod tests {
             .expect("viewer")
             .scroll_offset;
         assert_eq!(
-            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width)
+            crate::app::startup_log::startup_command_log_visual_lines(&content, narrow_body.width)
                 [u32_to_usize(narrow_offset)],
             "needle line",
             "test premise: the search parked the view on the match at the narrow width"
@@ -28379,7 +28379,7 @@ mod tests {
             .expect("render the wide frame");
         let wide_body = app.mouse_layout.focused_term.expect("the log body");
         let wide_lines =
-            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+            crate::app::startup_log::startup_command_log_visual_lines(&content, wide_body.width);
         let wide_match = wide_lines
             .iter()
             .position(|line| line == "needle line")
@@ -28612,7 +28612,8 @@ mod tests {
             .expect("render the narrow frame");
         let narrow_body = app.mouse_layout.focused_term.expect("the log body");
         assert!(
-            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width).len()
+            crate::app::startup_log::startup_command_log_visual_lines(&content, narrow_body.width)
+                .len()
                 > 1,
             "test premise: the log wraps into more than one row at the narrow width"
         );
@@ -28622,7 +28623,7 @@ mod tests {
             .expect("render the wide frame");
         let wide_body = app.mouse_layout.focused_term.expect("the log body");
         let wide_rows =
-            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+            crate::app::startup_log::startup_command_log_visual_lines(&content, wide_body.width);
         let viewer = app.startup_log_viewer.as_ref().expect("viewer");
         assert_eq!(
             viewer.wrapped.len(),
@@ -28648,11 +28649,11 @@ mod tests {
         app: &mut App,
         terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
     ) -> usize {
-        crate::app::input::STARTUP_LOG_WRAPS.with(|wraps| wraps.set(0));
+        crate::app::startup_log::STARTUP_LOG_WRAPS.with(|wraps| wraps.set(0));
         terminal
             .draw(|frame| app.render(frame))
             .expect("render frame");
-        crate::app::input::STARTUP_LOG_WRAPS.with(std::cell::Cell::get)
+        crate::app::startup_log::STARTUP_LOG_WRAPS.with(std::cell::Cell::get)
     }
 
     /// Opening a log, replacing its text and a resize each cost the frame that
@@ -28740,9 +28741,9 @@ mod tests {
             .expect("render the wide frame");
         let (wide_body, _) = startup_command_logs_rects(&app);
         let narrow_rows =
-            crate::app::input::startup_command_log_visual_lines(&content, narrow_body.width);
+            crate::app::startup_log::startup_command_log_visual_lines(&content, narrow_body.width);
         let wide_rows =
-            crate::app::input::startup_command_log_visual_lines(&content, wide_body.width);
+            crate::app::startup_log::startup_command_log_visual_lines(&content, wide_body.width);
         assert_ne!(
             narrow_rows.len(),
             wide_rows.len(),
