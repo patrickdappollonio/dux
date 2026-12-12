@@ -3099,3 +3099,56 @@ pub(crate) fn install_change_theme_overlay(app: &mut App, items: usize) {
         offset: 0,
     };
 }
+
+/// The drawn text of the highlighted cells on one screen row.
+pub(crate) fn highlighted_text(terminal: &ratatui::Terminal<TestBackend>, y: u16) -> String {
+    let buffer = terminal.backend().buffer();
+    let bg = Theme::default_dark().selection_bg;
+    (buffer.area.left()..buffer.area.right())
+        .filter(|x| buffer[(*x, y)].style().bg == Some(bg))
+        .map(|x| buffer[(x, y)].symbol().to_string())
+        .collect()
+}
+
+/// Screen rows carrying at least one cell painted with the theme's
+/// selection background. Read from the drawn buffer, so it answers what the
+/// user sees. Matching on the BACKGROUND rather than on the whole style is
+/// deliberate: `Cell::set_style` PATCHES, so a highlighted PTY cell keeps
+/// whatever the snapshot gave it and never compares equal to
+/// `selection_style()` outright.
+pub(crate) fn highlighted_rows(terminal: &ratatui::Terminal<TestBackend>) -> Vec<u16> {
+    let buffer = terminal.backend().buffer();
+    let bg = Theme::default_dark().selection_bg;
+    let mut rows: Vec<u16> = Vec::new();
+    for y in buffer.area.top()..buffer.area.bottom() {
+        for x in buffer.area.left()..buffer.area.right() {
+            if buffer[(x, y)].style().bg == Some(bg) {
+                rows.push(y);
+                break;
+            }
+        }
+    }
+    rows
+}
+
+/// Flatten a rendered line back to plain text so a test can assert on what
+/// the user reads rather than on how it was split into spans.
+pub(crate) fn line_text(line: &ratatui::text::Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// Wheel-up over the PTY pane in interactive mode, as the host sends it
+/// (SGR button 64), landing inside the installed `focused_term` rect.
+pub(crate) const WHEEL_UP_IN_PANE: &[u8] = b"\x1b[<64;30;5M";
+
+/// Every focus stop, in forward order.
+pub(crate) const MACRO_FOCUS_ORDER: [MacroEditFocus; 5] = [
+    MacroEditFocus::Name,
+    MacroEditFocus::Text,
+    MacroEditFocus::Surface,
+    MacroEditFocus::Cancel,
+    MacroEditFocus::Save,
+];

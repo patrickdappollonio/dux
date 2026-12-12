@@ -4820,6 +4820,7 @@ mod reorder;
 mod resize;
 mod row_card;
 mod row_changes;
+mod scrollback;
 mod sessions;
 #[cfg(test)]
 mod standalone_chooser;
