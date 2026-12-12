@@ -828,6 +828,19 @@ describe("MacrosDialog on a phone", () => {
     expect(saveMacrosMock).not.toHaveBeenCalled()
   })
 
+  it("names the macro its menu belongs to, then heads each group", async () => {
+    phone = true
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    await click(screen.getByRole("button", { name: "Actions for Build" }))
+    await screen.findByRole("menuitem", { name: "Duplicate" })
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Build", "Remove"])
+  })
+
   it("opens straight on the macro edits set aside were left on", () => {
     phone = true
     seed(seedMacros, { select: 2 })

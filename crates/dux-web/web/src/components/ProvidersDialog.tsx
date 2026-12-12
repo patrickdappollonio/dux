@@ -350,6 +350,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             item.name.trim() === ""
               ? `Actions for untitled provider ${place}`
               : `Actions for ${item.name.trim()}`,
+          sheetTitle: item.name.trim() || "Untitled provider",
           groups: [
             {
               heading: "Provider",

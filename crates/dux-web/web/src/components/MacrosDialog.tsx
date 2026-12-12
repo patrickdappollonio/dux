@@ -206,6 +206,7 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           const name = item.name.trim()
           return {
             label: name === "" ? `Actions for untitled macro ${place}` : `Actions for ${name}`,
+            sheetTitle: name === "" ? "Untitled macro" : name,
             groups: [
               {
                 heading: "Macro",
