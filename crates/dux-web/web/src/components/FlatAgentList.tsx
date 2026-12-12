@@ -480,12 +480,10 @@ function RowSearchLine({ line }: { line: MatchLine }) {
 function FlatRowShell({
   selected,
   picked,
-  dragging = false,
   children,
 }: {
   selected: boolean
   picked: boolean
-  dragging?: boolean
   children: ReactNode
 }) {
   return (
@@ -497,7 +495,6 @@ function FlatRowShell({
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
         selected && "bg-sidebar-accent text-sidebar-accent-foreground",
         picked && ACTIVE_ROW_RING,
-        dragging && "z-10 shadow-lg",
       )}
     >
       {children}
@@ -712,8 +709,11 @@ function TerminalFlatRow({
       ref={setNodeRef}
       style={style}
       data-sidebar-row={terminalRowKey(terminal)}
+      // The lift belongs on the element carrying the drag transform: a transform
+      // makes its own stacking context, so a z-index inside it cannot rise.
+      className={cn(isDragging && "z-10 rounded-md shadow-lg")}
     >
-      <FlatRowShell selected={active} picked={picked} dragging={isDragging}>
+      <FlatRowShell selected={active} picked={picked}>
         <button
           {...dragProps}
           type="button"

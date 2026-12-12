@@ -41,15 +41,18 @@ vi.mock("@dnd-kit/core", () => ({
 vi.mock("@dnd-kit/sortable", () => ({
   SortableContext: ({ children }: { children: React.ReactNode }) => children,
   verticalListSortingStrategy: {},
-  useSortable: () => ({
+  useSortable: (sortable: { id: string }) => ({
     attributes: { role: "button", "aria-roledescription": "sortable" },
     listeners: {},
     setNodeRef: () => {},
     transform: null,
     transition: undefined,
-    isDragging: false,
+    isDragging: mockDraggingRows.includes(sortable.id),
   }),
 }))
+
+// The row ids the sortable stub reports as being dragged right now.
+let mockDraggingRows: string[] = []
 
 const reorderAgentsMock = vi.fn()
 const reorderTerminalsMock = vi.fn()
@@ -229,6 +232,7 @@ const handlers = {
 
 beforeEach(() => {
   dragEndHandlers.length = 0
+  mockDraggingRows = []
   reorderAgentsMock.mockClear()
   reorderTerminalsMock.mockClear()
   placeTerminalsInListMock.mockClear()
@@ -301,6 +305,22 @@ describe("FlatAgentList terminal rows", () => {
     expect(agent).toBeTruthy()
     expect(terminal).toBeTruthy()
     expect(agent!.className).toBe(terminal!.className)
+  })
+
+  it("lifts a dragged row, for either row kind, from the element that carries the transform", () => {
+    mockState = makeState("name")
+    mockDraggingRows = ["agent:alpha", "terminal:t-a"]
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    for (const key of mockDraggingRows) {
+      const outer = container.querySelector(`[data-sidebar-row="${key}"]`)!
+      const shell = outer.querySelector('[data-slot="flat-row-shell"]')!
+      expect([...outer.classList], `${key}: the row rises`).toContain("z-10")
+      expect([...outer.classList], `${key}: its shadow rises with it`).toContain("shadow-lg")
+      expect(
+        [...shell.classList],
+        `${key}: a z-index inside the transform's own stacking context cannot rise`,
+      ).not.toContain("z-10")
+    }
   })
 
   it("closes every tab of the row from the row's Close…, and a lone terminal as before", async () => {
