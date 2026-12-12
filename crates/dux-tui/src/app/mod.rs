@@ -4796,7 +4796,7 @@ mod overlay_dismiss;
 mod palette;
 mod pr_clone;
 mod pull_requests;
-pub(crate) use pr_clone::{PrCloneAwaiting, PrCloneFolderAnswer, PrEdit, PullRequestClone};
+pub(crate) use pr_clone::{PrCloneAwaiting, PrCloneFolderAnswer, PullRequestClone};
 #[cfg(test)]
 pub(crate) use pr_clone::{PrFolder, PrReviewQuestion};
 #[cfg(test)]
