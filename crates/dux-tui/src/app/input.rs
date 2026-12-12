@@ -55,11 +55,11 @@ pub(super) const MOUSE_WHEEL_LINES: usize = 3;
 
 /// The furthest a diff of `visual_lines` wrapped rows scrolls in a pane
 /// `height` rows tall: its last row on the pane's last row.
-fn diff_max_scroll(visual_lines: usize, height: u16) -> usize {
+pub(super) fn diff_max_scroll(visual_lines: usize, height: u16) -> usize {
     visual_lines.saturating_sub(usize::from(height.max(1)))
 }
 
-fn wheel_lines<T: TryFrom<usize>>() -> T {
+pub(super) fn wheel_lines<T: TryFrom<usize>>() -> T {
     T::try_from(MOUSE_WHEEL_LINES)
         .ok()
         .expect("three lines fit in every integer type")
@@ -74,7 +74,7 @@ fn commit_success_message(push_key: Option<&str>) -> String {
     }
 }
 
-fn snapshot_cell_columns(symbol: &str) -> u16 {
+pub(super) fn snapshot_cell_columns(symbol: &str) -> u16 {
     let Some(first) = symbol.chars().next() else {
         return 1;
     };
@@ -134,7 +134,7 @@ const MAX_LEFT_WIDTH_PCT: u16 = 38;
 const MIN_RIGHT_WIDTH_PCT: u16 = 14;
 const MAX_RIGHT_WIDTH_PCT: u16 = 50;
 const MIN_CENTER_WIDTH_PCT: u16 = 20;
-const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(500);
+pub(super) const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(500);
 pub(super) const ESC_AMBIGUITY_TIMEOUT: Duration = Duration::from_millis(25);
 
 /// The full-text field of whichever `Configure*` modal is open, read-only.
@@ -148,7 +148,7 @@ pub(super) fn configure_project_text_input(prompt: &PromptState) -> Option<&Text
 }
 
 /// Which control has focus in whichever `Configure*` modal is open.
-fn configure_focus(prompt: &PromptState) -> Option<ConfigureFieldFocus> {
+pub(super) fn configure_focus(prompt: &PromptState) -> Option<ConfigureFieldFocus> {
     match prompt {
         PromptState::ConfigureStartupCommand { focus, .. }
         | PromptState::ConfigureProjectEnv { focus, .. }
@@ -179,7 +179,11 @@ pub(super) fn configure_project_text_input_mut(prompt: &mut PromptState) -> Opti
 
 /// Flip the randomized-name box; ticking fills `input` with a fresh pet name and
 /// unticking clears it only if the user has not typed over it.
-fn flip_randomized_name(input: &mut TextInput, ticked: &mut bool, generated: &mut Option<String>) {
+pub(super) fn flip_randomized_name(
+    input: &mut TextInput,
+    ticked: &mut bool,
+    generated: &mut Option<String>,
+) {
     *ticked = !*ticked;
     if *ticked {
         let name = crate::git::docker_style_name();
@@ -211,7 +215,7 @@ pub(super) fn trim_debug_input_lines(lines: &mut Vec<Line<'static>>) -> u16 {
 }
 
 /// What one raw sequence is to the fullscreen key reader.
-enum RawKeyDecode {
+pub(super) enum RawKeyDecode {
     /// Matched and forwarded by its bytes: a classic-shaped sequence, or any
     /// sequence while extended keys are off.
     Classic,
@@ -299,13 +303,13 @@ pub(super) fn wait_for_input_or_wake(
 
 /// Treat both crossterm's `BackTab` and explicit `Tab + Shift` as reverse-tab.
 /// Some terminals deliver one form, some the other.
-fn is_reverse_tab(key: KeyEvent) -> bool {
+pub(super) fn is_reverse_tab(key: KeyEvent) -> bool {
     matches!(key.code, KeyCode::BackTab)
         || (matches!(key.code, KeyCode::Tab) && key.modifiers.contains(KeyModifiers::SHIFT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MouseTarget {
+pub(super) enum MouseTarget {
     LeftPane,
     LeftRow(usize),
     Center,
@@ -320,7 +324,7 @@ enum MouseTarget {
 
 /// The two halves of the standalone picker that can hold the keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PickerHalf {
+pub(super) enum PickerHalf {
     /// The project chooser at the top.
     Chooser,
     /// The folder explorer below it.
@@ -328,7 +332,7 @@ enum PickerHalf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PromptMouseTarget {
+pub(super) enum PromptMouseTarget {
     CommandInput,
     CommandItem(usize),
     BrowseProjectInput,
@@ -671,13 +675,13 @@ impl ForwardedInput {
         }
     }
 
-    fn any(&self) -> bool {
+    pub(super) fn any(&self) -> bool {
         self.typing || self.pointer_window.is_some()
     }
 }
 
 impl RawInputDispatch {
-    fn queue(&mut self, bytes: &[u8]) {
+    pub(super) fn queue(&mut self, bytes: &[u8]) {
         self.forward_batch.extend_from_slice(bytes);
     }
 
@@ -710,7 +714,7 @@ impl RawInputDispatch {
         app.stamp_forwarded_input(&mut self.forwarded);
     }
 
-    fn finish(&mut self, app: &mut App, paste: NormalizedPaste) {
+    pub(super) fn finish(&mut self, app: &mut App, paste: NormalizedPaste) {
         self.flush(app);
         if self.needs_selection_clear {
             app.terminal_selection = None;
@@ -762,7 +766,7 @@ fn raw_action_can_reach_pty(action: &RawSeqAction, local: LocalScroll) -> bool {
 
 /// Who a key pressed in the typeable center pane belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyClaim {
+pub(super) enum KeyClaim {
     /// Typing: the agent would get it.
     Typing,
     /// A dux chord.
@@ -789,7 +793,7 @@ enum FocusChange {
 
 /// Where a mouse press landed relative to the open overlay's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PressPlace {
+pub(super) enum PressPlace {
     /// Outside the frame, which dismisses most overlays.
     Outside,
     /// Inside it.
@@ -798,7 +802,7 @@ enum PressPlace {
 
 /// Whether the screen shows the windowed layout or one maximized surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PaneLayout {
+pub(super) enum PaneLayout {
     /// The windowed layout, with every pane on screen.
     Windowed,
     /// A fullscreen surface.
@@ -816,7 +820,7 @@ pub(crate) enum MouseReporting {
 
 /// Forward a wheel event to the child instead of scrolling dux: `None` follows
 /// mouse reporting, `Some` overrides. Page keys have their own rule below.
-fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> bool {
+pub(super) fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> bool {
     match forward_scroll {
         Some(v) => v,
         None => mouse == MouseReporting::On,
@@ -825,19 +829,22 @@ fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> 
 
 /// Forward a page key to the child: in the alt screen there is no host
 /// scrollback to page, so page keys need no mouse mode.
-fn should_forward_page(forward_scroll: Option<bool>, screen: dux_core::pty::ScreenBuffer) -> bool {
+pub(super) fn should_forward_page(
+    forward_scroll: Option<bool>,
+    screen: dux_core::pty::ScreenBuffer,
+) -> bool {
     match forward_scroll {
         Some(v) => v,
         None => screen == dux_core::pty::ScreenBuffer::Alternate,
     }
 }
 
-fn relative_point(rect: Rect, column: u16, row: u16) -> Option<(u16, u16)> {
+pub(super) fn relative_point(rect: Rect, column: u16, row: u16) -> Option<(u16, u16)> {
     contains_point(rect, column, row)
         .then_some((column.saturating_sub(rect.x), row.saturating_sub(rect.y)))
 }
 
-fn relative_point_clamped(rect: Rect, column: u16, row: u16) -> (u16, u16) {
+pub(super) fn relative_point_clamped(rect: Rect, column: u16, row: u16) -> (u16, u16) {
     let column = column
         .max(rect.x)
         .min(rect.x.saturating_add(rect.width.saturating_sub(1)));
@@ -849,7 +856,7 @@ fn relative_point_clamped(rect: Rect, column: u16, row: u16) -> (u16, u16) {
 
 /// [`cursor_from_single_line_position`] for a field drawn scrolled to its caret:
 /// the click is mapped through the same offset the field was drawn at.
-fn cursor_from_single_line_click(
+pub(super) fn cursor_from_single_line_click(
     text: &str,
     cursor: usize,
     text_area: Rect,
@@ -1007,7 +1014,7 @@ pub(crate) fn link_release_opens(
 
 /// SGR button code for a pressed/released mouse button: 0 left, 1 middle,
 /// 2 right (xterm's encoding; motion adds bit 32 at the call site).
-fn sgr_button_code(button: MouseButton) -> u16 {
+pub(super) fn sgr_button_code(button: MouseButton) -> u16 {
     match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
@@ -1225,14 +1232,14 @@ impl App {
         Ok(KeyRoute::Continue)
     }
 
-    fn takeover_card_owns_center_key(&self) -> bool {
+    pub(super) fn takeover_card_owns_center_key(&self) -> bool {
         self.focus == FocusPane::Center
             && !self.resize_mode
             && matches!(self.center_mode, CenterMode::Agent)
             && self.card_covers_center()
     }
 
-    fn handle_takeover_card_key(&mut self, key: KeyEvent, claim: KeyClaim) -> bool {
+    pub(super) fn handle_takeover_card_key(&mut self, key: KeyEvent, claim: KeyClaim) -> bool {
         let presses_button = self.bindings.lookup(&key, BindingScope::Center)
             == Some(Action::FocusAgent)
             || (key.code == KeyCode::Char(' ') && key.modifiers.is_empty());
@@ -1243,7 +1250,7 @@ impl App {
         claim == KeyClaim::Typing && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
     }
 
-    fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
         let typing_owns_key = crate::keybindings::center_typing_owns_key(
             &key,
             if self.engine.config.ui.tab_reaches_agent {
@@ -1469,7 +1476,7 @@ impl App {
 
     /// Whether a typing key the windowed interface reads goes to the focused
     /// part's program.
-    fn keys_type_into_program(&self) -> bool {
+    pub(super) fn keys_type_into_program(&self) -> bool {
         self.center_typeable()
             && !self.scroll_mode_active()
             && !self.takeover_card_owns_center_key()
@@ -1552,7 +1559,7 @@ impl App {
         }
     }
 
-    fn handle_left_key(&mut self, key: KeyEvent) -> Result<()> {
+    pub(super) fn handle_left_key(&mut self, key: KeyEvent) -> Result<()> {
         if self.selected_terminal_row().is_some() {
             return {
                 self.handle_left_terminal_key(key);
@@ -1639,7 +1646,7 @@ impl App {
     /// Route a key while the agent-list filter is active; `true` when it consumed
     /// the key. Typing edits the query, Up/Down move over the filtered rows, and
     /// Enter activates the row and leaves the filter with it still selected.
-    fn handle_agent_filter_key(&mut self, key: KeyEvent) -> Result<bool> {
+    pub(super) fn handle_agent_filter_key(&mut self, key: KeyEvent) -> Result<bool> {
         if self.agent_filter.is_none() {
             return Ok(false);
         }
@@ -1818,7 +1825,7 @@ impl App {
 
     /// The tab keys with the dock focused, or on a terminal row: they walk
     /// its pills.
-    fn handle_dock_tab_action(&mut self, action: Action) -> bool {
+    pub(super) fn handle_dock_tab_action(&mut self, action: Action) -> bool {
         use super::reorder::MoveDir;
         let terminal_row = self.selected_row_first_tab().is_some();
         let index = match action {
@@ -1988,7 +1995,7 @@ impl App {
         }
     }
 
-    fn handle_center_key(&mut self, key: KeyEvent) -> Result<()> {
+    pub(super) fn handle_center_key(&mut self, key: KeyEvent) -> Result<()> {
         let in_diff = matches!(self.center_mode, CenterMode::Diff { .. });
         let Some(action) = self.bindings.lookup(&key, BindingScope::Center) else {
             if !in_diff {
@@ -2033,7 +2040,7 @@ impl App {
     /// Encode a typed key for the focused center PTY, write it, and stamp the typing
     /// window so its echo is not read as work. The stamp resolves under the surface
     /// id here because `input_target` is `None` in this mode.
-    fn forward_typing_key_to_center(&mut self, key: &KeyEvent) {
+    pub(super) fn forward_typing_key_to_center(&mut self, key: &KeyEvent) {
         let Some(provider) = self.selected_terminal_surface_client() else {
             return;
         };
@@ -2357,7 +2364,7 @@ impl App {
         }
     }
 
-    fn scroll_pty(&mut self, direction: ScrollDirection, amount: usize) {
+    pub(super) fn scroll_pty(&mut self, direction: ScrollDirection, amount: usize) {
         let Some(provider) = self.selected_terminal_surface_client() else {
             return;
         };
@@ -2382,7 +2389,7 @@ impl App {
         self.note_selection_survives_own_scroll(part);
     }
 
-    fn set_pty_scrollback_max(&mut self) {
+    pub(super) fn set_pty_scrollback_max(&mut self) {
         if let Some(provider) = self.selected_terminal_surface_client() {
             provider.set_scrollback(usize::MAX);
         }
@@ -2642,7 +2649,7 @@ impl App {
         self.startup_log_selection = None;
     }
 
-    fn update_startup_log_search_scroll(&mut self) {
+    pub(super) fn update_startup_log_search_scroll(&mut self) {
         let Some(viewer) = &mut self.startup_log_viewer else {
             return;
         };
@@ -2670,7 +2677,7 @@ impl App {
         }
     }
 
-    fn handle_startup_log_viewer_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_startup_log_viewer_key(&mut self, key: KeyEvent) {
         let startup_action = self.bindings.lookup(&key, BindingScope::StartupCommandLogs);
         let center_action = self.bindings.lookup(&key, BindingScope::Center);
         let global_action = self.bindings.lookup(&key, BindingScope::Global);
@@ -2796,7 +2803,7 @@ impl App {
         }
     }
 
-    fn handle_files_key(&mut self, key: KeyEvent) -> Result<()> {
+    pub(super) fn handle_files_key(&mut self, key: KeyEvent) -> Result<()> {
         if self.files_search_active {
             self.handle_files_search_key(key);
             return Ok(());
@@ -2867,7 +2874,7 @@ impl App {
         Ok(())
     }
 
-    fn handle_commit_input_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_commit_input_key(&mut self, key: KeyEvent) {
         // Exit actions are dispatched via bindings; text input stays hardcoded.
         if let Some(Action::ExitCommitInput) = self.bindings.lookup(&key, BindingScope::CommitInput)
         {
@@ -2886,7 +2893,7 @@ impl App {
         self.commit_input.handle_key(key);
     }
 
-    fn handle_startup_command_input_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_startup_command_input_key(&mut self, key: KeyEvent) {
         if let Some(Action::ExitCommitInput) = self.bindings.lookup(&key, BindingScope::CommitInput)
         {
             self.input_target = InputTarget::None;
@@ -2934,7 +2941,7 @@ impl App {
         ]);
     }
 
-    fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
                 // The palette and macro bar are the deliberate exception to the
@@ -3051,7 +3058,7 @@ impl App {
     }
 
     /// Open the command palette with an empty query and selection.
-    fn open_command_palette(&mut self) {
+    pub(super) fn open_command_palette(&mut self) {
         self.prompt = PromptState::Command {
             input: TextInput::new(),
             selected: 0,
@@ -3065,7 +3072,7 @@ impl App {
         ));
     }
 
-    fn open_macro_bar(&mut self) {
+    pub(super) fn open_macro_bar(&mut self) {
         if self.filtered_macros("").is_empty() {
             self.set_info("No macros defined for this surface.");
             return;
@@ -3439,7 +3446,7 @@ impl App {
 
     /// Forget what the forwarding reader holds but whether its program is in a
     /// paste, for a key that stopped the reader and hands the rest on.
-    fn clear_forwarding_raw_input(&mut self) {
+    pub(super) fn clear_forwarding_raw_input(&mut self) {
         self.raw_input_read_while_loading = false;
         self.raw_input_buf.clear();
         self.raw_input_parser.clear();
@@ -3600,7 +3607,7 @@ impl App {
     /// What `seq` is when extended keys are read: a `CSI … u` key or a legacy-shaped
     /// key carrying a field a classic xterm never sends, read by meaning; an
     /// undecodable such sequence; or a sequence forwarded by its bytes.
-    fn decoded_extended_key(&self, seq: &[u8]) -> RawKeyDecode {
+    pub(super) fn decoded_extended_key(&self, seq: &[u8]) -> RawKeyDecode {
         if self.extended_keys == crate::keybindings::ExtendedKeys::Off
             || !(crate::key_decode::is_extended_key_sequence(seq)
                 || crate::key_decode::is_extended_legacy_key_sequence(seq))
@@ -4176,7 +4183,7 @@ impl App {
 
     /// Leave what followed a key that ended a raw-input batch early, the
     /// parser's unfinished tail included, for whichever reader takes input next.
-    fn hand_on_rest_of_read(&mut self, rest: Vec<Vec<u8>>, tail: &[u8]) {
+    pub(super) fn hand_on_rest_of_read(&mut self, rest: Vec<Vec<u8>>, tail: &[u8]) {
         let mut bytes: Vec<u8> = rest.into_iter().flatten().collect();
         bytes.extend_from_slice(tail);
         self.raw_input_buf.clear();
@@ -4288,7 +4295,7 @@ impl App {
         }
     }
 
-    fn handle_resource_monitor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_resource_monitor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if let PromptState::ResourceMonitor {
             scroll_offset,
             selected_row,
@@ -4360,7 +4367,7 @@ impl App {
 
     /// A key crossterm decoded while the debugger is open: one queued before
     /// it took over reading, kind and all. Its bytes were never seen.
-    fn handle_debug_input_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_debug_input_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !self.input_debugger_open() {
             return None;
         }
@@ -4400,7 +4407,7 @@ impl App {
         }
     }
 
-    fn handle_command_palette_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_command_palette_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::Command { .. }) {
             return None;
         }
@@ -4547,7 +4554,10 @@ impl App {
         }
     }
 
-    fn handle_kill_running_prompt_key(&mut self, key: KeyEvent) -> std::option::Option<bool> {
+    pub(super) fn handle_kill_running_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
         if !matches!(self.prompt, PromptState::KillRunning(..)) {
             return None;
         }
@@ -4893,7 +4903,7 @@ impl App {
         false
     }
 
-    fn handle_project_browser_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_project_browser_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::BrowseProjects {
             editing_path,
             searching,
@@ -5103,7 +5113,7 @@ impl App {
         }
     }
 
-    fn handle_startup_logs_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_startup_logs_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::StartupCommandLogs(prompt) = &self.prompt else {
             return None;
         };
@@ -5142,7 +5152,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_pick_editor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_pick_editor_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::PickEditor {
             editors, selected, ..
         } = &mut self.prompt
@@ -5163,7 +5173,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_manage_worktrees_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_manage_worktrees_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::ManageWorktrees(prompt) = &mut self.prompt else {
             return None;
         };
@@ -5198,7 +5208,10 @@ impl App {
         Some(false)
     }
 
-    fn handle_leftover_folder_actions_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_leftover_folder_actions_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> Option<bool> {
         let PromptState::LeftoverFolderActions(prompt) = &mut self.prompt else {
             return None;
         };
@@ -5213,7 +5226,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_pick_project_worktree_prompt_key(
+    pub(super) fn handle_pick_project_worktree_prompt_key(
         &mut self,
         key: KeyEvent,
     ) -> std::option::Option<bool> {
@@ -5250,7 +5263,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_set_tailscale_mode_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_set_tailscale_mode_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::SetTailscaleMode(prompt) = &mut self.prompt else {
             return None;
         };
@@ -5276,7 +5289,10 @@ impl App {
         Some(false)
     }
 
-    fn handle_change_theme_prompt_key(&mut self, key: KeyEvent) -> std::option::Option<bool> {
+    pub(super) fn handle_change_theme_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
         let PromptState::ChangeTheme(prompt) = &mut self.prompt else {
             return None;
         };
@@ -5309,7 +5325,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_pick_project_prompt_key(&mut self, key: KeyEvent) -> Result<Option<bool>> {
+    pub(super) fn handle_pick_project_prompt_key(&mut self, key: KeyEvent) -> Result<Option<bool>> {
         let PromptState::PickProject { list, .. } = &self.prompt else {
             return Ok(None);
         };
@@ -5367,7 +5383,7 @@ impl App {
         Ok(Some(false))
     }
 
-    fn handle_config_reload_failed_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_config_reload_failed_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::ConfigReloadFailed { .. }) {
             return None;
         }
@@ -5409,7 +5425,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_add_project_failed_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_add_project_failed_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::AddProjectFailed { .. }) {
             return None;
         }
@@ -5425,7 +5441,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_first_load_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_first_load_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::FirstLoad(_)) {
             return None;
         }
@@ -5469,7 +5485,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_agent_info_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_agent_info_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::AgentInfo(_)) {
             return None;
         }
@@ -5482,7 +5498,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_confirm_kill_running_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_confirm_kill_running_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::ConfirmKillRunning(prompt) = &mut self.prompt else {
             return None;
         };
@@ -5938,7 +5954,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_confirmation_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_confirmation_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         if let Some(exit) = self.handle_confirm_delete_worktree_prompt_key(key) {
             return Some(exit);
         }
@@ -5996,7 +6012,10 @@ impl App {
         self.handle_confirm_use_existing_branch_prompt_key(key)
     }
 
-    fn handle_pull_request_input_prompt_key(&mut self, key: KeyEvent) -> std::option::Option<bool> {
+    pub(super) fn handle_pull_request_input_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> std::option::Option<bool> {
         let PromptState::PullRequestInput { focus, .. } = &self.prompt else {
             return None;
         };
@@ -6048,7 +6067,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_attach_pull_request_input_prompt_key(
+    pub(super) fn handle_attach_pull_request_input_prompt_key(
         &mut self,
         key: KeyEvent,
     ) -> std::option::Option<bool> {
@@ -6081,7 +6100,10 @@ impl App {
     /// The standalone-agent name field and, for a new folder, its pet-name box and
     /// button on to the browser: close abandons, confirm creates or presses, Space
     /// flips the box, and the focus keys move between controls.
-    fn handle_name_standalone_agent_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_name_standalone_agent_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> Option<bool> {
         let PromptState::NameStandaloneAgent { focus, folder, .. } = &self.prompt else {
             return None;
         };
@@ -6136,7 +6158,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_rename_session_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_rename_session_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::RenameSession { focus, .. } = &self.prompt else {
             return None;
         };
@@ -6435,7 +6457,10 @@ impl App {
         }
     }
 
-    fn handle_name_new_agent_prompt_key(&mut self, key: KeyEvent) -> Result<Option<bool>> {
+    pub(super) fn handle_name_new_agent_prompt_key(
+        &mut self,
+        key: KeyEvent,
+    ) -> Result<Option<bool>> {
         let PromptState::NameNewAgent { focus, .. } = &self.prompt else {
             return Ok(None);
         };
@@ -6469,7 +6494,7 @@ impl App {
         Ok(Some(false))
     }
 
-    fn handle_clone_project_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+    pub(super) fn handle_clone_project_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::CloneProject { focus, .. } = &self.prompt else {
             return None;
         };
@@ -6531,7 +6556,7 @@ impl App {
 
     /// Edit the clone form's focused text field (nothing while a checkbox has
     /// focus). Typing the address re-derives the destination until the user edits it.
-    fn edit_clone_field(&mut self, edit: impl FnOnce(&mut TextInput)) {
+    pub(super) fn edit_clone_field(&mut self, edit: impl FnOnce(&mut TextInput)) {
         let github_hosts = self.engine.clone_github_hosts();
         let PromptState::CloneProject {
             address,
@@ -6613,7 +6638,7 @@ impl App {
 
     /// Flip the random-name box, filling the name with a fresh pet name when it
     /// turns on and clearing it only if unchanged; focus follows the click.
-    fn toggle_clone_randomized_name(&mut self) {
+    pub(super) fn toggle_clone_randomized_name(&mut self) {
         if let PromptState::CloneProject {
             agent_name,
             randomize_name,
@@ -6627,7 +6652,7 @@ impl App {
         }
     }
 
-    fn set_clone_cursor_from_mouse(&mut self, field: CloneProjectFocus, column: u16) {
+    pub(super) fn set_clone_cursor_from_mouse(&mut self, field: CloneProjectFocus, column: u16) {
         let OverlayMouseLayout::CloneProject {
             address,
             destination,
@@ -6755,7 +6780,7 @@ impl App {
         self.handle_agent_info_prompt_key(key)
     }
 
-    fn handle_prompt_key(&mut self, key: KeyEvent) -> Result<bool> {
+    pub(super) fn handle_prompt_key(&mut self, key: KeyEvent) -> Result<bool> {
         let result = self.dispatch_prompt_key(key);
         // A key that closed or replaced a Confirm dialog takes its body scroll
         // with it, before any frame is drawn.
@@ -6822,7 +6847,11 @@ impl App {
 
     /// The one handler behind all three provider pickers: vertical keys move a
     /// selection, close cancels, and confirm picks, differing by one call.
-    fn handle_provider_picker_key(&mut self, key: KeyEvent, which: ProviderPickerKind) -> bool {
+    pub(super) fn handle_provider_picker_key(
+        &mut self,
+        key: KeyEvent,
+        which: ProviderPickerKind,
+    ) -> bool {
         let action = self
             .bindings
             .lookup(&key, BindingScope::Palette)
@@ -6867,7 +6896,7 @@ impl App {
         }
     }
 
-    fn handle_edit_macros_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn handle_edit_macros_key(&mut self, key: KeyEvent) -> bool {
         if matches!(
             self.prompt,
             PromptState::EditMacros {
@@ -7082,7 +7111,7 @@ impl App {
     /// The three `Configure*` modals' key handling: an engaged field owns every key
     /// but the exit binding, movement moves focus, Space acts on focus, and Escape
     /// abandons or, inside the engaged field, only leaves edit mode.
-    fn handle_configure_modal_key(
+    pub(super) fn handle_configure_modal_key(
         &mut self,
         key: KeyEvent,
         focus: ConfigureFieldFocus,
@@ -7204,7 +7233,7 @@ impl App {
         }
     }
 
-    fn macro_edit_state_mut(&mut self) -> Option<&mut MacroEditState> {
+    pub(super) fn macro_edit_state_mut(&mut self) -> Option<&mut MacroEditState> {
         match &mut self.prompt {
             PromptState::EditMacros {
                 editing: Some(state),
@@ -7484,7 +7513,7 @@ impl App {
         false
     }
 
-    fn handle_resize_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_resize_key(&mut self, key: KeyEvent) {
         if let Some(action) = self.bindings.lookup(&key, BindingScope::Resize) {
             if self.focus == FocusPane::Files {
                 match action {
@@ -7520,7 +7549,7 @@ impl App {
         self.left_width_pct = clamp_left_width_pct(self.left_width_pct, self.right_width_pct);
     }
 
-    fn overlay_row_at(
+    pub(super) fn overlay_row_at(
         rect: Rect,
         offset: usize,
         items: usize,
@@ -7688,7 +7717,7 @@ impl App {
         clippy::too_many_lines,
         reason = "one short arm per published overlay layout, each handing its rects to that layout's hit test"
     )]
-    fn prompt_mouse_target(&self, column: u16, row: u16) -> Option<PromptMouseTarget> {
+    pub(super) fn prompt_mouse_target(&self, column: u16, row: u16) -> Option<PromptMouseTarget> {
         match self.overlay_layout.active {
             OverlayMouseLayout::Command {
                 input,
@@ -8411,7 +8440,7 @@ impl App {
         contains_point(self.mouse_layout.right, column, row).then_some(MouseTarget::FilesPane)
     }
 
-    fn mouse_target(&self, column: u16, row: u16) -> Option<MouseTarget> {
+    pub(super) fn mouse_target(&self, column: u16, row: u16) -> Option<MouseTarget> {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None) {
             return self.fullscreen_mouse_target(column, row);
         }
@@ -8428,7 +8457,7 @@ impl App {
         contains_point(self.mouse_layout.center, column, row).then_some(MouseTarget::Center)
     }
 
-    fn resize_drag_at_mouse(&self, column: u16, row: u16) -> Option<DraggedDivider> {
+    pub(super) fn resize_drag_at_mouse(&self, column: u16, row: u16) -> Option<DraggedDivider> {
         let body = self.mouse_layout.body;
         if !contains_point(body, column, row) {
             return None;
@@ -8511,7 +8540,7 @@ impl App {
         }
     }
 
-    fn register_mouse_click(
+    pub(super) fn register_mouse_click(
         &mut self,
         target: MouseClickTarget,
         item_index: Option<usize>,
@@ -8572,7 +8601,7 @@ impl App {
         }
     }
 
-    fn set_command_palette_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_command_palette_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::Command {
             input: input_area, ..
         } = self.overlay_layout.active
@@ -8643,7 +8672,7 @@ impl App {
         }
     }
 
-    fn set_browser_input_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_browser_input_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::BrowseProjects {
             input: Some(input_area),
             ..
@@ -8684,7 +8713,7 @@ impl App {
 
     /// Land the caret in the project chooser's `/`-search field. The renderer
     /// pads it with the two-cell `"/ "` prefix.
-    fn set_pick_project_filter_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_pick_project_filter_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::PickProject {
             input: Some(input_area),
             ..
@@ -8706,7 +8735,7 @@ impl App {
 
     /// Land the caret in the Change base branch picker's `/`-search field. The
     /// renderer pads it with the two-cell `"/ "` prefix, like the project list.
-    fn set_change_base_branch_filter_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_change_base_branch_filter_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::ChangeBaseBranch {
             input: Some(input_area),
             ..
@@ -8727,7 +8756,7 @@ impl App {
     }
 
     /// Land the caret in the startup-log filter. Its field carries no prefix.
-    fn set_startup_command_logs_filter_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_startup_command_logs_filter_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::StartupCommandLogs {
             input: Some(input_area),
             ..
@@ -8750,7 +8779,7 @@ impl App {
         }
     }
 
-    fn set_kill_running_hovered(&mut self, visible_index: usize) {
+    pub(super) fn set_kill_running_hovered(&mut self, visible_index: usize) {
         if let PromptState::KillRunning(prompt) = &mut self.prompt {
             let count = Self::visible_kill_running_indices(prompt).len();
             if count == 0 {
@@ -8762,7 +8791,7 @@ impl App {
         }
     }
 
-    fn set_kill_running_search_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_kill_running_search_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::KillRunning {
             input: Some(input_area),
             ..
@@ -8783,7 +8812,7 @@ impl App {
         }
     }
 
-    fn toggle_hovered_kill_running_selection(&mut self) {
+    pub(super) fn toggle_hovered_kill_running_selection(&mut self) {
         let target_id = match &self.prompt {
             PromptState::KillRunning(prompt) => {
                 let visible = Self::visible_kill_running_indices(prompt);
@@ -8809,7 +8838,7 @@ impl App {
         }
     }
 
-    fn execute_kill_running_footer_action(&mut self, action: KillRunningFooterAction) {
+    pub(super) fn execute_kill_running_footer_action(&mut self, action: KillRunningFooterAction) {
         let enabled = match &self.prompt {
             PromptState::KillRunning(prompt) => Self::kill_running_footer_enabled(prompt, action),
             _ => true,
@@ -8936,7 +8965,7 @@ impl App {
 
     /// Give the keys to one half of the standalone picker. A chooser that is
     /// not drawn never has them.
-    fn focus_standalone_picker(&mut self, half: PickerHalf) {
+    pub(super) fn focus_standalone_picker(&mut self, half: PickerHalf) {
         if let PromptState::BrowseProjects {
             project_chooser, ..
         } = &mut self.prompt
@@ -8947,7 +8976,7 @@ impl App {
 
     /// Whether the standalone picker's project chooser is drawn, and whether
     /// it has the keys. It is not drawn while the path editor is up.
-    fn standalone_chooser_focus(&self) -> Option<bool> {
+    pub(super) fn standalone_chooser_focus(&self) -> Option<bool> {
         match &self.prompt {
             PromptState::BrowseProjects {
                 project_chooser,
@@ -8960,7 +8989,7 @@ impl App {
 
     /// A key while the standalone picker's project chooser has focus, resolved
     /// through the same scopes as the project chooser's own keys.
-    fn handle_standalone_chooser_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_standalone_chooser_key(&mut self, key: KeyEvent) {
         let PromptState::BrowseProjects {
             project_chooser, ..
         } = &self.prompt
@@ -9092,7 +9121,7 @@ impl App {
 
     /// A click on the project chooser's `index`th visible row gives the
     /// chooser the keys and selects the row; a double click picks it.
-    fn click_standalone_chooser_item(&mut self, index: usize) {
+    pub(super) fn click_standalone_chooser_item(&mut self, index: usize) {
         // Its own click target: the explorer below counts its clicks apart.
         let double_click =
             self.register_mouse_click(MouseClickTarget::StandaloneChooser, Some(index));
@@ -9112,7 +9141,7 @@ impl App {
 
     /// Land the caret in the project chooser's `/`-search field. The renderer
     /// pads it with the two-cell `"/ "` prefix.
-    fn set_standalone_chooser_filter_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_standalone_chooser_filter_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::BrowseProjects {
             chooser:
                 Some(crate::app::ChooserMouseLayout {
@@ -9138,7 +9167,7 @@ impl App {
 
     /// The wheel over a project chooser's rows or the folder explorer's moves
     /// that list's cursor; `None` when the notch is over neither list.
-    fn handle_project_lists_wheel(&mut self, mouse: MouseEvent) -> Option<bool> {
+    pub(super) fn handle_project_lists_wheel(&mut self, mouse: MouseEvent) -> Option<bool> {
         let direction = match mouse.kind {
             MouseEventKind::ScrollDown => ScrollDirection::Down,
             MouseEventKind::ScrollUp => ScrollDirection::Up,
@@ -9241,7 +9270,7 @@ impl App {
 
     /// The typed path changed: the candidates shown are for the old one, so
     /// they go, and the new ones are looked up.
-    fn refresh_path_editor_completions(&mut self) {
+    pub(super) fn refresh_path_editor_completions(&mut self) {
         if let PromptState::BrowseProjects {
             editing_path: true,
             tab_completions,
@@ -10361,7 +10390,7 @@ impl App {
         false
     }
 
-    fn resolve_confirm_non_default_branch(&mut self) -> bool {
+    pub(super) fn resolve_confirm_non_default_branch(&mut self) -> bool {
         let (add, branch, checkout_default, default_branch) = match &self.prompt {
             PromptState::ConfirmNonDefaultBranch {
                 add,
@@ -10466,7 +10495,7 @@ impl App {
         false
     }
 
-    fn set_rename_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_rename_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::RenameSession {
             input: input_area, ..
         } = self.overlay_layout.active
@@ -10481,7 +10510,7 @@ impl App {
         }
     }
 
-    fn set_pull_request_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_pull_request_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::PullRequestInput {
             input: input_area, ..
         } = self.overlay_layout.active
@@ -10498,7 +10527,7 @@ impl App {
         }
     }
 
-    fn set_attach_pull_request_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_attach_pull_request_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::AttachPullRequestInput { input: input_area } =
             self.overlay_layout.active
         else {
@@ -10512,7 +10541,7 @@ impl App {
         }
     }
 
-    fn set_standalone_name_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_standalone_name_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::NameStandaloneAgent {
             input: input_area, ..
         } = self.overlay_layout.active
@@ -10528,7 +10557,7 @@ impl App {
         }
     }
 
-    fn set_name_new_agent_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_name_new_agent_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::NameNewAgent {
             input: input_area, ..
         } = self.overlay_layout.active
@@ -10543,7 +10572,7 @@ impl App {
         }
     }
 
-    fn set_macro_name_cursor_from_mouse(&mut self, column: u16) {
+    pub(super) fn set_macro_name_cursor_from_mouse(&mut self, column: u16) {
         let OverlayMouseLayout::EditMacros { name_input, .. } = self.overlay_layout.active else {
             return;
         };
@@ -10559,7 +10588,7 @@ impl App {
         }
     }
 
-    fn set_macro_text_cursor_from_mouse(&mut self, column: u16, row: u16) {
+    pub(super) fn set_macro_text_cursor_from_mouse(&mut self, column: u16, row: u16) {
         let OverlayMouseLayout::EditMacros { text_input, .. } = self.overlay_layout.active else {
             return;
         };
@@ -10697,7 +10726,7 @@ impl App {
         }
     }
 
-    fn toggle_rename_session_branch(&mut self) {
+    pub(super) fn toggle_rename_session_branch(&mut self) {
         if let PromptState::RenameSession {
             rename_branch,
             focus,
@@ -10753,7 +10782,7 @@ impl App {
         }
     }
 
-    fn toggle_name_new_agent_copy_changes(&mut self) {
+    pub(super) fn toggle_name_new_agent_copy_changes(&mut self) {
         if let PromptState::NameNewAgent {
             request,
             copy_changes,
@@ -10767,7 +10796,7 @@ impl App {
         }
     }
 
-    fn toggle_name_new_agent_review_copy(&mut self) {
+    pub(super) fn toggle_name_new_agent_review_copy(&mut self) {
         if let PromptState::NameNewAgent {
             review_copy: Some(question),
             focus,
@@ -10779,7 +10808,7 @@ impl App {
         }
     }
 
-    fn toggle_name_new_agent_randomized_name(&mut self) {
+    pub(super) fn toggle_name_new_agent_randomized_name(&mut self) {
         if let PromptState::NameNewAgent {
             input,
             randomize_name,
@@ -10795,7 +10824,7 @@ impl App {
 
     /// Flip the standalone name step's pet name box, which only a new folder's
     /// step has.
-    fn toggle_name_standalone_agent_randomized_name(&mut self) {
+    pub(super) fn toggle_name_standalone_agent_randomized_name(&mut self) {
         if let PromptState::NameStandaloneAgent {
             folder: StandaloneFolder::New,
             input,
@@ -10811,7 +10840,7 @@ impl App {
 
     /// The worktree manager's two "also delete the branch" boxes: the
     /// worktree removal's and the left-over folder delete's.
-    fn toggle_worktree_manager_branch_box(&mut self) {
+    pub(super) fn toggle_worktree_manager_branch_box(&mut self) {
         match &mut self.prompt {
             PromptState::ConfirmDeleteWorktree(prompt) if prompt.has_branch_checkbox() => {
                 prompt.delete_branch = !prompt.delete_branch;
@@ -10860,7 +10889,7 @@ impl App {
         }
     }
 
-    fn toggle_overlay_checkbox(&mut self, checkbox_id: OverlayCheckboxId) {
+    pub(super) fn toggle_overlay_checkbox(&mut self, checkbox_id: OverlayCheckboxId) {
         match checkbox_id {
             OverlayCheckboxId::DeleteAgentWorktree => {
                 if let PromptState::ConfirmDeleteAgent {
@@ -10951,7 +10980,7 @@ impl App {
         }
     }
 
-    fn handle_first_load_prompt_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+    pub(super) fn handle_first_load_prompt_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::FirstLoad(_)) {
             return None;
         }
@@ -10968,7 +10997,7 @@ impl App {
         }
     }
 
-    fn handle_resource_monitor_mouse(
+    pub(super) fn handle_resource_monitor_mouse(
         &mut self,
         mouse: MouseEvent,
         press: PressPlace,
@@ -11023,7 +11052,11 @@ impl App {
         Some(false)
     }
 
-    fn handle_debug_input_mouse(&mut self, mouse: MouseEvent, press: PressPlace) -> Option<bool> {
+    pub(super) fn handle_debug_input_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        press: PressPlace,
+    ) -> Option<bool> {
         let PromptState::DebugInput {
             lines,
             scroll_offset,
@@ -11082,7 +11115,7 @@ impl App {
         Some(false)
     }
 
-    fn handle_startup_command_logs_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+    pub(super) fn handle_startup_command_logs_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
         if !matches!(self.prompt, PromptState::StartupCommandLogs(_)) {
             return None;
         }
@@ -11162,7 +11195,7 @@ impl App {
         }
     }
 
-    fn handle_prompt_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn handle_prompt_mouse(&mut self, mouse: MouseEvent) -> bool {
         let exit = self.dispatch_prompt_mouse(mouse);
         // A click that closed or replaced a Confirm dialog takes its body
         // scroll with it, before any frame is drawn.
@@ -11212,7 +11245,7 @@ impl App {
         }
     }
 
-    fn click_command_palette_item(&mut self, index: usize) {
+    pub(super) fn click_command_palette_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_command_palette_selection(index);
         if double_click {
@@ -11220,7 +11253,7 @@ impl App {
         }
     }
 
-    fn click_browse_project_item(&mut self, index: usize) {
+    pub(super) fn click_browse_project_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         // A click into the explorer is where the keys go next.
         self.focus_standalone_picker(PickerHalf::Explorer);
@@ -11230,7 +11263,7 @@ impl App {
         }
     }
 
-    fn click_editor_item(&mut self, index: usize) {
+    pub(super) fn click_editor_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_pick_editor_selection(index);
         if double_click {
@@ -11238,7 +11271,7 @@ impl App {
         }
     }
 
-    fn click_project_worktree_item(&mut self, index: usize) {
+    pub(super) fn click_project_worktree_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_project_worktree_selection_from_visual_row(index);
         if double_click {
@@ -11246,7 +11279,7 @@ impl App {
         }
     }
 
-    fn click_manage_worktree_item(&mut self, index: usize) {
+    pub(super) fn click_manage_worktree_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         let landed = self.set_manage_worktree_selection_from_visual_row(index);
         if landed && double_click {
@@ -11256,7 +11289,7 @@ impl App {
 
     /// A click on a left-over folder's action row selects it; a double click
     /// runs it, like every other picker.
-    fn click_leftover_folder_action_item(&mut self, index: usize) {
+    pub(super) fn click_leftover_folder_action_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         let PromptState::LeftoverFolderActions(prompt) = &mut self.prompt else {
             return;
@@ -11270,7 +11303,7 @@ impl App {
         }
     }
 
-    fn click_project_picker_item(&mut self, index: usize) {
+    pub(super) fn click_project_picker_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         if let PromptState::PickProject { entries, list, .. } = &mut self.prompt {
             let visible_items = list.visible_indices(entries, pick_project_matches).len();
@@ -11283,7 +11316,7 @@ impl App {
         }
     }
 
-    fn click_startup_command_log_item(&mut self, index: usize) {
+    pub(super) fn click_startup_command_log_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         if let PromptState::StartupCommandLogs(prompt) = &mut self.prompt {
             prompt.focus = StartupCommandLogFocus::List;
@@ -11294,7 +11327,7 @@ impl App {
         }
     }
 
-    fn click_tailscale_mode_item(&mut self, index: usize) {
+    pub(super) fn click_tailscale_mode_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         if let PromptState::SetTailscaleMode(prompt) = &mut self.prompt
             && index < prompt.options.len()
@@ -11308,7 +11341,7 @@ impl App {
 
     /// A click selects a pull request (or branch) row; a second click on the
     /// same row opens it, as the confirm key does. Headings take no click.
-    fn click_pull_request_item(&mut self, index: usize) {
+    pub(super) fn click_pull_request_item(&mut self, index: usize) {
         let Some(selectable) = self.pull_request_modal_selectable_at(index) else {
             return;
         };
@@ -11319,7 +11352,7 @@ impl App {
         }
     }
 
-    fn click_theme_item(&mut self, index: usize) {
+    pub(super) fn click_theme_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         let mut moved = false;
         if let PromptState::ChangeTheme(prompt) = &mut self.prompt
@@ -11337,7 +11370,7 @@ impl App {
         }
     }
 
-    fn click_agent_provider_item(&mut self, index: usize) {
+    pub(super) fn click_agent_provider_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_change_agent_provider_selection(index);
         if double_click {
@@ -11345,7 +11378,7 @@ impl App {
         }
     }
 
-    fn click_default_provider_item(&mut self, index: usize) {
+    pub(super) fn click_default_provider_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_change_default_provider_selection(index);
         if double_click {
@@ -11353,7 +11386,7 @@ impl App {
         }
     }
 
-    fn click_project_default_provider_item(&mut self, index: usize) {
+    pub(super) fn click_project_default_provider_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_change_project_default_provider_selection(index);
         if double_click {
@@ -11361,7 +11394,7 @@ impl App {
         }
     }
 
-    fn click_startup_command_input(&mut self, mouse: MouseEvent) {
+    pub(super) fn click_startup_command_input(&mut self, mouse: MouseEvent) {
         let double_click = self.register_mouse_click(MouseClickTarget::StartupCommandInput, None);
         self.focus_configure_control(ConfigureFieldFocus::Input);
         self.set_startup_command_cursor_from_mouse(mouse.column, mouse.row);
@@ -11370,7 +11403,7 @@ impl App {
         }
     }
 
-    fn click_macro_text_input(&mut self, mouse: MouseEvent) {
+    pub(super) fn click_macro_text_input(&mut self, mouse: MouseEvent) {
         let double_click = self.register_mouse_click(MouseClickTarget::MacroTextInput, None);
         self.focus_macro_edit_control(MacroEditFocus::Text);
         self.set_macro_text_cursor_from_mouse(mouse.column, mouse.row);
@@ -11379,7 +11412,7 @@ impl App {
         }
     }
 
-    fn click_macro_list_item(&mut self, index: usize) {
+    pub(super) fn click_macro_list_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_macro_list_selection(index);
         if double_click {
@@ -11387,7 +11420,7 @@ impl App {
         }
     }
 
-    fn click_macro_surface_option(&mut self, index: usize) {
+    pub(super) fn click_macro_surface_option(&mut self, index: usize) {
         self.focus_macro_edit_control(MacroEditFocus::Surface);
         let picked = [
             MacroSurface::Agent,
@@ -12005,7 +12038,7 @@ impl App {
 
     /// A fullscreen toggle landing on a dormant tab never launches it: it
     /// minimizes an open overlay, and otherwise does nothing.
-    fn exit_interactive_without_launch(&mut self) {
+    pub(super) fn exit_interactive_without_launch(&mut self) {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None) {
             self.fullscreen_overlay = FullscreenOverlay::None;
             let focus_key = self.bindings.label_for(Action::FocusAgent);
@@ -12015,7 +12048,7 @@ impl App {
         }
     }
 
-    fn activate_center_agent_from_mouse(&mut self) {
+    pub(super) fn activate_center_agent_from_mouse(&mut self) {
         // A double click maximizes only when the child has no mouse tracking or
         // the tab is dormant, so a mouse-aware child keeps its rapid click pair.
         if self
@@ -12082,7 +12115,7 @@ impl App {
         );
     }
 
-    fn scroll_commit_input(&mut self, direction: ScrollDirection) {
+    pub(super) fn scroll_commit_input(&mut self, direction: ScrollDirection) {
         let delta = if direction == ScrollDirection::Down {
             wheel_lines::<isize>()
         } else {
@@ -12091,7 +12124,11 @@ impl App {
         self.commit_input.scroll_by(delta);
     }
 
-    fn scroll_file_selection(&mut self, section: RightSection, direction: ScrollDirection) {
+    pub(super) fn scroll_file_selection(
+        &mut self,
+        section: RightSection,
+        direction: ScrollDirection,
+    ) {
         self.set_file_selection(section, Some(self.files_index));
         if self.right_section == RightSection::CommitInput {
             return;
@@ -12111,7 +12148,12 @@ impl App {
         }
     }
 
-    fn handle_left_mouse_wheel(&mut self, direction: ScrollDirection, column: u16, row: u16) {
+    pub(super) fn handle_left_mouse_wheel(
+        &mut self,
+        direction: ScrollDirection,
+        column: u16,
+        row: u16,
+    ) {
         let target_index = match self.mouse_target(column, row) {
             Some(MouseTarget::LeftRow(index)) => index,
             _ => self.selected_left,
@@ -12129,7 +12171,7 @@ impl App {
         }
     }
 
-    fn handle_center_mouse_wheel(&mut self, mouse: MouseEvent) {
+    pub(super) fn handle_center_mouse_wheel(&mut self, mouse: MouseEvent) {
         self.focus = FocusPane::Center;
         if let CenterMode::Diff { ref mut scroll, .. } = self.center_mode {
             let delta = wheel_lines::<usize>();
@@ -12202,7 +12244,7 @@ impl App {
 
     /// The OSC 8 address carried by the grid cell under a screen point, read from
     /// the last rendered snapshot; `None` when the cell has no link or links are off.
-    fn link_at_screen_point(&self, column: u16, row: u16) -> Option<&str> {
+    pub(super) fn link_at_screen_point(&self, column: u16, row: u16) -> Option<&str> {
         // The snapshot must be this pane's: `snapshot_buf` keeps what was last
         // painted, so a pane without a live child still shows the previous agent's cells.
         let live = self.selected_terminal_surface_id();
@@ -12228,7 +12270,7 @@ impl App {
 
     /// Record a press dux took an interest in. Nothing opens here: the press
     /// decides, the release acts.
-    fn note_link_press(&mut self, decision: LinkPressDecision, mouse: MouseEvent) {
+    pub(super) fn note_link_press(&mut self, decision: LinkPressDecision, mouse: MouseEvent) {
         // The second click of a double click selects a word, not a second visit
         // to the page; refused at press time on the cell, for both surfaces.
         let repeat = self.last_link_open.is_some_and(|(at, column, row)| {
@@ -12256,7 +12298,7 @@ impl App {
 
     /// Hand one address to the user's browser and remember where it came from,
     /// so the tail of a multi-click gesture cannot open it again.
-    fn open_link_from_grid(&mut self, uri: String, column: u16, row: u16) {
+    pub(super) fn open_link_from_grid(&mut self, uri: String, column: u16, row: u16) {
         self.last_link_open = Some((Instant::now(), column, row));
         let success = dux_core::status_text!["Opened ", n(&uri), " in your default browser."];
         self.open_url_in_browser(uri, success);
@@ -12274,7 +12316,7 @@ impl App {
 
     /// Answer one mouse event against a pending press on the pull-request banner,
     /// opening on release inside the same band, as the web banner's anchor does.
-    fn handle_pending_pr_banner_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn handle_pending_pr_banner_mouse(&mut self, mouse: MouseEvent) -> bool {
         let Some(pressed) = self.pending_pr_banner_press else {
             return false;
         };
@@ -12303,7 +12345,7 @@ impl App {
 
     /// Answer one mouse event against a pending link press, swallowing it from the
     /// child and the ordinary arms; a release in the same cell is where it opens.
-    fn handle_pending_link_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn handle_pending_link_mouse(&mut self, mouse: MouseEvent) -> bool {
         let Some(pending) = self.pending_link_click.clone() else {
             return false;
         };
@@ -12338,7 +12380,7 @@ impl App {
 
     /// A press over the windowed agent grid, asked the link question first;
     /// `false` leaves it to focus, double-click bookkeeping and forwarding.
-    fn handle_center_link_press(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn handle_center_link_press(&mut self, mouse: MouseEvent) -> bool {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
             || self.macro_bar.is_some()
@@ -12380,7 +12422,7 @@ impl App {
 
     /// Begin forwarding a pressed mouse button to the windowed center child,
     /// returning whether it was forwarded; a modifier or failed gate leaves it to dux.
-    fn begin_center_mouse_forward(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn begin_center_mouse_forward(&mut self, mouse: MouseEvent) -> bool {
         if !mouse.modifiers.is_empty() {
             return false;
         }
@@ -12389,7 +12431,10 @@ impl App {
 
     /// The same forward minus the modifier gate: the Ctrl hatch's press is a plain
     /// click to the child, and a refused gate is still claimed by the caller.
-    fn begin_center_mouse_forward_ignoring_modifiers(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn begin_center_mouse_forward_ignoring_modifiers(
+        &mut self,
+        mouse: MouseEvent,
+    ) -> bool {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
             || self.macro_bar.is_some()
@@ -12429,7 +12474,7 @@ impl App {
 
     /// Mid-drag motion for a forwarded button, sent only when the child asked for
     /// motion reports and clamped to the pane edge as a real emulator does.
-    fn continue_center_mouse_forward(&mut self, mouse: MouseEvent) {
+    pub(super) fn continue_center_mouse_forward(&mut self, mouse: MouseEvent) {
         let Some(cb) = self.center_mouse_forward else {
             return;
         };
@@ -12445,7 +12490,7 @@ impl App {
 
     /// Release of a forwarded button, always delivered and clamped to the pane
     /// edge; a child that dropped mouse tracking mid-drag gets nothing.
-    fn finish_center_mouse_forward(&mut self, mouse: MouseEvent) {
+    pub(super) fn finish_center_mouse_forward(&mut self, mouse: MouseEvent) {
         let Some(cb) = self.center_mouse_forward.take() else {
             return;
         };
@@ -12460,7 +12505,13 @@ impl App {
 
     /// Write one SGR mouse report to the focused center surface, clamped and
     /// rebased, stamping the pointer window so the repaint is not read as work.
-    fn write_center_mouse_report(&mut self, cb: u16, final_byte: u8, column: u16, row: u16) {
+    pub(super) fn write_center_mouse_report(
+        &mut self,
+        cb: u16,
+        final_byte: u8,
+        column: u16,
+        row: u16,
+    ) {
         let Some(term_area) = self.mouse_layout.focused_term else {
             return;
         };
@@ -12495,7 +12546,7 @@ impl App {
 
     /// Handle a left-click on the agent tab strip, returning whether it landed on
     /// a tab; there is deliberately no add button, new tabs come from commands.
-    fn handle_agent_tab_strip_click(&mut self, column: u16, row: u16) -> bool {
+    pub(super) fn handle_agent_tab_strip_click(&mut self, column: u16, row: u16) -> bool {
         if let Some((tab_id, _)) = self
             .agent_tab_regions
             .iter()
@@ -12515,7 +12566,7 @@ impl App {
         false
     }
 
-    fn update_dragged_panes(&mut self, column: u16, row: u16) {
+    pub(super) fn update_dragged_panes(&mut self, column: u16, row: u16) {
         let body = self.mouse_layout.body;
         if body.width == 0 {
             return;
@@ -12598,7 +12649,7 @@ impl App {
         );
     }
 
-    fn persist_pane_widths(&mut self) {
+    pub(super) fn persist_pane_widths(&mut self) {
         if self.engine.config.ui.left_width_pct != self.left_width_pct
             || self.engine.config.ui.right_width_pct != self.right_width_pct
             || self.engine.config.ui.terminal_dock_pct != self.terminal_dock_pct
@@ -12723,7 +12774,7 @@ impl App {
         None
     }
 
-    fn route_help_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn route_help_mouse(&mut self, mouse: MouseEvent) -> bool {
         if self.help_scroll.is_none() {
             return false;
         }
@@ -12746,7 +12797,7 @@ impl App {
         true
     }
 
-    fn route_startup_log_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn route_startup_log_mouse(&mut self, mouse: MouseEvent) -> bool {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             return false;
         }
@@ -12811,7 +12862,7 @@ impl App {
 
     /// A left press on the band, whatever modifiers are held, arms the open for
     /// its release, and nothing of it is forwarded to the child.
-    fn handle_pr_banner_press(&mut self, mouse: MouseEvent, layout: PaneLayout) -> bool {
+    pub(super) fn handle_pr_banner_press(&mut self, mouse: MouseEvent, layout: PaneLayout) -> bool {
         if layout == PaneLayout::Windowed
             && let Some(band) = self.mouse_layout.pr_banner
             && contains_point(band, mouse.column, mouse.row)
@@ -12823,7 +12874,7 @@ impl App {
         false
     }
 
-    fn handle_left_pointer_target(&mut self, target: MouseTarget) -> bool {
+    pub(super) fn handle_left_pointer_target(&mut self, target: MouseTarget) -> bool {
         match target {
             MouseTarget::LeftPane => {
                 self.focus = FocusPane::Left;
@@ -12847,7 +12898,11 @@ impl App {
         true
     }
 
-    fn handle_files_pointer_target(&mut self, target: MouseTarget, mouse: MouseEvent) -> bool {
+    pub(super) fn handle_files_pointer_target(
+        &mut self,
+        target: MouseTarget,
+        mouse: MouseEvent,
+    ) -> bool {
         match target {
             MouseTarget::FilesPane => {
                 self.focus = FocusPane::Files;
@@ -12919,7 +12974,7 @@ impl App {
 
     /// Anchor a local text selection on the minimized agent grid, for a press the
     /// child will never see; the forward's own gates still apply.
-    fn begin_windowed_terminal_selection(&mut self, mouse: MouseEvent) {
+    pub(super) fn begin_windowed_terminal_selection(&mut self, mouse: MouseEvent) {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
             || self.macro_bar.is_some()
@@ -12931,7 +12986,7 @@ impl App {
         self.handle_terminal_selection_mouse(mouse);
     }
 
-    fn terminal_selection_is_dragging(&self) -> bool {
+    pub(super) fn terminal_selection_is_dragging(&self) -> bool {
         self.terminal_selection
             .as_ref()
             .is_some_and(|selection| selection.dragging)
@@ -12950,7 +13005,7 @@ impl App {
 
     /// Arm a drag-to-reorder gesture on the pressed row; it becomes a drag only
     /// when the pointer reaches another row, and an un-reorderable row arms nothing.
-    fn arm_row_drag(&mut self, index: usize) {
+    pub(super) fn arm_row_drag(&mut self, index: usize) {
         if self.panes.left_collapsed {
             // The collapsed rail is a column of glyphs: there is no room to show a
             // row being carried or a gap opening, so it does not drag.
@@ -12986,7 +13041,7 @@ impl App {
 
     /// Track the pointer while a row drag is armed: the gesture becomes a drag the
     /// moment it leaves the source row, and `hover` is `None` where a drop means nothing.
-    fn continue_row_drag(&mut self, mouse: MouseEvent) {
+    pub(super) fn continue_row_drag(&mut self, mouse: MouseEvent) {
         let Some(mut drag) = self.row_drag.clone() else {
             return;
         };
@@ -13011,7 +13066,7 @@ impl App {
 
     /// Retire the row drag on release and apply the reorder when it ended on a
     /// drop target, handing the engine the whole list the web would send.
-    fn finish_row_drag(&mut self) {
+    pub(super) fn finish_row_drag(&mut self) {
         let Some(drag) = self.row_drag.take() else {
             return;
         };
@@ -13326,7 +13381,7 @@ impl App {
         }
     }
 
-    fn handle_terminal_selection_mouse(&mut self, mouse_ev: MouseEvent) {
+    pub(super) fn handle_terminal_selection_mouse(&mut self, mouse_ev: MouseEvent) {
         match mouse_ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(pos) = self.screen_to_grid(mouse_ev.column, mouse_ev.row) {
@@ -13463,7 +13518,7 @@ impl App {
         })
     }
 
-    fn handle_startup_log_selection_mouse(&mut self, mouse_ev: MouseEvent) -> bool {
+    pub(super) fn handle_startup_log_selection_mouse(&mut self, mouse_ev: MouseEvent) -> bool {
         match mouse_ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some((log_row, col)) =
@@ -13726,7 +13781,11 @@ fn set_create_agent_request_custom_name(request: &mut CreateAgentRequest, name: 
 
 /// The status line after a Kill Running confirmation: what was killed, and how
 /// much of the selection had already exited before the kill reached it.
-fn killed_runtime_message(agents: usize, terminals: usize, already_gone: usize) -> String {
+pub(super) fn killed_runtime_message(
+    agents: usize,
+    terminals: usize,
+    already_gone: usize,
+) -> String {
     let mut pieces = Vec::new();
     if agents > 0 {
         pieces.push(count_of(agents, "agent"));
