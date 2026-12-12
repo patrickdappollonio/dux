@@ -1078,3 +1078,1299 @@ fn folder_change_lead(folder: &PrFolder, repository: &str) -> String {
         format!("That folder holds nothing of {repository} now, so the form now clones into it.")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::NameNewAgentFocus;
+    use crate::app::test_support::*;
+    use crate::numeric::usize_to_u16_wrapping;
+    use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+    use dux_core::engine::InFlightKey;
+    use ratatui::backend::TestBackend;
+    use tempfile::tempdir;
+
+    #[test]
+    fn clone_command_opens_a_form_whose_destination_follows_the_address() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+
+        app.execute_command("clone-project").unwrap();
+        let (address, destination, _, focus) = clone_prompt_fields(&app);
+        assert_eq!(address, "");
+        assert_eq!(destination, format!("{}/", start.path().display()));
+        assert_eq!(focus, CloneProjectFocus::Address);
+
+        app.handle_paste("git@github.com:acme/wid");
+        let (_, destination, _, _) = clone_prompt_fields(&app);
+        assert_eq!(destination, format!("{}/wid", start.path().display()));
+
+        type_text(&mut app, "get.git");
+        let (address, destination, _, _) = clone_prompt_fields(&app);
+        assert_eq!(address, "git@github.com:acme/widget.git");
+        assert_eq!(destination, format!("{}/widget", start.path().display()));
+    }
+
+    #[test]
+    fn clone_destination_stops_following_the_address_once_edited() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        app.execute_command("clone-project").unwrap();
+        type_text(&mut app, "https://example.com/acme/widget");
+
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "-mine");
+        tap(&mut app, KeyCode::BackTab);
+        type_text(&mut app, ".git");
+
+        let (_, destination, _, focus) = clone_prompt_fields(&app);
+        assert_eq!(focus, CloneProjectFocus::Address);
+        assert_eq!(
+            destination,
+            format!("{}/widget-mine", start.path().display())
+        );
+    }
+
+    #[test]
+    fn clone_form_tab_order_and_space_on_the_checkbox() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+
+        // With random names on by default the box starts ticked and the name
+        // filled.
+        app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default = true;
+        app.execute_command("clone-project").unwrap();
+        let PromptState::CloneProject {
+            randomize_name,
+            agent_name,
+            ..
+        } = &app.prompt
+        else {
+            panic!("expected the clone form, got {:?}", app.prompt);
+        };
+        assert!(*randomize_name);
+        assert_ne!(agent_name.text, "");
+        tap(&mut app, KeyCode::Esc);
+
+        app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default = false;
+        app.execute_command("clone-project").unwrap();
+
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::Tab);
+            seen.push(clone_prompt_fields(&app).3);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                CloneProjectFocus::Destination,
+                CloneProjectFocus::AgentName,
+                CloneProjectFocus::RandomizedNameCheckbox,
+                CloneProjectFocus::Address,
+            ]
+        );
+        tap(&mut app, KeyCode::BackTab);
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::RandomizedNameCheckbox
+        );
+
+        // Space toggles the box and fills the name, then clears it again.
+        tap(&mut app, KeyCode::Char(' '));
+        assert_ne!(clone_prompt_fields(&app).2, "");
+        tap(&mut app, KeyCode::Char(' '));
+        assert_eq!(clone_prompt_fields(&app).2, "");
+
+        // In a text field the same key is a typed space.
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "a b");
+        assert_eq!(clone_prompt_fields(&app).0, "a b");
+
+        // The pull request's form has no address stop and no random-name box;
+        // the review copy box is a stop only while it is shown, and the way to
+        // an existing project only while a project exists.
+        tap(&mut app, KeyCode::Esc);
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+            seen.push(clone_prompt_fields(&app).3);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                CloneProjectFocus::AgentName,
+                CloneProjectFocus::ChooseExisting,
+                CloneProjectFocus::Destination,
+            ]
+        );
+        tap(&mut app, KeyCode::Esc);
+        app.engine.projects.clear();
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::Destination,
+            "with no project there is nothing to choose"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario walked in order on one app, each step asserting on the state the previous step left"
+    )]
+    fn clone_form_enter_dispatches_and_closes_a_refusal_keeps_it_open_and_a_failed_clone_hands_it_back()
+     {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        app.execute_command("clone-project").unwrap();
+
+        // An empty address is refused and the form stays for a correction.
+        tap(&mut app, KeyCode::Enter);
+        assert!(matches!(app.prompt, PromptState::CloneProject { .. }));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+
+        // A local path that is no repository still starts the clone (git is
+        // what refuses it, later), from any field.
+        type_text(
+            &mut app,
+            &format!("{}/no-such-remote", start.path().display()),
+        );
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Enter);
+        assert!(matches!(app.prompt, PromptState::None));
+        let destination = start
+            .path()
+            .canonicalize()
+            .expect("canonical start folder")
+            .join("no-such-remote");
+        let key = InFlightKey::Clone(destination);
+        assert!(app.engine.is_in_flight(&key));
+
+        // The clone's final ends the git it ran, so nothing outlives the
+        // test's folder: git refuses a source that is no repository.
+        drain_until(&mut app, "clone operation to leave in-flight", |app| {
+            !app.engine.is_in_flight(&key)
+        });
+        assert!(!app.engine.is_in_flight(&key), "the clone is still running");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "a failed clone does not reopen the form by itself"
+        );
+
+        // The next open hands back what the failed clone was given.
+        let typed = |app: &App| match &app.prompt {
+            PromptState::CloneProject {
+                address,
+                destination,
+                agent_name,
+                randomize_name,
+                ..
+            } => (
+                address.text.clone(),
+                destination.text.clone(),
+                agent_name.text.clone(),
+                *randomize_name,
+            ),
+            other => panic!("expected the clone form, got {other:?}"),
+        };
+        app.execute_command("clone-project").unwrap();
+        let (address, destination, _, _) = typed(&app);
+        assert_eq!(
+            address,
+            format!("{}/no-such-remote", start.path().display())
+        );
+        assert_eq!(
+            destination,
+            format!("{}/no-such-remote", start.path().display())
+        );
+
+        // A fresh submit replaces it: the worker refuses a destination that
+        // is not empty, and the next open has this submit's fields, the
+        // destination still the user's own rather than following the address.
+        let taken = start.path().join("no-such-remote-taken");
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("file"), "x").unwrap();
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "-taken");
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "named");
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Char(' '));
+        let submitted = typed(&app);
+        tap(&mut app, KeyCode::Enter);
+        assert!(matches!(app.prompt, PromptState::None));
+        let key = InFlightKey::Clone(taken.canonicalize().unwrap());
+        drain_until(&mut app, "clone operation to leave in-flight", |app| {
+            !app.engine.is_in_flight(&key)
+        });
+        assert!(!app.engine.is_in_flight(&key), "the clone is still running");
+        app.execute_command("clone-project").unwrap();
+        assert_eq!(typed(&app), submitted);
+        type_text(&mut app, "x");
+        assert_eq!(
+            typed(&app).1,
+            format!("{}/no-such-remote-taken", start.path().display())
+        );
+        tap(&mut app, KeyCode::Backspace);
+
+        // A clone that succeeds leaves nothing to hand back. Its worker's
+        // answer is swapped for a success, since a real one goes on to start
+        // an agent's provider.
+        tap(&mut app, KeyCode::Enter);
+        assert!(matches!(app.prompt, PromptState::None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let succeeded = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match app.engine.worker_rx.recv_timeout(remaining) {
+                Ok(dux_core::worker::WorkerEvent::RepositoryCloned {
+                    status_op_id,
+                    path,
+                    agent_name,
+                    ..
+                }) => {
+                    break dux_core::worker::WorkerEvent::RepositoryCloned {
+                        status_op_id,
+                        path,
+                        agent_name,
+                        repository_key: None,
+                        mode: dux_core::clone_project::CloneMode::Clone,
+                        result: Ok(dux_core::clone_project::ClonedRepository {
+                            address: "/srv/remote.git".to_string(),
+                            branch: "main".to_string(),
+                            leading_branch: "main".to_string(),
+                            leading_branch_guess: None,
+                            name_taken: false,
+                            pull_request: None,
+                        }),
+                    };
+                }
+                Ok(other) => app.engine.worker_tx.send(other).unwrap(),
+                Err(err) => panic!("the clone never answered: {err}"),
+            }
+        };
+        app.engine.worker_tx.send(succeeded).unwrap();
+        drain_until(
+            &mut app,
+            "clone and agent creation to leave in-flight",
+            |app| {
+                !app.engine.is_in_flight(&key)
+                    && !app.engine.is_in_flight(&InFlightKey::CreateAgent)
+            },
+        );
+        assert!(!app.engine.is_in_flight(&InFlightKey::CreateAgent));
+        app.execute_command("clone-project").unwrap();
+        assert_eq!(typed(&app).0, "");
+
+        // The same form for a pull request no project has the repository of.
+        // Enter asks a worker what the folder holds, and an unchanged answer
+        // goes ahead as a request naming the pull request and carrying no
+        // address. GitHub integration is off in this fixture, so the engine
+        // refuses it at once, which keeps the form for a correction.
+        tap(&mut app, KeyCode::Esc);
+        let offer = pr_offer(
+            "fix-docs",
+            dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+        );
+        open_pr_clone_form(&mut app, offer.clone());
+        let (address, destination, name, focus) = clone_prompt_fields(&app);
+        assert_eq!(address, "https://github.com/acme/widget.git");
+        assert_eq!(destination, format!("{}/widget", start.path().display()));
+        assert_eq!(name, "fix-docs");
+        assert_eq!(focus, CloneProjectFocus::Destination);
+        tap(&mut app, KeyCode::Enter);
+        settle_pr_clone_check(&mut app);
+        assert!(matches!(app.prompt, PromptState::CloneProject { .. }));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        let Some(dux_core::engine::Command::CloneProject {
+            url,
+            path,
+            agent_name,
+            random_name,
+            pull_request,
+            add_existing,
+            review_copy,
+        }) = app.pull_request_clone_command()
+        else {
+            panic!("the form builds a clone request");
+        };
+        assert_eq!(url, "", "the server builds the address, never the client");
+        assert_eq!(path, destination);
+        assert_eq!(agent_name.as_deref(), Some("fix-docs"));
+        assert!(!random_name && !add_existing);
+        assert_eq!(
+            pull_request,
+            Some(dux_core::pr_reference::PullRequestCloneTarget {
+                host: "github.com".to_string(),
+                owner_repo: "acme/widget".to_string(),
+                number: 3,
+            })
+        );
+        assert_eq!(
+            review_copy,
+            dux_core::clone_project::UpfrontReviewCopy::default()
+        );
+
+        // A press whose check finds a checkout switches the form to the add
+        // and waits for another press, so the user agrees to what will run.
+        let held = checkout_of(&app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Submit,
+            Ok((
+                held.clone(),
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        assert_eq!(pr_form(&app).folder, held);
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Info,
+            "the switch is said, and nothing was sent"
+        );
+        assert!(app.status.text().contains("adds it as a project"));
+        assert!(matches!(
+            app.pull_request_clone_command(),
+            Some(dux_core::engine::Command::CloneProject {
+                add_existing: true,
+                ..
+            })
+        ));
+        // The same answer again is what the press agreed to: it goes ahead.
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Submit,
+            Ok((
+                held,
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        // A check that refuses the folder says why in the form and sends nothing.
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Submit,
+            Err("That folder is taken.".into()),
+        );
+        assert_eq!(
+            pr_form(&app).error.as_deref(),
+            Some("That folder is taken.")
+        );
+
+        // A refused attempt hands the form back for the same pull request only.
+        tap(&mut app, KeyCode::Esc);
+        app.clone_draft = Some(crate::app::CloneDraft {
+            op_id: "op".to_string(),
+            restorable: true,
+            address: offer.address.clone(),
+            destination: "/srv/mine/widget".to_string(),
+            destination_edited: true,
+            start_folder: start.path().to_path_buf(),
+            agent_name: "mine".to_string(),
+            randomize_name: false,
+            randomized_name: None,
+            pull_request: Some(offer.clone()),
+        });
+        app.execute_command("clone-project").unwrap();
+        assert_eq!(
+            clone_prompt_fields(&app).0,
+            "",
+            "the plain form never takes a pull request's draft"
+        );
+        tap(&mut app, KeyCode::Esc);
+        let mut other = offer.clone();
+        other.number = 4;
+        open_pr_clone_form(&mut app, other);
+        let (_, destination, name, _) = clone_prompt_fields(&app);
+        assert_eq!(destination, format!("{}/widget", start.path().display()));
+        assert_eq!(name, "fix-docs", "another pull request opens fresh");
+        tap(&mut app, KeyCode::Esc);
+        open_pr_clone_form(&mut app, offer);
+        let (_, destination, name, _) = clone_prompt_fields(&app);
+        assert_eq!(
+            (destination.as_str(), name.as_str()),
+            ("/srv/mine/widget", "mine")
+        );
+    }
+
+    #[test]
+    fn a_review_copy_the_offer_says_is_needed_blocks_the_button_until_it_is_ticked() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+
+        // The warning and an unticked box are on screen while the name is the
+        // pull request's branch.
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(120, 50)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(screen.contains("Create a review copy"), "the box is shown");
+        assert!(screen.contains("will be checked out in the project folder"));
+        let OverlayMouseLayout::CloneProject {
+            review_copy_checkbox: Some(box_),
+            ..
+        } = app.overlay_layout.active
+        else {
+            panic!("the box publishes a click target");
+        };
+
+        // Enter is refused and nothing is asked of the folder.
+        tap(&mut app, KeyCode::Enter);
+        assert!(
+            app.pr_clone_check_rx.is_none(),
+            "no check, so nothing is sent"
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::ReviewCopyCheckbox
+        );
+
+        // Ticking it, by a click, makes the request carry exactly what was shown.
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            box_.rect.x,
+            box_.rect.y,
+        ));
+        assert!(pr_form(&app).review_copy_agreed);
+        let Some(dux_core::engine::Command::CloneProject { review_copy, .. }) =
+            app.pull_request_clone_command()
+        else {
+            panic!("the form builds a clone request");
+        };
+        assert_eq!(
+            review_copy,
+            dux_core::clone_project::UpfrontReviewCopy {
+                agreed: true,
+                reason: Some("busy".to_string()),
+                branch: Some("fix-docs-review".to_string()),
+                by_flag: false,
+            }
+        );
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.pr_clone_check_rx.is_some(), "now the folder is checked");
+        settle_pr_clone_check(&mut app);
+
+        // A name typed away from the branch hides the question and the
+        // agreement; typing the branch back asks again, unticked.
+        tap(&mut app, KeyCode::BackTab);
+        type_text(&mut app, "x");
+        assert!(matches!(
+            pr_form(&app).question_for(&clone_prompt_fields(&app).2),
+            crate::app::PrReviewQuestion::None
+        ));
+        let Some(dux_core::engine::Command::CloneProject { review_copy, .. }) =
+            app.pull_request_clone_command()
+        else {
+            panic!("the form builds a clone request");
+        };
+        assert!(!review_copy.agreed, "a hidden question is not agreed to");
+        tap(&mut app, KeyCode::Backspace);
+        assert!(matches!(
+            pr_form(&app).question_for(&clone_prompt_fields(&app).2),
+            crate::app::PrReviewQuestion::Needed(_)
+        ));
+        assert!(!pr_form(&app).review_copy_agreed);
+
+        // A folder check that finds the copy needed for another reason switches
+        // the question and unticks it.
+        tap(&mut app, KeyCode::Char(' '));
+        assert!(
+            !pr_form(&app).review_copy_agreed,
+            "Space types in the name field"
+        );
+        app.toggle_pr_clone_review_copy();
+        assert!(pr_form(&app).review_copy_agreed);
+        let held = checkout_of(&app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Open,
+            Ok((
+                held,
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        assert!(!pr_form(&app).review_copy_agreed);
+    }
+
+    #[test]
+    fn a_pull_request_with_no_free_review_copy_name_blocks_the_button_until_another_name_is_typed()
+    {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-docs".to_string(),
+                    message: dux_core::prose::Prose::new()
+                        .text("Every review name for ")
+                        .quoted("fix-docs")
+                        .text(" is taken.")
+                        .into_segments(),
+                },
+            ),
+        );
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.pr_clone_check_rx.is_none(), "nothing is sent");
+        assert_eq!(
+            app.status.text(),
+            "Every review name for \"fix-docs\" is taken."
+        );
+
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "-2");
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.pr_clone_check_rx.is_some(), "another name goes ahead");
+    }
+
+    #[test]
+    fn the_no_free_review_copy_name_refusal_draws_its_names_as_chips() {
+        use dux_core::prose::ProseSegment;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-docs".to_string(),
+                    message: dux_core::prose::Prose::new()
+                        .text("Every review name for ")
+                        .quoted("fix-docs")
+                        .text(" is taken.")
+                        .into_segments(),
+                },
+            ),
+        );
+        tap(&mut app, KeyCode::Enter);
+        let (_, _, status_text) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the refusal is on the status line");
+        let prose = status_text
+            .prose()
+            .expect("the refusal keeps its prose segments");
+        assert!(
+            prose.segments().contains(&ProseSegment::Name {
+                name: "fix-docs".into(),
+                quoted: true,
+            }),
+            "the name is a chip, not a quoted word: {:?}",
+            prose.segments()
+        );
+        let spans = crate::app::components::prose_spans(
+            prose,
+            ratatui::style::Style::default(),
+            &app.theme,
+        );
+        let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            !rendered.contains('"'),
+            "the status line draws the name in the chip, not in straight quotes: {rendered}"
+        );
+    }
+
+    /// A review-copy ask for the pull request of `pr_offer`, as the server
+    /// puts it on a final: naming the project a clone or add left behind
+    /// without an agent when it made one, and naming none when it refused
+    /// before making any.
+    fn pr_review_copy_final(
+        key: &str,
+        project_id: Option<String>,
+    ) -> dux_core::engine::StatusUpdate {
+        let mut update = dux_core::engine::StatusUpdate::keyed(
+            key,
+            crate::statusline::StatusTone::Error,
+            "The server's sentence about the review copy.",
+        );
+        update.ask = Some(dux_core::status_text::StatusAsk::ReviewCopy(Box::new(
+            dux_core::status_text::ReviewCopyAsk {
+                warned: "busy:fix-docs-review".to_string(),
+                warning: dux_core::prose::Prose::new()
+                    .text("Branch ")
+                    .quoted("fix-docs")
+                    .text(" is in use.")
+                    .into_segments(),
+                request: None,
+                by_flag: false,
+                project_id,
+                pull_request: Some(
+                    pr_offer(
+                        "fix-docs",
+                        dux_core::status_text::ReviewCopyOutlook::Unknown,
+                    )
+                    .target(),
+                ),
+            },
+        )));
+        update
+    }
+
+    #[test]
+    fn a_clone_that_kept_its_project_for_want_of_a_review_copy_answer_reopens_the_name_prompt() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        let project = app.engine.projects[0].clone();
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::Unknown,
+            ),
+        );
+        // The clone started; its own answer then succeeded, which settles the
+        // draft the worker would have handed back.
+        app.pr_clone_awaiting = app.pr_clone_snapshot();
+        app.clone_draft = None;
+        app.prompt = PromptState::None;
+
+        // The create the clone handed off to answers under a key of its own.
+        app.apply_reaction(dux_core::engine::EventReaction::Status(
+            pr_review_copy_final("the-creates-own-key", Some(project.id.clone())),
+        ));
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                request:
+                    CreateAgentRequest::PullRequest {
+                        project: asked_project,
+                        number,
+                        head_branch,
+                        custom_name,
+                        ..
+                    },
+                review_copy: Some(question),
+                focus,
+                ..
+            } => {
+                assert_eq!(asked_project.id, project.id);
+                assert_eq!((*number, head_branch.as_str()), (3, "fix-docs"));
+                assert_eq!(custom_name.as_deref(), Some("fix-docs"));
+                assert_eq!(question.warned, "busy:fix-docs-review");
+                assert!(!question.agreed);
+                assert_eq!(*focus, NameNewAgentFocus::ReviewCopyCheckbox);
+            }
+            other => panic!("expected the name prompt with the question, got {other:?}"),
+        }
+        assert_eq!(
+            app.status.text(),
+            "The server's sentence about the review copy.",
+            "the status line still carries the sentence"
+        );
+
+        // The record is spent, so the same question again is left to the line.
+        app.prompt = PromptState::None;
+        app.apply_reaction(dux_core::engine::EventReaction::Status(
+            pr_review_copy_final("another-key", Some(project.id)),
+        ));
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn a_clone_the_server_refused_for_want_of_a_review_copy_answer_reopens_the_form_with_the_question()
+     {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        let sent_from = clone_prompt_fields(&app).1;
+        app.pr_clone_awaiting = app.pr_clone_snapshot();
+        app.prompt = PromptState::None;
+
+        // Nothing was cloned or added, so the final names no project.
+        app.apply_reaction(dux_core::engine::EventReaction::Status(
+            pr_review_copy_final("the-clones-key", None),
+        ));
+
+        let (_, destination, name, focus) = clone_prompt_fields(&app);
+        assert_eq!((destination, name.as_str()), (sent_from, "fix-docs"));
+        assert_eq!(focus, CloneProjectFocus::ReviewCopyCheckbox);
+        assert!(!pr_form(&app).review_copy_agreed, "unticked");
+        // Ticking it makes the request carry the reason and copy branch the
+        // refusal named.
+        app.toggle_pr_clone_review_copy();
+        let Some(dux_core::engine::Command::CloneProject { review_copy, .. }) =
+            app.pull_request_clone_command()
+        else {
+            panic!("the form builds a clone request");
+        };
+        assert_eq!(
+            review_copy,
+            dux_core::clone_project::UpfrontReviewCopy {
+                agreed: true,
+                reason: Some("busy".to_string()),
+                branch: Some("fix-docs-review".to_string()),
+                by_flag: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_name_typed_like_a_review_copy_is_asked_about_before_the_clone() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "-review");
+        assert_eq!(clone_prompt_fields(&app).2, "fix-docs-review");
+        assert!(matches!(
+            pr_form(&app).question_for("fix-docs-review"),
+            crate::app::PrReviewQuestion::Needed(_)
+        ));
+        // Enter is refused until the box is ticked, and the agreement names
+        // the typed name as the copy.
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.pr_clone_check_rx.is_none(), "nothing is sent");
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::ReviewCopyCheckbox
+        );
+        app.toggle_pr_clone_review_copy();
+        let Some(dux_core::engine::Command::CloneProject { review_copy, .. }) =
+            app.pull_request_clone_command()
+        else {
+            panic!("the form builds a clone request");
+        };
+        assert_eq!(
+            (review_copy.reason.as_deref(), review_copy.branch.as_deref()),
+            (Some("typed"), Some("fix-docs-review"))
+        );
+        // Any other name needs no question.
+        tap(&mut app, KeyCode::BackTab);
+        tap(&mut app, KeyCode::Backspace);
+        assert!(matches!(
+            pr_form(&app).question_for(&clone_prompt_fields(&app).2),
+            crate::app::PrReviewQuestion::None
+        ));
+
+        // In a checkout the folder says whether a branch of that name exists.
+        let held = checkout_of(&app);
+        type_text(&mut app, "w");
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Open,
+            Ok((
+                held,
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        assert!(matches!(
+            pr_form(&app).question_for("fix-docs-review"),
+            crate::app::PrReviewQuestion::None
+        ));
+    }
+
+    #[test]
+    fn an_edit_while_the_press_is_being_checked_cancels_it_out_loud() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        // The press goes out for its folder check, and the name is edited
+        // before the answer lands.
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            pr_form(&app).check_purpose,
+            crate::app::pr_clone::PrFolderCheck::Submit
+        );
+        tap(&mut app, KeyCode::Tab);
+        type_text(&mut app, "x");
+        assert_eq!(
+            pr_form(&app).error.as_deref(),
+            Some(
+                "That changed while the folder was being checked, so nothing will be sent. \
+                 Press Enter again."
+            )
+        );
+        settle_pr_clone_check(&mut app);
+        assert_eq!(
+            app.status.text(),
+            "The form changed while the folder was being checked, so nothing was sent. Press \
+             Enter again."
+        );
+        assert_ne!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "the engine was never asked"
+        );
+
+        // An empty name is never sent, whatever the form said when the press
+        // went out.
+        let name_is_empty = |app: &mut App| {
+            if let PromptState::CloneProject { agent_name, .. } = &mut app.prompt {
+                agent_name.clear();
+            }
+        };
+        name_is_empty(&mut app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Submit,
+            Ok((crate::app::PrFolder::Free, None)),
+        );
+        assert_eq!(app.status.text(), "Type a name for the agent, or cancel.");
+    }
+
+    /// A folder check whose worker dies leaves no check out, so a later edit
+    /// keeps the sentence that says the check stopped rather than claiming the
+    /// form changed under a check that no longer exists.
+    #[test]
+    fn a_folder_check_that_dies_is_not_still_out_for_the_next_edit() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        // The press went out for its check, and the worker owns the only sender.
+        let (tx, rx) = std::sync::mpsc::channel::<crate::app::PrCloneFolderAnswer>();
+        app.pr_clone_check_rx = Some(rx);
+        pr_form_mut(&mut app).checking = true;
+        pr_form_mut(&mut app).check_purpose = crate::app::pr_clone::PrFolderCheck::Submit;
+        drop(tx);
+
+        app.drain_pr_clone_folder_check();
+        let stopped = pr_form(&app).error.as_deref().map(str::to_string);
+        assert!(
+            stopped
+                .as_deref()
+                .is_some_and(|sentence| sentence.contains("stopped unexpectedly")),
+            "the line must say the check stopped, got {stopped:?}"
+        );
+
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Name);
+
+        assert_eq!(
+            pr_form(&app).error.as_deref(),
+            stopped.as_deref(),
+            "no check is out, so the sentence about the stopped one stays"
+        );
+    }
+
+    #[test]
+    fn a_refused_pr_clone_destination_draws_the_path_as_a_chip() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+        if let PromptState::CloneProject { destination, .. } = &mut app.prompt {
+            destination.set_text("widget".to_string());
+        }
+        app.note_pr_clone_edit(crate::app::pr_clone::PrEdit::Folder);
+        app.spawn_pr_clone_folder_check(crate::app::pr_clone::PrFolderCheck::Submit);
+        settle_pr_clone_check(&mut app);
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 50)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render app");
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..50)
+            .map(|y| (0..140).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("\"widget\""),
+            "the refusal must not quote the path:\n{joined}"
+        );
+
+        let theme = &app.theme;
+        let needle: Vec<char> = " widget ".chars().collect();
+        let len = u16::try_from(needle.len()).expect("needle fits");
+        let mut found = false;
+        for y in 0..50u16 {
+            for x in 0..140u16.saturating_sub(len) {
+                let matches_text = needle.iter().enumerate().all(|(i, c)| {
+                    buf[(x + u16::try_from(i).expect("index fits"), y)].symbol() == c.to_string()
+                });
+                if matches_text
+                    && (x..x + len).all(|cx| {
+                        let cell = &buf[(cx, y)];
+                        cell.fg == theme.overlay_bg && cell.bg == theme.text_fg
+                    })
+                {
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "the path must be drawn as a chip:\n{joined}");
+    }
+
+    #[test]
+    fn editing_the_folder_puts_the_form_back_to_the_offer_at_once() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+        let held = checkout_of(&app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Open,
+            Ok((
+                held,
+                Some(dux_core::status_text::ReviewCopyOutlook::NoFreeName {
+                    reason: "busy".to_string(),
+                    branch: "fix-docs".to_string(),
+                    message: dux_core::prose::Prose::new()
+                        .text("No name is free.")
+                        .into_segments(),
+                }),
+            )),
+        );
+        app.toggle_pr_clone_review_copy();
+        assert!(matches!(
+            pr_form(&app).folder,
+            crate::app::PrFolder::Checkout { .. }
+        ));
+        // A press is out for the old folder when the folder is edited.
+        pr_form_mut(&mut app).check_purpose = crate::app::pr_clone::PrFolderCheck::Submit;
+        tap(&mut app, KeyCode::BackTab);
+        tap(&mut app, KeyCode::BackTab);
+        assert_eq!(clone_prompt_fields(&app).3, CloneProjectFocus::Destination);
+        type_text(&mut app, "-other");
+
+        let form = pr_form(&app);
+        assert_eq!(form.folder, crate::app::PrFolder::Free);
+        assert!(!form.review_copy_agreed);
+        assert!(
+            matches!(
+                form.question_for("fix-docs"),
+                crate::app::PrReviewQuestion::Needed(_)
+            ),
+            "the offer's own question, not the old folder's refusal"
+        );
+        assert_eq!(
+            form.error.as_deref(),
+            Some("The folder changed, so nothing will be sent. Press Enter to check it again.")
+        );
+        // The next press checks the new folder instead of repeating the old
+        // answer: it is the unticked box that stops it now.
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.status.text(),
+            "This agent needs a separate review copy of the pull request. Tick Create a review \
+             copy to go ahead, or cancel."
+        );
+    }
+
+    #[test]
+    fn a_folder_that_only_changes_the_review_copy_answer_says_so() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        let held = checkout_of(&app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Open,
+            Ok((
+                held.clone(),
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        // Still a checkout, but now the copy is needed.
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Submit,
+            Ok((held, Some(needed_outlook()))),
+        );
+        let said = app.status.text();
+        assert!(
+            said.starts_with("The review copy answer for that folder changed."),
+            "{said}"
+        );
+        assert!(
+            !said.contains("instead of cloning"),
+            "the folder is the same one: {said}"
+        );
+        assert!(said.contains("Tick Create a review copy"), "{said}");
+    }
+
+    #[test]
+    fn focus_leaves_the_review_copy_box_when_the_box_goes_away() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(&mut app, pr_offer("fix-docs", needed_outlook()));
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::ReviewCopyCheckbox
+        );
+        let held = checkout_of(&app);
+        apply_pr_answer(
+            &mut app,
+            crate::app::pr_clone::PrFolderCheck::Open,
+            Ok((
+                held,
+                Some(dux_core::status_text::ReviewCopyOutlook::NotNeeded),
+            )),
+        );
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::ChooseExisting,
+            "the next stop that is still there"
+        );
+    }
+
+    #[test]
+    fn a_relative_start_folder_gives_an_absolute_default_destination() {
+        let relative = std::path::Path::new(".");
+        let destination = super::super::sessions::clone_destination_for(
+            relative,
+            "https://example.com/acme/w.git",
+            &dux_core::gh::GithubHosts::github_com_only(),
+        );
+        assert!(
+            std::path::Path::new(&destination).is_absolute() && destination.ends_with("/w"),
+            "{destination}"
+        );
+    }
+
+    #[test]
+    fn clone_form_escape_closes_with_nothing_dispatched() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        app.execute_command("clone-project").unwrap();
+        type_text(
+            &mut app,
+            &format!("{}/no-such-remote", start.path().display()),
+        );
+
+        assert!(matches!(app.prompt, PromptState::CloneProject { .. }));
+
+        tap(&mut app, KeyCode::Esc);
+
+        assert!(matches!(app.prompt, PromptState::None));
+        let destination = start
+            .path()
+            .canonicalize()
+            .expect("canonical start folder")
+            .join("no-such-remote");
+        assert!(!app.engine.is_in_flight(&InFlightKey::Clone(destination)));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario walked in order on one app, each step asserting on the state the previous step left"
+    )]
+    fn clone_form_click_lands_the_caret_in_each_field_and_toggles_the_checkbox() {
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        app.execute_command("clone-project").unwrap();
+        if let PromptState::CloneProject {
+            address,
+            destination,
+            agent_name,
+            randomize_name,
+            ..
+        } = &mut app.prompt
+        {
+            // Far longer than the field, with the caret at its end.
+            *address = TextInput::with_text(format!(
+                "https://example.com/{}/address-text",
+                "a".repeat(120)
+            ));
+            *destination = TextInput::with_text("/dest-text".to_string());
+            *agent_name = TextInput::with_text("agent-text".to_string());
+            *randomize_name = false;
+        }
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buf = terminal.backend().buffer().clone();
+        let OverlayMouseLayout::CloneProject { checkbox, .. } = app.overlay_layout.active else {
+            panic!("expected the clone form's layout");
+        };
+        // Where the renderer drew `text`: the cell of its first character.
+        let drawn_at = |text: &str| -> (u16, u16) {
+            let cells: Vec<String> = text.chars().map(String::from).collect();
+            for y in 0..buf.area.height {
+                for x in 0..buf
+                    .area
+                    .width
+                    .saturating_sub(usize_to_u16_wrapping(cells.len()))
+                {
+                    if cells
+                        .iter()
+                        .enumerate()
+                        .all(|(i, c)| buf[(x + usize_to_u16_wrapping(i), y)].symbol() == c)
+                    {
+                        return (x, y);
+                    }
+                }
+            }
+            panic!("{text:?} is not on screen");
+        };
+
+        // The long address is drawn scrolled to its end, with the caret in
+        // the cell after it.
+        let (x, y) = drawn_at("address-text");
+        assert_eq!(
+            buf[(x + 12, y)].bg,
+            app.theme.input_cursor_bg,
+            "the caret is not drawn after the address"
+        );
+
+        // A click on the fourth character drawn puts the caret before it.
+        let address_len = 20 + 120 + "/address-text".len();
+        for (text, want_focus, want_cursor) in [
+            ("agent-text", CloneProjectFocus::AgentName, 3),
+            ("/dest-text", CloneProjectFocus::Destination, 3),
+            (
+                "address-text",
+                CloneProjectFocus::Address,
+                address_len - "address-text".len() + 3,
+            ),
+        ] {
+            let (x, y) = drawn_at(text);
+            app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x + 3, y));
+            match &app.prompt {
+                PromptState::CloneProject {
+                    address,
+                    destination,
+                    agent_name,
+                    focus,
+                    ..
+                } => {
+                    let field = match want_focus {
+                        CloneProjectFocus::Address => address,
+                        CloneProjectFocus::Destination => destination,
+                        _ => agent_name,
+                    };
+                    assert_eq!(*focus, want_focus);
+                    assert_eq!(field.cursor, want_cursor);
+                }
+                other => panic!("expected the clone form, got {other:?}"),
+            }
+        }
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            checkbox.expect("the random-name box").rect.x,
+            checkbox.expect("the random-name box").rect.y,
+        ));
+        match &app.prompt {
+            PromptState::CloneProject {
+                randomize_name,
+                focus,
+                ..
+            } => {
+                assert!(*randomize_name);
+                assert_eq!(*focus, CloneProjectFocus::RandomizedNameCheckbox);
+            }
+            other => panic!("expected the clone form, got {other:?}"),
+        }
+
+        // In the pull request's form the address is read-only: it publishes no
+        // field, so a click on it lands no caret and moves no focus.
+        tap(&mut app, KeyCode::Esc);
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the pull request form");
+        let buf = terminal.backend().buffer().clone();
+        let OverlayMouseLayout::CloneProject {
+            address, checkbox, ..
+        } = app.overlay_layout.active
+        else {
+            panic!("expected the clone form's layout");
+        };
+        assert!(address.is_none() && checkbox.is_none());
+        let chip_row = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width).any(|x| buf[(x, y)].symbol() == "g")
+                    && (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                        .contains("https://github.com/acme/widget.git")
+            })
+            .expect("the address is on screen");
+        let before = clone_prompt_fields(&app);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, chip_row));
+        assert_eq!(clone_prompt_fields(&app), before);
+
+        // On the button to an existing project the footer says what Space does
+        // there, as every other button's footer does.
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(
+            clone_prompt_fields(&app).3,
+            CloneProjectFocus::ChooseExisting
+        );
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render with the button focused");
+        let shown: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(shown.contains("Space act on focus"), "{shown}");
+    }
+}

@@ -1079,8 +1079,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{default_bindings, test_app};
-    use crate::app::{CenterMode, LeftItem, PromptState};
+    use crate::app::test_support::{bindings_with_overrides, default_bindings, test_app};
+    use crate::app::{CenterMode, LeftItem, PromptState, WorkerEvent};
     use crate::pty::PtyClient;
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -2425,5 +2425,246 @@ mod tests {
         draw(&mut app);
         assert_eq!(app.session_surface, SessionSurface::Agent);
         assert_eq!(app.focused_surface(), SessionSurface::Agent);
+    }
+
+    /// Drains worker events until the dispatched launch job reports back (the
+    /// fixture provider command does not exist, so the job fails fast).
+    fn recv_dispatched_launch_request(
+        app: &crate::app::App,
+    ) -> dux_core::worker::AgentLaunchRequest {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match app.engine.worker_rx.recv_timeout(remaining) {
+                Ok(WorkerEvent::AgentLaunchFailed(data)) => return data.request,
+                Ok(WorkerEvent::AgentLaunchReady(data)) => return data.request,
+                Ok(_) => {}
+                Err(err) => panic!("no dispatched launch event arrived: {err}"),
+            }
+        }
+    }
+
+    /// The fullscreen toggle is an EXPLICIT action, so on a dormant tab it
+    /// launches, seeking fullscreen (fullscreen-seeking launches land
+    /// fullscreen). Ctrl-g belongs to `ToggleFullscreen`.
+    #[test]
+    fn ctrl_g_on_a_dormant_tab_windowed_launches_seeking_fullscreen() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // No provider inserted: the session-slot tab is dormant.
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::None;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert!(
+            app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
+                    "session-1-slot"
+                ))),
+            "the fullscreen toggle is an explicit action and must launch a dormant tab"
+        );
+        assert!(
+            recv_dispatched_launch_request(&app).wants_fullscreen,
+            "the fullscreen toggle's launch must be fullscreen-seeking (decision 10)"
+        );
+    }
+
+    /// A custom exit key migrated off the retired `exit_interactive` is now
+    /// the fullscreen toggle, so on a dormant tab it LAUNCHES rather than
+    /// doing nothing. That gain is the point of the merge, and it is pinned
+    /// here so nobody reads it as a regression.
+    #[test]
+    fn a_migrated_custom_exit_key_on_a_dormant_tab_launches_seeking_fullscreen() {
+        let bindings = bindings_with_overrides(&[(Action::ToggleFullscreen, &["ctrl-e"])]);
+        let mut app = test_app(bindings);
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::None;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert!(
+            app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
+                    "session-1-slot"
+                ))),
+            "the migrated key is the fullscreen toggle, an explicit action that launches"
+        );
+        assert!(
+            recv_dispatched_launch_request(&app).wants_fullscreen,
+            "the migrated key's launch must be fullscreen-seeking (decision 10)"
+        );
+    }
+
+    #[test]
+    fn ctrl_g_on_dormant_tab_fullscreen_minimizes_without_launching() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // No provider inserted: the session-slot tab is dormant, but the pane
+        // is (defensively) fullscreen.
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "the toggle's down half minimizes the dormant fullscreen pane"
+        );
+        assert_eq!(app.input_target, InputTarget::None);
+        assert!(
+            !app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
+                    "session-1-slot"
+                ))),
+            "minimizing a dormant fullscreen must not dispatch a launch"
+        );
+    }
+
+    #[test]
+    fn enter_still_launches_a_dormant_tab() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // No provider inserted: the session-slot tab is dormant.
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(
+            app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
+                    "session-1-slot"
+                ))),
+            "Enter (the explicit activate action) must still launch a dormant tab"
+        );
+        assert!(
+            !recv_dispatched_launch_request(&app).wants_fullscreen,
+            "Enter's launch is minimized-seeking: it lands focused-but-minimized (decision 10)"
+        );
+    }
+
+    /// A relaunch initiated FROM the fullscreen relaunch screen keeps the
+    /// user fullscreen: the dispatched request is fullscreen-seeking even
+    /// though `ReconnectAgent` itself is a minimized-seeking action.
+    #[test]
+    fn reconnect_from_the_fullscreen_relaunch_screen_seeks_fullscreen() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // Dormant tab shown on the fullscreen relaunch screen.
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
+            .unwrap();
+
+        let request = recv_dispatched_launch_request(&app);
+        assert!(
+            request.wants_fullscreen,
+            "a relaunch initiated from fullscreen must land fullscreen"
+        );
+    }
+
+    #[test]
+    fn reconnect_agent_still_launches_a_dormant_tab() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // No provider inserted: the session-slot tab is dormant.
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(
+            app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
+                    "session-1-slot"
+                ))),
+            "ReconnectAgent (the explicit reconnect action) must still launch a dormant tab"
+        );
+        assert!(
+            !recv_dispatched_launch_request(&app).wants_fullscreen,
+            "a windowed ReconnectAgent launch is minimized-seeking (decision 10)"
+        );
+    }
+
+    /// The dormant-agent fullscreen (an exited tab's "relaunch" screen) is a
+    /// non-interactive overlay: every ordinary escape hatch must leave it, not
+    /// just the fullscreen toggle. Esc dismisses it like any other overlay.
+    #[test]
+    fn esc_minimizes_dormant_agent_fullscreen() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        // No provider: the focused tab is dormant, but the pane is fullscreen
+        // (the state left behind when a tab's CLI exits under the user).
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "Esc must dismiss the non-interactive agent fullscreen overlay"
+        );
+    }
+
+    /// Tab (`FocusNext`) while a non-interactive fullscreen overlay is up must
+    /// minimize it: moving focus under a still-rendered fullscreen surface
+    /// looks like the key did nothing and traps the user.
+    #[test]
+    fn tab_minimizes_dormant_agent_fullscreen() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "Tab must minimize the non-interactive fullscreen overlay instead of \
+             moving focus invisibly beneath it"
+        );
+    }
+
+    /// A left-click outside the fullscreen surface dismisses it, matching the
+    /// click-outside dismiss the interactive raw-input path already provides.
+    #[test]
+    fn click_outside_minimizes_dormant_agent_fullscreen() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        app.input_target = InputTarget::None;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        // The fullscreen surface occupies this rect; the click lands outside.
+        app.mouse_layout.focused_term = Some(Rect::new(20, 5, 60, 20));
+
+        app.handle_mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "a click outside the fullscreen surface must dismiss it"
+        );
     }
 }
