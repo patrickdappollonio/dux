@@ -890,9 +890,9 @@ fn ui_display_corrections(
         json(&effective_terminal_font_family(family)),
         &|| {
             format!(
-                "the web terminal keeps only letters, digits, spaces and _ - , ' \" in a font \
-                 name, at most {MAX_TERMINAL_FONT_FAMILY_CHARS} characters, without surrounding \
-                 spaces"
+                "the web terminal keeps only ASCII letters, digits, spaces and _ - , ' \" in a \
+                 font name, at most {MAX_TERMINAL_FONT_FAMILY_CHARS} characters, without \
+                 surrounding spaces"
             )
         },
     );
