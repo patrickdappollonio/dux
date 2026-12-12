@@ -6421,6 +6421,18 @@ mod tests {
         engine: &mut crate::engine::Engine,
         request: CreateAgentRequest,
     ) -> Vec<crate::engine::EventReaction> {
+        drive_create_through_engine_launch(engine, request).0
+    }
+
+    /// Same, also handing back the launch request the job asked for, so a test
+    /// sees the resume start the engine's decision gave it.
+    fn drive_create_through_engine_launch(
+        engine: &mut crate::engine::Engine,
+        request: CreateAgentRequest,
+    ) -> (
+        Vec<crate::engine::EventReaction>,
+        Option<crate::worker::AgentLaunchRequest>,
+    ) {
         engine
             .config
             .providers
@@ -6454,6 +6466,7 @@ mod tests {
             })
             .expect("the dispatch is accepted");
         let mut reactions = Vec::new();
+        let mut launch = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -6467,9 +6480,12 @@ mod tests {
                     | WorkerEvent::AgentLaunchFailed(_)
                     | WorkerEvent::CreateAgentFailed { .. }
             );
+            if let WorkerEvent::AgentLaunchReady(data) = &event {
+                launch = Some(data.request.clone());
+            }
             reactions.push(engine.process_worker_event(event));
             if settled {
-                return reactions;
+                return (reactions, launch);
             }
         }
     }
@@ -6820,6 +6836,58 @@ mod tests {
         let run = drive_create_job_run(repo.path(), request);
         assert!(run.failure.is_none(), "{:?}", run.failure);
         assert!(run.resume, "the adopted worktree's conversation continues");
+    }
+
+    /// The dispatch must let the engine decide the adoption's start: a provider
+    /// that can resume continues the conversation left in the worktree.
+    #[test]
+    fn the_dispatch_starts_an_adopted_worktree_in_resume_mode() {
+        let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
+        let repo = init_test_repo();
+        let mut project = test_project(repo.path());
+        project.default_provider = ProviderKind::new("claude");
+        let request = CreateAgentRequest::ExistingManagedWorktree {
+            project,
+            worktree_path: repo.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+        };
+        let (_reactions, launch) = drive_create_through_engine_launch(&mut engine, request);
+        let launch = launch.expect("the create launches the project's provider");
+        assert!(
+            launch.resume,
+            "claude has resume arguments, so adopting its worktree must continue the \
+             conversation left in it"
+        );
+    }
+
+    /// A provider that cannot resume its conversation gets a fresh launch even
+    /// when the create adopts a worktree, and nothing records a resume for it.
+    /// This is what proves the dispatch asks the engine: a start decided at the
+    /// call site would resume whatever the provider.
+    #[test]
+    fn adopting_a_worktree_whose_provider_cannot_resume_starts_fresh() {
+        let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
+        let repo = init_test_repo();
+        let mut project = test_project(repo.path());
+        project.default_provider = ProviderKind::new("copilot");
+        let request = CreateAgentRequest::ExistingManagedWorktree {
+            project,
+            worktree_path: repo.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+        };
+        let (_reactions, launch) = drive_create_through_engine_launch(&mut engine, request);
+        let launch = launch.expect("the create launches the project's provider");
+        assert!(
+            !launch.resume,
+            "copilot ships without resume arguments, so it cannot pick a conversation back up"
+        );
+        assert!(
+            engine.resumed_tab_runs.is_empty(),
+            "a provider that cannot resume is not recorded as a resume: {:?}",
+            engine.resumed_tab_runs
+        );
     }
 
     /// Every branch in `repo`, as `git branch --list` sees them.
