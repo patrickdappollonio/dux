@@ -77,11 +77,11 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     },
     WelcomeTip {
         web: Some(
-            "Hit `New agent`, search any project, pick a provider, and go. The more, the merrier.",
+            "Hit `New agent`, search any project, and go: dux brings the project's own provider, and you can swap it later. The more, the merrier.",
         ),
         tui: Some(|cx| {
             format!(
-                "A fresh agent in the current worktree is one `{}` away. The more, the merrier.",
+                "A fresh agent with its own worktree is one `{}` away. The more, the merrier.",
                 cx.key(Action::NewAgent)
             )
         }),
@@ -98,7 +98,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: Some("Each agent gets companion terminals. The `⋯` menu spawns as many as you like."),
         tui: Some(|cx| {
             format!(
-                "Agent or companion terminal? `{}` flips between the two. Two views, one worktree.",
+                "Need a shell beside your agent? `{}` opens its companion terminal, in the same worktree.",
                 cx.key(Action::ShowTerminal)
             )
         }),
@@ -163,7 +163,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     WelcomeTip {
         web: None,
         tui: Some(|_cx| {
-            "Swapped providers while an agent was still running? The sidebar shows `(old → new)` until you exit and relaunch. dux queues the swap, you run the show.".into()
+            "Swapped providers while an agent was still running? dux queues the swap for its next launch and says so on the status line. You run the show.".into()
         }),
     },
     WelcomeTip {
@@ -182,7 +182,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         web: None,
         tui: Some(|cx| {
             format!(
-                "Each agent gets its own companion terminal. Press `{}` to spawn more than one.",
+                "Each agent gets its own companion terminal. Press `{}` to open it, and again to drop back into it.",
                 cx.key(Action::ShowTerminal)
             )
         }),
@@ -256,7 +256,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     },
     WelcomeTip {
         web: Some(
-            "Macros let you save and replay prompts. The floating `Macros…` button drops one into the terminal without sending it, so you still get the last word.",
+            "Macros let you save and replay prompts. The slash button on the floating pill drops one into the terminal without sending it, so you still get the last word.",
         ),
         tui: Some(|cx| {
             format!(
