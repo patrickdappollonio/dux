@@ -3,7 +3,8 @@
 //! restores a parent, or stamps a version does so here too. The rect is recorded
 //! during render; a modal holding unsaved work refuses with a blink instead.
 
-use super::input::contains_point;
+use super::input::{contains_point, wheel_lines};
+use super::overlay_dismiss;
 use super::{App, ConfirmAnswer, PromptState, RefusalBlink};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -351,6 +352,29 @@ impl App {
             }
             OutsideClickPolicy::Ignore => false,
         }
+    }
+
+    pub(super) fn route_help_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if self.help_scroll.is_none() {
+            return false;
+        }
+        if overlay_dismiss::click_outside_frame(self.overlay_layout.frame.get(), mouse) {
+            self.close_help_overlay();
+            return true;
+        }
+
+        let scroll = self.help_scroll.as_mut().expect("checked above");
+        let max_help = self
+            .last_help_lines
+            .saturating_sub(self.last_help_height.max(1));
+        match mouse.kind {
+            MouseEventKind::ScrollDown => {
+                *scroll = (*scroll + wheel_lines::<u16>()).min(max_help);
+            }
+            MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(wheel_lines::<u16>()),
+            _ => {}
+        }
+        true
     }
 }
 
