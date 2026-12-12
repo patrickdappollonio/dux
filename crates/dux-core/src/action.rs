@@ -270,7 +270,7 @@ pub enum Action {
     RemoveProject,
     /// Cycle the agent-list sort mode (active, updated, created, name).
     SortAgents,
-    /// Remove or restore the git pane.
+    /// Remove or restore the Changes pane.
     RemoveGitPane,
     /// Open the text macros editor.
     EditMacros,
@@ -646,7 +646,7 @@ impl Action {
                 "Focus tab 4 of the selected agent. Ships with no default key: most terminals send the same byte for Ctrl-4 and Ctrl-\\ (the macro bar), so bind your own key here for direct access."
             }
             Action::SelectTab5 => {
-                "Focus tab 5 of the selected agent. Ships with no default key: most terminals send the same byte for Ctrl-5 and Ctrl-] (remove the git pane), so bind your own key here for direct access."
+                "Focus tab 5 of the selected agent. Ships with no default key: most terminals send the same byte for Ctrl-5 and Ctrl-] (remove the Changes pane), so bind your own key here for direct access."
             }
             Action::SelectTab6 => "Focus tab 6 of the selected agent.",
             Action::SelectTab7 => "Focus tab 7 of the selected agent.",
@@ -773,7 +773,7 @@ impl Action {
                 "Cycle the agent-list sort mode (active, updated, created, name)."
             }
             Action::ForceRedraw => "Force a full terminal redraw.",
-            Action::RemoveGitPane => "Remove or restore the git pane.",
+            Action::RemoveGitPane => "Remove or restore the Changes pane.",
             Action::EditMacros => "Open the text macros editor.",
             Action::NewMacro => "Create a new macro from the macro list.",
             Action::DeleteMacro => "Delete the highlighted macro from the macro list.",

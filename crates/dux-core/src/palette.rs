@@ -342,7 +342,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         action: Action::ToggleGitPane,
         name: "toggle-git-pane",
-        description: "Collapse or expand the git pane",
+        description: "Collapse or expand the Changes pane",
         // TUI-only: TUI-specific pane layout.
     },
     PaletteCommand {
@@ -479,7 +479,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         action: Action::RemoveGitPane,
         name: "toggle-remove-git-pane",
-        description: "Remove or restore the git pane entirely",
+        description: "Remove or restore the Changes pane entirely",
         // The web mirrors this as the `ui.show_changes_pane` preference plus a
         // live toggle in the Changes actions menu, not an app-menu entry.
     },

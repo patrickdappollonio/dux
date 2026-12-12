@@ -1348,7 +1348,7 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         scopes: &[BindingScope::Global],
         help: Some(HelpEntry {
             section: "Global",
-            description: "Remove or restore git pane",
+            description: "Remove or restore the Changes pane",
         }),
         hint_contexts: &[],
     },

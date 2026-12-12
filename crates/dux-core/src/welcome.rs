@@ -193,7 +193,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: Some(|cx| {
             format!(
-                "Don't need the git pane? `{}` hides it. Want it gone for good? Check the command palette.",
+                "Don't need the Changes pane? `{}` hides it. Want it gone for good? Check the command palette.",
                 cx.key(Action::ToggleGitPane)
             )
         }),
