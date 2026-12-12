@@ -192,6 +192,15 @@ enum KeyRoute {
     Return(bool),
 }
 
+/// Who a key pressed in the typeable center pane belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyClaim {
+    /// Typing: the agent would get it.
+    Typing,
+    /// A dux chord.
+    Dux,
+}
+
 struct BrowseProjectsFooterKeys {
     close: String,
     search: String,
@@ -4790,6 +4799,7 @@ mod debug_input;
 mod dock;
 mod first_load;
 mod input;
+mod keys;
 mod loading;
 pub(crate) mod modal;
 mod mouse_events;

@@ -3,12 +3,12 @@
 //! dock), remembered per agent, and the take-over card hides the dock entirely.
 
 use super::components::wrap_lines::display_width;
-use super::input::{KeyClaim, contains_point};
+use super::input::contains_point;
 use super::render::TabStripItem;
 use super::reorder::{MoveDir, move_in_order};
 use super::{
-    App, CenterMode, CenterPart, DockLayout, FocusPane, FullscreenOverlay, InputTarget, LaunchView,
-    PillStrip,
+    App, CenterMode, CenterPart, DockLayout, FocusPane, FullscreenOverlay, InputTarget, KeyClaim,
+    LaunchView, PillStrip,
 };
 use crate::keybindings::{Action, BindingScope};
 use crate::model::SessionSurface;
