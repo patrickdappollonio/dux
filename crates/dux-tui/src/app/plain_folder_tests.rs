@@ -1034,17 +1034,6 @@ fn a_standalone_agent_in_a_repository_hides_the_branch_commands_from_hints_and_h
         .record_folder_repo_status("chosen", FolderRepoStatus::WorkingRepo);
     select_session(&mut fx.app, "chosen");
 
-    let left_labels: Vec<&str> = fx
-        .app
-        .footer_hints_for(HintContext::LeftSession)
-        .iter()
-        .map(|(_, label)| *label)
-        .collect();
-    assert!(
-        !left_labels.contains(&"Fork"),
-        "a standalone agent has no branch to fork into a worktree, so its hints must not offer \
-         Fork, got {left_labels:?}"
-    );
     let help_text: String = fx
         .app
         .help_content_lines(100)
@@ -1052,9 +1041,37 @@ fn a_standalone_agent_in_a_repository_hides_the_branch_commands_from_hints_and_h
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
+    let mut shown = 0;
+    for def in BINDING_DEFS
+        .iter()
+        .filter(|def| App::is_standalone_absent_action(def.action))
+    {
+        for &(ctx, label) in def.hint_contexts {
+            shown += 1;
+            let labels: Vec<&str> = fx
+                .app
+                .footer_hints_for(ctx)
+                .iter()
+                .map(|(_, label)| *label)
+                .collect();
+            assert!(
+                !labels.contains(&label),
+                "a standalone agent has no branch, so its {ctx:?} hints must not offer \
+                 {label:?}, got {labels:?}"
+            );
+        }
+        if let Some(help) = &def.help {
+            shown += 1;
+            assert!(
+                !help_text.contains(help.description),
+                "a standalone agent has no branch, so its help must not list {:?}",
+                help.description
+            );
+        }
+    }
     assert!(
-        !help_text.contains("Fork selected agent"),
-        "a standalone agent has no branch to fork into a worktree, so its help must not list \
-         Fork"
+        shown > 0,
+        "no action the palette hides from a standalone agent reaches its hints or its help, so \
+         this test would prove nothing"
     );
 }
