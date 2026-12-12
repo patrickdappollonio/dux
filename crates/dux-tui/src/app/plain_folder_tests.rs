@@ -957,8 +957,9 @@ fn palette_actions(app: &App) -> Vec<Action> {
         .collect()
 }
 
-/// A standalone agent's folder never offers fork, whatever git makes of the
-/// folder, while a managed worktree keeps the command as always.
+/// A standalone agent's folder never offers fork, the startup-command rerun,
+/// the working-copy recreate or the worktree manager, whatever git makes of the
+/// folder, while a managed worktree keeps them as always.
 #[test]
 fn only_a_managed_worktree_lists_the_fork_command() {
     let mut fx = plain_fixture();
@@ -971,15 +972,29 @@ fn only_a_managed_worktree_lists_the_fork_command() {
     for standalone in ["chosen", "made"] {
         select_session(&mut fx.app, standalone);
         let actions = palette_actions(&fx.app);
-        assert!(
-            !actions.contains(&Action::ForkAgent),
-            "a standalone agent at {standalone} must list no fork, got {actions:?}"
-        );
+        for absent in [
+            Action::ForkAgent,
+            Action::RerunStartupCommandOnAgent,
+            Action::RecreateWorkingCopy,
+            Action::ManageWorktrees,
+        ] {
+            assert!(
+                !actions.contains(&absent),
+                "a standalone agent at {standalone} must list no {absent:?}, got {actions:?}"
+            );
+        }
     }
 
     select_session(&mut fx.app, "session-1");
-    assert!(
-        palette_actions(&fx.app).contains(&Action::ForkAgent),
-        "a managed worktree keeps the fork command"
-    );
+    let actions = palette_actions(&fx.app);
+    for present in [
+        Action::ForkAgent,
+        Action::RerunStartupCommandOnAgent,
+        Action::ManageWorktrees,
+    ] {
+        assert!(
+            actions.contains(&present),
+            "a managed worktree keeps {present:?}, got {actions:?}"
+        );
+    }
 }

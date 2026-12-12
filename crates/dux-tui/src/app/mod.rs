@@ -3188,7 +3188,7 @@ pub(crate) enum PromptState {
         project_chooser: StandaloneProjectChooser,
     },
     AddProjectFailed {
-        message: String,
+        message: dux_core::status_text::StatusText,
         return_prompt: Box<PromptState>,
         /// First visible row of the message: a long failure is how the user
         /// learns why the project was rejected, so it scrolls, clamped at render.
@@ -6606,8 +6606,24 @@ impl App {
         )
     }
 
+    /// True for actions that require a managed worktree and are absent (never
+    /// shown in the command palette) while a standalone agent is selected,
+    /// whether its folder is a repository or not.
+    pub(crate) fn is_standalone_absent_action(action: Action) -> bool {
+        matches!(
+            action,
+            Action::ForkAgent
+                | Action::RerunStartupCommandOnAgent
+                | Action::RecreateWorkingCopy
+                | Action::ManageWorktrees
+        )
+    }
+
     fn is_palette_action_available(&self, action: Action) -> bool {
         if self.selected_session_is_plain_folder() && Self::is_git_only_action(action) {
+            return false;
+        }
+        if self.selected_session_is_standalone() && Self::is_standalone_absent_action(action) {
             return false;
         }
         match action {
@@ -8020,6 +8036,13 @@ impl App {
         self.engine
             .session_git_access(&session.id)
             .is_some_and(|access| access.lists_plain_folder())
+    }
+
+    /// True when the selected agent lives in a folder rather than in a managed
+    /// worktree, whether or not that folder is a git repository.
+    pub(crate) fn selected_session_is_standalone(&self) -> bool {
+        self.selected_session()
+            .is_some_and(|session| !session.supports_branch_git())
     }
 
     /// True when the Changes pane is currently shown on screen (not hidden and not
