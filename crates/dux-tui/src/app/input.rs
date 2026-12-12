@@ -5441,50 +5441,6 @@ impl App {
         Some(false)
     }
 
-    pub(super) fn handle_first_load_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
-        if !matches!(self.prompt, PromptState::FirstLoad(_)) {
-            return None;
-        }
-        match self.bindings.lookup(&key, BindingScope::Dialog) {
-            Some(Action::CloseOverlay) => {
-                self.close_top_overlay();
-                return Some(false);
-            }
-            Some(Action::Confirm) => return Some(self.activate_first_load_button()),
-            Some(Action::ToggleSelection) => {
-                if let PromptState::FirstLoad(prompt) = &mut self.prompt {
-                    prompt.focus = prompt.focus.toggled();
-                }
-                return Some(false);
-            }
-            _ => {}
-        }
-        if key.code == KeyCode::Char(' ') {
-            return Some(self.activate_first_load_button());
-        }
-        if self.bindings.lookup(&key, BindingScope::Global) == Some(Action::Quit) {
-            if key.modifiers.is_empty() {
-                self.close_top_overlay();
-                return Some(false);
-            }
-            self.dismiss_first_load_prompt();
-            return Some(self.begin_quit());
-        }
-        if let Some(action) = self.bindings.lookup(&key, BindingScope::Help) {
-            let page = self.first_load_page();
-            match action {
-                Action::MoveDown => self.scroll_first_load(1),
-                Action::MoveUp => self.scroll_first_load(-1),
-                Action::ScrollPageDown => self.scroll_first_load(page),
-                Action::ScrollPageUp => self.scroll_first_load(-page),
-                Action::ScrollToBottom => self.scroll_first_load(i32::from(u16::MAX)),
-                Action::ScrollToTop => self.scroll_first_load(-i32::from(u16::MAX)),
-                _ => {}
-            }
-        }
-        Some(false)
-    }
-
     pub(super) fn handle_confirm_kill_running_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::ConfirmKillRunning(prompt) = &mut self.prompt else {
             return None;
@@ -10920,23 +10876,6 @@ impl App {
                     *focus = ConfigReloadFailedFocus::Checkbox;
                 }
             }
-        }
-    }
-
-    pub(super) fn handle_first_load_prompt_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
-        if !matches!(self.prompt, PromptState::FirstLoad(_)) {
-            return None;
-        }
-        match mouse.kind {
-            MouseEventKind::ScrollDown => {
-                self.scroll_first_load(wheel_lines::<i32>());
-                Some(false)
-            }
-            MouseEventKind::ScrollUp => {
-                self.scroll_first_load(-wheel_lines::<i32>());
-                Some(false)
-            }
-            _ => None,
         }
     }
 

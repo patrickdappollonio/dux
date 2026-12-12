@@ -1,11 +1,14 @@
 //! The two first-load screens: the first-run welcome and the post-upgrade
 //! what's new, sharing one modal frame and differing only in text and buttons.
 
+use super::input::wheel_lines;
 use super::{App, PromptState};
+use crate::keybindings::{Action, BindingScope};
 use crate::logger;
 use crate::numeric::u32_to_u16_wrapping;
 use crate::theme::Theme;
 use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use dux_core::worker::WorkerEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -1061,6 +1064,67 @@ impl App {
     /// The height of one content page, for the page-scroll keys.
     pub(crate) fn first_load_page(&self) -> i32 {
         i32::from(self.last_first_load_height.max(1))
+    }
+
+    pub(super) fn handle_first_load_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        if !matches!(self.prompt, PromptState::FirstLoad(_)) {
+            return None;
+        }
+        match self.bindings.lookup(&key, BindingScope::Dialog) {
+            Some(Action::CloseOverlay) => {
+                self.close_top_overlay();
+                return Some(false);
+            }
+            Some(Action::Confirm) => return Some(self.activate_first_load_button()),
+            Some(Action::ToggleSelection) => {
+                if let PromptState::FirstLoad(prompt) = &mut self.prompt {
+                    prompt.focus = prompt.focus.toggled();
+                }
+                return Some(false);
+            }
+            _ => {}
+        }
+        if key.code == KeyCode::Char(' ') {
+            return Some(self.activate_first_load_button());
+        }
+        if self.bindings.lookup(&key, BindingScope::Global) == Some(Action::Quit) {
+            if key.modifiers.is_empty() {
+                self.close_top_overlay();
+                return Some(false);
+            }
+            self.dismiss_first_load_prompt();
+            return Some(self.begin_quit());
+        }
+        if let Some(action) = self.bindings.lookup(&key, BindingScope::Help) {
+            let page = self.first_load_page();
+            match action {
+                Action::MoveDown => self.scroll_first_load(1),
+                Action::MoveUp => self.scroll_first_load(-1),
+                Action::ScrollPageDown => self.scroll_first_load(page),
+                Action::ScrollPageUp => self.scroll_first_load(-page),
+                Action::ScrollToBottom => self.scroll_first_load(i32::from(u16::MAX)),
+                Action::ScrollToTop => self.scroll_first_load(-i32::from(u16::MAX)),
+                _ => {}
+            }
+        }
+        Some(false)
+    }
+
+    pub(super) fn handle_first_load_prompt_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+        if !matches!(self.prompt, PromptState::FirstLoad(_)) {
+            return None;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown => {
+                self.scroll_first_load(wheel_lines::<i32>());
+                Some(false)
+            }
+            MouseEventKind::ScrollUp => {
+                self.scroll_first_load(-wheel_lines::<i32>());
+                Some(false)
+            }
+            _ => None,
+        }
     }
 }
 
