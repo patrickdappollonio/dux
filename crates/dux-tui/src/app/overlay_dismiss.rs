@@ -3,7 +3,8 @@
 //! restores a parent, or stamps a version does so here too. The rect is recorded
 //! during render; a modal holding unsaved work refuses with a blink instead.
 
-use super::input::{contains_point, wheel_lines};
+use super::input::contains_point;
+use super::mouse_events::wheel_lines;
 use super::{App, ConfirmAnswer, PromptState, RefusalBlink};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;

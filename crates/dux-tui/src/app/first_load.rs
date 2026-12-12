@@ -1,7 +1,7 @@
 //! The two first-load screens: the first-run welcome and the post-upgrade
 //! what's new, sharing one modal frame and differing only in text and buttons.
 
-use super::input::wheel_lines;
+use super::mouse_events::wheel_lines;
 use super::{App, PromptState};
 use crate::keybindings::{Action, BindingScope};
 use crate::logger;

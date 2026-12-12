@@ -884,7 +884,7 @@ impl App {
         let (Some(id), Some(client)) = (self.part_pty_id(part), self.part_client(part)) else {
             return true;
         };
-        client.scroll(direction, super::input::MOUSE_WHEEL_LINES);
+        client.scroll(direction, super::mouse_events::MOUSE_WHEEL_LINES);
         if client.scrollback_offset() > 0 {
             self.scroll_mode.insert(id);
         } else {

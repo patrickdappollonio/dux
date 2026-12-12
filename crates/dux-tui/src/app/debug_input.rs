@@ -16,7 +16,8 @@ use ratatui::text::{Line, Span};
 
 use super::components::ellipsis::pad_to_width;
 use super::components::wrap_lines::display_width;
-use super::input::{ESC_AMBIGUITY_TIMEOUT, PressPlace, wheel_lines};
+use super::input::{ESC_AMBIGUITY_TIMEOUT, PressPlace};
+use super::mouse_events::wheel_lines;
 use super::{App, OverlayMouseLayout, PromptState, VisualRow, build_visual_rows};
 use crate::host_keys::Host;
 use crate::keybindings::{Action, BindingScope};

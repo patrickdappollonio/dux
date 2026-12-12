@@ -4792,6 +4792,7 @@ mod first_load;
 mod input;
 mod loading;
 pub(crate) mod modal;
+mod mouse_events;
 mod overlay_dismiss;
 mod palette;
 mod pr_clone;
