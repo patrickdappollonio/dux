@@ -123,7 +123,7 @@ dux server connections ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ## `dux config`
 
@@ -280,7 +280,7 @@ dux projects ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux projects show`
 
@@ -407,7 +407,7 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux projects worktrees rm`
 
@@ -458,7 +458,7 @@ dux projects leftovers ls [OPTIONS] <PROJECT>
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux projects leftovers rm`
 
@@ -511,7 +511,7 @@ dux projects env ls [OPTIONS] <PROJECT>
 |---|---|---|
 | `--show` |  | Print the values too, which may be secrets. |
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux projects env set`
 
@@ -634,7 +634,7 @@ dux agents ls [OPTIONS]
 | `--project` | `<PROJECT>` | Only the agents of this project. |
 | `--worktrees` |  | Print only each agent's id and the folder it works in. |
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux agents show`
 
@@ -884,7 +884,7 @@ dux agents tabs ls [OPTIONS] <AGENT>
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux agents tabs add`
 
@@ -1062,7 +1062,7 @@ dux agents prs ls [OPTIONS] <AGENT>
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux agents prs attach`
 
@@ -1194,7 +1194,7 @@ dux agents prs branches [OPTIONS] <AGENT>
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux agents move`
 
@@ -1259,7 +1259,7 @@ dux terminals ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux terminals add`
 
@@ -1346,7 +1346,7 @@ dux macros ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux macros show`
 
@@ -1429,7 +1429,7 @@ dux providers ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux providers show`
 
@@ -1573,7 +1573,7 @@ dux keys ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ## `dux themes`
 
@@ -1598,7 +1598,7 @@ dux themes ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ## `dux env`
 
@@ -1626,7 +1626,7 @@ dux env ls [OPTIONS]
 |---|---|---|
 | `--show` |  | Print the values too, which may be secrets. |
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux env set`
 
@@ -1712,7 +1712,7 @@ dux remote ls [OPTIONS]
 | Flag | Value | Description |
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
-| `-q`, `--quiet` |  | Print only the ids, one per line. |
+| `-q`, `--quiet` |  | Print only what identifies each row, one per line: an id, a name, a path or a link. |
 
 ### `dux remote rm`
 

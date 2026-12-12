@@ -359,7 +359,7 @@ pub(crate) struct ListFlags {
     /// How to print the list: `table` to read, `json` for a script.
     #[arg(long, value_enum, default_value = "table")]
     pub format: Format,
-    /// Print only the ids, one per line.
+    /// Print only what identifies each row, one per line: an id, a name, a path or a link.
     #[arg(short = 'q', long)]
     pub quiet: bool,
 }
