@@ -9,7 +9,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - A piece the UI repeats is one shared component that owns its look, its touch floor and what a screen reader hears; a caller passes words and named choices, never a class or a style.
 - Touch targets are at least 40px. A control may be smaller along one axis only when every neighbour on that axis is inert or measurably clear, and a comment at the call site names them.
 - A control's height is set explicitly, never inherited from padding or content; controls that sit together share one height token.
-- An action cluster is all outline buttons at one height; it may carry one filled primary action that commits the user's work, and a control that navigates may be quieter, with the reason written at the site.
+- An action cluster is all outline buttons at one height; it may carry one filled primary action that commits the user's work, and a control that navigates may be quieter, with the reason written at the site. The pane's action cluster in the phone's flap and the theater pill is borderless circles, because each sits on one rounded surface.
 - A button has squared, rounded corners from the button family and is never fully rounded. The one exception is the floating button set, the theater pill and the phone's flap, because it floats over the pane.
 - On a phone prefer icon-only controls, except where the text is data (a count, a size).
 - Every git status marker renders through `FileStatusIcon`.
@@ -27,7 +27,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - `lib/appMenu.ts` is pure data that both the desktop flyout and the phone's bottom sheet render.
 - Creating lives in the launcher corner, the New dialog and the cog's create submenus, all built from `lib/creationMenus.ts`; list sections carry no creation buttons.
 - The two second doors to creation are "Add standalone agent…" in the New agent picker, and the `+` on an agent's tab strips with the New tab… button.
-- A preference is a row in the settings descriptors shown in the Preferences dialog, never a menu item; one needing a side effect gets its own write target routed to its dedicated endpoint. The exceptions are the Changes pane's menu, which toggles that pane, and the pull request bar's menu, which toggles hiding finished pull requests; each also has its row.
+- A preference is a row in the settings descriptors shown in the Preferences dialog, never a menu item; one needing a side effect gets its own write target routed to its dedicated endpoint. The exceptions are the Changes pane's menu, which toggles that pane, the pull request bar's menu, which toggles hiding finished pull requests, and the pane's menu, which toggles the touch terminal keys; each also has its row.
 
 ## Phone and pointer
 
@@ -35,7 +35,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - Ask what the hardware can do with `isPhoneDevice`, never the layout.
 - The pointer, never the layout, decides whether typing starts in the compose bar, and a per-device choice wins over it; detection changing moves the default only.
 - Theater is the one way to hide the phone's top bar; nothing else hides it.
-- In theater on a phone, a hidden tab that needs attention has no on-screen signal.
+- In theater on a phone, a hidden part that needs attention is signalled only by the pill's part switch, which pulses and names it.
 - The floating pill carries controls that act, never status; its `⋯` is the pane's whole menu.
 - Never add the Fullscreen API, Keyboard Lock or a fullscreen toggle; every directive of the viewport meta in `index.html` is load-bearing.
 

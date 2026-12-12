@@ -16,7 +16,7 @@ When a change conflicts with a rule here, the rule wins.
 - Every setting is configurable. The exceptions are the starter `.gitignore` list in `crates/dux-core/src/gitignore_seed.rs`, because it decides what dux writes into new repositories, and `COMMAND_ATTACHMENT_CHAR_LIMITS` in `lib/fileDrop.ts`, because it records a third-party CLI's limit; both change by pull request.
 - The canonical config explains every setting in an inline comment, so a user never needs another document to understand one.
 - When a setting has a sensible default at first boot, resolve it and write the concrete value into `config.toml`.
-- `[[projects]]` holds portable intent only: id, path, name, default provider, auto-reopen, startup command.
+- `[[projects]]` holds portable intent only: id, path, name, default provider, auto-reopen, startup command, environment variables; a leading branch written there is read once into the database and not saved back.
 - Derived state (branch status, worktree paths, agent branch names, the leading branch, provider process and session state, tabs) lives in SQLite or memory, never in config.
 - A project's startup command text is project config; the shell that runs it is the global `[startup_command_terminal]` section.
 - For a project in both config and SQLite, explicit config values for preference fields overwrite SQLite on startup and reload, SQLite fills only the fields config lacks, and only duplicate ids or disagreeing paths are sync conflicts.
@@ -28,10 +28,10 @@ When a change conflicts with a rule here, the rule wins.
 - dux deletes only branches it created, unless the delete dialog's branch checkbox answers otherwise; with no dialog (project removal, create rollback, factory reset) the branch's recorded provenance decides.
 - Every destructive action asks first, in a dialog with Cancel focused and a destructive-styled confirm; a dialog keyed to a target closes when the target disappears.
 - Git operations are explicit and conservative; refreshing a source checkout uses `--ff-only`.
-- Every git call that takes a refname puts `--` before it; `git worktree add` takes a resolved object id, and `git pull` and revision slots such as `rev-list` take `refs/heads/<name>`. Each case gets a test in the option-looking-name tests in `crates/dux-core/src/git.rs`.
+- Every git call that takes a refname puts `--` before it; a new agent branch is created by `git update-ref` at a resolved object id, `git worktree add` then takes the branch's name, and `git pull` and revision slots such as `rev-list` take `refs/heads/<name>`. Each case gets a test in the option-looking-name tests in `crates/dux-core/src/git.rs`.
 - Git output must not depend on the user's git config: prefer plumbing (`rev-parse`, `cat-file`, `for-each-ref`, `symbolic-ref --quiet --short HEAD`), and parse `git status --porcelain=v1 -z` (never `--short`) and `--numstat -z`.
 - Where no stable form exists, override config with `-c` (`git -c color.diff=false ...`); imperative commands (`worktree add`, `branch -D`, `pull`) are judged by exit status, never by their output.
-- Diffs for display are computed in-process with `similar` and `syntect`, from `git::file_bytes_at_head()` and the working copy; never shell out to `git diff` for display.
+- Diffs for display are computed in-process with `similar` and `syntect`, from `git::file_bytes_at_head()` and the working copy; never shell out to `git diff` for display. The exception is a file past the diff size ceiling, shown as the head of git's own patch without highlighting.
 - Files dux keeps for itself are owner-only, decided in `crates/dux-core/src/file_modes.rs`; dux never tightens the mode of user data (worktrees, the lock, user theme directories).
 - Commit messages are plain sentences: no conventional-commit prefixes, no trailers.
 

@@ -1,7 +1,7 @@
 import { defineCollection, z } from "astro:content";
 import { glob } from "astro/loaders";
 
-// Docs are plain Markdown files in `website/docs/`; a new `.md` with frontmatter becomes
+// Docs are Markdown files in `website/docs/`; a new `.md` or `.mdx` with frontmatter becomes
 // a page at `/docs/<filename>`, and the sidebar, anchors and table of contents come from
 // the file and its headings.
 const docs = defineCollection({
