@@ -87,6 +87,25 @@ enum Workspace {
 }
 
 impl Workspace {
+    /// Whether dux manages the workspace, as a worktree of a project.
+    fn is_managed(&self) -> bool {
+        match self {
+            Self::Managed { .. } => true,
+            Self::Folder { .. } => false,
+        }
+    }
+
+    /// Whether the workspace is a worktree of `project_id`; a standalone
+    /// folder belongs to no project, whatever its path.
+    fn belongs_to_project(&self, project_id: &str) -> bool {
+        match self {
+            Self::Managed {
+                project_id: owned, ..
+            } => owned == project_id,
+            Self::Folder { .. } => false,
+        }
+    }
+
     /// Who made the standalone folder, or `None` for a managed worktree.
     fn folder_made_by(&self) -> Option<crate::engine::FolderMadeBy> {
         match self {
@@ -1745,10 +1764,7 @@ pub fn projects_rm(
     if delete_worktrees {
         let notes: Vec<String> = agents(client)?
             .iter()
-            .filter(|agent| {
-                matches!(&agent.workspace, Workspace::Managed { project_id, .. }
-                    if *project_id == project.id)
-            })
+            .filter(|agent| agent.workspace.belongs_to_project(&project.id))
             .filter_map(|agent| {
                 uncommitted_note(&agent.name(), &read_uncommitted_files(client, agent))
             })
@@ -2936,7 +2952,7 @@ pub fn agents_rm(
     }
     question.push_str(&folder_clause(&agent.workspace, delete_folder));
     let flagged = delete_branch.is_some() || delete_other_branches.is_some();
-    let managed = matches!(agent.workspace, Workspace::Managed { .. });
+    let managed = agent.workspace.is_managed();
     if !flagged || !managed || !delete_worktree {
         // Single answer, no branch read: with no flag the server decides, a standalone agent has no
         // branch of its own, and a worktree that stays keeps every branch (the dialogs offer no box).
@@ -5888,6 +5904,29 @@ mod agents_rm_tests {
             recreate: None,
         };
         assert_eq!(folder_clause(&managed, None), "");
+    }
+
+    /// A workspace answers the project question by its kind: a managed
+    /// worktree belongs to the project it was made for, and a standalone
+    /// folder belongs to none, whatever id is asked about.
+    #[test]
+    fn a_workspace_belongs_only_to_the_project_whose_worktree_it_is() {
+        let managed = Workspace::Managed {
+            project_id: "p1".to_string(),
+            branch_name: "b".to_string(),
+            worktree_path: "/w".to_string(),
+            recreate: None,
+        };
+        let chosen = Workspace::Folder {
+            folder_path: "/f".to_string(),
+            folder_label: "~".to_string(),
+            created_by_dux: false,
+        };
+        assert!(managed.is_managed());
+        assert!(managed.belongs_to_project("p1"));
+        assert!(!managed.belongs_to_project("p2"));
+        assert!(!chosen.is_managed());
+        assert!(!chosen.belongs_to_project("p1"));
     }
 
     /// The project's own branch is offered in no box: the command line says
