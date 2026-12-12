@@ -483,7 +483,8 @@ own browser against your server, and they do nothing about a person who opens th
 
 Hosts the guard accepts without an `allowed_hosts` entry:
 
-- **A Tailscale `100.x` IP**, whether or not that leg is bound at the moment.
+- **A Tailscale `100.x` IP**, whether or not that leg is bound at the moment, unless
+  `tailscale = "no"`.
 - **This machine's own MagicDNS name** (`box.your-tailnet.ts.net`), on any port, unless
   `tailscale = "no"`. dux reads that name from Tailscale and follows it if the tailnet is
   renamed.
