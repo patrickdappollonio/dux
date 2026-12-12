@@ -15,22 +15,18 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton,
-    MouseEvent, MouseEventKind,
+    EnableFocusChange, EnableMouseCapture, Event, MouseButton, MouseEvent,
 };
 use crossterm::execute;
 use ratatui::layout::Rect;
-use ratatui::prelude::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 use crate::clipboard::Clipboard;
 use crate::config::{Config, DuxPaths, MacroSurface, ensure_config, validate_keys};
 use crate::diff::SyntaxCache;
 use crate::editor::DetectedEditor;
 use crate::git;
-use crate::keybindings::{
-    Action, BindingScope, InteractiveBytePatterns, RuntimeBindings, text_field_owns_key,
-};
+use crate::keybindings::{Action, InteractiveBytePatterns, RuntimeBindings};
 use crate::lockfile::SingleInstanceLock;
 use crate::logger;
 #[cfg(test)]
@@ -63,8 +59,8 @@ use dux_core::process_sessions::AgentProcessRegistry;
 use text_input::TextInput;
 
 pub(crate) use dux_core::worker::{
-    AgentLaunchKind, BranchWarningKind, BrowserEntry, CreateAgentRequest, NonDefaultBranchAction,
-    ProjectWorktreeEntry, ResourceStats, WorkerEvent,
+    AgentLaunchKind, BranchWarningKind, BrowserEntry, CreateAgentRequest, ProjectWorktreeEntry,
+    ResourceStats, WorkerEvent,
 };
 #[cfg(test)]
 pub(crate) use dux_core::worker::{

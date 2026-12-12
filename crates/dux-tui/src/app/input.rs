@@ -1,18 +1,54 @@
-use super::CompletionAnswer;
+use super::components;
 use super::components::wrap_lines::cluster_width;
 use super::components::{ButtonPressedTarget, FocusStep, PressedButton, next_focus};
 use super::modal::{
     ModalKeyStep, binding_lookup_is_suppressed, click_target, focus_move_step, modal_key_step,
 };
+use super::overlay_dismiss;
 use super::pty_ownership::{PtyDriver, PtyWrite};
 use super::row_card::changes_agent_row;
-use super::*;
+use super::text_input::TextInput;
+use super::{
+    App, BrowsePurpose, CenterMode, CenterPart, ClickCount, CloneProjectFocus, CompletionAnswer,
+    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmAnswer, ConfirmFocus,
+    ConfirmNonDefaultBranchFocus, DeleteAgentFocus, DeleteWorktreeFocus, DemotedInputPatterns,
+    DiscardFileFate, DockLayout, DraggedDivider, FieldEngagement, FirstLoadButton, FocusPane,
+    FolderOp, FullscreenOverlay, InputTarget, KeyDestination, KeyRoute, KillRunningFocus,
+    KillRunningFooterAction, KillRunningPrompt, LaunchView, LeftItem, LeftRow, Listing,
+    MacroBarState, MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection,
+    MouseClickTarget, NameNewAgentFocus, NameStandaloneAgentFocus, NormalizedPaste, OnDormant,
+    OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PaletteOpenedOver, PendingLinkClick,
+    PendingMacroDelete, PrEdit, ProjectChooserIntent, ProjectWorktreeVisualRow, PromptState,
+    PullRequestInputFocus, RawBatchEnd, RawInputDispatch, RawInputFlow, RawInputPlan, RawScroll,
+    RawSeqAction, RecentMouseClick, RecreateWorkingCopyFocus, RenameSessionFocus, RightSection,
+    RowDragState, SearchableList, SelectionOrigin, StagedFiles, StandaloneFolder,
+    StartupCommandLogFocus, StartupCommandLogPrompt, TermGridPos, TerminalSelection, UI_HINT_KEY,
+    VisualRow, build_visual_rows, exit_search_clearing_filter, manage_worktree_visual_rows,
+    manager_selectable_rows, pick_project_matches, project_worktree_visual_rows,
+    selectable_project_worktree_indices,
+};
+use crate::config::MacroSurface;
+use crate::git;
+use crate::keybindings::{Action, BindingScope, text_field_owns_key};
+use crate::model::{ChangedFile, SessionSurface};
 use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dux_core::engine::{Command, EventReaction, StatusUpdate, WaitedSave};
+use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::project_browser::AddPathProbe;
+use dux_core::pty::ScrollDirection;
 use dux_core::statusline::StatusTone;
 use dux_core::text::count_of;
+use dux_core::worker::{
+    BranchWarningKind, BrowserEntry, CreateAgentRequest, NonDefaultBranchAction,
+};
 use ratatui::buffer::CellWidth;
+use ratatui::layout::Rect;
+use ratatui::prelude::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 /// Lines moved per mouse-wheel tick for local scrolling; a forwarded wheel event
 /// sends one report per tick. Matches the web's `scrollSensitivity` in TerminalPane.tsx.
 pub(super) const MOUSE_WHEEL_LINES: usize = 3;
@@ -13750,13 +13786,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::components::{ButtonPressedTarget, PressedButton};
     use super::{DOUBLE_CLICK_THRESHOLD, MouseTarget, PromptMouseTarget, wheel_lines};
     use super::{
         LinkPressDecision, TerminalPressAction, decide_terminal_press, link_release_opens,
     };
     use crate::app::DraggedDivider;
     use crate::app::SelectionOrigin;
+    use crate::app::components::{ButtonPressedTarget, PressedButton};
     use crate::app::input::{
         assemble_selection_text, commit_success_message, configure_focus,
         configure_project_text_input, cursor_from_single_line_position, snapshot_cell_columns,
@@ -13764,7 +13800,7 @@ mod tests {
     };
     use crate::app::{ConfirmAnswer, ConfirmFocus};
     use crate::numeric::{u32_to_usize, usize_to_u16_wrapping};
-    use dux_core::worker::ReviewCopyConsent;
+    use dux_core::worker::{NonDefaultBranchAction, ReviewCopyConsent};
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
 
@@ -13798,11 +13834,10 @@ mod tests {
         InputTarget, KillRunningAction, KillRunningFocus, KillRunningFooterAction,
         KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem, LeftRow, MacroBarState,
         MacroEditFocus, MacroEditState, MouseClickTarget, MouseLayoutState, NameNewAgentFocus,
-        NonDefaultBranchAction, OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout,
-        PickProjectWorktreePrompt, ProcessInfo, ProjectChooserIntent, ProjectWorktreeEntry,
-        PromptState, PullTarget, RenameSessionFocus, ResourceKind, ResourceStats, RightSection,
-        RuntimeTargetId, SearchableList, StartupCommandLogFocus, StartupCommandLogPrompt,
-        TextInput, WorkerEvent,
+        OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PickProjectWorktreePrompt,
+        ProcessInfo, ProjectChooserIntent, ProjectWorktreeEntry, PromptState, PullTarget,
+        RenameSessionFocus, ResourceKind, ResourceStats, RightSection, RuntimeTargetId,
+        SearchableList, StartupCommandLogFocus, StartupCommandLogPrompt, TextInput, WorkerEvent,
     };
     use crate::app::{StartupLogViewer, pick_project_matches};
     use crate::app::{TermGridPos, TerminalSelection};
@@ -27022,9 +27057,9 @@ not_a_real_action = ["x"]
     fn register_pr_lookup_op(app: &mut App, project_name: &str) -> String {
         let op =
             dux_core::engine::status_op(format!("Resolving PR for project \"{project_name}\"..."))
-                .resolve_in_handler(|o: &super::PrLookupFinalOutcome| match o {
-                    super::PrLookupFinalOutcome::HandedOff
-                    | super::PrLookupFinalOutcome::Failed => dux_core::engine::Final::clear(),
+                .resolve_in_handler(|o: &crate::app::PrLookupFinalOutcome| match o {
+                    crate::app::PrLookupFinalOutcome::HandedOff
+                    | crate::app::PrLookupFinalOutcome::Failed => dux_core::engine::Final::clear(),
                 });
         let pending = op.pending_status();
         let op_id = op.id().to_string();
