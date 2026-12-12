@@ -4834,6 +4834,7 @@ mod resize;
 mod row_card;
 mod row_changes;
 mod scrollback;
+mod selection;
 mod sessions;
 mod sidebar;
 mod standalone_chooser;
