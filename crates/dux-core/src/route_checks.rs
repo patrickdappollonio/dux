@@ -74,10 +74,10 @@ pub struct AdoptChecked {
 pub fn check_add_project(path: &str, registered: &[String]) -> anyhow::Result<AddProjectChecked> {
     let validated = validated_for_add(path, registered)?;
     if commit_state_for_add(&validated)? == git::CommitState::Unborn {
-        anyhow::bail!(
-            "\"{}\" has no commits yet, so it can't back a worktree. Create an initial commit first (the app offers to do this for you when adding the project).",
-            validated.display()
-        );
+        return Err(crate::answer::Refused::status(
+            crate::add_project_prose::no_commits_prose(&validated).into(),
+        )
+        .into());
     }
     plain_add_checked(validated)
 }
@@ -112,10 +112,10 @@ pub fn check_add_project_checkout_default(
 ) -> anyhow::Result<CheckoutDefaultChecked> {
     let validated = validated_for_add(path, registered)?;
     if commit_state_for_add(&validated)? == git::CommitState::Unborn {
-        anyhow::bail!(
-            "\"{}\" has no commits yet, so there's no default branch to check out. Create an initial commit first.",
-            validated.display()
-        );
+        return Err(crate::answer::Refused::status(
+            crate::add_project_prose::no_commits_for_default_branch_prose(&validated).into(),
+        )
+        .into());
     }
     let branch = current_branch_for_add(&validated)?;
     let remote_default = git::remote_default_branch_checked(&validated).map_err(|error| {
@@ -235,31 +235,34 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            anyhow::bail!(
-                "\"{}\" does not exist. Check the path and try again.",
-                folder.display()
-            );
+            return Err(crate::answer::Refused::status(
+                crate::add_project_prose::folder_gone_prose(&folder).into(),
+            )
+            .into());
         }
         Err(error) => return Err(could_not_look(&error.into())),
         Ok(meta) if !meta.is_dir() => {
-            anyhow::bail!(
-                "\"{}\" is not a folder. Add the folder the repository is in.",
-                folder.display()
-            );
+            return Err(crate::answer::Refused::status(
+                crate::add_project_prose::not_a_folder_prose(&folder).into(),
+            )
+            .into());
         }
         Ok(_) => {}
     }
     // The probe's answer decides, so git is asked whether the folder is a
     // repository once.
     if !git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))? {
-        anyhow::bail!("\"{}\" is not a git repository.", folder.display());
+        return Err(crate::answer::Refused::status(
+            crate::add_project_prose::not_a_git_repository_prose(&folder).into(),
+        )
+        .into());
     }
     crate::project_browser::validate_add_path_known(
         path,
         registered,
         crate::project_browser::RepositoryAnswer::Yes,
     )
-    .map_err(|e| anyhow::anyhow!(e))
+    .map_err(|status| anyhow::Error::new(crate::answer::Refused::status(status)))
 }
 
 /// Whether the repository at `validated` has commits yet.

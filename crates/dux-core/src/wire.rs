@@ -4088,7 +4088,7 @@ impl Engine {
         // Serialize per repo path: reject a second concurrent request rather than let two
         // workers both bootstrap. Cleared on completion (and on a worker panic, below).
         if let Some(refused) = self.clone_running_refusal(std::path::Path::new(&path_str)) {
-            anyhow::bail!(refused);
+            return Err(refused.into());
         }
         if !self.mark_in_flight(crate::engine::InFlightKey::InitialCommit(path_str.clone())) {
             anyhow::bail!(
@@ -4150,7 +4150,7 @@ impl Engine {
             {
                 let _ = tx_panic.send(crate::worker::WorkerEvent::InitialCommitCreated {
                     add: add_panic,
-                    result: Err("the initial-commit worker panicked".to_string()),
+                    result: Err("the initial-commit worker panicked".to_string().into()),
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -4164,12 +4164,12 @@ impl Engine {
     fn add_project_init_repo(&mut self, path: &str, name: String) -> anyhow::Result<WireStatus> {
         let validated = self
             .validate_project_init_path(path)
-            .map_err(|e| anyhow::anyhow!(e))?;
+            .map_err(|status| anyhow::Error::new(crate::answer::Refused::status(status)))?;
         let path_str = validated.to_string_lossy().to_string();
         // Serialize per path, init or commit-only: reject a second concurrent bootstrap rather
         // than let two workers race. Cleared on completion (and on a worker panic, below).
         if let Some(refused) = self.clone_running_refusal(std::path::Path::new(&path_str)) {
-            anyhow::bail!(refused);
+            return Err(refused.into());
         }
         if !self.mark_in_flight(crate::engine::InFlightKey::InitialCommit(path_str.clone())) {
             anyhow::bail!(
@@ -4231,7 +4231,9 @@ impl Engine {
             {
                 let _ = tx_panic.send(crate::worker::WorkerEvent::InitialCommitCreated {
                     add: add_panic,
-                    result: Err("the repository-initialization worker panicked".to_string()),
+                    result: Err("the repository-initialization worker panicked"
+                        .to_string()
+                        .into()),
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -11865,7 +11867,7 @@ mod tests {
                     seeded_gitignore: false,
                     seed_warning: Some("seed failed".to_string()),
                 },
-                result: Err("no identity".to_string()),
+                result: Err("no identity".to_string().into()),
                 status_op_id: None,
             });
         let statuses = wire_statuses_from_reaction(&reaction);
@@ -13978,16 +13980,30 @@ mod tests {
             )
         );
         // The routes that would write a repository into the same folder word
-        // their refusal the same way.
+        // their refusal the same way, and the folder is a name chip there.
+        let refusal = engine
+            .clone_running_refusal(&one)
+            .expect("the add holds the folder");
+        assert!(
+            refusal
+                .segments
+                .as_deref()
+                .expect("built from parts")
+                .iter()
+                .any(|segment| matches!(
+                    segment,
+                    crate::prose::ProseSegment::Name { name, .. }
+                        if *name == one.display().to_string()
+                )),
+            "the held folder is a chip in {:?}",
+            refusal.message
+        );
         assert_eq!(
-            engine.clone_running_refusal(&one).as_deref(),
-            Some(
-                format!(
-                    "dux is adding \"{}\" as a project for a pull request. Please wait for it \
-                     to finish.",
-                    one.display()
-                )
-                .as_str()
+            refusal.to_string(),
+            format!(
+                "dux is adding {} as a project for a pull request. Please wait for it to \
+                 finish.",
+                one.display()
             )
         );
         drive_clone_chain(&mut engine);

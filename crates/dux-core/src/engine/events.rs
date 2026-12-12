@@ -5005,7 +5005,7 @@ impl Engine {
     fn process_initial_commit_created(
         &mut self,
         add: crate::worker::InitialCommitAdd,
-        result: Result<(), String>,
+        result: Result<(), crate::status_text::StatusText>,
         status_op_id: Option<String>,
     ) -> EventReaction {
         self.clear_in_flight(&InFlightKey::InitialCommit(add.path.clone()));
@@ -5029,10 +5029,8 @@ impl Engine {
                 let error_final = if let Some(id) = status_op_id
                     && let Some(op) = self.pending_web_add_project_ops.remove(&id)
                 {
-                    op.resolve(&crate::engine::WebAddProjectOutcome::AddFailed {
-                        message: error.into(),
-                    })
-                    .into_reaction()
+                    op.resolve(&crate::engine::WebAddProjectOutcome::AddFailed { message: error })
+                        .into_reaction()
                 } else {
                     EventReaction::Status(StatusUpdate::error(error))
                 };

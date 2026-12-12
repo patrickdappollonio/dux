@@ -313,15 +313,17 @@ fn ambiguous_scheme_separator(scheme: &str) -> String {
 ///
 /// Fails with the sentence to show when `raw` is empty or names no repository or pull request dux
 /// can read.
-pub fn parse_typed_reference(raw: &str) -> Result<TypedReference, String> {
+pub fn parse_typed_reference(raw: &str) -> Result<TypedReference, crate::status_text::StatusText> {
     let input = raw.trim();
     if input.is_empty() {
-        return Err("Enter a pull request URL, owner/repo#123, or a PR number.".to_string());
+        return Err("Enter a pull request URL, owner/repo#123, or a PR number."
+            .to_string()
+            .into());
     }
     // A control character cannot be part of a host or repository name, so a value
     // carrying one names nothing.
     if input.chars().any(char::is_control) {
-        return Err(UNPARSEABLE.to_string());
+        return Err(UNPARSEABLE.to_string().into());
     }
 
     if let Some(reference) = parse_bare_number_reference(input) {
@@ -347,7 +349,9 @@ pub fn parse_typed_reference(raw: &str) -> Result<TypedReference, String> {
     })
 }
 
-fn parse_bare_number_reference(input: &str) -> Option<Result<TypedReference, String>> {
+fn parse_bare_number_reference(
+    input: &str,
+) -> Option<Result<TypedReference, crate::status_text::StatusText>> {
     let digits = input.strip_prefix('#').unwrap_or(input);
     if digits.is_empty() || !digits.chars().all(|character| character.is_ascii_digit()) {
         return None;
@@ -374,7 +378,7 @@ fn repository_components(segments: &[String]) -> Result<(&str, &str), String> {
 fn number_from_reference_parts(
     segments: &[String],
     fragment: Option<&str>,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, crate::status_text::StatusText> {
     if segments.len() >= 4
         && matches!(segments[2].as_str(), "pull" | "pulls")
         && let Ok(number) = segments[3].parse::<u64>()
@@ -390,10 +394,13 @@ fn number_from_reference_parts(
     parse_number(fragment).map(Some)
 }
 
-fn parse_number(digits: &str) -> Result<u64, String> {
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("\"{digits}\" is not a pull request number dux can use."))
+fn parse_number(digits: &str) -> Result<u64, crate::status_text::StatusText> {
+    digits.parse::<u64>().map_err(|_| {
+        crate::prose::Prose::new()
+            .name(digits)
+            .text(" is not a pull request number dux can use.")
+            .into()
+    })
 }
 
 /// What every accepted spelling boils down to: a host when one was named, the
@@ -1268,6 +1275,28 @@ mod tests {
         assert_eq!(
             parsed(&format!("https://github.com/acme/widget/pull/{too_large}")).number,
             None
+        );
+    }
+
+    /// A number dux cannot use is a name chip: the browser draws it as code
+    /// and the terminal UI draws it in the status line's chip colours.
+    #[test]
+    fn a_number_dux_cannot_use_is_named_as_a_chip() {
+        let too_large = "18446744073709551616";
+        let refused = parse_typed_reference(too_large).expect_err("not a number dux can use");
+        let chips: Vec<&str> = refused
+            .segments()
+            .expect("built from parts")
+            .iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(chips, vec![too_large]);
+        assert_eq!(
+            refused.message(),
+            format!("{too_large} is not a pull request number dux can use.")
         );
     }
 

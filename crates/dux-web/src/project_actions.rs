@@ -2095,9 +2095,17 @@ mod tests {
         assert_eq!(
             body["message"],
             format!(
-                "\"{}\" does not exist. Check the path and try again.",
+                "{} does not exist. Check the path and try again.",
                 missing.display()
             ),
+            "{body}"
+        );
+        assert_eq!(
+            body["segments"],
+            serde_json::json!([
+                { "name": missing.display().to_string(), "quoted": false },
+                " does not exist. Check the path and try again."
+            ]),
             "{body}"
         );
     }
@@ -2118,9 +2126,17 @@ mod tests {
         assert_eq!(
             body["message"],
             format!(
-                "\"{}\" is not a folder. Add the folder the repository is in.",
+                "{} is not a folder. Add the folder the repository is in.",
                 canonical.display()
             ),
+            "{body}"
+        );
+        assert_eq!(
+            body["segments"],
+            serde_json::json!([
+                { "name": canonical.display().to_string(), "quoted": false },
+                " is not a folder. Add the folder the repository is in."
+            ]),
             "{body}"
         );
     }
@@ -2567,13 +2583,15 @@ mod tests {
 
     /// The add's checks run in the route, and a refusal is answered at once as
     /// refused, in the check's own sentence, for each add flow and whether or
-    /// not the client follows the change.
+    /// not the client follows the change. The folder is a name chip, so the
+    /// browser draws it as one and the sentence's plain spelling leaves it bare.
     #[tokio::test]
     async fn an_add_of_a_folder_that_is_no_repository_is_refused_at_once() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().to_string_lossy().into_owned();
         let canonical = std::fs::canonicalize(folder.path()).unwrap();
-        let expected = format!("\"{}\" is not a git repository.", canonical.display());
+        let named = canonical.display().to_string();
+        let expected = format!("{named} is not a git repository.");
         for (uri, flags) in [
             ("/api/v1/projects", ""),
             ("/api/v1/projects?operation=1", ""),
@@ -2593,6 +2611,14 @@ mod tests {
             let body = json_body(resp).await;
             assert_eq!(body["error"], "refused", "{uri}{flags}");
             assert_eq!(body["message"], expected.as_str(), "{uri}{flags}");
+            assert_eq!(
+                body["segments"],
+                serde_json::json!([
+                    { "name": named, "quoted": false },
+                    " is not a git repository."
+                ]),
+                "{uri}{flags}"
+            );
         }
     }
 

@@ -9478,12 +9478,11 @@ impl App {
         ];
         // The whole message is shown, not a prefix: a rejected path and its git
         // error run past six lines, and the tail says why; the body scrolls.
-        let inner_width = dialog_width.saturating_sub(2);
-        for line in message.lines() {
-            for row in indented_body_lines(line, inner_width) {
-                body_lines.push(Line::from(row));
-            }
-        }
+        let prose = message
+            .prose()
+            .cloned()
+            .unwrap_or_else(|| Prose::new().text(message.message()));
+        body_lines.extend(prose_lines(&prose, " ", Style::default(), &self.theme));
         let dialog = self.render_error_dialog_body(
             frame,
             "Add Project Failed",
@@ -10512,19 +10511,18 @@ impl App {
         else {
             return;
         };
-        let mut lines = vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::raw(" "),
-                name_chip(path, &self.theme),
-                Span::raw(" is not a git repository."),
-            ]),
-            Line::from(""),
-            Line::from(Span::styled(
-                " Dux can initialize one and make an empty initial commit.",
-                Style::default().fg(self.theme.warning_fg),
-            )),
-        ];
+        let mut lines = vec![Line::from("")];
+        lines.extend(prose_lines(
+            &dux_core::add_project_prose::not_a_git_repository_prose(std::path::Path::new(path)),
+            " ",
+            Style::default(),
+            &self.theme,
+        ));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            " Dux can initialize one and make an empty initial commit.",
+            Style::default().fg(self.theme.warning_fg),
+        )));
         if !candidates.is_empty() {
             let mut cover = Prose::new().text(" A starter .gitignore will cover: ");
             for (index, candidate) in candidates.iter().enumerate() {
@@ -26954,7 +26952,7 @@ mod tests {
                 scroll,
             },
             ErrorDialog::AddProject => PromptState::AddProjectFailed {
-                message,
+                message: message.into(),
                 return_prompt: Box::new(PromptState::None),
                 scroll,
             },
@@ -31912,7 +31910,7 @@ mod tests {
     fn the_add_project_failure_body_hangs_its_indent() {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::AddProjectFailed {
-            message: format!("{LONG_BODY_LINE}\n{PADDED_BODY_LINE}"),
+            message: format!("{LONG_BODY_LINE}\n{PADDED_BODY_LINE}").into(),
             return_prompt: Box::new(PromptState::None),
             scroll: 0,
         };

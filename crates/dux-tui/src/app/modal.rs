@@ -800,7 +800,7 @@ pub(super) mod tests {
             (
                 "AddProjectFailed",
                 PromptState::AddProjectFailed {
-                    message: "nope".to_string(),
+                    message: "nope".to_string().into(),
                     return_prompt: Box::new(PromptState::None),
                     scroll: 0,
                 },

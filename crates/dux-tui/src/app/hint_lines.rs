@@ -324,7 +324,8 @@ fn every_surface(bindings: fn() -> RuntimeBindings, width: u16, height: u16) -> 
                         message: (0..120)
                             .map(|i| format!("reason {i}"))
                             .collect::<Vec<_>>()
-                            .join("\n"),
+                            .join("\n")
+                            .into(),
                         return_prompt,
                         scroll: 0,
                     },

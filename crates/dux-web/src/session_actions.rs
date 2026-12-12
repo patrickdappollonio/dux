@@ -5545,7 +5545,7 @@ async fn resolve_pull_request_reference(
     let reference = match dux_core::pr_reference::parse_typed_reference(&body.reference) {
         Ok(reference) => reference,
         Err(message) => {
-            return Answer::new(Reason::Invalid, message)
+            return Answer::status_text(Reason::Invalid, message)
                 .field("reference")
                 .into_response();
         }

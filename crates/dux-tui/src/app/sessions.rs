@@ -1772,7 +1772,7 @@ impl App {
                 dux_core::logger::error(&format!("initial-commit worker panicked: {reason}"));
                 let _ = tx_panic.send(WorkerEvent::InitialCommitCreated {
                     add: add_panic,
-                    result: Err(format!("Worker panicked: {reason}")),
+                    result: Err(format!("Worker panicked: {reason}").into()),
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -1824,7 +1824,7 @@ impl App {
                 ));
                 let _ = tx_panic.send(WorkerEvent::InitialCommitCreated {
                     add: add_panic,
-                    result: Err(format!("Worker panicked: {reason}")),
+                    result: Err(format!("Worker panicked: {reason}").into()),
                     status_op_id: Some(op_id_panic),
                 });
             }

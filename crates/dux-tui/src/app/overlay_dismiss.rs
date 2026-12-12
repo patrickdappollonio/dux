@@ -1672,7 +1672,7 @@ mod tests {
         parity(
             |app| {
                 app.prompt = PromptState::AddProjectFailed {
-                    message: "not a git repository".to_string(),
+                    message: "not a git repository".to_string().into(),
                     return_prompt: Box::new(agent_info_prompt()),
                     scroll: 0,
                 };

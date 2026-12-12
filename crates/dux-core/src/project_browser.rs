@@ -173,9 +173,12 @@ pub(crate) enum RepositoryAnswer {
 ///
 /// # Errors
 ///
-/// Returns the user-facing sentence when the path is not a git repository,
+/// Returns the sentence when the path is not a git repository,
 /// sits inside one or its git directory, or is already a project.
-pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
+pub fn validate_add_path(
+    raw_path: &str,
+    registered: &[String],
+) -> Result<PathBuf, crate::status_text::StatusText> {
     let repository = if git::is_git_repo(Path::new(raw_path.trim())) {
         RepositoryAnswer::Yes
     } else {
@@ -194,31 +197,23 @@ pub(crate) fn validate_add_path_known(
     raw_path: &str,
     registered: &[String],
     repository: RepositoryAnswer,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, crate::status_text::StatusText> {
     let trimmed = raw_path.trim();
     let path = PathBuf::from(trimmed)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(trimmed));
     if !path.exists() || repository == RepositoryAnswer::No {
         crate::logger::error(&format!("add project rejected for {}", path.display()));
-        return Err(format!("\"{}\" is not a git repository.", path.display()));
+        return Err(crate::add_project_prose::not_a_git_repository_prose(&path).into());
     }
     // Fail open on Indeterminate, and let WorkTreeRoot and BareRoot pass (bare
     // adds are shipped); NotARepo cannot happen after the check above.
     match git::repo_path_kind(&path) {
         git::RepoPathKind::InsideWorkTree { root } => {
-            return Err(format!(
-                "\"{}\" is inside the git repository at \"{}\". Add \"{}\" instead.",
-                path.display(),
-                root.display(),
-                root.display()
-            ));
+            return Err(crate::add_project_prose::inside_git_repository_prose(&path, &root).into());
         }
         git::RepoPathKind::InsideGitDir { .. } => {
-            return Err(format!(
-                "\"{}\" is inside git's internal directory. Add the repository itself instead.",
-                path.display()
-            ));
+            return Err(crate::add_project_prose::inside_git_directory_prose(&path).into());
         }
         _ => {}
     }
@@ -226,10 +221,7 @@ pub(crate) fn validate_add_path_known(
         .iter()
         .any(|registered| resolve_path_key(registered) == path)
     {
-        return Err(format!(
-            "\"{}\" is already registered as a project.",
-            path.display()
-        ));
+        return Err(crate::add_project_prose::already_registered_prose(&path).into());
     }
     Ok(path)
 }
@@ -241,51 +233,37 @@ pub(crate) fn validate_add_path_known(
 ///
 /// Returns the sentence when the path is not an existing folder, is or sits
 /// inside a git repository, cannot be classified, or is already a project.
-pub fn validate_init_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
+pub fn validate_init_path(
+    raw_path: &str,
+    registered: &[String],
+) -> Result<PathBuf, crate::status_text::StatusText> {
     let trimmed = raw_path.trim();
     let path = match PathBuf::from(trimmed).canonicalize() {
         Ok(path) if path.is_dir() => path,
         _ => {
-            return Err(format!("\"{trimmed}\" is not an existing folder."));
+            return Err(crate::add_project_prose::not_an_existing_folder_prose(trimmed).into());
         }
     };
     match git::repo_path_kind(&path) {
         git::RepoPathKind::NotARepo => {}
         git::RepoPathKind::WorkTreeRoot | git::RepoPathKind::BareRoot => {
-            return Err(format!(
-                "\"{}\" is already a git repository. Use Add project instead.",
-                path.display()
-            ));
+            return Err(crate::add_project_prose::already_a_git_repository_prose(&path).into());
         }
         git::RepoPathKind::InsideWorkTree { root } => {
-            return Err(format!(
-                "\"{}\" is inside the git repository at \"{}\". Add \"{}\" instead.",
-                path.display(),
-                root.display(),
-                root.display()
-            ));
+            return Err(crate::add_project_prose::inside_git_repository_prose(&path, &root).into());
         }
         git::RepoPathKind::InsideGitDir { .. } => {
-            return Err(format!(
-                "\"{}\" is inside git's internal directory. Add the repository itself instead.",
-                path.display()
-            ));
+            return Err(crate::add_project_prose::inside_git_directory_prose(&path).into());
         }
         git::RepoPathKind::Indeterminate => {
-            return Err(format!(
-                "couldn't determine whether \"{}\" is already a git repository, so refusing to initialize one there.",
-                path.display()
-            ));
+            return Err(crate::add_project_prose::undetermined_repository_prose(&path).into());
         }
     }
     if registered
         .iter()
         .any(|registered| resolve_path_key(registered) == path)
     {
-        return Err(format!(
-            "\"{}\" is already registered as a project.",
-            path.display()
-        ));
+        return Err(crate::add_project_prose::already_registered_prose(&path).into());
     }
     Ok(path)
 }
@@ -303,10 +281,10 @@ pub enum AddPathProbe {
         /// The starter-ignore folders found in it.
         gitignore_candidates: Vec<String>,
         /// Why it cannot be added as it is.
-        add_refusal: String,
+        add_refusal: crate::status_text::StatusText,
     },
     /// Not addable, with the sentence that says why.
-    Refused(String),
+    Refused(crate::status_text::StatusText),
 }
 
 /// A repository root [`probe_add_path`] found addable.
@@ -345,7 +323,7 @@ pub fn probe_add_path(raw_path: &str, registered: &[String]) -> AddPathProbe {
     };
     let branch = match git::current_branch_opt(&path) {
         Ok(branch) => branch.unwrap_or_default(),
-        Err(error) => return AddPathProbe::Refused(format!("{error:#}")),
+        Err(error) => return AddPathProbe::Refused(format!("{error:#}").into()),
     };
     let current = (!branch.is_empty()).then_some(branch.as_str());
     let inspection = crate::add_project_plan::AddProjectInspection {
@@ -651,7 +629,7 @@ pub fn run_create_initial_commit_job(
             add.branch = committed_branch;
             Ok(())
         }
-        Err(e) => Err(format!("{e:#}")),
+        Err(e) => Err(format!("{e:#}").into()),
     };
     let _ = worker_tx.send(WorkerEvent::InitialCommitCreated {
         add,
@@ -680,14 +658,17 @@ pub fn run_init_repo_job(
 pub(crate) fn init_repo_and_commit(
     mut add: crate::worker::InitialCommitAdd,
     commit: impl Fn(&Path) -> anyhow::Result<String>,
-) -> (crate::worker::InitialCommitAdd, Result<(), String>) {
+) -> (
+    crate::worker::InitialCommitAdd,
+    Result<(), crate::status_text::StatusText>,
+) {
     let path = PathBuf::from(&add.path);
     // Re-classify at execution time (validation-to-worker races). Gates fail
     // open on Indeterminate; this front-runs a mutation, so it fails closed.
     match git::repo_path_kind(&path) {
         git::RepoPathKind::NotARepo => {
             if let Err(e) = git::init_repo(&path) {
-                return (add, Err(format!("{e:#}")));
+                return (add, Err(format!("{e:#}").into()));
             }
             add.initialized_repo = true;
         }
@@ -697,29 +678,30 @@ pub(crate) fn init_repo_and_commit(
         git::RepoPathKind::InsideWorkTree { root } => {
             return (
                 add,
-                Err(format!(
-                    "\"{}\" is inside the git repository at \"{}\"; refusing to initialize a repository there.",
-                    path.display(),
-                    root.display()
-                )),
+                Err(
+                    crate::add_project_prose::inside_git_repository_refusing_init_prose(
+                        &path, &root,
+                    )
+                    .into(),
+                ),
             );
         }
         git::RepoPathKind::InsideGitDir { .. } => {
             return (
                 add,
-                Err(format!(
-                    "\"{}\" is inside git's internal directory; refusing to initialize a repository there.",
-                    path.display()
-                )),
+                Err(
+                    crate::add_project_prose::inside_git_directory_refusing_init_prose(&path)
+                        .into(),
+                ),
             );
         }
         git::RepoPathKind::Indeterminate => {
             return (
                 add,
-                Err(format!(
-                    "couldn't determine whether \"{}\" is already a git repository; refusing to initialize one there.",
-                    path.display()
-                )),
+                Err(
+                    crate::add_project_prose::undetermined_repository_refusing_init_prose(&path)
+                        .into(),
+                ),
             );
         }
     }
@@ -754,7 +736,7 @@ pub(crate) fn init_repo_and_commit(
                 "Initialized the repository at {}, but couldn't create the initial commit: {e:#}. The folder is now a git repository; re-add it and dux will offer to create the initial commit.",
                 path.display()
             );
-            (add, Err(message))
+            (add, Err(message.into()))
         }
     }
 }
@@ -796,6 +778,79 @@ mod tests {
             name: "repo".to_string(),
             leading_branch: "main".to_string(),
         }
+    }
+
+    /// The add and init refusals name the folder, and the repository it sits
+    /// in, as chips: both surfaces draw them instead of the plain spelling's
+    /// bare names, which is what the terminal UI's dialog and the browser's
+    /// toast show.
+    #[test]
+    fn the_add_and_init_refusals_name_their_folders_as_chips() {
+        use crate::prose::ProseSegment;
+
+        fn chips(status: &crate::status_text::StatusText) -> Vec<String> {
+            status
+                .segments()
+                .expect("built from parts")
+                .iter()
+                .filter_map(|segment| match segment {
+                    ProseSegment::Name { name, .. } => Some(name.clone()),
+                    ProseSegment::Text(_) => None,
+                })
+                .collect()
+        }
+
+        let root = tempdir().expect("repository root");
+        let repository = crate::engine::test_support::repo(root.path());
+        let nested = repository.join("nested");
+        fs::create_dir_all(&nested).expect("nested folder");
+        let nested = std::fs::canonicalize(&nested).expect("canonical nested");
+        let repository = std::fs::canonicalize(&repository).expect("canonical repository");
+
+        let inside = validate_add_path(nested.to_str().unwrap(), &[])
+            .expect_err("a folder inside a repository is refused");
+        assert_eq!(
+            chips(&inside),
+            vec![
+                nested.display().to_string(),
+                repository.display().to_string(),
+                repository.display().to_string(),
+            ],
+            "the folder and the repository it sits in are chips"
+        );
+
+        let inside_init = validate_init_path(nested.to_str().unwrap(), &[])
+            .expect_err("a folder inside a repository is refused");
+        assert_eq!(
+            chips(&inside_init),
+            vec![
+                nested.display().to_string(),
+                repository.display().to_string(),
+                repository.display().to_string(),
+            ]
+        );
+
+        let missing = root.path().join("gone");
+        let not_a_repository = validate_add_path(missing.to_str().unwrap(), &[])
+            .expect_err("a missing folder is refused");
+        assert_eq!(
+            not_a_repository.message(),
+            format!("{} is not a git repository.", missing.display())
+        );
+        assert_eq!(
+            chips(&not_a_repository),
+            vec![missing.display().to_string()]
+        );
+
+        let file = root.path().join("a-file");
+        fs::write(&file, "x").expect("write a file");
+        let not_a_folder =
+            validate_init_path(file.to_str().unwrap(), &[]).expect_err("a file is refused");
+        assert_eq!(
+            chips(&not_a_folder),
+            vec![file.display().to_string()],
+            "the typed path is a chip"
+        );
     }
 
     /// A checkout worker that panics must still answer: the chain's in-flight

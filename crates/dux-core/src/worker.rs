@@ -936,7 +936,7 @@ pub enum WorkerEvent {
         /// The project add the commit was made for.
         add: InitialCommitAdd,
         /// Whether the commit was made, or git's error.
-        result: Result<(), String>,
+        result: Result<(), crate::status_text::StatusText>,
         /// Correlation id for the web add-project op or a TUI checkout-inspect op;
         /// `None` when no keyed status is driven.
         status_op_id: Option<String>,

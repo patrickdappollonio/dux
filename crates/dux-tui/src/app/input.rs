@@ -9350,13 +9350,17 @@ impl App {
             AddPathProbe::Repository(repository) => {
                 self.prompt = PromptState::None;
                 if let Err(error) = self.add_probed_project(repository, String::new()) {
-                    self.open_add_project_failed_modal(format!("{error:#}"), return_prompt);
+                    self.open_add_project_failed_modal(format!("{error:#}").into(), return_prompt);
                 }
             }
         }
     }
 
-    fn open_add_project_failed_modal(&mut self, message: String, return_prompt: PromptState) {
+    fn open_add_project_failed_modal(
+        &mut self,
+        message: dux_core::status_text::StatusText,
+        return_prompt: PromptState,
+    ) {
         self.prompt = PromptState::AddProjectFailed {
             message,
             return_prompt: Box::new(return_prompt),
@@ -15607,7 +15611,7 @@ not_a_real_action = ["x"]
                 }
             } else {
                 PromptState::AddProjectFailed {
-                    message: long.clone(),
+                    message: long.clone().into(),
                     return_prompt: Box::new(PromptState::None),
                     scroll: 0,
                 }
@@ -27668,6 +27672,19 @@ cyan = "#00ffff"
                 assert!(
                     message.contains("is inside the git repository at"),
                     "the modal must name the enclosing root, got: {message}"
+                );
+                let chips: Vec<&str> = message
+                    .segments()
+                    .expect("built from parts")
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                        dux_core::prose::ProseSegment::Text(_) => None,
+                    })
+                    .collect();
+                assert!(
+                    chips.contains(&typed.to_string_lossy().as_ref()),
+                    "the folder is a chip, got {chips:?}"
                 );
             }
             other => panic!("expected add-project failure modal, got {other:?}"),

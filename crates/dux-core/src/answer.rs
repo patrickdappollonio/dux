@@ -427,6 +427,19 @@ impl Refused {
         }
     }
 
+    /// A refusal built from a [`crate::status_text::StatusText`], keeping its
+    /// parts when it has them so every surface draws each name as a chip.
+    pub fn status(text: crate::status_text::StatusText) -> Self {
+        let (message, segments) = text.into_parts();
+        Self {
+            reason: Reason::Refused,
+            subject: None,
+            field: None,
+            message,
+            segments,
+        }
+    }
+
     /// An in-the-way conflict built from structured prose, keeping its names as chips.
     pub fn in_the_way_prose(prose: crate::prose::Prose) -> Self {
         let message = prose.plain();

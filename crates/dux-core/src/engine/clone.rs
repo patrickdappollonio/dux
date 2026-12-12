@@ -470,16 +470,24 @@ impl Engine {
 
     /// The refusal for a request to set a repository up at `path` while a clone
     /// or an add holds it, worded by what the holder is doing.
-    pub(crate) fn clone_running_refusal(&self, path: &std::path::Path) -> Option<String> {
+    pub(crate) fn clone_running_refusal(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<crate::answer::Refused> {
+        use crate::prose::Prose;
+        let name = || Prose::new().name(path.display().to_string());
         Some(match self.clone_running_into(path)? {
-            CloneMode::Clone => format!(
-                "dux is cloning a repository into \"{}\". Please wait for it to finish.",
-                path.display()
+            CloneMode::Clone => crate::answer::Refused::prose(
+                Prose::new()
+                    .text("dux is cloning a repository into ")
+                    .then(name())
+                    .text(". Please wait for it to finish."),
             ),
-            CloneMode::AddExisting => format!(
-                "dux is adding \"{}\" as a project for a pull request. Please wait for it to \
-                 finish.",
-                path.display()
+            CloneMode::AddExisting => crate::answer::Refused::prose(
+                Prose::new()
+                    .text("dux is adding ")
+                    .then(name())
+                    .text(" as a project for a pull request. Please wait for it to finish."),
             ),
         })
     }
