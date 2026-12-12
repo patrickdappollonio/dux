@@ -4837,6 +4837,7 @@ mod row_changes;
 mod scrollback;
 mod selection;
 mod sessions;
+mod settings;
 mod sidebar;
 mod standalone_chooser;
 mod tab_reorder;
