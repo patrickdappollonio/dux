@@ -31,6 +31,31 @@ pub struct Admission {
     pub(crate) takes: Vec<Hold>,
 }
 
+impl TerminalOwner {
+    /// The shared holds a change to this owner wants at admission: an agent's
+    /// terminal shares the agent and the project it belongs to, a project's
+    /// terminal shares the project, and a standalone terminal holds nothing.
+    fn admission_wants(&self, sessions: &[crate::model::AgentSession]) -> Vec<Hold> {
+        match self {
+            Self::Session(session_id) => {
+                let mut wants = vec![Hold::shared(InFlightKey::Agent(session_id.clone()))];
+                wants.extend(
+                    sessions
+                        .iter()
+                        .find(|session| session.id == *session_id)
+                        .and_then(crate::model::AgentSession::project_id)
+                        .map(|project| Hold::shared(InFlightKey::Project(project.to_string()))),
+                );
+                wants
+            }
+            Self::Project(project_id) => {
+                vec![Hold::shared(InFlightKey::Project(project_id.clone()))]
+            }
+            Self::Standalone => Vec::new(),
+        }
+    }
+}
+
 impl Engine {
     /// Admit `command` against the open records, its keys held by the record
     /// being dispatched; a command outside admission is always admitted.
@@ -283,20 +308,7 @@ impl Engine {
     }
 
     fn owner_wants(&self, owner: &TerminalOwner) -> Vec<Hold> {
-        match owner {
-            TerminalOwner::Session(session_id) => {
-                let mut wants = vec![Hold::shared(InFlightKey::Agent(session_id.clone()))];
-                wants.extend(
-                    self.project_of(session_id)
-                        .map(|project| Hold::shared(InFlightKey::Project(project.to_string()))),
-                );
-                wants
-            }
-            TerminalOwner::Project(project_id) => {
-                vec![Hold::shared(InFlightKey::Project(project_id.clone()))]
-            }
-            TerminalOwner::Standalone => Vec::new(),
-        }
+        owner.admission_wants(&self.sessions)
     }
 
     fn terminals_owned_by(&self, owner: &TerminalOwner) -> Vec<Hold> {
@@ -618,5 +630,34 @@ mod tests {
         assert!(engine.sessions.iter().any(|s| s.id == "s1"));
         assert!(engine.sessions.iter().any(|s| s.id == "s2"));
         assert!(engine.projects.iter().any(|p| p.id == "p1"));
+    }
+
+    /// A change to a terminal holds what its owner holds: an agent's own
+    /// terminal shares the agent and the project it belongs to, a project's
+    /// terminal shares the project, and a standalone terminal holds nothing.
+    #[test]
+    fn a_terminal_owner_holds_its_own_kind_at_admission() {
+        let sessions = vec![crate::engine::test_support::sample_session(
+            "s1", "p1", "feature",
+        )];
+        let agent = TerminalOwner::Session("s1".to_string());
+        assert_eq!(
+            agent.admission_wants(&sessions),
+            vec![
+                Hold::shared(InFlightKey::Agent("s1".to_string())),
+                Hold::shared(InFlightKey::Project("p1".to_string())),
+            ]
+        );
+        let project = TerminalOwner::Project("p1".to_string());
+        assert_eq!(
+            project.admission_wants(&sessions),
+            vec![Hold::shared(InFlightKey::Project("p1".to_string()))]
+        );
+        assert!(
+            TerminalOwner::Standalone
+                .admission_wants(&sessions)
+                .is_empty(),
+            "a standalone terminal belongs to nothing a change can hold"
+        );
     }
 }

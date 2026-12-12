@@ -14,6 +14,22 @@ use crate::pty::PtyClient;
 
 use super::Engine;
 
+impl TerminalOwner {
+    /// Where the next tab of this owner's terminal row spawns: a project's
+    /// terminal at its repo root, a standalone terminal in the user's home.
+    /// An agent keeps its own terminals, so a row it owned adds no tab.
+    fn row_tab_spawn(&self, engine: &Engine) -> Result<(PathBuf, Vec<(String, String)>)> {
+        match self {
+            Self::Project(project_id) => engine.project_terminal_spawn(project_id),
+            Self::Standalone => engine.standalone_terminal_spawn(),
+            Self::Session(_) => bail!(
+                "That terminal belongs to an agent, which keeps its terminals itself, so dux \
+                 did not add a tab to it."
+            ),
+        }
+    }
+}
+
 impl Engine {
     /// Spawn a companion terminal in the session's worktree, running the
     /// configured terminal command, and return its `(terminal_id, label)`.
@@ -125,15 +141,7 @@ impl Engine {
             bail!("{full}");
         }
         let owner = row.owner.clone();
-        let (dir, env) = match &owner {
-            TerminalOwner::Project(project_id) => self.project_terminal_spawn(project_id)?,
-            TerminalOwner::Standalone => self.standalone_terminal_spawn()?,
-            TerminalOwner::Session(_) => {
-                bail!(
-                    "That terminal belongs to an agent, which keeps its terminals itself, so dux did not add a tab to it."
-                )
-            }
-        };
+        let (dir, env) = owner.row_tab_spawn(self)?;
         self.spawn_terminal(owner, &dir, &env, (rows, cols), Some(row_id))
     }
 
@@ -1763,5 +1771,17 @@ mod tests {
             label_of(engine.create_companion_terminal("s1", 24, 80)),
             "Terminal 3"
         );
+    }
+
+    /// A terminal row's next tab spawns where its owner's terminals do, and an
+    /// agent-owned row refuses one: an agent keeps its own terminals.
+    #[test]
+    fn an_agent_owned_row_takes_no_next_tab() {
+        let (engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        let refused = TerminalOwner::Session("s1".to_string())
+            .row_tab_spawn(&engine)
+            .expect_err("an agent's row takes no tab")
+            .to_string();
+        assert!(refused.contains("belongs to an agent"), "{refused}");
     }
 }
