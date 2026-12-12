@@ -4800,6 +4800,7 @@ mod dock;
 mod first_load;
 mod input;
 mod keys;
+mod kill_running;
 mod loading;
 pub(crate) mod modal;
 mod mouse_events;

@@ -7,14 +7,15 @@ use crate::app::background_server::ReloadListenerChanges;
 use crate::app::{
     App, CenterMode, ChangeAgentProviderMode, ChangeAgentProviderOption, ChangeAgentProviderPrompt,
     ChangeDefaultProviderOption, ChangeDefaultProviderPrompt, ChangeProjectDefaultProviderOption,
-    ChangeProjectDefaultProviderPrompt, CloneProjectFocus, CreateAgentBranchInspection,
-    CreateAgentRequest, DeleteAgentFocus, FocusPane, FullscreenOverlay, InactiveTailState,
-    InputTarget, KillableRuntime, KillableRuntimeKind, LeftItem, LeftRow, LeftRowsState,
-    MacroEditFocus, MacroEditState, MouseLayoutState, NameNewAgentFocus, OneShotNotes,
-    OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, OverlayMouseLayoutState, PaneFlags,
-    ProjectChooserIntent, PromptState, RawPaste, RedrawGate, RightSection, RuntimeTargetId,
-    ServingFlags, StartupCommandLogFocus, StartupCommandLogPrompt, TermGridPos, TerminalSelection,
-    TextInput, ViewPrefs, WelcomeLogo, WorkerEvent,
+    ChangeProjectDefaultProviderPrompt, CloneProjectFocus, ConfirmFocus, ConfirmKillRunningPrompt,
+    CreateAgentBranchInspection, CreateAgentRequest, DeleteAgentFocus, FocusPane,
+    FullscreenOverlay, InactiveTailState, InputTarget, KillRunningAction, KillRunningFocus,
+    KillRunningFooterAction, KillRunningPrompt, KillableRuntime, KillableRuntimeKind, LeftItem,
+    LeftRow, LeftRowsState, MacroEditFocus, MacroEditState, MouseLayoutState, NameNewAgentFocus,
+    OneShotNotes, OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, OverlayMouseLayoutState,
+    PaneFlags, ProjectChooserIntent, PromptState, RawPaste, RedrawGate, RightSection,
+    RuntimeTargetId, SearchableList, ServingFlags, StartupCommandLogFocus, StartupCommandLogPrompt,
+    TermGridPos, TerminalSelection, TextInput, ViewPrefs, WelcomeLogo, WorkerEvent,
 };
 use crate::clipboard::Clipboard;
 use crate::config::{DuxPaths, ProjectConfig};
@@ -3209,4 +3210,41 @@ pub(crate) fn install_pick_editor_overlay(app: &mut App, items: usize) {
         items,
         offset: 0,
     };
+}
+
+/// The kill-running dialog showing only the fixture agent's runtime, with
+/// `focus` where it opens.
+pub(crate) fn kill_running_prompt(focus: KillRunningFocus) -> PromptState {
+    PromptState::KillRunning(KillRunningPrompt {
+        runtimes: vec![sample_runtime(
+            RuntimeTargetId::Agent("session-1".to_string()),
+            KillableRuntimeKind::Agent,
+            "Codex",
+            "on agent \"agent-branch\" under project \"demo\"",
+        )],
+        list: SearchableList::new(),
+        selected_ids: std::collections::HashSet::new(),
+        focus,
+    })
+}
+
+pub(crate) fn confirm_kill_running_prompt() -> ConfirmKillRunningPrompt {
+    let runtime_id = RuntimeTargetId::Agent("session-1".to_string());
+    ConfirmKillRunningPrompt {
+        attached: Vec::new(),
+        previous: KillRunningPrompt {
+            runtimes: vec![sample_runtime(
+                runtime_id.clone(),
+                KillableRuntimeKind::Agent,
+                "agent-branch",
+                "demo / codex / agent-branch",
+            )],
+            list: SearchableList::new(),
+            selected_ids: std::iter::once(runtime_id.clone()).collect(),
+            focus: KillRunningFocus::Footer(KillRunningFooterAction::Selected),
+        },
+        action: KillRunningAction::Selected,
+        target_ids: vec![runtime_id],
+        focus: ConfirmFocus::Confirm,
+    }
 }
