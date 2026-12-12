@@ -946,10 +946,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{default_bindings, test_app};
+    use crate::app::test_support::{default_bindings, render_once, test_app};
     use crate::app::{Listing, OverlayMouseLayout};
     use crate::numeric::usize_to_u16_wrapping;
-    use crossterm::event::KeyModifiers;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1488,5 +1488,53 @@ mod tests {
             "the project is a chip: {}",
             app.status.text()
         );
+    }
+
+    /// A field the user cannot click into is a gap. The project chooser's
+    /// filter is a real caret-bearing single-line field, so it must publish a
+    /// rect and a click on it must land the caret.
+    #[test]
+    fn the_project_chooser_filter_takes_a_click() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::PickProject {
+            intent: ProjectChooserIntent::NewAgent,
+            entries: vec![crate::app::ProjectChooserEntry {
+                id: "one".to_string(),
+                name: "one".to_string(),
+                path: "/tmp/one".to_string(),
+                shown_folder: "/tmp/one".to_string(),
+                agent_count: 0,
+                path_missing: false,
+                base_branch: None,
+                orphaned: false,
+                shortcut: None,
+            }],
+            list: SearchableList::new(),
+        };
+        if let PromptState::PickProject { list, .. } = &mut app.prompt {
+            list.searching = true;
+            list.filter.text = "abcdef".to_string();
+            list.filter.cursor = list.filter.text.len();
+        }
+        render_once(&mut app);
+
+        let OverlayMouseLayout::PickProject { input, .. } = app.overlay_layout.active else {
+            panic!("expected the project chooser layout");
+        };
+        let input = input.expect("the chooser filter must publish its rect");
+
+        // Click on the third character of the query (the renderer pads by the
+        // two-cell "/ " prefix).
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: input.x + 2 + 2,
+            row: input.y,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        let PromptState::PickProject { list, .. } = &app.prompt else {
+            panic!("the chooser must stay open");
+        };
+        assert_eq!(list.filter.cursor, 2, "the click must land the caret");
     }
 }

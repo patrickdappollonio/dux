@@ -1133,7 +1133,7 @@ mod tests {
     use super::*;
     use crate::app::OverlayMouseLayout;
     use crate::app::components::{MARKER_GLYPHS, scroll_marker_rect};
-    use crate::app::test_support::{default_bindings, test_app};
+    use crate::app::test_support::{default_bindings, mouse, test_app};
     use crate::app::text_input::TextInput;
     use crate::keybindings::Action;
     use crossterm::event::{
@@ -2776,5 +2776,31 @@ mod tests {
         });
         assert!(matches!(app.prompt, PromptState::None));
         assert_eq!(app.engine.session_store.last_seen_version().unwrap(), None);
+    }
+
+    #[test]
+    fn first_load_wheel_scrolls_content_without_changing_button_focus() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::welcome(
+            dux_core::welcome_screen::welcome_screen(&app.engine.paths.config_path),
+            crate::app::first_load::SeenNote::Skip,
+        ));
+        app.last_first_load_lines = 20;
+        app.last_first_load_height = 5;
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 8));
+
+        let PromptState::FirstLoad(prompt) = &app.prompt else {
+            panic!("expected first-load prompt");
+        };
+        assert_eq!(prompt.scroll, wheel_lines::<u16>());
+        assert_eq!(prompt.focus, FirstLoadButton::Primary);
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 8));
+        let PromptState::FirstLoad(prompt) = &app.prompt else {
+            panic!("expected first-load prompt");
+        };
+        assert_eq!(prompt.scroll, 0);
+        assert_eq!(prompt.focus, FirstLoadButton::Primary);
     }
 }

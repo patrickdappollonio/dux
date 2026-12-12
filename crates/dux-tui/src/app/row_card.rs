@@ -739,9 +739,10 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::pty_ownership::tests::{app_with_a_live_pty_running, render_rows};
+    use crate::app::test_support::{default_bindings, test_app};
     use crate::app::{CenterPart, ConfirmAnswer, DockLayout, FocusPane, PromptState};
     use crate::keybindings::{BINDING_DEFS, BindingScope, ExtendedKeys, TabKey};
-    use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use dux_core::background_serve::TuiOwnership;
     use dux_core::ids::{TabId, TabIdRef};
 
@@ -2551,5 +2552,24 @@ mod tests {
             !rendered.contains('"'),
             "rendered chips must not carry quotes: {rendered}"
         );
+    }
+
+    #[test]
+    fn agent_info_prompt_esc_enter_space_dismiss() {
+        // Esc (CloseOverlay), Enter (Confirm), and Space (focused Close button)
+        // all return the read-only modal to PromptState::None.
+        for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char(' ')] {
+            let mut app = test_app(default_bindings());
+            app.open_agent_info();
+            assert!(matches!(app.prompt, PromptState::AgentInfo(_)));
+
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .unwrap();
+
+            assert!(
+                matches!(app.prompt, PromptState::None),
+                "{code:?} should dismiss the Agent Info modal"
+            );
+        }
     }
 }

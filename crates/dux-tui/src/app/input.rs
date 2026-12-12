@@ -13696,7 +13696,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::{DOUBLE_CLICK_THRESHOLD, MouseTarget, PromptMouseTarget, wheel_lines};
+    use super::{DOUBLE_CLICK_THRESHOLD, MouseTarget, PromptMouseTarget};
     use super::{
         LinkPressDecision, TerminalPressAction, decide_terminal_press, link_release_opens,
     };
@@ -13740,14 +13740,14 @@ mod tests {
         AgentLaunchKind, App, BranchWarningKind, CenterMode, ChangeAgentProviderMode,
         CloneProjectFocus, ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmKillRunningPrompt,
         ConfirmNonDefaultBranchFocus, CreateAgentBranchInspection, CreateAgentRequest,
-        DeleteAgentFocus, FirstLoadButton, FirstLoadPrompt, FocusPane, FullscreenOverlay,
-        InputTarget, KillRunningAction, KillRunningFocus, KillRunningFooterAction,
-        KillRunningPrompt, KillableRuntimeKind, LeftItem, LeftRow, MacroBarState, MacroEditFocus,
-        MacroEditState, MouseClickTarget, NameNewAgentFocus, OverlayCheckbox, OverlayCheckboxId,
-        OverlayMouseLayout, PickProjectWorktreePrompt, ProcessInfo, ProjectChooserIntent,
-        ProjectWorktreeEntry, PromptState, PullTarget, RenameSessionFocus, ResourceKind,
-        ResourceStats, RightSection, RuntimeTargetId, SearchableList, StartupCommandLogFocus,
-        StartupCommandLogPrompt, TextInput, WorkerEvent,
+        DeleteAgentFocus, FocusPane, FullscreenOverlay, InputTarget, KillRunningAction,
+        KillRunningFocus, KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind,
+        LeftItem, LeftRow, MacroBarState, MacroEditFocus, MacroEditState, MouseClickTarget,
+        NameNewAgentFocus, OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout,
+        PickProjectWorktreePrompt, ProcessInfo, ProjectChooserIntent, ProjectWorktreeEntry,
+        PromptState, PullTarget, RenameSessionFocus, ResourceKind, ResourceStats, RightSection,
+        RuntimeTargetId, SearchableList, StartupCommandLogFocus, StartupCommandLogPrompt,
+        TextInput, WorkerEvent,
     };
     use crate::app::{StartupLogViewer, pick_project_matches};
     use crate::app::{TermGridPos, TerminalSelection};
@@ -16092,25 +16092,6 @@ not_a_real_action = ["x"]
             app.status.text(),
             "No agent session selected. Select an agent to rename it."
         );
-    }
-
-    #[test]
-    fn agent_info_prompt_esc_enter_space_dismiss() {
-        // Esc (CloseOverlay), Enter (Confirm), and Space (focused Close button)
-        // all return the read-only modal to PromptState::None.
-        for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char(' ')] {
-            let mut app = test_app(default_bindings());
-            app.open_agent_info();
-            assert!(matches!(app.prompt, PromptState::AgentInfo(_)));
-
-            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-                .unwrap();
-
-            assert!(
-                matches!(app.prompt, PromptState::None),
-                "{code:?} should dismiss the Agent Info modal"
-            );
-        }
     }
 
     #[test]
@@ -26327,32 +26308,6 @@ cyan = "#00ffff"
             }
             other => panic!("expected resource monitor prompt, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn first_load_wheel_scrolls_content_without_changing_button_focus() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::FirstLoad(FirstLoadPrompt::welcome(
-            dux_core::welcome_screen::welcome_screen(&app.engine.paths.config_path),
-            crate::app::first_load::SeenNote::Skip,
-        ));
-        app.last_first_load_lines = 20;
-        app.last_first_load_height = 5;
-
-        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 8));
-
-        let PromptState::FirstLoad(prompt) = &app.prompt else {
-            panic!("expected first-load prompt");
-        };
-        assert_eq!(prompt.scroll, wheel_lines::<u16>());
-        assert_eq!(prompt.focus, FirstLoadButton::Primary);
-
-        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 8));
-        let PromptState::FirstLoad(prompt) = &app.prompt else {
-            panic!("expected first-load prompt");
-        };
-        assert_eq!(prompt.scroll, 0);
-        assert_eq!(prompt.focus, FirstLoadButton::Primary);
     }
 
     #[test]
@@ -42798,54 +42753,6 @@ cyan = "#00ffff"
         assert_eq!(at(2), 0);
         assert_eq!(at(3), "👩\u{200d}💻".len());
         assert_eq!(at(4), "👩\u{200d}💻a".len());
-    }
-
-    /// A field the user cannot click into is a gap. The project chooser's
-    /// filter is a real caret-bearing single-line field, so it must publish a
-    /// rect and a click on it must land the caret.
-    #[test]
-    fn the_project_chooser_filter_takes_a_click() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::PickProject {
-            intent: ProjectChooserIntent::NewAgent,
-            entries: vec![crate::app::ProjectChooserEntry {
-                id: "one".to_string(),
-                name: "one".to_string(),
-                path: "/tmp/one".to_string(),
-                shown_folder: "/tmp/one".to_string(),
-                agent_count: 0,
-                path_missing: false,
-                base_branch: None,
-                orphaned: false,
-                shortcut: None,
-            }],
-            list: SearchableList::new(),
-        };
-        if let PromptState::PickProject { list, .. } = &mut app.prompt {
-            list.searching = true;
-            list.filter.text = "abcdef".to_string();
-            list.filter.cursor = list.filter.text.len();
-        }
-        render_once(&mut app);
-
-        let OverlayMouseLayout::PickProject { input, .. } = app.overlay_layout.active else {
-            panic!("expected the project chooser layout");
-        };
-        let input = input.expect("the chooser filter must publish its rect");
-
-        // Click on the third character of the query (the renderer pads by the
-        // two-cell "/ " prefix).
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: input.x + 2 + 2,
-            row: input.y,
-            modifiers: KeyModifiers::NONE,
-        });
-
-        let PromptState::PickProject { list, .. } = &app.prompt else {
-            panic!("the chooser must stay open");
-        };
-        assert_eq!(list.filter.cursor, 2, "the click must land the caret");
     }
 
     /// Same rule for the startup-log picker's filter, the other caret-bearing
