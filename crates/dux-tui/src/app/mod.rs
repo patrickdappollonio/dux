@@ -4825,6 +4825,7 @@ mod sessions;
 #[cfg(test)]
 mod standalone_chooser;
 mod tab_reorder;
+mod terminal_links;
 mod terminal_row_tabs;
 #[cfg(test)]
 mod test_support;
