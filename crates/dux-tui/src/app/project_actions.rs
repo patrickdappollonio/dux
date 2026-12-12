@@ -4,13 +4,14 @@
 
 use std::sync::mpsc::TryRecvError;
 
+use super::input::cursor_from_single_line_click;
 use super::modal::{ModalKeyStep, binding_lookup_is_suppressed, modal_key_step};
 use super::{
     App, BranchHolder, BranchListingAnswer, BranchListingOutcome, ChangeBaseBranchPrompt,
     ClickCount, ConfirmAnswer, ConfirmChangeBaseBranchPrompt, ConfirmFocus, FullscreenOverlay,
-    InputTarget, PendingBranchListing, ProjectAction, ProjectActionRow, ProjectActionsPrompt,
-    ProjectActionsTarget, ProjectChooserIntent, ProjectInfoPrompt, ProjectInfoRow, PromptState,
-    SearchableList, pick_project_matches,
+    InputTarget, OverlayMouseLayout, PendingBranchListing, ProjectAction, ProjectActionRow,
+    ProjectActionsPrompt, ProjectActionsTarget, ProjectChooserIntent, ProjectInfoPrompt,
+    ProjectInfoRow, PromptState, SearchableList, pick_project_matches,
 };
 use crate::keybindings::Action;
 use crate::keybindings::BindingScope;
@@ -895,6 +896,50 @@ impl App {
             ModalKeyStep::FallThroughToField => {}
         }
         Some(false)
+    }
+
+    /// Land the caret in the project chooser's `/`-search field. The renderer
+    /// pads it with the two-cell `"/ "` prefix.
+    pub(super) fn set_pick_project_filter_cursor_from_mouse(&mut self, column: u16) {
+        let OverlayMouseLayout::PickProject {
+            input: Some(input_area),
+            ..
+        } = self.overlay_layout.active
+        else {
+            return;
+        };
+        if let PromptState::PickProject { list, .. } = &mut self.prompt {
+            list.filter.cursor = cursor_from_single_line_click(
+                &list.filter.text,
+                list.filter.cursor,
+                input_area,
+                2,
+                column,
+            );
+            list.searching = true;
+        }
+    }
+
+    /// Land the caret in the Change base branch picker's `/`-search field. The
+    /// renderer pads it with the two-cell `"/ "` prefix, like the project list.
+    pub(super) fn set_change_base_branch_filter_cursor_from_mouse(&mut self, column: u16) {
+        let OverlayMouseLayout::ChangeBaseBranch {
+            input: Some(input_area),
+            ..
+        } = self.overlay_layout.active
+        else {
+            return;
+        };
+        if let PromptState::ChangeBaseBranch(prompt) = &mut self.prompt {
+            prompt.list.filter.cursor = cursor_from_single_line_click(
+                &prompt.list.filter.text,
+                prompt.list.filter.cursor,
+                input_area,
+                2,
+                column,
+            );
+            prompt.list.searching = true;
+        }
     }
 }
 
