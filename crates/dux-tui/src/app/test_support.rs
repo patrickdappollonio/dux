@@ -3152,3 +3152,53 @@ pub(crate) const MACRO_FOCUS_ORDER: [MacroEditFocus; 5] = [
     MacroEditFocus::Cancel,
     MacroEditFocus::Save,
 ];
+
+/// A live `cat -v` child under the session-slot tab that first runs the
+/// given printf payload (e.g. a DECSET), with the center pane focused,
+/// windowed, and typeable.
+pub(crate) fn typeable_app_with_paste_child(decsets: &str) -> crate::app::App {
+    let mut app = test_app(default_bindings());
+    let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+    let cmd = format!("stty raw -echo; printf '{decsets}'; exec cat -v");
+    let client = PtyClient::spawn(
+        "/bin/sh",
+        &["-c".to_string(), cmd],
+        std::path::Path::new("."),
+        5,
+        80,
+        100,
+    )
+    .expect("spawn pty");
+    app.engine
+        .providers
+        .insert(TabId::new(slot_tab.clone()), client);
+    app.selected_left = 1;
+    app.focus = FocusPane::Center;
+    app.center_mode = CenterMode::Agent;
+    app.session_surface = crate::model::SessionSurface::Agent;
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(app.center_typeable(), "fixture must start typeable");
+    app
+}
+
+pub(crate) fn paste_child_grid(app: &crate::app::App) -> String {
+    app.selected_terminal_surface_client()
+        .expect("provider")
+        .snapshot()
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect()
+}
+
+pub(crate) fn wait_for_paste_echo(app: &crate::app::App, needle: &str) -> String {
+    let mut rendered = String::new();
+    for _ in 0..400 {
+        rendered = paste_child_grid(app);
+        if rendered.contains(needle) {
+            return rendered;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the child never echoed {needle:?}; grid was: {rendered:?}");
+}

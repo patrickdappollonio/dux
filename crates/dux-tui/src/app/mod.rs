@@ -4795,6 +4795,7 @@ pub(crate) mod modal;
 mod mouse_events;
 mod overlay_dismiss;
 mod palette;
+mod paste;
 mod pr_clone;
 mod pull_requests;
 pub(crate) use pr_clone::{PrCloneAwaiting, PrCloneFolderAnswer, PullRequestClone};
