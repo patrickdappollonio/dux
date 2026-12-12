@@ -179,7 +179,7 @@ struct RawInputDispatch {
     is_scrolled_back: bool,
     may_write_pty: bool,
     needs_selection_clear: bool,
-    forwarded: input::ForwardedInput,
+    forwarded: raw_forward::ForwardedInput,
 }
 
 enum RawInputFlow {
@@ -4838,6 +4838,7 @@ mod input_handover_tests;
 mod project_actions;
 mod project_browser;
 mod pty_ownership;
+mod raw_forward;
 mod redraw;
 pub(crate) use redraw::RedrawGate;
 #[cfg(test)]
@@ -5906,14 +5907,14 @@ impl App {
         let resting = reading != TerminalReading::Reading;
         let wake = self.resize_wake.as_ref().map(AsFd::as_fd);
         let waited = match (resting, wake) {
-            (false, _) => input::wait_for_input_or_wake(terminal, wake, timeout)?,
-            (true, Some(wake)) => input::Waited {
-                woken: input::wait_for_input_or_wake(wake, None, timeout)?.input,
-                ..input::Waited::default()
+            (false, _) => raw_forward::wait_for_input_or_wake(terminal, wake, timeout)?,
+            (true, Some(wake)) => raw_forward::Waited {
+                woken: raw_forward::wait_for_input_or_wake(wake, None, timeout)?.input,
+                ..raw_forward::Waited::default()
             },
             (true, None) => {
                 thread::sleep(timeout);
-                input::Waited::default()
+                raw_forward::Waited::default()
             }
         };
         if waited.woken
@@ -5924,7 +5925,7 @@ impl App {
         }
         let looked = if reading == TerminalReading::Failed {
             self.terminal_reading = TerminalReading::Reading;
-            input::wait_for_input_or_wake(terminal, None, Duration::ZERO)?
+            raw_forward::wait_for_input_or_wake(terminal, None, Duration::ZERO)?
         } else {
             waited
         };
@@ -5980,9 +5981,9 @@ impl App {
         terminal: BorrowedFd<'_>,
         buf: &mut [u8],
     ) -> rustix::io::Result<usize> {
-        let (n, gone) = match input::read_raw_chunk(terminal, buf) {
+        let (n, gone) = match raw_forward::read_raw_chunk(terminal, buf) {
             Ok(n) => (n, None),
-            Err(err) if input::terminal_is_gone(err) => (0, Some(err)),
+            Err(err) if raw_forward::terminal_is_gone(err) => (0, Some(err)),
             Err(err) => {
                 self.terminal_reading = TerminalReading::Failed;
                 return Err(err);

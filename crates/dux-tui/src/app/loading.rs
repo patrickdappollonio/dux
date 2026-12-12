@@ -1,7 +1,8 @@
 //! Leaving interactive mode, and the input the loading phase scans for the key
 //! that leaves it.
 
-use super::input::{RawKeyDecode, contains_point};
+use super::input::contains_point;
+use super::raw_forward::RawKeyDecode;
 use super::{App, FullscreenOverlay, InputTarget};
 use crate::keybindings::{Action, BindingScope};
 use crossterm::event::{MouseButton, MouseEventKind};

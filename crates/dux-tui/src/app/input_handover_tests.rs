@@ -240,7 +240,7 @@ impl Rig {
     }
 
     fn terminal_has_bytes(&self) -> bool {
-        input::wait_for_input_or_wake(self.terminal.as_fd(), None, Duration::ZERO)
+        raw_forward::wait_for_input_or_wake(self.terminal.as_fd(), None, Duration::ZERO)
             .expect("look at the socket")
             .input
     }
@@ -600,7 +600,7 @@ mod resize {
 
     fn wake_is_pending(app: &App) -> bool {
         let wake = app.resize_wake.as_ref().expect("a resize wake");
-        input::wait_for_input_or_wake(wake.as_fd(), None, Duration::ZERO)
+        raw_forward::wait_for_input_or_wake(wake.as_fd(), None, Duration::ZERO)
             .expect("look at the wake")
             .input
     }
@@ -912,7 +912,7 @@ mod waiting {
     /// a wait, and once the terminal reads again its input arrives.
     #[test]
     fn a_reader_whose_read_fails_waits_and_reads_again() {
-        use crate::app::input::READ_FAILS_WITH;
+        use crate::app::raw_forward::READ_FAILS_WITH;
         for reader in READERS {
             let mut failing = rig(reader);
             READ_FAILS_WITH.set(Some(rustix::io::Errno::INVAL));
@@ -1016,7 +1016,7 @@ mod waiting {
     /// lands after the wait's read is run again.
     #[test]
     fn a_quit_read_after_the_escape_wait_ends_the_poll() {
-        use crate::app::input::{ESC_AMBIGUITY_TIMEOUT, RAW_BYTE_ASKS_TO_QUIT};
+        use crate::app::raw_forward::{ESC_AMBIGUITY_TIMEOUT, RAW_BYTE_ASKS_TO_QUIT};
         use std::io::Write as _;
 
         for _ in 0..20 {
@@ -3013,7 +3013,7 @@ mod real_terminal {
         std::fs::write(dir.join("ready"), b"").expect("ready marker");
         let terminal = crate::terminal_input::terminal();
         wait_until(Duration::from_secs(30), "keys to be typed", || {
-            input::wait_for_input_or_wake(terminal, None, Duration::ZERO)
+            raw_forward::wait_for_input_or_wake(terminal, None, Duration::ZERO)
                 .expect("look at the terminal")
                 .input
         });
