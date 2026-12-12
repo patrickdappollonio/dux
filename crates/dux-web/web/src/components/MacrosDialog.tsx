@@ -206,29 +206,34 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           const name = item.name.trim()
           return {
             label: name === "" ? `Actions for untitled macro ${place}` : `Actions for ${name}`,
-            sheetTitle: name === "" ? "Untitled macro" : name,
             groups: [
-              [
-                {
-                  label: "Duplicate",
-                  icon: <Copy />,
-                  onSelect: () => duplicate(item.key),
-                },
-                {
-                  label: "Move to top",
-                  icon: <ArrowUpToLine />,
-                  disabled: items[0]?.key === item.key,
-                  onSelect: () => setItems(moveToTop(items, item.key)),
-                },
-              ],
-              [
-                {
-                  label: "Delete…",
-                  icon: <Trash2 />,
-                  opensDialog: true,
-                  onSelect: () => setDeleteKey(item.key),
-                },
-              ],
+              {
+                heading: "Macro",
+                items: [
+                  {
+                    label: "Duplicate",
+                    icon: <Copy />,
+                    onSelect: () => duplicate(item.key),
+                  },
+                  {
+                    label: "Move to top",
+                    icon: <ArrowUpToLine />,
+                    disabled: items[0]?.key === item.key,
+                    onSelect: () => setItems(moveToTop(items, item.key)),
+                  },
+                ],
+              },
+              {
+                heading: "Remove",
+                items: [
+                  {
+                    label: "Delete…",
+                    icon: <Trash2 />,
+                    opensDialog: true,
+                    onSelect: () => setDeleteKey(item.key),
+                  },
+                ],
+              },
             ],
           }
         }}

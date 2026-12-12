@@ -266,38 +266,43 @@ function ToolHarness({
         }
         itemMenu={(item) => ({
           label: `Actions for ${item.name || "this tool"}`,
-          sheetTitle: item.name || "Untitled tool",
           groups: [
-            [
-              {
-                label: "Duplicate",
-                icon: <Copy />,
-                onSelect: () => {
-                  const id = `copy-${nextId}`
-                  setNextId((n) => n + 1)
-                  setItems((prev) => [
-                    ...prev,
-                    { ...item, id, name: `${item.name} copy`, origin: "custom", modified: true },
-                  ])
-                  controller.current?.selectAndFocus(id)
-                },
-              },
-            ],
-            [
-              item.origin === "shipped"
-                ? {
-                    label: "Put back the shipped values…",
-                    icon: <RotateCcw />,
-                    disabled: !item.modified,
-                    onSelect: () => onReset(item.id),
-                  }
-                : {
-                    label: "Delete…",
-                    icon: <Trash2 />,
-                    opensDialog: true,
-                    onSelect: () => setDeleteId(item.id),
+            {
+              heading: "Tool",
+              items: [
+                {
+                  label: "Duplicate",
+                  icon: <Copy />,
+                  onSelect: () => {
+                    const id = `copy-${nextId}`
+                    setNextId((n) => n + 1)
+                    setItems((prev) => [
+                      ...prev,
+                      { ...item, id, name: `${item.name} copy`, origin: "custom", modified: true },
+                    ])
+                    controller.current?.selectAndFocus(id)
                   },
-            ],
+                },
+              ],
+            },
+            {
+              heading: item.origin === "shipped" ? "Shipped values" : "Remove",
+              items: [
+                item.origin === "shipped"
+                  ? {
+                      label: "Put back the shipped values…",
+                      icon: <RotateCcw />,
+                      disabled: !item.modified,
+                      onSelect: () => onReset(item.id),
+                    }
+                  : {
+                      label: "Delete…",
+                      icon: <Trash2 />,
+                      opensDialog: true,
+                      onSelect: () => setDeleteId(item.id),
+                    },
+              ],
+            },
           ],
         })}
         deleteAction={{
@@ -552,6 +557,28 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     expect(row("aider").getAttribute("aria-selected")).toBe("false")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
     expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy()
+  })
+
+  it("heads every group of items in a row's menu, on a computer and on a phone", async () => {
+    for (const onPhone of [false, true]) {
+      phone = onPhone
+      render(<ToolHarness />)
+      await settle()
+      await click(screen.getByRole("button", { name: "Actions for aider" }))
+      const first = await screen.findByRole("menuitem", { name: "Duplicate" })
+      const menu = first.closest('[data-slot="dropdown-menu-content"]')!
+      const groups = [...menu.querySelectorAll('[data-slot="dropdown-menu-group"]')]
+      expect(groups.length, onPhone ? "groups on a phone" : "groups on a computer").toBe(2)
+      for (const group of groups) {
+        const heading = group.querySelector('[data-slot="dropdown-menu-label"]')
+        expect(heading?.textContent?.trim(), "every group has a heading").toBeTruthy()
+        expect(
+          group.querySelectorAll('[data-slot="dropdown-menu-item"]').length,
+          "every heading has an item under it",
+        ).toBeGreaterThan(0)
+      }
+      cleanup()
+    }
   })
 
   it("builds the list as a tree grid whose rows hold only cells, one of them the row's menu button", async () => {
@@ -1038,8 +1065,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
         emptyFilteredText={() => "No tools."}
         itemMenu={() => ({
           label: "Actions",
-          sheetTitle: "Tool",
-          groups: [[]],
+          groups: [{ heading: "Tool", items: [] }],
         })}
         renderDetail={(item, { primaryFocusRef }) => (
           <FormGroup layout="stacked" control="single" label="Name">

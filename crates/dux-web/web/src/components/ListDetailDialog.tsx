@@ -92,10 +92,14 @@ export interface ListDetailMenuItem {
   onSelect: () => void
 }
 
+export interface ListDetailMenuGroup {
+  heading: string
+  items: readonly ListDetailMenuItem[]
+}
+
 export interface ListDetailMenu {
   label: string
-  sheetTitle: string
-  groups: readonly (readonly ListDetailMenuItem[])[]
+  groups: readonly ListDetailMenuGroup[]
 }
 
 /** The footer's danger action for the selected entry; absent when it cannot delete one. */
@@ -1082,7 +1086,7 @@ function placedMenus(menus: (ListDetailMenu | null)[]): (ListDetailMenu | null)[
 
 function rowMenu(menu: ListDetailMenu | null): ListDetailMenu | null {
   if (menu === null) return null
-  const groups = menu.groups.filter((group) => group.length > 0)
+  const groups = menu.groups.filter((group) => group.items.length > 0)
   return groups.length === 0 ? null : { ...menu, groups }
 }
 
@@ -1210,7 +1214,6 @@ function EntryRowView({
         menu !== null ? (
           <EntryActionsMenu
             menu={menu}
-            phone={phone}
             disabled={disabled}
             tabbable={menuTabbable}
             onFocus={onTriggerFocus}
@@ -1291,14 +1294,12 @@ function DetailPane<T>({
 
 function EntryActionsMenu({
   menu,
-  phone,
   disabled = false,
   tabbable,
   onFocus,
   onActionTrigger,
 }: {
   menu: ListDetailMenu
-  phone: boolean
   disabled?: boolean
   tabbable: boolean
   onFocus: () => void
@@ -1326,31 +1327,29 @@ function EntryActionsMenu({
           return !keep
         }}
       >
-        {phone ? (
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>{menu.sheetTitle}</DropdownMenuLabel>
-          </DropdownMenuGroup>
-        ) : null}
         {menu.groups.map((group, groupIndex) => (
           <Fragment key={groupIndex}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
-            {group.map((entry) => (
-              <DropdownMenuItem
-                key={entry.label}
-                disabled={entry.disabled}
-                onClick={() => {
-                  if (entry.opensDialog) {
-                    confirming.current = true
-                    onActionTrigger(trigger.current)
-                    trigger.current?.focus({ preventScroll: true })
-                  }
-                  entry.onSelect()
-                }}
-              >
-                {entry.icon}
-                {entry.label}
-              </DropdownMenuItem>
-            ))}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{group.heading}</DropdownMenuLabel>
+              {group.items.map((entry) => (
+                <DropdownMenuItem
+                  key={entry.label}
+                  disabled={entry.disabled}
+                  onClick={() => {
+                    if (entry.opensDialog) {
+                      confirming.current = true
+                      onActionTrigger(trigger.current)
+                      trigger.current?.focus({ preventScroll: true })
+                    }
+                    entry.onSelect()
+                  }}
+                >
+                  {entry.icon}
+                  {entry.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
           </Fragment>
         ))}
       </DropdownMenuContent>

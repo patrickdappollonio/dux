@@ -618,6 +618,11 @@ describe("ProvidersDialog built-in and custom actions", () => {
     const filter = screen.getByRole("radiogroup", { name: "Show providers" })
     await click(within(filter).getByRole("radio", { name: /Built in/ }))
     await click(screen.getByRole("button", { name: "Actions for claude" }))
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Provider", "Shipped values"])
     const resetDisabled = await screen.findByRole("menuitem", {
       name: "Put back the shipped values…",
     })

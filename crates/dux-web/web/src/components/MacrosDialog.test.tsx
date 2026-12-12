@@ -576,6 +576,11 @@ describe("MacrosDialog editor", () => {
     await click(screen.getByRole("button", { name: "Actions for Build" }))
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
     expect(items).toEqual(["Duplicate", "Move to top", "Delete…"])
+    expect(
+      [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Macro", "Remove"])
     expect(row("Build").getAttribute("aria-selected")).toBe("false")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "Review")
 
