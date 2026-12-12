@@ -39,10 +39,11 @@ agent's shared worktree, and they all behave the same. This is the strip in the 
 
 The one difference is a small pin after the first tab's name, shown whenever the agent has
 two or more tabs. It marks the agent's first tab. On the web, selecting a stopped agent
-starts that tab, wherever it sits in the strip, and the pin's tooltip says so. The terminal
-UI draws the pin as `⚲`, and there nothing starts just because you looked at an agent, so
-the pin only says which tab is first. The pin moves when you move it, or when the first
-tab closes and its place passes on.
+lands on the tab it was last showing, wherever it sits in the strip. If that is the first
+tab it starts right there; any other tab waits, saying it isn't running until you click
+*Start session*. The terminal UI draws the pin as `⚲`, and there nothing starts just because
+you looked at an agent, so the pin only says which tab is first. The pin moves when you move
+it, or when the first tab closes and its place passes on.
 
 ![The terminal UI tab strip with the first tab wearing the ⚲ pin after its name.](/screens/tui-tabs-strip-ordinals.png)
 
@@ -269,10 +270,12 @@ means the newest conversation in the worktree rather than a specific tab's.
 
 ### Normal restart
 
-- **On the web,** selecting the agent starts its **first tab** right there: that is the
-  tab the agent is, and asking for the agent is asking for it. Extra tabs wait: each says
-  it isn't running until you click *Start session*, so a tab you added deliberately does
-  not spring back to life just because you looked at it.
+- **On the web,** selecting the agent opens the tab it was last showing, wherever it
+  sits in the strip. If that is its **first tab**, it starts right there: that is the
+  tab the agent is, and asking for the agent is asking for it. Any other tab waits: it
+  says it isn't running until you click *Start session*, so a tab you added deliberately
+  does not spring back to life just because you looked at it, and the first tab stays
+  dormant too until you open it.
 - **If the agent's only tab stops while you are looking at it** (you quit the provider, or
   stopped the tab), the web stays on the agent rather than sending you home, and the tab
   shows the idle screen described below. It does not start again until you click *Start
