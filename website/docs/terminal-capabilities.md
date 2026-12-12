@@ -208,7 +208,7 @@ them apart, so:
 - **Shift-Enter gives the agent a new line instead of submitting**, as it does in the web UI.
 
 The setting is `extended_keys` under `[ui]`, or **Extended keys** in the web UI's Preferences
-dialog, in its Terminal UI section:
+dialog, in its **Terminal app** section:
 
 | Value | What it does |
 |---|---|

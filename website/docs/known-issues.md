@@ -190,7 +190,8 @@ where they are, even when your git config sets `submodule.recurse`. Run
 Failed sign-ins are counted per address, and an address can be many people: a shared
 office connection, or a proxy that hides the real addresses so every visitor looks the
 same. Wrong guesses by anyone there slow down everyone there, and with the default
-settings five of them block everyone there. See
+settings five of them block everyone there, unless a proxy hid the real address: an
+address dux cannot verify is only slowed, and never written to the block list. See
 [failed sign-ins and blocked addresses](/docs/web-login#failed-sign-ins-and-blocked-addresses)
 and, behind a proxy,
 [one client IP for everybody](/docs/public-hosting#the-console-shows-one-client-ip-for-everybody).

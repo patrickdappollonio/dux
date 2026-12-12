@@ -351,8 +351,8 @@ printf '%s\n' "$PW" | dux config set server.auth.password --stdin   # for script
 dux config set server.auth.password_hash ""                         # remove the password
 ```
 
-`server.auth.password` is the one setting `set` never takes as an argument, where shell
-history and the process list would keep it.
+`server.auth.password` is never taken as an argument, and neither is an `env.<NAME>`
+value, where shell history and the process list would keep it.
 
 - **The prompt never echoes** what you type.
 - **`--stdin`** drops one trailing line break (the one `printf '%s\n'` or a file's last line
@@ -678,8 +678,8 @@ poll; the earlier ones take turns:
 
 - **`pr_history_branches_per_cycle`** is how many earlier branches each poll asks about,
   least recently asked first, so every one comes round again within a few polls. The
-  project's default branch is never one of them. `0` asks about the current branch alone,
-  and anything above `50` is held to `50`.
+  project's leading branch (the branch new agents start from) is never one of them. `0`
+  asks about the current branch alone, and anything above `50` is held to `50`.
 - **`pr_settled_recheck_seconds`** is how long an earlier branch whose pull requests are
   all merged, and a closed pull request or an earlier branch of an agent whose process
   exited, wait before they are asked about again. The default is 12 hours; the value is held to between 30 seconds
@@ -901,7 +901,8 @@ down its side:
 
 - **Appearance**: the instance name and favicon above, the Changes pane default, the
   terminal font and its size, the always-show-tab-strip preference (which covers an agent's
-  tab strip and its terminal dock's strip together), and the PR banner position.
+  tab strip and its terminal dock's strip together), whether finished pull requests are
+  hidden, and the PR banner position.
 - **Typing and touch**: copy-on-select, the touch compose bar and terminal keys, whether
   dropped and pasted files stay hidden from git or long pastes become a file, and clickable
   hyperlinks.

@@ -350,7 +350,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # dux itself.
 RUN curl -sSfL https://getdux.app/install.sh | DUX_INSTALL_DIR=/usr/local/bin bash
 
-# gh is OPTIONAL. Skip it and dux hides the "new agent from a GitHub PR" entry
+# gh is OPTIONAL. Skip it and dux hides the "New agent from PR" entry
 # and stops syncing PR status; nothing else changes.
 RUN curl -sSfL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /usr/share/keyrings/githubcli-archive-keyring.gpg \

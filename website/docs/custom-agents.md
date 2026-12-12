@@ -85,7 +85,7 @@ web_dragdrop_paste = "bare"
 ```
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.
-An unrecognized value falls back to `bare`, and dux logs a warning.
+An unrecognized value falls back to `bare` silently.
 
 > [!TIP]
 > What each value writes into the prompt, and which one your CLI wants, is covered in

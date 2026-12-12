@@ -349,8 +349,8 @@ A file at `/home/you/Bob's Project/.dux/uploads/shot.png` goes out as:
 - If the path arrives visibly mangled, with stray quote or backslash characters, the CLI
   probably wants it `bare`.
 
-An absent key means `bare`, and so does a value dux does not recognise (it says so once in
-`dux.log` and carries on rather than refusing to load your config).
+An absent key means `bare`, and so does a value dux does not recognise (it carries on
+rather than refusing to load your config).
 
 The `web_` prefix marks the scope: this affects the browser and nothing else. In the terminal
 UI, dropping a file onto the window is your terminal emulator's job.
