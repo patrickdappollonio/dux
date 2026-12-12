@@ -4790,6 +4790,7 @@ mod debug_input;
 mod dock;
 mod first_load;
 mod input;
+mod loading;
 pub(crate) mod modal;
 mod overlay_dismiss;
 mod pr_clone;
