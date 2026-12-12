@@ -5658,18 +5658,17 @@ impl App {
             (None, inner)
         };
 
-        // Optionally reserve 2 lines at the bottom for the hint bar (border + text).
-        let pane_focused = self.focus == FocusPane::Files;
-        let (list_area, hint_area) =
-            if hint == HintRow::Shown && pane_focused && list_inner.height >= 4 {
-                let [la, ha] = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(1), Constraint::Length(2)])
-                    .areas(list_inner);
-                (la, Some(ha))
-            } else {
-                (list_inner, None)
-            };
+        // Reserve 2 lines at the bottom for the hint bar (border + text), focused
+        // or not: a click that gives the pane its focus must not move a row.
+        let (list_area, hint_area) = if hint == HintRow::Shown && list_inner.height >= 4 {
+            let [la, ha] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(2)])
+                .areas(list_inner);
+            (la, Some(ha))
+        } else {
+            (list_inner, None)
+        };
         (search_area, list_area, hint_area)
     }
 
@@ -32239,6 +32238,146 @@ mod tests {
         assert!(
             app.files_search_active,
             "a click in the field is a request to type in it"
+        );
+    }
+
+    /// An app whose unfocused changes pane lists `count` modified files, so the
+    /// last row the list has room for carries one.
+    fn changes_list_app(count: usize) -> App {
+        let mut app = test_app(default_bindings());
+        app.engine.unstaged_files = (0..count)
+            .map(|index| {
+                crate::app::test_support::changed_file(&format!("file{index}.txt"), "M", 1, 0)
+            })
+            .collect();
+        app.panes.right_hidden = false;
+        app.focus = FocusPane::Center;
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+        app
+    }
+
+    /// A press of the left button at `(column, row)`, the way the run loop hands
+    /// a click to the app.
+    fn click(app: &mut App, column: u16, row: u16) {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    /// A double click on the last row an unfocused changes list has room for
+    /// opens its file: giving the pane its focus keeps every row where it was,
+    /// so the second click lands on the cell the first one did.
+    #[test]
+    fn a_double_click_on_the_bottom_row_of_an_unfocused_list_opens_the_file() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = changes_list_app(40);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let list = app
+            .mouse_layout
+            .unstaged_list
+            .expect("the changes list publishes its rows");
+        let (column, row) = (list.x + 1, list.y + list.height - 1);
+
+        click(&mut app, column, row);
+        assert_eq!(
+            app.focus,
+            FocusPane::Files,
+            "the first click gives the pane its focus"
+        );
+        assert!(
+            !matches!(app.center_mode, CenterMode::Diff { .. }),
+            "one click only selects the row"
+        );
+
+        // The frame the run loop draws between two clicks.
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+        let under_the_pointer: String = (list.x..list.x + list.width)
+            .map(|x| buffer[(x, row)].symbol())
+            .collect();
+        click(&mut app, column, row);
+
+        match &app.center_mode {
+            CenterMode::Diff { rel_path, .. } => assert!(
+                under_the_pointer.contains(rel_path.as_str()),
+                "the row under the pointer is {under_the_pointer:?}, but {rel_path} opened"
+            ),
+            CenterMode::Agent => panic!(
+                "the double click opened no file; the row under the pointer is {under_the_pointer:?}"
+            ),
+        }
+    }
+
+    /// The changes pane's hint bar is painted in the dimmed hint colors while the
+    /// pane is not taking keys, so it reads as greyed out in every theme.
+    #[test]
+    fn the_unfocused_changes_hint_bar_uses_the_dimmed_hint_colours() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::{Color, Modifier};
+
+        // Three colors nothing else on screen uses, so a cell in one of them is
+        // a cell of the hint bar.
+        const BRACKET: Color = Color::Rgb(11, 21, 31);
+        const KEY: Color = Color::Rgb(12, 22, 32);
+        const DESC: Color = Color::Rgb(13, 23, 33);
+
+        let mut app = changes_list_app(1);
+        app.theme.hint_dim_bracket_fg = BRACKET;
+        app.theme.hint_dim_key_fg = KEY;
+        app.theme.hint_dim_desc_fg = DESC;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+        let row = (0..buffer.area.height)
+            .find(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, *y)].symbol())
+                    .collect();
+                line.contains("stage/unstage")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the unfocused changes pane shows no hint bar:\n{}",
+                    screen(buffer)
+                )
+            });
+        let cells: Vec<&ratatui::buffer::Cell> =
+            (0..buffer.area.width).map(|x| &buffer[(x, row)]).collect();
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.symbol() == "<" && cell.fg == BRACKET),
+            "no bracket in the dimmed hint color:\n{}",
+            screen(buffer)
+        );
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.fg == KEY && cell.modifier.contains(Modifier::BOLD)),
+            "no bold key in the dimmed hint color:\n{}",
+            screen(buffer)
+        );
+        assert!(
+            cells.iter().any(|cell| cell.fg == DESC),
+            "no description in the dimmed hint color:\n{}",
+            screen(buffer)
         );
     }
 

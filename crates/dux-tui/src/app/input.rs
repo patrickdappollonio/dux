@@ -25095,9 +25095,8 @@ not_a_real_action = ["x"]
         assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
     }
 
-    /// Double-clicking a file when focus starts on Center must open the diff
-    /// even though focus changes (and the mouse layout shifts due to the hint
-    /// bar appearing) between the two clicks.
+    /// Double-clicking a file when focus starts on Center must open the diff,
+    /// even though the first click gives the pane its focus between them.
     #[test]
     fn mouse_double_click_unstaged_file_opens_diff_from_center_focus() {
         let mut app = test_app(default_bindings());
@@ -25115,8 +25114,8 @@ not_a_real_action = ["x"]
         app.focus = FocusPane::Center;
         app.right_section = RightSection::Unstaged;
 
-        // Layout before first click: full inner area (no hint bar because
-        // the pane is not focused).  unstaged_list rows 1..19 (height 18).
+        // The unstaged list's rows, with the hint bar's two rows reserved.
+        // Rows 1..19 (height 18).
         app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 18));
 
         // First click selects the file and moves focus to Files.
@@ -25124,12 +25123,8 @@ not_a_real_action = ["x"]
         assert_eq!(app.focus, FocusPane::Files);
         assert!(!matches!(app.center_mode, CenterMode::Diff { .. }));
 
-        // Simulate the render cycle that happens between clicks: the pane is
-        // now focused so the hint bar appears, shrinking the list area by 2
-        // rows at the bottom (height 18 → 16).
-        app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 16));
-
-        // Second click at the same position must still detect the double-click.
+        // Second click at the same position must still detect the double-click,
+        // whichever frame the run loop drew in between.
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
         assert_eq!(app.focus, FocusPane::Center);
         assert!(matches!(app.center_mode, CenterMode::Diff { .. }));
