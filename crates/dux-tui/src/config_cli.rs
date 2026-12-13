@@ -547,11 +547,16 @@ fn set_secret(
     if parsed.value.is_some() {
         // The value is deliberately not repeated: it may be the password.
         bail!(
-            "{} is never given on the command line, where shell history and the process list \
-             would keep it. Run `dux config set {}` to be asked for it, or pipe it in with \
-             `--stdin`. Nothing was changed.",
-            key.dotted(),
-            key.dotted()
+            "{}",
+            dux_core::prose::Prose::new()
+                .text(format!(
+                    "{} is never given on the command line, where shell history and the process \
+                     list would keep it. Run ",
+                    key.dotted()
+                ))
+                .quoted(format!("dux config set {}", key.dotted()))
+                .text(" to be asked for it, or pipe it in with `--stdin`. Nothing was changed.")
+                .plain()
         );
     }
     let is_password = matches!(
@@ -1232,6 +1237,25 @@ port = 3890
                 .as_deref(),
             Some("--loud--")
         );
+    }
+
+    #[test]
+    fn a_secret_given_a_value_is_refused_naming_the_prompt_command_in_quotes() {
+        let (_tmp, paths) = setup(Some(COMMENTED));
+        let key = config_keys::lookup("server.auth.password").expect("a secret key");
+        let parsed = SetArgs {
+            path: "server.auth.password".to_string(),
+            value: Some("my secret words here".to_string()),
+            stdin: false,
+        };
+        let err = set_secret(&key, &parsed, &paths, &mut no_secrets(), &mut Vec::new())
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            err.contains("Run \"dux config set server.auth.password\" to be asked for it"),
+            "{err}"
+        );
+        assert!(!err.contains("my secret words"), "{err}");
     }
 
     #[test]
