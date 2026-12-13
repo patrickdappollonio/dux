@@ -48,7 +48,7 @@ pub struct WelcomeTip {
     /// keyboard shortcut for its menu. `None` = TUI-only tip.
     pub web: Option<&'static str>,
     /// TUI rendering, given the live key labels and glyphs. `None` = web-only tip.
-    pub tui: Option<fn(&TuiTipContext<'_>) -> String>,
+    pub tui: Option<fn(&TuiTipContext<'_>) -> crate::prose::Prose>,
 }
 
 /// Every welcome tip.
@@ -62,6 +62,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Lost? `{}` opens the command palette. Every action lives there, even the ones you forgot existed.",
                 cx.key(Action::OpenPalette)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -73,6 +74,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Need more room? `{}` toggles the agent pane fullscreen. Focus mode: activated.",
                 cx.key(Action::ToggleFullscreen)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -84,6 +86,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "A fresh agent with its own worktree is one `{}` away. The more, the merrier.",
                 cx.key(Action::NewAgent)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -101,6 +104,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Need a shell beside your agent? `{}` opens its companion terminal in the agent's directory.",
                 cx.key(Action::ShowTerminal)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -110,6 +114,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The selected file stages or unstages with `{}`. Git add, minus the typing.",
                 cx.key(Action::StageUnstage)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -121,6 +126,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Forking the current agent into a brand new session is one `{}` away. Cloning never felt so good.",
                 cx.key(Action::ForkAgent)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -131,6 +137,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 cx.key(Action::FocusNext),
                 cx.key(Action::FocusPrev)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -138,10 +145,10 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "`Change agent provider…` in an agent's `⋯` menu swaps the CLI on that worktree. Been here before? dux resumes that provider's last session automatically.",
         ),
         tui: Some(|cx| {
-            format!(
-                "Open the palette with `{}` and run `change-agent-provider` to swap a worktree's CLI. Been here before? dux resumes that provider's last session automatically.",
-                cx.key(Action::OpenPalette)
-            )
+            crate::prose::Prose::new()
+                .text(format!("Open the palette with `{}` and run ", cx.key(Action::OpenPalette)))
+                .name("change-agent-provider")
+                .text(" to swap a worktree's CLI. Been here before? dux resumes that provider's last session automatically.")
         }),
     },
     WelcomeTip {
@@ -157,7 +164,12 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "In the `New agent` picker, each project's `⋯` menu can pin its own default provider. One project, one brain.",
         ),
         tui: Some(|_cx| {
-            "Need to change which CLI new agents use? `change-default-provider` updates the global fallback. `change-project-default-provider` overrides just one project.".into()
+            crate::prose::Prose::new()
+                .text("Need to change which CLI new agents use? ")
+                .name("change-default-provider")
+                .text(" updates the global fallback. ")
+                .name("change-project-default-provider")
+                .text(" overrides just one project.")
         }),
     },
     WelcomeTip {
@@ -185,6 +197,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Each agent gets its own companion terminal. Press `{}` to open it, and again to drop back into it.",
                 cx.key(Action::ShowTerminal)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -196,6 +209,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Don't need the Changes pane? `{}` hides it. Want it gone for good? Check the command palette.",
                 cx.key(Action::ToggleGitPane)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -205,6 +219,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The left sidebar folds away with `{}`. Maximum screen real estate, minimum distractions.",
                 cx.key(Action::ToggleSidebar)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -232,6 +247,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Spot a {} in the sidebar? Standalone. That agent or terminal lives in your own folder, not a worktree dux made. Your folder, your rules.",
                 cx.standalone_glyph
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -243,6 +259,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The project browser opens with `{}`. Add worktrees from anywhere on disk.",
                 cx.key(Action::OpenProjectBrowser)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -252,6 +269,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The help overlay, the full keybinding reference, opens with `{}`, right in the app.",
                 cx.key(Action::ToggleHelp)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -263,6 +281,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Macros let you save and replay prompts. Configure them in config.toml, trigger with `{}`.",
                 cx.key(Action::OpenMacroBar)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -314,6 +333,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Agent keybinds clashing with dux? `{}` goes fullscreen, where keys go straight to the agent.",
                 cx.key(Action::ToggleFullscreen)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -347,6 +367,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Terminal looking glitchy? `{}` redraws the entire screen. Good as new.",
                 cx.key(Action::ForceRedraw)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -356,6 +377,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The command palette (`{}`) has features that don't have keybinds. Poke around, you might be surprised.",
                 cx.key(Action::OpenPalette)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -363,10 +385,13 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "One agent can run several provider sessions at once on the very same worktree. The `+` on the tab strip adds one, and its dropdown picks a different CLI.",
         ),
         tui: Some(|cx| {
-            format!(
-                "One agent, several provider sessions, one worktree. `new-agent-tab` in the palette adds a tab and `{}` walks the strip.",
-                cx.key(Action::NextTab)
-            )
+            crate::prose::Prose::new()
+                .text("One agent, several provider sessions, one worktree. ")
+                .name("new-agent-tab")
+                .text(format!(
+                    " in the palette adds a tab and `{}` walks the strip.",
+                    cx.key(Action::NextTab)
+                ))
         }),
     },
     WelcomeTip {
@@ -378,6 +403,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "Fullscreen (`{}`) doesn't draw the tab strip at all, so hop tabs before you dive in.",
                 cx.key(Action::ToggleFullscreen)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -389,6 +415,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The terminal UI is just another device in the queue: when a browser is driving, a card says so and `{}` presses its `Take over` button on the focused pane.",
                 cx.key(Action::FocusAgent)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -396,10 +423,13 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Just want to talk to an agent? `New standalone agent…` in the launcher's `▾` menu asks for a name and dux creates a folder for it: no project, no branch, no worktree. Rather use a folder you already have? One click away, and dux never moves or removes it.",
         ),
         tui: Some(|cx| {
-            format!(
-                "Just want to talk to an agent? `new-standalone-agent` in the palette (`{}`) asks for a name and dux creates a folder for it, worktree not included. Rather use a folder you already have? One key away, and dux never moves or removes it.",
-                cx.key(Action::OpenPalette)
-            )
+            crate::prose::Prose::new()
+                .text("Just want to talk to an agent? ")
+                .name("new-standalone-agent")
+                .text(format!(
+                    " in the palette (`{}`) asks for a name and dux creates a folder for it, worktree not included. Rather use a folder you already have? One key away, and dux never moves or removes it.",
+                    cx.key(Action::OpenPalette)
+                ))
         }),
     },
     WelcomeTip {
@@ -407,7 +437,10 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Need a plain shell before you've added a single project? `New standalone terminal` in the launcher's `▾` menu opens one in your home directory, owned by nothing at all.",
         ),
         tui: Some(|_cx| {
-            "Need a plain shell before you've added a single project? `new-standalone-terminal` in the palette opens one in your home directory, owned by nothing at all.".into()
+            crate::prose::Prose::new()
+                .text("Need a plain shell before you've added a single project? ")
+                .name("new-standalone-terminal")
+                .text(" in the palette opens one in your home directory, owned by nothing at all.")
         }),
     },
     WelcomeTip {
@@ -427,6 +460,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "An agent tied to a pull request wears a one-line banner with the PR's number, state and title, and `{}` opens it in your browser.",
                 cx.key(Action::OpenCurrentPullRequest)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -439,6 +473,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 cx.key(Action::CommitChanges),
                 cx.key(Action::PushToRemote)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -446,10 +481,15 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Upgraded and wondering what landed? The cog menu keeps `What's new…` and `Welcome screen…` around long after you dismissed them.",
         ),
         tui: Some(|cx| {
-            format!(
-                "Upgraded and wondering what landed? `show-release-notes` in the palette (`{}`) reopens the notes, and `show-welcome-screen` brings the duck back.",
-                cx.key(Action::OpenPalette)
-            )
+            crate::prose::Prose::new()
+                .text("Upgraded and wondering what landed? ")
+                .name("show-release-notes")
+                .text(format!(
+                    " in the palette (`{}`) reopens the notes, and ",
+                    cx.key(Action::OpenPalette)
+                ))
+                .name("show-welcome-screen")
+                .text(" brings the duck back.")
         }),
     },
     WelcomeTip {
@@ -461,6 +501,7 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
                 "The selected file's diff opens with `{}`, syntax highlighting included, no checkout required.",
                 cx.key(Action::OpenDiff)
             )
+            .into()
         }),
     },
     WelcomeTip {
@@ -513,10 +554,13 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "This whole web UI can be born from the terminal UI: the `start-web-server` command flips dux inside out, and the agents never notice.",
         ),
         tui: Some(|cx| {
-            format!(
-                "dux has a second face: `start-web-server` in the palette (`{}`) serves this whole thing to your browser. Your agents keep purring through the swap.",
-                cx.key(Action::OpenPalette)
-            )
+            crate::prose::Prose::new()
+                .text("dux has a second face: ")
+                .name("start-web-server")
+                .text(format!(
+                    " in the palette (`{}`) serves this whole thing to your browser. Your agents keep purring through the swap.",
+                    cx.key(Action::OpenPalette)
+                ))
         }),
     },
     // `start-background-server` is palette-only too, so naming it literally is
@@ -526,10 +570,13 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Someone may be sitting in the terminal UI this very second: `serve_while_tui` runs both faces at once. First one to type drives, everybody else gets front-row seats.",
         ),
         tui: Some(|cx| {
-            format!(
-                "Not ready to hand your terminal over? `start-background-server` in the palette (`{}`) serves the web UI behind your back instead. The top bar starts counting who wandered in.",
-                cx.key(Action::OpenPalette)
-            )
+            crate::prose::Prose::new()
+                .text("Not ready to hand your terminal over? ")
+                .name("start-background-server")
+                .text(format!(
+                    " in the palette (`{}`) serves the web UI behind your back instead. The top bar starts counting who wandered in.",
+                    cx.key(Action::OpenPalette)
+                ))
         }),
     },
 ];
@@ -551,7 +598,7 @@ mod tests {
         let cx = TuiTipContext::new(&resolve, "\u{2737}");
         WELCOME_TIPS
             .iter()
-            .filter_map(|t| t.tui.map(|f| f(&cx)))
+            .filter_map(|t| t.tui.map(|f| f(&cx).plain()))
             .collect()
     }
 
@@ -578,7 +625,7 @@ mod tests {
                 );
             }
             if let Some(tui) = tip.tui {
-                let rendered = tui(&cx);
+                let rendered = tui(&cx).plain();
                 assert_eq!(
                     rendered.matches('`').count() % 2,
                     0,
@@ -597,7 +644,7 @@ mod tests {
         let cx = TuiTipContext::new(&resolve, nerd_star);
         let rendered: Vec<String> = WELCOME_TIPS
             .iter()
-            .filter_map(|t| t.tui.map(|f| f(&cx)))
+            .filter_map(|t| t.tui.map(|f| f(&cx).plain()))
             .filter(|tip| tip.contains("Standalone."))
             .collect();
         assert_eq!(rendered.len(), 1, "{rendered:?}");
@@ -678,6 +725,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A palette command a tip names is a name the terminal UI draws as a chip,
+    /// never a word between backticks, and every name a tip carries is a real
+    /// palette command.
+    #[test]
+    fn a_tip_names_palette_commands_as_names_and_never_between_backticks() {
+        let resolve = |a: Action| format!("{a:?}");
+        let cx = TuiTipContext::new(&resolve, "\u{2737}");
+        let mut named = 0;
+        for tip in WELCOME_TIPS.iter().filter_map(|t| t.tui) {
+            let prose = tip(&cx);
+            for segment in prose.segments() {
+                match segment {
+                    crate::prose::ProseSegment::Name { name, .. } => {
+                        named += 1;
+                        assert!(
+                            crate::palette::PALETTE_COMMANDS
+                                .iter()
+                                .any(|command| command.name == name),
+                            "{name} is not a palette command: {}",
+                            prose.plain()
+                        );
+                    }
+                    crate::prose::ProseSegment::Text(text) => {
+                        for (at, span) in text.split('`').enumerate() {
+                            assert!(
+                                at % 2 == 0
+                                    || !crate::palette::PALETTE_COMMANDS
+                                        .iter()
+                                        .any(|command| command.name == span),
+                                "{span} is a palette command written between backticks: {}",
+                                prose.plain()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(named >= 9, "the tips name {named} palette commands");
     }
 
     /// A floor, NOT a target: these counts exist so a refactor cannot quietly

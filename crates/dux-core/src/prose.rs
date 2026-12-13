@@ -185,6 +185,12 @@ impl From<&str> for Prose {
     }
 }
 
+impl From<String> for Prose {
+    fn from(text: String) -> Self {
+        Prose::new().text(text)
+    }
+}
+
 impl Serialize for Prose {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.segments.serialize(serializer)

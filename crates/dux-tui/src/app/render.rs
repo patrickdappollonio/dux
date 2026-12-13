@@ -3943,15 +3943,24 @@ impl App {
                 .add_modifier(Modifier::BOLD);
 
             let mut spans: Vec<Span<'_>> = vec![pill_span, Span::raw(" ")];
-            let mut inside_backtick = false;
-            for segment in tip_text.split('`') {
-                if !segment.is_empty() {
-                    spans.push(Span::styled(
-                        segment.to_owned(),
-                        if inside_backtick { highlight } else { normal },
-                    ));
+            for part in tip_text.segments() {
+                match part {
+                    dux_core::prose::ProseSegment::Text(text) => {
+                        let mut inside_backtick = false;
+                        for segment in text.split('`') {
+                            if !segment.is_empty() {
+                                spans.push(Span::styled(
+                                    segment.to_owned(),
+                                    if inside_backtick { highlight } else { normal },
+                                ));
+                            }
+                            inside_backtick = !inside_backtick;
+                        }
+                    }
+                    dux_core::prose::ProseSegment::Name { name, .. } => {
+                        spans.push(name_chip(name, &self.theme));
+                    }
                 }
-                inside_backtick = !inside_backtick;
             }
 
             let tip_line = Line::from(spans);
