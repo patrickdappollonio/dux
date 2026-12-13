@@ -53,93 +53,6 @@ mod tests {
     }
 
     #[test]
-    fn mouse_journey_can_switch_focus_across_all_panes() {
-        let mut app = test_app(default_bindings());
-        install_mouse_layout(&mut app);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 99, 0));
-        assert_eq!(app.focus, FocusPane::Files);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
-        assert_eq!(app.focus, FocusPane::Center);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
-        assert_eq!(app.focus, FocusPane::Left);
-    }
-
-    #[test]
-    fn agent_rows_render_two_lines_and_clicks_map_on_both() {
-        use crate::model::SessionStatus;
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut app = test_app(default_bindings());
-        // Two active agents: two 3-line rows (name, metadata, spacer), no Inactive
-        // tail, no scroll.
-        let mut second = app.engine.sessions[0].clone();
-        second.id = "session-2".to_string();
-        second
-            .workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .branch_name = "second-branch".to_string();
-        second.title = None;
-        app.engine.sessions.push(second);
-        let ids: Vec<String> = app.engine.sessions.iter().map(|s| s.id.clone()).collect();
-        for id in &ids {
-            app.engine.mark_session_status(id, SessionStatus::Active);
-        }
-        app.focus = FocusPane::Left;
-        app.rebuild_left_items();
-
-        let backend = TestBackend::new(120, 30);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-
-        // Each agent occupies three consecutive rows in the click map.
-        let map = &app.mouse_layout.left_row_to_item;
-        assert_eq!(map.first().copied(), Some(0), "row 0 -> agent 0");
-        assert_eq!(map.get(1).copied(), Some(0), "row 1 -> agent 0");
-        assert_eq!(map.get(2).copied(), Some(0), "row 2 (spacer) -> agent 0");
-        assert_eq!(map.get(3).copied(), Some(1), "row 3 -> agent 1");
-        assert_eq!(map.get(4).copied(), Some(1), "row 4 -> agent 1");
-        assert_eq!(map.get(5).copied(), Some(1), "row 5 (spacer) -> agent 1");
-
-        // Line one carries the name; line two carries the state word.
-        let rendered: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(
-            rendered.contains("second-branch"),
-            "agent name renders on line one: {rendered}"
-        );
-        assert!(
-            rendered.contains("Idle"),
-            "state word renders on line two: {rendered}"
-        );
-
-        // A click on ANY of the second agent's three rows resolves to that agent.
-        let x = app.mouse_layout.left_list.x;
-        let y0 = app.mouse_layout.left_list.y;
-        assert_eq!(
-            app.mouse_target(x, y0 + 3),
-            Some(MouseTarget::LeftRow(1)),
-            "click on agent 1's name line",
-        );
-        assert_eq!(
-            app.mouse_target(x, y0 + 5),
-            Some(MouseTarget::LeftRow(1)),
-            "click on agent 1's spacer line",
-        );
-    }
-
-    #[test]
     fn selected_agent_gets_tinted_frame() {
         use crate::model::SessionStatus;
         use ratatui::Terminal;
@@ -921,35 +834,6 @@ mod tests {
 
     // -- The fullscreen raw-input path --
 
-    /// The divider grip is dux's (the mouse "dux wins" rule): when a divider
-    /// column overlaps the terminal rect, the resize drag wins over click
-    /// forwarding.
-    #[test]
-    fn windowed_divider_drag_wins_over_click_forwarding() {
-        let mut app = test_app(default_bindings());
-        install_mouse_forward_child(&mut app, "\\033[?1000h");
-        // Stretch the recorded terminal rect over the left divider column
-        // (center.x == 20 in the synthetic layout) so the two claims overlap.
-        app.mouse_layout.focused_term = Some(Rect::new(20, 1, 56, 16));
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, 5));
-
-        assert_eq!(
-            app.mouse_drag,
-            Some(DraggedDivider::Left),
-            "the divider grab must win"
-        );
-        assert_eq!(app.center_mouse_forward, None);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let rendered = forwarded_echo(&app);
-        assert!(
-            !rendered.contains("[<"),
-            "a divider grab must not also forward a click; got {rendered:?}"
-        );
-        // Clean up the drag so the Up arm does not persist pane widths.
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 20, 5));
-    }
-
     /// Middle and right buttons forward with their SGR codes (1 and 2).
     #[test]
     fn windowed_middle_and_right_clicks_forward_their_button_codes() {
@@ -1416,33 +1300,6 @@ mod tests {
             app.focused_tab_id(&session_id),
             focused_before,
             "clicking inside the maximized agent must not switch to {other_tab} through a stale tab rect"
-        );
-    }
-
-    /// The click-outside dismiss must keep working: it is the only way out of
-    /// the maximized surface with the mouse.
-    #[test]
-    fn click_outside_maximized_agent_still_minimizes() {
-        let mut app = test_app(default_bindings());
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        let mut terminal = test_terminal();
-        draw_frame(&mut app, &mut terminal);
-
-        let term = app
-            .mouse_layout
-            .focused_term
-            .expect("the maximized surface records its terminal area");
-        assert!(
-            term.x > 0,
-            "the maximized surface must leave a margin to click in"
-        );
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, term.y));
-
-        assert_eq!(
-            app.fullscreen_overlay,
-            FullscreenOverlay::None,
-            "a click outside the maximized agent still minimizes it"
         );
     }
 

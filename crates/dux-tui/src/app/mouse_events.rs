@@ -257,11 +257,14 @@ impl App {
 mod tests {
     use crate::app::mouse_events::DOUBLE_CLICK_THRESHOLD;
     use crate::app::test_support::*;
-    use crate::app::{CenterMode, FocusPane, FullscreenOverlay, InputTarget, MouseClickTarget};
+    use crate::app::{
+        CenterMode, DraggedDivider, FocusPane, FullscreenOverlay, InputTarget, MouseClickTarget,
+    };
     use crate::model::SessionSurface;
     use crate::pty::PtyClient;
     use crossterm::event::{MouseButton, MouseEventKind};
     use dux_core::ids::TabId;
+    use ratatui::layout::Rect;
 
     #[test]
     fn a_press_that_releases_where_it_landed_stays_a_plain_click() {
@@ -604,6 +607,76 @@ mod tests {
         assert!(
             second,
             "double-click on center pane (no item index) must work"
+        );
+    }
+    #[test]
+    fn mouse_journey_can_switch_focus_across_all_panes() {
+        let mut app = test_app(default_bindings());
+        install_mouse_layout(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 99, 0));
+        assert_eq!(app.focus, FocusPane::Files);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
+        assert_eq!(app.focus, FocusPane::Center);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        assert_eq!(app.focus, FocusPane::Left);
+    }
+
+    /// The divider grip is dux's (the mouse "dux wins" rule): when a divider
+    /// column overlaps the terminal rect, the resize drag wins over click
+    /// forwarding.
+    #[test]
+    fn windowed_divider_drag_wins_over_click_forwarding() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        // Stretch the recorded terminal rect over the left divider column
+        // (center.x == 20 in the synthetic layout) so the two claims overlap.
+        app.mouse_layout.focused_term = Some(Rect::new(20, 1, 56, 16));
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, 5));
+
+        assert_eq!(
+            app.mouse_drag,
+            Some(DraggedDivider::Left),
+            "the divider grab must win"
+        );
+        assert_eq!(app.center_mouse_forward, None);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let rendered = forwarded_echo(&app);
+        assert!(
+            !rendered.contains("[<"),
+            "a divider grab must not also forward a click; got {rendered:?}"
+        );
+        // Clean up the drag so the Up arm does not persist pane widths.
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 20, 5));
+    }
+
+    /// The click-outside dismiss must keep working: it is the only way out of
+    /// the maximized surface with the mouse.
+    #[test]
+    fn click_outside_maximized_agent_still_minimizes() {
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+
+        let term = app
+            .mouse_layout
+            .focused_term
+            .expect("the maximized surface records its terminal area");
+        assert!(
+            term.x > 0,
+            "the maximized surface must leave a margin to click in"
+        );
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, term.y));
+
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "a click outside the maximized agent still minimizes it"
         );
     }
 }

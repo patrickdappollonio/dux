@@ -1355,4 +1355,75 @@ mod tests {
             Some(5)
         );
     }
+    #[test]
+    fn agent_rows_render_two_lines_and_clicks_map_on_both() {
+        use crate::model::SessionStatus;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        // Two active agents: two 3-line rows (name, metadata, spacer), no Inactive
+        // tail, no scroll.
+        let mut second = app.engine.sessions[0].clone();
+        second.id = "session-2".to_string();
+        second
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .branch_name = "second-branch".to_string();
+        second.title = None;
+        app.engine.sessions.push(second);
+        let ids: Vec<String> = app.engine.sessions.iter().map(|s| s.id.clone()).collect();
+        for id in &ids {
+            app.engine.mark_session_status(id, SessionStatus::Active);
+        }
+        app.focus = FocusPane::Left;
+        app.rebuild_left_items();
+
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+
+        // Each agent occupies three consecutive rows in the click map.
+        let map = &app.mouse_layout.left_row_to_item;
+        assert_eq!(map.first().copied(), Some(0), "row 0 -> agent 0");
+        assert_eq!(map.get(1).copied(), Some(0), "row 1 -> agent 0");
+        assert_eq!(map.get(2).copied(), Some(0), "row 2 (spacer) -> agent 0");
+        assert_eq!(map.get(3).copied(), Some(1), "row 3 -> agent 1");
+        assert_eq!(map.get(4).copied(), Some(1), "row 4 -> agent 1");
+        assert_eq!(map.get(5).copied(), Some(1), "row 5 (spacer) -> agent 1");
+
+        // Line one carries the name; line two carries the state word.
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("second-branch"),
+            "agent name renders on line one: {rendered}"
+        );
+        assert!(
+            rendered.contains("Idle"),
+            "state word renders on line two: {rendered}"
+        );
+
+        // A click on ANY of the second agent's three rows resolves to that agent.
+        let x = app.mouse_layout.left_list.x;
+        let y0 = app.mouse_layout.left_list.y;
+        assert_eq!(
+            app.mouse_target(x, y0 + 3),
+            Some(MouseTarget::LeftRow(1)),
+            "click on agent 1's name line",
+        );
+        assert_eq!(
+            app.mouse_target(x, y0 + 5),
+            Some(MouseTarget::LeftRow(1)),
+            "click on agent 1's spacer line",
+        );
+    }
 }
