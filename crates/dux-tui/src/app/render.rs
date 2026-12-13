@@ -12903,11 +12903,11 @@ impl App {
                     Span::styled(label_padded, Style::default().add_modifier(Modifier::BOLD)),
                 ]);
                 spans.extend(runtime_context_spans(
-                    &format!("  {}", runtime.context),
+                    &runtime.context,
                     Style::default()
                         .fg(self.theme.hint_dim_desc_fg)
                         .add_modifier(Modifier::DIM),
-                    Style::default().fg(self.theme.runtime_context_value_fg),
+                    &self.theme,
                 ));
                 ListItem::new(Line::from(spans))
             })
@@ -15867,38 +15867,18 @@ fn render_single_line_cursor_input(
     }
 }
 
+/// A kill-list row's dimmed context after two spaces, each name a chip.
 fn runtime_context_spans(
-    context: &str,
+    context: &dux_core::prose::Prose,
     prose_style: Style,
-    quoted_style: Style,
+    theme: &Theme,
 ) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    let mut buf = String::new();
-    let mut in_quotes = false;
-
-    for ch in context.chars() {
-        if ch == '"' {
-            if in_quotes {
-                buf.push(ch);
-                spans.push(Span::styled(std::mem::take(&mut buf), quoted_style));
-                in_quotes = false;
-            } else {
-                if !buf.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut buf), prose_style));
-                }
-                buf.push(ch);
-                in_quotes = true;
-            }
-        } else {
-            buf.push(ch);
-        }
-    }
-
-    if !buf.is_empty() {
-        let style = if in_quotes { quoted_style } else { prose_style };
-        spans.push(Span::styled(buf, style));
-    }
-
+    let mut spans = vec![Span::styled("  ", prose_style)];
+    spans.extend(super::components::name_chip::prose_spans(
+        context,
+        prose_style,
+        theme,
+    ));
     spans
 }
 
@@ -23601,25 +23581,30 @@ mod tests {
     }
 
     #[test]
-    fn runtime_context_spans_highlight_quoted_values() {
+    fn runtime_context_spans_draw_each_name_as_a_chip() {
+        let theme = Theme::default_dark();
         let prose = Style::default().fg(Color::DarkGray);
-        let quoted = Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
-        let spans = runtime_context_spans(
-            "on agent \"foxy-basilisk\" under project \"http-server\"",
-            prose,
-            quoted,
-        );
+        let context = dux_core::prose::Prose::new()
+            .text("on agent ")
+            .name("foxy-basilisk")
+            .text(" under project ")
+            .name("http-server");
+        let spans = runtime_context_spans(&context, prose, &theme);
 
-        assert_eq!(spans.len(), 4);
-        assert_eq!(spans[0].content.as_ref(), "on agent ");
-        assert_eq!(spans[1].content.as_ref(), "\"foxy-basilisk\"");
-        assert_eq!(spans[2].content.as_ref(), " under project ");
-        assert_eq!(spans[3].content.as_ref(), "\"http-server\"");
-        assert_eq!(spans[0].style, prose);
-        assert_eq!(spans[1].style, quoted);
-        assert_eq!(spans[3].style, quoted);
+        let words: Vec<&str> = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(
+            words,
+            [
+                "  ",
+                "on agent ",
+                " foxy-basilisk ",
+                " under project ",
+                " http-server "
+            ]
+        );
+        assert_eq!(spans[1].style, prose);
+        assert_eq!(spans[2].style, theme.name_style());
+        assert_eq!(spans[4].style, theme.name_style());
     }
 
     #[test]

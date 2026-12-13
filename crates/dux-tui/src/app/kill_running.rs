@@ -498,7 +498,11 @@ mod tests {
                 assert_eq!(agent.label, "Codex");
                 assert_eq!(
                     agent.context,
-                    "on agent \"agent-branch\" under project \"demo\""
+                    dux_core::prose::Prose::new()
+                        .text("on agent ")
+                        .name("agent-branch")
+                        .text(" under project ")
+                        .name("demo")
                 );
 
                 let terminal = prompt
@@ -509,7 +513,11 @@ mod tests {
                 assert_eq!(terminal.label, "python");
                 assert_eq!(
                     terminal.context,
-                    "on agent \"agent-branch\" under project \"demo\""
+                    dux_core::prose::Prose::new()
+                        .text("on agent ")
+                        .name("agent-branch")
+                        .text(" under project ")
+                        .name("demo")
                 );
             }
             other => panic!("expected kill-running prompt, got {other:?}"),

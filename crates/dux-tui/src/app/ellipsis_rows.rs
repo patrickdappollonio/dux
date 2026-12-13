@@ -109,7 +109,7 @@ fn the_kill_running_list_cuts_a_wide_label_and_keeps_the_context_column_aligned(
         id: RuntimeTargetId::Terminal(id.to_string()),
         kind: KillableRuntimeKind::Terminal,
         label: label.to_string(),
-        context: context.to_string(),
+        context: dux_core::prose::Prose::new().text(context),
         search_text: label.to_string(),
     };
     app.prompt = PromptState::KillRunning(KillRunningPrompt {

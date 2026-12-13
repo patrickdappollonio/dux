@@ -1603,7 +1603,7 @@ pub(crate) struct KillableRuntime {
     pub(crate) id: RuntimeTargetId,
     pub(crate) kind: KillableRuntimeKind,
     pub(crate) label: String,
-    pub(crate) context: String,
+    pub(crate) context: dux_core::prose::Prose,
     pub(crate) search_text: String,
 }
 

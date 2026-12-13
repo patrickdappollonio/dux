@@ -399,7 +399,6 @@ pub(crate) struct Theme {
     pub diff_excluded_fg: Color,
     pub diff_stat_add_fg: Color,
     pub diff_stat_remove_fg: Color,
-    pub runtime_context_value_fg: Color,
     pub nudge_border: Color,
     pub tip_pill_fg: Color,
     pub tip_pill_bg: Color,
@@ -613,7 +612,6 @@ fn register_dux_defaults(theme: &mut OpalineTheme) {
     theme.register_default_token("dux.input_label_fg", text_primary);
 
     // Misc UI surfaces
-    theme.register_default_token("dux.runtime_context_value_fg", info);
     theme.register_default_token("dux.nudge_border", warning);
     theme.register_default_token("dux.tip_pill_fg", text_primary);
     theme.register_default_token("dux.tip_pill_bg", bg_highlight);
@@ -773,7 +771,6 @@ impl Theme {
             diff_excluded_fg: pick("dux.diff_excluded_fg"),
             diff_stat_add_fg: pick("dux.diff_stat_add_fg"),
             diff_stat_remove_fg: pick("dux.diff_stat_remove_fg"),
-            runtime_context_value_fg: pick("dux.runtime_context_value_fg"),
             nudge_border: pick("dux.nudge_border"),
             tip_pill_fg: pick("dux.tip_pill_fg"),
             tip_pill_bg: pick("dux.tip_pill_bg"),
@@ -1287,7 +1284,6 @@ mod tests {
             diff_excluded_fg: Color::Rgb(140, 140, 140),
             diff_stat_add_fg: Color::Green,
             diff_stat_remove_fg: Color::Red,
-            runtime_context_value_fg: Color::Rgb(125, 150, 160),
             nudge_border: Color::Rgb(180, 150, 50),
             tip_pill_fg: Color::Rgb(180, 180, 180),
             tip_pill_bg: Color::Rgb(70, 50, 120),
@@ -1403,7 +1399,6 @@ mod tests {
         assert_field!(diff_excluded_fg);
         assert_field!(diff_stat_add_fg);
         assert_field!(diff_stat_remove_fg);
-        assert_field!(runtime_context_value_fg);
         assert_field!(nudge_border);
         assert_field!(tip_pill_fg);
         assert_field!(tip_pill_bg);

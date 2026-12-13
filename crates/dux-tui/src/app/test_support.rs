@@ -1474,7 +1474,7 @@ pub(crate) fn sample_runtime(
         id,
         kind,
         label: label.to_string(),
-        context: context.to_string(),
+        context: dux_core::prose::Prose::new().text(context),
         search_text: format!("{label} {context}"),
     }
 }

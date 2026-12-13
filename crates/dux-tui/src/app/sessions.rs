@@ -38,6 +38,7 @@ use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::model::TerminalOwner;
 use dux_core::project_browser::{AddPathProbe, RepositoryProbe, leading_branch_for_project};
+use dux_core::prose::Prose;
 use dux_core::worker::ReviewCopyConsent;
 use dux_core::worker::{
     AgentLaunchKind, AgentLaunchRequest, BranchWarningKind, CreateAgentBranchInspection,
@@ -5706,7 +5707,7 @@ impl App {
             let search_text = format!(
                 "{} {} {} {}",
                 label,
-                context,
+                context.plain(),
                 terminal.label,
                 KillableRuntimeKind::Terminal.noun()
             );
@@ -5721,12 +5722,12 @@ impl App {
 
         runtimes.sort_by(|a, b| {
             (
-                a.context.to_lowercase(),
+                a.context.plain().to_lowercase(),
                 a.kind.noun(),
                 a.label.to_lowercase(),
             )
                 .cmp(&(
-                    b.context.to_lowercase(),
+                    b.context.plain().to_lowercase(),
                     b.kind.noun(),
                     b.label.to_lowercase(),
                 ))
@@ -5754,12 +5755,11 @@ impl App {
             if main_running {
                 let provider_name = session.provider.as_str();
                 let label = Self::title_case_word(provider_name);
-                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
-                let context = format!("on agent \"{agent_name}\" under project \"{project_name}\"");
+                let context = Self::agent_runtime_context(&agent_name, &project_name);
                 let search_text = format!(
                     "{} {} {} {} {}",
                     label,
-                    context,
+                    context.plain(),
                     provider_name,
                     agent_name,
                     KillableRuntimeKind::Agent.noun()
@@ -5784,13 +5784,11 @@ impl App {
                 };
                 let tab_provider = tab.provider.as_str();
                 let tab_label = format!("{} tab", Self::title_case_word(tab_provider));
-                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
-                let tab_context =
-                    format!("on agent \"{agent_name}\" under project \"{project_name}\"");
+                let tab_context = Self::agent_runtime_context(&agent_name, &project_name);
                 let tab_search = format!(
                     "{} {} {} {} {} tab",
                     tab_label,
-                    tab_context,
+                    tab_context.plain(),
                     tab_provider,
                     agent_name,
                     KillableRuntimeKind::Agent.noun()
@@ -5806,9 +5804,17 @@ impl App {
         }
     }
 
+    fn agent_runtime_context(agent_name: &str, project_name: &str) -> Prose {
+        Prose::new()
+            .text("on agent ")
+            .name(agent_name)
+            .text(" under project ")
+            .name(project_name)
+    }
+
     /// Where a terminal in the kill overlay lives, in the words its sidebar row
     /// uses.
-    fn terminal_runtime_context(&self, terminal: &CompanionTerminal) -> String {
+    fn terminal_runtime_context(&self, terminal: &CompanionTerminal) -> Prose {
         match &terminal.owner {
             TerminalOwner::Session(session_id) => {
                 let (project_name, session_label) = self
@@ -5825,8 +5831,7 @@ impl App {
                             )
                         },
                     );
-                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
-                format!("on agent \"{session_label}\" under project \"{project_name}\"")
+                Self::agent_runtime_context(&session_label, &project_name)
             }
             TerminalOwner::Project(project_id) => {
                 let project_name = self
@@ -5835,15 +5840,16 @@ impl App {
                     .iter()
                     .find(|project| project.id == *project_id)
                     .map_or_else(|| project_id.clone(), |project| project.name.clone());
-                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
-                format!("at the repo root of project \"{project_name}\"")
+                Prose::new()
+                    .text("at the repo root of project ")
+                    .name(project_name)
             }
             // No owner to name, so the kill overlay says where it is instead,
             // which is the same thing its sidebar row says.
-            TerminalOwner::Standalone => format!(
+            TerminalOwner::Standalone => Prose::new().text(format!(
                 "standalone, in {}",
                 dux_core::home_path::shorten_home(terminal.client.spawn_dir())
-            ),
+            )),
         }
     }
 
@@ -14940,7 +14946,7 @@ mod tests {
             id: RuntimeTargetId::Agent("a".to_string()),
             kind: KillableRuntimeKind::Agent,
             label: "agent".to_string(),
-            context: "in /tmp/worktree".to_string(),
+            context: Prose::new().text("in /tmp/worktree"),
             search_text: "agent".to_string(),
         };
         app.prompt = PromptState::KillRunning(KillRunningPrompt {

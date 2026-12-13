@@ -674,7 +674,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                             id: RuntimeTargetId::Agent(label.clone()),
                             kind: KillableRuntimeKind::Agent,
                             label: label.clone(),
-                            context: "project".to_string(),
+                            context: dux_core::prose::Prose::new().text("project"),
                             search_text: label.clone(),
                         })
                         .collect(),
