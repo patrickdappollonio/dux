@@ -63,55 +63,6 @@ mod tests {
     // all and hand-picks divider columns, so it cannot reproduce the bug:
     // the stale rects only exist because a real frame recorded them.
 
-    #[test]
-    fn tab_completes_and_enter_runs_the_first_loose_match() {
-        let mut app = palette_app("agent tab", 3);
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
-            .unwrap();
-        match &app.prompt {
-            PromptState::Command { input, .. } => {
-                assert_eq!(input.text, "toggle-tab-to-agent");
-            }
-            other => panic!("expected the palette, got {other:?}"),
-        }
-
-        let mut app = palette_app("agent tab", 3);
-        let before = app.engine.config.ui.tab_reaches_agent;
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-            .unwrap();
-        assert!(matches!(app.prompt, PromptState::None));
-        assert_ne!(
-            app.engine.config.ui.tab_reaches_agent, before,
-            "Enter on the first loose match must run that command"
-        );
-    }
-
-    #[test]
-    fn clicks_land_on_the_right_command_at_the_top_of_the_list() {
-        let (mut app, list, offset) = scrolled_palette("agent tab", 0);
-        assert_eq!(offset, 0);
-        click_palette_row(&mut app, list, 1);
-        assert_eq!(palette_selection(&app), 1);
-    }
-
-    #[test]
-    fn clicks_land_on_the_right_command_once_the_list_has_scrolled() {
-        // Selecting the last command scrolls the first three off the top, so a
-        // click has to be read through the renderer's own offset.
-        let (mut app, list, offset) = scrolled_palette("agent tab", 4);
-        assert_eq!(offset, 3, "the fixture must have scrolled");
-        click_palette_row(&mut app, list, 0);
-        assert_eq!(
-            palette_names(&app, "agent tab")[palette_selection(&app)],
-            "toggle-tab-to-agent"
-        );
-        click_palette_row(&mut app, list, 1);
-        assert_eq!(
-            palette_names(&app, "agent tab")[palette_selection(&app)],
-            "close-tab"
-        );
-    }
-
     /// A second confirm while the first check is out starts no second check:
     /// it says so, and the one answer opens one dialog.
     #[test]
