@@ -240,9 +240,12 @@ impl Remotes {
         if self.remotes.contains_key(name) {
             return Err(CliError::new(
                 Exit::Failed,
-                format!(
-                    "a remote named {name} is already saved; remove it first with \"dux remote rm {name}\""
-                ),
+                crate::prose::Prose::new()
+                    .text(format!(
+                        "a remote named {name} is already saved; remove it first with "
+                    ))
+                    .quoted(format!("dux remote rm {name}"))
+                    .plain(),
             ));
         }
         let url = checked_url(url, plain_http, local)?;

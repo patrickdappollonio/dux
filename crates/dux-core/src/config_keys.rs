@@ -737,12 +737,15 @@ fn prepare_provider(doc: &mut DocumentMut, path: &[String]) -> Result<()> {
         if field == "command" {
             return Ok(());
         }
-        // backtick-ok: a refusal of `dux config set`, printed by the command
-        // line.
         anyhow::bail!(
-            "providers.{name} is not a provider dux knows, so it needs a command first: run \
-             `dux config set providers.{name}.command <command>`, then set {field}. Nothing was \
-             written."
+            crate::prose::Prose::new()
+                .text(format!(
+                    "providers.{name} is not a provider dux knows, so it needs a command first: \
+                     run "
+                ))
+                .quoted(format!("dux config set providers.{name}.command <command>"))
+                .text(format!(", then set {field}. Nothing was written."))
+                .plain()
         );
     };
     let text = toml::to_string(&shipped).context("failed to render the provider's defaults")?;

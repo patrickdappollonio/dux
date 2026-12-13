@@ -80,11 +80,15 @@ pub fn pin_after_login(
     {
         return Err(CliError::new(
             Exit::Failed,
-            format!(
-                "{name} ({}) became a different dux during the sign-in, so the sign-in was not \
-                 kept; run \"dux remote login {name}\" again",
-                remote.url
-            ),
+            crate::prose::Prose::new()
+                .text(format!(
+                    "{name} ({}) became a different dux during the sign-in, so the sign-in was \
+                     not kept; run ",
+                    remote.url
+                ))
+                .quoted(format!("dux remote login {name}"))
+                .text(" again")
+                .plain(),
         ));
     }
     Ok(after.instance)

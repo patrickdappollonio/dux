@@ -234,7 +234,11 @@ fn plan_add(
     refuse_taken(
         view,
         name,
-        &format!("change it with \"dux providers edit {name}\"."),
+        &crate::prose::Prose::new()
+            .text("change it with ")
+            .quoted(format!("dux providers edit {name}"))
+            .text(".")
+            .plain(),
     )?;
     let mut new = WireProviderSettings {
         command: String::new(),

@@ -549,7 +549,11 @@ impl Client {
             if let Some(why) = why {
                 return Err(self.error(
                     Exit::Failed,
-                    format!("{why}\nRun \"dux remote login {name}\" to use it."),
+                    crate::prose::Prose::new()
+                        .text(format!("{why}\nRun "))
+                        .quoted(format!("dux remote login {name}"))
+                        .text(" to use it.")
+                        .plain(),
                 ));
             }
         }
@@ -642,7 +646,10 @@ fn driven(sentence: &str) -> CliError {
 fn login_needed(name: &str) -> CliError {
     CliError::new(
         Exit::PasswordNeeded,
-        format!("{name} asks for its password; run \"dux remote login {name}\""),
+        crate::prose::Prose::new()
+            .text(format!("{name} asks for its password; run "))
+            .quoted(format!("dux remote login {name}"))
+            .plain(),
     )
 }
 
@@ -837,6 +844,7 @@ fn dux_plain_quote(reply: &Response) -> Option<String> {
 
 pub(crate) fn append_said(sentence: String, reply: &Response) -> String {
     match short_plain_quote(reply) {
+        // quote-ok: the quoted words are what the remote answered, not a name.
         Some(said) => format!("{sentence} It said: \"{}\".", said.trim_end_matches('.')),
         None => sentence,
     }

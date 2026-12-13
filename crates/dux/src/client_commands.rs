@@ -341,10 +341,16 @@ fn remote_add(
         saved.add(name, url, plain_http)?;
         Ok(saved.get(name)?.url.clone())
     })?;
-    Ok(line(&format!(
-        "Saved remote {name} ({url}). Use it with --remote {name}, or make it the default \
-         with \"dux remote default {name}\"."
-    )))
+    Ok(line(
+        &dux_core::prose::Prose::new()
+            .text(format!(
+                "Saved remote {name} ({url}). Use it with --remote {name}, or make it the \
+                 default with "
+            ))
+            .quoted(format!("dux remote default {name}"))
+            .text(".")
+            .plain(),
+    ))
 }
 
 fn remote_rm(root: &std::path::Path, name: &str) -> Result<String, CliError> {
@@ -453,7 +459,10 @@ fn named_or_selected(
     .ok_or_else(|| {
         CliError::new(
             Exit::Usage,
-            format!("name the remote: \"dux remote {verb} <name>\""),
+            dux_core::prose::Prose::new()
+                .text("name the remote: ")
+                .quoted(format!("dux remote {verb} <name>"))
+                .plain(),
         )
     })
 }
