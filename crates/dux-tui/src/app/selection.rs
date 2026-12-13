@@ -1053,4 +1053,198 @@ mod tests {
             "the picker's copy read the rows kept at the body's width"
         );
     }
+    /// A drag in the fullscreen startup log that is scrolled down highlights
+    /// and copies the lines under the pointer, not the log's first lines.
+    #[test]
+    fn startup_log_fullscreen_drag_while_scrolled_copies_the_drawn_lines() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: (0..40)
+                .map(|index| format!("line {index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            scroll_offset: 10,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        // Highlighted on screen, not only copied: the drag covers line 10 to
+        // line 12, so those drawn rows wear the selection background and the
+        // rows below them do not.
+        let highlighted = render_at(&mut app, 120, 24);
+        for row in 0..usize::from(body.height) {
+            let line = 10 + row;
+            let y = body.y + u16::try_from(row).expect("a drawn row fits");
+            assert_eq!(
+                highlighted[(body.x, y)].bg == app.theme.selection_bg,
+                (10..=12).contains(&line),
+                "row {y} draws line {line}, highlighted only inside the drag"
+            );
+        }
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "line 10\nline 11\nline 12",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// Drag over the first three rows drawn in `body`, checking that exactly
+    /// those rows are highlighted, then release, which copies them.
+    fn drag_over_the_first_three_drawn_rows(app: &mut App, body: Rect) {
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            body.x,
+            body.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        let highlighted = render_at(app, 120, 40);
+        for row in 0..body.height {
+            assert_eq!(
+                highlighted[(body.x, body.y + row)].bg == app.theme.selection_bg,
+                row <= 2,
+                "drawn row {row} is highlighted only inside the drag"
+            );
+        }
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            body.x + body.width.saturating_sub(1),
+            body.y + 2,
+        ));
+        drain_until(app, "startup command log clipboard copy status", |app| {
+            app.status.text() == "Startup command log text copied to clipboard."
+        });
+    }
+
+    /// In the fullscreen startup log scrolled past its 65,535th row, a drag
+    /// highlights and copies the lines drawn under it.
+    #[test]
+    fn a_drag_in_the_fullscreen_log_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+        let body = app.mouse_layout.focused_term.expect("log body");
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "log line 69000\nlog line 69001\nlog line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
+
+    /// The same drag in the startup-log dialog's output body.
+    #[test]
+    fn a_drag_in_the_log_dialog_past_the_u16_rows_selects_the_drawn_lines() {
+        static COPIED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        fn record(text: &str) -> anyhow::Result<()> {
+            let mut copied = COPIED
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the test's clipboard lock is poisoned"))?;
+            *copied = text.to_string();
+            Ok(())
+        }
+
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(record);
+        app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
+            return_to: None,
+            scope_label: "project \"demo\"".to_string(),
+            entries: Vec::new(),
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            content: long_startup_log("output line"),
+            scroll_offset: PAST_THE_U16_ROWS.1,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            focus: StartupCommandLogFocus::List,
+        });
+        render_at(&mut app, 120, 40);
+        let OverlayMouseLayout::StartupCommandLogs { body, .. } = app.overlay_layout.active else {
+            panic!("expected the startup command logs layout");
+        };
+
+        drag_over_the_first_three_drawn_rows(&mut app, body);
+
+        assert_eq!(
+            COPIED.lock().expect("the test's clipboard lock").as_str(),
+            "output line 69000\noutput line 69001\noutput line 69002",
+            "the copy is the lines drawn under the drag"
+        );
+    }
 }

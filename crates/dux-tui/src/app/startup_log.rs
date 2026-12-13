@@ -2510,4 +2510,81 @@ mod tests {
         app.mouse_layout.focused_term = Some(Rect::new(0, 0, 80, 20));
         app
     }
+    /// Choosing an older run swaps the preview. The read is off-thread, so the
+    /// selection moves immediately and the content follows.
+    #[test]
+    fn moving_the_picker_selection_previews_the_older_run() {
+        let mut app = test_app(default_bindings());
+        seed_two_startup_runs(&app);
+        app.open_startup_command_logs().expect("open logs");
+        drain_until(&mut app, "startup command logs picker to open", |app| {
+            matches!(app.prompt, PromptState::StartupCommandLogs(_))
+        });
+
+        tap(&mut app, KeyCode::Down);
+        assert_eq!(
+            startup_logs_prompt(&app).selected,
+            1,
+            "the selection moves without waiting on the disk"
+        );
+        drain_until(&mut app, "older startup log preview", |app| {
+            startup_logs_prompt(app).content == "old log"
+        });
+        assert_eq!(startup_logs_prompt(&app).content, "old log");
+    }
+
+    /// Paging down the fullscreen startup log a page at a time reaches the last
+    /// line of a log longer than 65,535 wrapped rows.
+    #[test]
+    fn paging_the_fullscreen_log_past_the_u16_rows_reaches_its_last_line() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(crate::app::StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: long_startup_log("log line"),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        render_at(&mut app, 120, 40);
+
+        // Paging until the view stops moving: the loop ends on its own either way.
+        for _ in 0..=PAST_THE_U16_ROWS.0 {
+            let before = app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset;
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .expect("the page key");
+            if app
+                .startup_log_viewer
+                .as_ref()
+                .expect("viewer")
+                .scroll_offset
+                == before
+            {
+                break;
+            }
+        }
+
+        let drawn = render_at(&mut app, 120, 40);
+        let shown = (0..drawn.area.height)
+            .map(|y| {
+                (0..drawn.area.width)
+                    .map(|x| drawn[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shown.contains(&format!("log line {}", PAST_THE_U16_ROWS.0 - 1)),
+            "paging must reach the log's last line: {shown}"
+        );
+    }
 }
