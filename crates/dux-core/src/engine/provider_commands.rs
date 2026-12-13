@@ -70,7 +70,12 @@ pub struct ProviderCommandProbe {
     generation: u64,
     /// When the latest look was dispatched, which the interval counts from.
     last_probe_at: Option<Instant>,
+    /// Whether the look still running was already reported as stuck.
+    stuck_logged: bool,
 }
+
+/// A look that runs this long without the interval being longer is stuck.
+const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
 
 impl ProviderCommandProbe {
     /// The commands whose last answer was "not found", sorted.
@@ -121,6 +126,7 @@ impl Engine {
     /// tick supplies the clock and the work runs on a worker.
     pub fn poll_provider_command_schedule(&mut self) {
         let interval = Duration::from_secs(u64::from(self.config.ui.provider_probe_interval_secs));
+        self.log_stuck_provider_command_check(interval);
         let interval_due = !interval.is_zero()
             && self
                 .provider_commands
@@ -129,6 +135,29 @@ impl Engine {
         if interval_due || self.provider_commands_changed_since_look() {
             self.spawn_provider_command_check();
         }
+    }
+
+    /// Write one line to `dux.log` when the running look has outlasted four
+    /// intervals, and at least a minute; a later tick of the same look is silent.
+    fn log_stuck_provider_command_check(&mut self, interval: Duration) {
+        if self.provider_commands.stuck_logged
+            || !self.is_in_flight(&InFlightKey::ProviderCommandCheck)
+        {
+            return;
+        }
+        let Some(started) = self.provider_commands.last_probe_at else {
+            return;
+        };
+        let limit = (interval * 4).max(STUCK_LOOK_FLOOR);
+        if started.elapsed() < limit {
+            return;
+        }
+        self.provider_commands.stuck_logged = true;
+        crate::logger::warn(&format!(
+            "the provider command look has been running for {} seconds without an answer; \
+             no new look starts until it ends, so provider warnings may be out of date",
+            started.elapsed().as_secs()
+        ));
     }
 
     /// Whether the configured commands and the commands the last look covered
@@ -165,11 +194,13 @@ impl Engine {
             .collect();
         self.provider_commands.generation = self.provider_commands.generation.wrapping_add(1);
         self.provider_commands.last_probe_at = Some(Instant::now());
+        self.provider_commands.stuck_logged = false;
         self.provider_commands.covered.clone_from(&commands);
         let generation = self.provider_commands.generation;
-        // An unspawnable worker clears the key at once and the next tick looks
-        // again; a panicking one reports an empty answer, which clears the key
-        // and the warnings until the next look.
+        // The generation, stamp and covered set are already recorded, so an
+        // unspawnable worker is looked for again only when the interval passes
+        // or a configured command changes; a panicking one reports an empty
+        // answer, which clears the key and the warnings until the next look.
         let _spawned = self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "provider-command-check".into(),
@@ -427,6 +458,36 @@ mod tests {
 
         assert_eq!(engine.provider_commands.generation, first);
         assert_eq!(finished_looks(&engine, Duration::from_millis(500)), 1);
+    }
+
+    #[test]
+    fn a_look_that_never_returns_is_logged_once_and_not_every_tick() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.clear();
+        engine.config.ui.provider_probe_interval_secs = 30;
+        configure(&mut engine, "mine", &dir.path().join("absent"), None);
+        engine.spawn_provider_command_check();
+
+        let ((), quiet) =
+            crate::logger::capture_for_test(|| engine.poll_provider_command_schedule());
+        assert!(
+            quiet.is_empty(),
+            "a look just started is not stuck: {quiet:?}"
+        );
+
+        engine.provider_commands.last_probe_at =
+            Instant::now().checked_sub(Duration::from_secs(600));
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.poll_provider_command_schedule();
+            engine.poll_provider_command_schedule();
+        });
+        assert_eq!(lines.len(), 1, "one line per stuck look: {lines:?}");
+        assert!(
+            lines[0].contains("provider command look"),
+            "the line says what is stuck: {}",
+            lines[0]
+        );
     }
 
     #[test]

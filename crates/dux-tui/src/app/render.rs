@@ -3999,6 +3999,29 @@ impl App {
                 Style::default(),
             );
         }
+
+        // Under the block, where the stopped agent's start key is the next
+        // thing a person reaches for.
+        if let Some(warning) = self.stopped_tab_warning() {
+            let top = y + block_height + 1;
+            let bottom = area.y + area.height;
+            let width = area.width.saturating_sub(2);
+            let line = Line::from(prose_spans(
+                &warning,
+                Style::default().fg(self.theme.warning_fg),
+                &self.theme,
+            ));
+            let lines = wrap_styled_lines(&[line], usize::from(width));
+            let height = u16::try_from(lines.len())
+                .unwrap_or(u16::MAX)
+                .min(bottom.saturating_sub(top));
+            render_centered_lines(
+                frame.buffer_mut(),
+                Rect::new(area.x + 1, top, width, height),
+                &lines,
+                Style::default(),
+            );
+        }
     }
 
     fn render_terminal_placeholder(

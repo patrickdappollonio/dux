@@ -173,8 +173,11 @@ tap it, or reach the row with the keyboard and the tooltip names the command and
 row, a menu item or a button, and pressing it never triggers the row's action. In the
 **Edit agent providers…** list the same sentence also sits under the **Command** field of
 the selected provider. In the terminal UI a picker row carries the command followed by
-"not found", and adds the install hint when the row has room for it; the cards and
-prompts carry the whole sentence.
+"not found", adds the install hint when the row has room for it, and the step that
+confirms a new agent shows the same short note. The whole sentence appears on the cards
+that offer to start a stopped tab or agent, including the screen of a stopped agent, and
+in the status line when a tab is added with no picker because only one provider is
+configured.
 
 It is a warning only. The provider stays selectable, and launching it fails the way it
 always has, with the install hint. A provider whose command is found shows nothing extra.

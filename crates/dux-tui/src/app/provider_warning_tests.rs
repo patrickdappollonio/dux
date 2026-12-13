@@ -101,6 +101,11 @@ fn requests_that_name_a_new_agent(
     let project = app.engine.projects[0].clone();
     let mut source = app.engine.sessions[0].clone();
     source.provider = dux_core::model::ProviderKind::new(provider);
+    // The fork's own project defaults to the other provider, so a prompt that
+    // says `provider` for it is reading the fork source's.
+    let mut fork_project = project.clone();
+    fork_project.default_provider =
+        dux_core::model::ProviderKind::new(if provider == "gone" { "here" } else { "gone" });
     vec![
         (
             "new agent",
@@ -116,7 +121,7 @@ fn requests_that_name_a_new_agent(
         (
             "fork agent",
             CreateAgentRequest::ForkSession {
-                project: project.clone(),
+                project: fork_project,
                 source_session: Box::new(source),
                 source_label: "agent".to_string(),
                 custom_name: None,
@@ -261,4 +266,75 @@ fn a_provider_row_carries_the_install_hint_when_it_has_room_and_keeps_the_note_w
     let row = row_of(&narrow, "gone");
     assert!(marked(row), "{row}");
     assert!(!row.contains("get-gone-from-the-shop"), "{row}");
+}
+
+#[test]
+fn the_logo_screen_of_a_stopped_agent_warns_of_a_missing_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_that_has_looked(dir.path());
+    app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("gone");
+    app.selected_left = 1;
+    let text = screen(&render_at(&mut app, 160, 50));
+    assert!(
+        app.welcome_logo.visible,
+        "the logo screen is not shown:\n{text}"
+    );
+    assert!(text.contains("dux-no-such-provider-cli"), "{text}");
+    assert!(text.contains("not installed or was not detected"), "{text}");
+}
+
+#[test]
+fn the_logo_screen_of_a_stopped_agent_is_quiet_when_its_command_is_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_that_has_looked(dir.path());
+    app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("here");
+    app.selected_left = 1;
+    let text = screen(&render_at(&mut app, 160, 50));
+    assert!(
+        app.welcome_logo.visible,
+        "the logo screen is not shown:\n{text}"
+    );
+    assert!(
+        !text.contains("not installed or was not detected"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_new_tab_made_without_a_picker_still_starts_and_tells_of_a_missing_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_that_has_looked(dir.path());
+    app.selected_left = 1;
+    app.engine.config.providers.commands.shift_remove("here");
+    let tabs = app.engine.agent_tabs.len();
+    app.open_new_tab_provider_prompt().expect("open the tab");
+
+    assert!(
+        matches!(app.prompt, PromptState::None),
+        "no picker is shown"
+    );
+    assert_eq!(app.engine.agent_tabs.len(), tabs + 1, "the tab is created");
+    let status = app.status.text();
+    assert!(status.contains("dux-no-such-provider-cli"), "{status}");
+    assert!(
+        status.contains("not installed or was not detected"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_new_tab_made_without_a_picker_says_nothing_of_a_command_that_is_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_that_has_looked(dir.path());
+    app.selected_left = 1;
+    app.engine.config.providers.commands.shift_remove("gone");
+    app.open_new_tab_provider_prompt().expect("open the tab");
+
+    assert!(
+        !app.status
+            .text()
+            .contains("not installed or was not detected"),
+        "{}",
+        app.status.text()
+    );
 }
