@@ -2,7 +2,7 @@
 
 ## Where code goes
 
-- `src/app/` splits the TUI into files that each hold an `impl App` block for one concern: `mod.rs` (the `App` struct, types, enums, bootstrap, run loop; read it first), `input.rs` (keys and mouse), `render.rs` (drawing), `sessions.rs` (project and agent CRUD), `workers.rs` (background threads).
+- `src/app/` splits the TUI into files that each hold an `impl App` block for one concern: `mod.rs` (the `App` struct, types, enums, bootstrap, run loop; read it first), `keys.rs` (key routing), `mouse_events.rs` (mouse routing), `prompt_router.rs` (keys and clicks inside dialogs), with one file per input concern beside them, `render.rs` (drawing), `sessions.rs` (project and agent CRUD), `workers.rs` (background threads).
 - A new method goes in the file of its concern; a new type or enum goes beside the one concern that uses it, or in `mod.rs` when several do; a concern that grows past about 200 lines gets its own file with an `impl App` block that imports what it uses by name (`use super::*;` only inside `mod tests`).
 - Keep a change to one submodule where possible.
 
