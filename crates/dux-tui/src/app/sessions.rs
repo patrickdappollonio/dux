@@ -19688,10 +19688,16 @@ mod tests {
             .collect()
     }
 
-    fn assert_named_as_a_chip(flows: Vec<(&'static str, Vec<String>, Vec<String>)>, name: &str) {
+    /// Every flow's busy names `name` as a chip, and so does its final unless the
+    /// flow is in `final_names_nothing`.
+    fn assert_named_as_a_chip(
+        flows: Vec<(&'static str, Vec<String>, Vec<String>)>,
+        name: &str,
+        final_names_nothing: &[&str],
+    ) {
         for (what, busy, last) in flows {
             assert_eq!(busy, [name], "{what}: the busy");
-            if !(name == "gone-project" && what == "config failed") {
+            if !final_names_nothing.contains(&what) {
                 assert_eq!(last, [name], "{what}: the final");
             }
         }
@@ -19706,6 +19712,7 @@ mod tests {
                     .expect("asked for");
             }),
             &name,
+            &[],
         );
         assert_named_as_a_chip(
             persist_sentences_chips(|app, project| {
@@ -19716,6 +19723,7 @@ mod tests {
                 app.apply_change_project_default_provider_now();
             }),
             &name,
+            &[],
         );
         for command in ["", "make build"] {
             assert_named_as_a_chip(
@@ -19727,6 +19735,7 @@ mod tests {
                     app.apply_configure_startup_command().expect("asked for");
                 }),
                 &name,
+                &[],
             );
         }
         assert_named_as_a_chip(
@@ -19738,6 +19747,7 @@ mod tests {
                 app.apply_configure_project_env().expect("asked for");
             }),
             &name,
+            &[],
         );
         assert_named_as_a_chip(
             persist_sentences_chips(|app, _| {
@@ -19746,6 +19756,7 @@ mod tests {
                 app.run_remove_project(&project).expect("asked for");
             }),
             "gone-project",
+            &["config failed"],
         );
     }
 
@@ -19942,21 +19953,28 @@ mod tests {
             "the project is a chip: {refusal:?}"
         );
 
-        let op = app.startup_rerun_op("fix-it", &project.name);
-        let busy = op.pending_status();
-        assert!(busy.message.contains("fix-it"), "{busy:?}");
-        let names = |status: dux_core::engine::StatusUpdate| -> Vec<String> {
-            status
-                .segments
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|segment| match segment {
-                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name),
-                    dux_core::prose::ProseSegment::Text(_) => None,
-                })
-                .collect()
-        };
-        assert_eq!(names(busy), ["fix-it".to_string()]);
+        let mut app = app;
+        for (what, result) in [
+            ("completed", Ok(())),
+            (
+                "failed",
+                Err(dux_core::status_text::StatusText::plain("it exited 1")),
+            ),
+        ] {
+            let op = app.startup_rerun_op("fix-it", &project.name);
+            let pending = app.engine.begin_status_op(&op);
+            app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+            assert_eq!(
+                crate::app::test_support::status_chip_names(&app, "the rerun's busy"),
+                ["fix-it"]
+            );
+            app.apply_reaction(op.resolve(&result).into_reaction());
+            assert_eq!(
+                crate::app::test_support::status_chip_names(&app, what),
+                std::slice::from_ref(&project.name),
+                "the rerun's ending when it {what}"
+            );
+        }
     }
 
     fn clipboard_fail(_: &str) -> anyhow::Result<()> {
