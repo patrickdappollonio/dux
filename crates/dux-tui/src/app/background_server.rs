@@ -1140,7 +1140,7 @@ pub(crate) mod tests {
         change_in_service: Option<EngineChange>,
         /// The same, made the next time a reaction is handed over, standing in
         /// for a follow-up the fanout runs (a browser's delete finishing).
-        change_in_fanout: Option<EngineChange>,
+        pub(crate) change_in_fanout: Option<EngineChange>,
         /// Turn `ui.show_changes_pane` off in the engine's config the next time
         /// `service` runs, standing in for a browser saving that preference.
         hide_changes_pane: bool,

@@ -2437,6 +2437,9 @@ impl Engine {
         let core = self.wire_to_command(pending)?;
         self.declined = None;
         let reaction = self.apply(core)?;
+        if let EventReaction::BeginDeleteSessionView(view) = &reaction {
+            self.note_look_asked_by_browser(&view.session_id);
+        }
         let declined = self.declined.take();
         let mut status = wire_status_from_reaction(&reaction);
         if status.is_none() {
@@ -4889,11 +4892,22 @@ impl Engine {
     /// Drive a delete reaction to completion, used by `apply_wire` and the web actor's worker
     /// drain, so deletions finish without a view layer. Non-delete reactions return `[]`.
     pub fn drive_delete_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
+        self.drive_delete_followup_begun_by(reaction, &|_| true)
+    }
+
+    /// [`Self::drive_delete_followup`], carrying on only the deletes `begins_here`
+    /// takes: the others are carried on by the surface that asked for them.
+    pub fn drive_delete_followup_begun_by(
+        &mut self,
+        reaction: &EventReaction,
+        begins_here: &dyn Fn(&crate::engine::BeginDeleteSessionView) -> bool,
+    ) -> Vec<WireStatus> {
         match reaction {
             EventReaction::Multi(items) => items
                 .iter()
-                .flat_map(|item| self.drive_delete_followup(item))
+                .flat_map(|item| self.drive_delete_followup_begun_by(item, begins_here))
                 .collect(),
+            EventReaction::BeginDeleteSessionView(view) if !begins_here(view) => vec![],
             other => self.drive_one_delete_followup(other),
         }
     }
@@ -15909,6 +15923,7 @@ mod tests {
                         .to_string()
                         .into(),
                 },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);
@@ -15961,6 +15976,7 @@ mod tests {
                         .to_string()
                         .into(),
                 },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);
@@ -16023,6 +16039,7 @@ mod tests {
                         .to_string()
                         .into(),
                 },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
             },
         ));
         let busy_key = engine.drive_delete_followup(&begin)[0]
@@ -16069,6 +16086,7 @@ mod tests {
                         .to_string()
                         .into(),
                 },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
             },
         ));
         let _ = engine.drive_delete_followup(&begin);
@@ -16105,6 +16123,7 @@ mod tests {
                         .to_string()
                         .into(),
                 },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);

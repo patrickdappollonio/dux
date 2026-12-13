@@ -702,6 +702,9 @@ impl App {
             // The web's follow-up ran during the fanout and can have mutated the
             // workspace (`engine.projects`), so re-derive this surface's view.
             self.notes.companion_followup_ran = true;
+            if let EventReaction::BeginDeleteSessionView(view) = &reaction {
+                self.forget_agent_the_companion_deleted(&view.session_id);
+            }
             return;
         }
         match reaction {
@@ -1493,10 +1496,22 @@ impl App {
         }
     }
 
+    /// The view state this surface keeps for an agent the web layer's delete
+    /// removed, which no event on this surface reports.
+    fn forget_agent_the_companion_deleted(&mut self, session_id: &str) {
+        if self.engine.sessions.iter().any(|s| s.id == session_id) {
+            return;
+        }
+        self.clear_companion_terminals_for_session(session_id);
+        self.clear_focused_tab_for_session(session_id);
+        self.rebuild_left_items();
+    }
+
     fn apply_begin_delete_session_view(&mut self, view: BeginDeleteSessionView) {
         let BeginDeleteSessionView {
             session_id,
             outcome,
+            asked_by: _,
         } = view;
         match outcome {
             BeginDeleteSessionOutcome::AlreadyInFlight => {

@@ -3013,9 +3013,15 @@ impl EngineService {
         if peek_gh_availability_changed(reaction).is_some() || peeks_bootstrap_moved(reaction) {
             let _ = self.config_reload_tx.send(());
         }
-        // Not origin-routed: it looks its own session up in a web pending map and
-        // does nothing when the delete was not web-started, which is self-guarding.
-        for status in engine.drive_delete_followup(reaction) {
+        // A delete's ending looks its own session up in a web pending map and does
+        // nothing when the delete was not web-started; its start past the look is routed.
+        let begins_here = |view: &dux_core::engine::BeginDeleteSessionView| match routing {
+            FollowupRouting::RunEverything => true,
+            FollowupRouting::ByOrigin => {
+                view.followup_owner() == dux_core::engine::FollowupOwner::Web
+            }
+        };
+        for status in engine.drive_delete_followup_begun_by(reaction, &begins_here) {
             let _ = self.status.send(status);
         }
         // The checkout-default-branch inspection produced a Known-default reaction:
@@ -8787,6 +8793,55 @@ mod tests {
         assert_eq!(delete[0].key.as_deref(), Some(delete_key.as_str()));
         assert_ne!(delete[1].tone, "busy", "{delete:?}");
         assert_eq!(delete[1].key.as_deref(), Some(delete_key.as_str()));
+    }
+
+    /// A delete the terminal UI asked for is the terminal UI's to carry on when
+    /// its look passes: this layer, handed the answer first, starts no delete
+    /// of its own and tells browsers nothing, and leaves the agent for the
+    /// terminal UI to name.
+    #[test]
+    fn a_terminal_ui_delete_past_its_look_is_not_carried_on_here() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut statuses = handle.subscribe_status();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let begun = engine
+            .apply(dux_core::engine::Command::BeginDeleteSession {
+                session_id: "s2".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                branches: None,
+                delete_folder: None,
+            })
+            .expect("the delete is applied");
+        assert!(
+            matches!(
+                &begun,
+                EventReaction::BeginDeleteSessionView(view)
+                    if matches!(view.outcome, dux_core::engine::BeginDeleteSessionOutcome::Checking { .. })
+            ),
+            "{begun:?}"
+        );
+
+        let event = next_worker_event(&engine, |event| {
+            matches!(
+                event,
+                dux_core::worker::WorkerEvent::WorktreeMountsChecked { .. }
+            )
+        });
+        let reaction = engine.process_worker_event(event);
+        svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+
+        let mut seen = Vec::new();
+        while let Ok(status) = statuses.try_recv() {
+            seen.push(status);
+        }
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(
+            engine.sessions.iter().any(|session| session.id == "s2"),
+            "this layer carried the terminal UI's delete on"
+        );
     }
 
     /// An agent whose own look is still pending when its project's removal

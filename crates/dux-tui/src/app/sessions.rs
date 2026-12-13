@@ -10087,6 +10087,7 @@ mod tests {
                 outcome: dux_core::engine::BeginDeleteSessionOutcome::AsyncStarted {
                     busy_message: "Removing worktree\u{2026}".to_string().into(),
                 },
+                asked_by: dux_core::engine::DeleteAskedBy::OtherSurface,
             }),
         ));
         let key = app
@@ -10115,6 +10116,173 @@ mod tests {
         assert!(
             finals.iter().any(|status| status.tone == "error"),
             "the removal's failure is reported: {finals:?}"
+        );
+    }
+
+    /// Agent `s1` in a folder of its own, open in this surface with a focused
+    /// tab and an active terminal.
+    fn app_with_an_open_agent(worktree: &std::path::Path, project: &std::path::Path) -> App {
+        let s1 = make_session("s1", "claude", &worktree.to_string_lossy());
+        let project = make_project_at("project-1", "claude", &project.to_string_lossy());
+        let mut app = test_app_with_sessions(vec![s1], vec![project]);
+        let client =
+            crate::pty::PtyClient::spawn("echo", &[], std::path::Path::new("/tmp"), 24, 80, 1000)
+                .expect("spawn echo for the agent's terminal");
+        app.engine.companion_terminals.insert(
+            "term-s1".to_string(),
+            CompanionTerminal {
+                owner: TerminalOwner::Session("s1".to_string()),
+                label: "Terminal 1".to_string(),
+                foreground_cmd: None,
+                client,
+                sort_order: 0,
+                created_at: Utc::now(),
+            },
+        );
+        app.active_terminal_id = Some("term-s1".to_string());
+        app.focused_tabs
+            .insert("s1".to_string(), "s1-slot".to_string());
+        app.rebuild_left_items();
+        app
+    }
+
+    /// Serve browsers from `app` through a stand-in web layer.
+    fn serve_from(
+        app: &mut App,
+    ) -> std::sync::Arc<std::sync::Mutex<crate::app::background_server::tests::Recorded>> {
+        let (companion, recorded) = crate::app::background_server::tests::FakeCompanion::serving();
+        app.companion = Some(companion);
+        recorded
+    }
+
+    /// Drain worker events the way the drain does until `s1`'s look for a mount
+    /// answers, with `fanout` standing in for the web layer's share of that answer.
+    fn drain_the_look_of_s1(
+        app: &mut App,
+        recorded: &std::sync::Arc<std::sync::Mutex<crate::app::background_server::tests::Recorded>>,
+        fanout: crate::app::background_server::tests::EngineChange,
+    ) {
+        let mut fanout = Some(fanout);
+        while app.engine.delete_is_looking_for_a_mount("s1") {
+            let event = app
+                .engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the look for a mount answers");
+            if matches!(event, WorkerEvent::WorktreeMountsChecked { .. }) {
+                recorded.lock().expect("not poisoned").change_in_fanout = fanout.take();
+            }
+            let reaction = app.engine.process_worker_event(event);
+            let routing = app.companion_routing();
+            app.notify_companion(&reaction);
+            app.apply_routed_reaction(reaction, &routing);
+        }
+        app.service_companion();
+    }
+
+    /// In a terminal UI serving browsers, a delete a browser asked for is the web
+    /// layer's to carry on past its look: this surface starts no delete of its
+    /// own, and still drops the agent, its terminal and its focused tab.
+    #[test]
+    fn a_browsers_delete_past_its_look_is_carried_on_by_the_web_layer_alone() {
+        let project_dir = tempdir().expect("project tempdir");
+        let worktree_dir = tempdir().expect("worktree tempdir");
+        let mut app = app_with_an_open_agent(worktree_dir.path(), project_dir.path());
+        let recorded = serve_from(&mut app);
+
+        let begun = app
+            .engine
+            .apply_wire(dux_core::wire::WireCommand::DeleteSession {
+                branches: None,
+                session_id: "s1".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                delete_folder: None,
+            })
+            .expect("the browser's delete is applied");
+        let look = begun.status.expect("the look's busy");
+        assert!(
+            look.message
+                .contains("Checking whether another filesystem is mounted"),
+            "{look:?}"
+        );
+        // What the web layer's own follow-up does with the passed look.
+        drain_the_look_of_s1(
+            &mut app,
+            &recorded,
+            Box::new(|engine: &mut dux_core::engine::Engine| {
+                let _ = engine.finish_delete_session("s1");
+            }),
+        );
+
+        assert!(
+            app.pending_delete_ops.is_empty(),
+            "this surface started a delete of its own"
+        );
+        let busy: Vec<_> = app
+            .status
+            .snapshot()
+            .into_iter()
+            .filter(|status| status.tone == "busy")
+            .collect();
+        assert!(busy.is_empty(), "{busy:?}");
+        assert!(
+            !app.left_rows
+                .iter()
+                .any(|row| *row == crate::app::LeftRow::Agent("s1".to_string())),
+            "the agent's row is still drawn"
+        );
+        assert!(!app.engine.companion_terminals.contains_key("term-s1"));
+        assert_eq!(app.active_terminal_id, None);
+        assert!(
+            !app.focused_tabs.contains_key("s1"),
+            "{:?}",
+            app.focused_tabs
+        );
+    }
+
+    /// In a terminal UI serving browsers, a delete this surface asked for is
+    /// carried on here past its look, under a busy that names the agent.
+    #[test]
+    fn a_terminal_ui_delete_past_its_look_is_carried_on_here() {
+        let project_dir = tempdir().expect("project tempdir");
+        let worktree_dir = tempdir().expect("worktree tempdir");
+        let mut app = app_with_an_open_agent(worktree_dir.path(), project_dir.path());
+
+        // Begun before the serve starts: a served row nobody has taken over
+        // refuses this surface's change.
+        app.begin_delete_session_asking(
+            "s1",
+            dux_core::engine::WorktreeOnDelete::Remove,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            app.engine.delete_is_looking_for_a_mount("s1"),
+            "{}",
+            app.status.text()
+        );
+        let recorded = serve_from(&mut app);
+        drain_the_look_of_s1(
+            &mut app,
+            &recorded,
+            Box::new(|_: &mut dux_core::engine::Engine| {}),
+        );
+
+        let key = app
+            .pending_delete_ops
+            .get("s1")
+            .and_then(|op| op.pending_status().key)
+            .expect("this surface carries its delete on");
+        let busy = open_busy(&app, &key);
+        assert_eq!(busy.len(), 1, "{busy:?}");
+        assert!(busy[0].message.contains("branch-s1"), "{busy:?}");
+        assert!(app.engine.sessions.iter().all(|s| s.id != "s1"));
+        assert!(
+            !app.focused_tabs.contains_key("s1"),
+            "{:?}",
+            app.focused_tabs
         );
     }
 

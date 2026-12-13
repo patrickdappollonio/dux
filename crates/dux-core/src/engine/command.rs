@@ -679,6 +679,7 @@ impl Engine {
                     BeginDeleteSessionView {
                         session_id,
                         outcome,
+                        asked_by: crate::engine::DeleteAskedBy::OtherSurface,
                     },
                 )))
             }

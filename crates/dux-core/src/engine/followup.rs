@@ -168,6 +168,10 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
                 })
             }
 
+            // A delete whose look for a mount passed: carrying it on twice starts
+            // two delete operations, the second for an agent already gone.
+            EventReaction::BeginDeleteSessionView(view) => view.followup_owner(),
+
             // Worker 1 inspected the default branch and this follow-up SPAWNS worker 2:
             // two spawns are two concurrent `git switch` runs in one repository.
             EventReaction::DispatchProjectDefaultBranchCheckout { status_op_id, .. } => {
@@ -178,8 +182,8 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             // it is handled; answering for the wrapper would skip unrelated siblings.
             EventReaction::Multi(_)
 
-            // Everything below is safe on both surfaces at once. The delete and launch
-            // follow-ups are unrouted and self-guard by looking their op up in a web map.
+            // Everything below is safe on both surfaces at once. The delete endings and
+            // launch follow-ups are unrouted and self-guard by looking their op up in a web map.
             | EventReaction::Nothing
             | EventReaction::Status(_)
             | EventReaction::ClearStatus(_)
@@ -207,7 +211,6 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             // surface holds in its own pending map (absent on the other).
             | EventReaction::WorktreeRemoveWaiting { .. }
             | EventReaction::FinishDeleteSessionView(_)
-            | EventReaction::BeginDeleteSessionView(_)
             // A create-agent branch inspection continuing: the web has no follow-up
             // for it, so there is nothing to double-run.
             | EventReaction::ContinueCreateAgentAfterInspection { .. }
@@ -232,6 +235,17 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             | EventReaction::GhAvailabilityChanged { .. }
             | EventReaction::GithubFactsChanged
             | EventReaction::SettingsChanged => FollowupOwner::Drainer,
+    }
+}
+
+impl crate::engine::BeginDeleteSessionView {
+    /// Which surface carries this delete on: the web layer for one it asked for.
+    #[must_use]
+    pub fn followup_owner(&self) -> FollowupOwner {
+        match self.asked_by {
+            crate::engine::DeleteAskedBy::Browser => FollowupOwner::Web,
+            crate::engine::DeleteAskedBy::OtherSurface => FollowupOwner::Drainer,
+        }
     }
 }
 

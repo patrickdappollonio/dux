@@ -94,10 +94,11 @@ pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
 pub use events::{
     AgentLaunchFailedOutcome, AgentLaunchReadyOutcome, AgentLaunchReadyView,
-    BeginDeleteSessionOutcome, BeginDeleteSessionView, BranchDeleteInputs, DeleteTerminalView,
-    DetachedSession, DispatchAgentLaunchView, EventReaction, FinishDeleteSessionOutcome,
-    FinishDeleteSessionView, ProjectPersistenceOutcome, ProjectPersistenceView, RemovedBranches,
-    StatusUpdate, WorktreeOnDelete, WorktreeRemoval, survivors_kept_worktree_message,
+    BeginDeleteSessionOutcome, BeginDeleteSessionView, BranchDeleteInputs, DeleteAskedBy,
+    DeleteTerminalView, DetachedSession, DispatchAgentLaunchView, EventReaction,
+    FinishDeleteSessionOutcome, FinishDeleteSessionView, ProjectPersistenceOutcome,
+    ProjectPersistenceView, RemovedBranches, StatusUpdate, WorktreeOnDelete, WorktreeRemoval,
+    survivors_kept_worktree_message,
 };
 pub use events::{FolderFate, FolderOnDelete, KeptReason};
 pub(crate) use events::{

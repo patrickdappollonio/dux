@@ -1875,6 +1875,18 @@ pub struct BeginDeleteSessionView {
     pub session_id: String,
     /// How the delete began.
     pub outcome: BeginDeleteSessionOutcome,
+    /// Who asked for the delete, which decides who carries it on.
+    pub asked_by: DeleteAskedBy,
+}
+
+/// Who asked for an agent's delete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteAskedBy {
+    /// The web layer asked, for a browser or the command line; it carries the
+    /// delete on.
+    Browser,
+    /// Another surface asked; whoever drains the worker event carries it on.
+    OtherSurface,
 }
 
 /// View follow-up for `Command::DispatchAgentLaunch`: `launched` says whether a

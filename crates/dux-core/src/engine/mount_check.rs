@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::status_op::HandlerStatusOp;
 use crate::engine::{
-    BeginDeleteSessionOutcome, BeginDeleteSessionView, Engine, EventReaction, Final,
+    BeginDeleteSessionOutcome, BeginDeleteSessionView, DeleteAskedBy, Engine, EventReaction, Final,
     FolderOnDelete, WorktreeOnDelete,
 };
 use crate::model::AgentSession;
@@ -47,6 +47,7 @@ pub(crate) struct PendingAgentDelete {
     worktree: WorktreeOnDelete,
     branches: crate::branch_history::BranchDeleteRequest,
     folder_on_delete: FolderOnDelete,
+    asked_by: DeleteAskedBy,
 }
 
 /// The refusal for `worktree` when another filesystem is mounted at or inside
@@ -150,9 +151,18 @@ impl Engine {
                 worktree,
                 branches: branches.clone(),
                 folder_on_delete,
+                asked_by: DeleteAskedBy::OtherSurface,
             },
         );
         BeginDeleteSessionOutcome::Checking { busy }
+    }
+
+    /// The delete of `session_id` that is looking for a mount was asked for by
+    /// the web layer, which carries it on when the look passes.
+    pub(crate) fn note_look_asked_by_browser(&mut self, session_id: &str) {
+        if let Some(pending) = self.removal_coordination.mount_checks.get_mut(session_id) {
+            pending.asked_by = DeleteAskedBy::Browser;
+        }
     }
 
     /// `WorkerEvent::WorktreeMountsChecked`: a delete's look for a mount ended.
@@ -200,6 +210,7 @@ impl Engine {
             EventReaction::BeginDeleteSessionView(Box::new(BeginDeleteSessionView {
                 session_id: session_id.to_string(),
                 outcome,
+                asked_by: pending.asked_by,
             })),
         ])
     }
