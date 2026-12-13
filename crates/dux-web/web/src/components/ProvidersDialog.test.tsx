@@ -1158,7 +1158,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(document.activeElement).toBe(row("aider"))
   })
 
-  it("names the provider its menu belongs to, then heads each group", async () => {
+  it("heads each group of the row menu with its own name", async () => {
     phone = true
     render(<ProvidersDialog />)
     await settle()
@@ -1168,7 +1168,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
       [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
         (label) => label.textContent,
       ),
-    ).toEqual(["aider", "Remove"])
+    ).toEqual(["Provider", "Remove"])
   })
 
   it("lets Scrolling choices wrap cleanly without overflow and sizes Dropped file paths from phone layout rather than sm:", async () => {

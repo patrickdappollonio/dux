@@ -99,8 +99,6 @@ export interface ListDetailMenuGroup {
 
 export interface ListDetailMenu {
   label: string
-  /** The entry's name, heading its menu on a phone where the sheet has no title. */
-  sheetTitle: string
   groups: readonly ListDetailMenuGroup[]
 }
 
@@ -1216,7 +1214,6 @@ function EntryRowView({
         menu !== null ? (
           <EntryActionsMenu
             menu={menu}
-            phone={phone}
             disabled={disabled}
             tabbable={menuTabbable}
             onFocus={onTriggerFocus}
@@ -1297,14 +1294,12 @@ function DetailPane<T>({
 
 function EntryActionsMenu({
   menu,
-  phone,
   disabled = false,
   tabbable,
   onFocus,
   onActionTrigger,
 }: {
   menu: ListDetailMenu
-  phone: boolean
   disabled?: boolean
   tabbable: boolean
   onFocus: () => void
@@ -1336,9 +1331,7 @@ function EntryActionsMenu({
           <Fragment key={groupIndex}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
             <DropdownMenuGroup>
-              <DropdownMenuLabel>
-                {phone && groupIndex === 0 ? menu.sheetTitle : group.heading}
-              </DropdownMenuLabel>
+              <DropdownMenuLabel>{group.heading}</DropdownMenuLabel>
               {group.items.map((entry) => (
                 <DropdownMenuItem
                   key={entry.label}

@@ -828,7 +828,7 @@ describe("MacrosDialog on a phone", () => {
     expect(saveMacrosMock).not.toHaveBeenCalled()
   })
 
-  it("names the macro its menu belongs to, then heads each group", async () => {
+  it("heads each group of the row menu with its own name", async () => {
     phone = true
     seed(seedMacros)
     render(<MacrosDialog />)
@@ -838,7 +838,7 @@ describe("MacrosDialog on a phone", () => {
       [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
         (label) => label.textContent,
       ),
-    ).toEqual(["Build", "Remove"])
+    ).toEqual(["Macro", "Remove"])
   })
 
   it("opens straight on the macro edits set aside were left on", () => {

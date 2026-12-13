@@ -266,7 +266,6 @@ function ToolHarness({
         }
         itemMenu={(item) => ({
           label: `Actions for ${item.name || "this tool"}`,
-          sheetTitle: item.name || "Untitled tool",
           groups: [
             {
               heading: "Tool",
@@ -582,7 +581,7 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     }
   })
 
-  it("names the row its phone menu belongs to, leaving a computer's group names alone", async () => {
+  it("heads each menu group with its own name on a phone and on a computer", async () => {
     for (const onPhone of [false, true]) {
       phone = onPhone
       render(<ToolHarness />)
@@ -594,8 +593,8 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
         [...menu.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
           (label) => label.textContent,
         ),
-        onPhone ? "the row's name heads its phone menu" : "a computer menu keeps its groups' names",
-      ).toEqual(onPhone ? ["aider", "Remove"] : ["Tool", "Remove"])
+        onPhone ? "a phone menu heads its groups" : "a computer menu heads its groups",
+      ).toEqual(["Tool", "Remove"])
       cleanup()
     }
   })
@@ -1084,7 +1083,6 @@ describe("ListDetailDialog regressions and edge cases", () => {
         emptyFilteredText={() => "No tools."}
         itemMenu={() => ({
           label: "Actions",
-          sheetTitle: "Tool",
           groups: [{ heading: "Tool", items: [] }],
         })}
         renderDetail={(item, { primaryFocusRef }) => (
