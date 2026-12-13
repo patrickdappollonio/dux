@@ -4391,7 +4391,7 @@ mod tests {
         app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::Reconnect {
             session_id: session.id.clone(),
             agent_label: "feat".to_string(),
-            message: "nope".to_string(),
+            message: "nope".into(),
         });
 
         let entry = app
@@ -4453,7 +4453,7 @@ mod tests {
         app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::ForceReconnect {
             session_id: session.id.clone(),
             agent_label: "feat".to_string(),
-            message: "boom".to_string(),
+            message: "boom".into(),
         });
 
         assert_eq!(
@@ -5575,7 +5575,7 @@ mod tests {
         app.apply_agent_launch_failed_view(AgentLaunchFailedOutcome::StartupAutoReopen {
             session_id: "session-1".to_string(),
             agent_label: "feat-login".to_string(),
-            message: "nope".to_string(),
+            message: "nope".into(),
         });
         assert!(
             status_chip_names(&app).contains(&"feat-login".to_string()),
@@ -5590,7 +5590,7 @@ mod tests {
             session_id: "session-1".to_string(),
             tab_id: "session-1-slot".to_string(),
             agent_label: "feat-login".to_string(),
-            message: "nope".to_string(),
+            message: "nope".into(),
         });
         assert!(
             status_chip_names(&app).contains(&"feat-login".to_string()),
