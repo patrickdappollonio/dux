@@ -7,10 +7,10 @@
 //! quotation marks itself. A `format!` or `bail!` text with `"{name}"` or
 //! `'{name}'` in it shows those marks verbatim around plain words on both.
 //!
-//! This reads the production source of the three crates that build statuses
-//! (dux-core, dux-web, dux-tui) and fails on every string literal that holds a
-//! placeholder between a pair of `\"` or directly inside `'..'`, unless it is
-//! accounted for. A literal is accounted for when:
+//! This reads the production source of the four crates that build statuses or
+//! print sentences (dux-core, dux-web, dux-tui, dux) and fails on every string
+//! literal that holds a placeholder between a pair of `\"` or directly inside
+//! `'..'`, unless it is accounted for. A literal is accounted for when:
 //!
 //! - its statement only logs, prints to the terminal dux was started from,
 //!   panics or documents (`logger::`, `println!`, `eprintln!`, `panic!`,
