@@ -31,42 +31,6 @@ use std::path::{Path, PathBuf};
 /// Whole files whose literals are still to be rebuilt, each with the reason.
 const ALLOWED_FILES: &[(&str, &str)] = &[
     (
-        "dux-tui/src/app/pull_requests.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/project_actions.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/sessions.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/workers.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/worktree_manager.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/standalone_chooser.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/project_browser.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/app/render.rs",
-        "terminal UI statuses still written with quotation marks, rebuilt in the second part",
-    ),
-    (
-        "dux-tui/src/config_cli.rs",
-        "command-line output still written with quotation marks, rebuilt in the second part",
-    ),
-    (
         "dux-core/src/start_check_fixtures.rs",
         "TOML test fixtures: the quoted placeholders are test inputs",
     ),
@@ -440,7 +404,7 @@ fn no_status_sentence_wraps_a_name_in_quotation_marks_it_wrote_by_hand() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut offenders = Vec::new();
     let mut allowed_seen = Vec::new();
-    for krate in ["dux-core", "dux-web", "dux-tui"] {
+    for krate in ["dux-core", "dux-web", "dux-tui", "dux"] {
         let src = crates.join(krate).join("src");
         let mut files = Vec::new();
         rust_files(&src, &mut files);
