@@ -13894,6 +13894,7 @@ impl App {
                 self.render_confirm_delete_leftover_folder_prompt(frame);
             }
             PromptState::ConfirmKillRunning(_) => self.render_confirm_kill_running_prompt(frame),
+            PromptState::StopPrograms(_) => self.render_stop_programs_prompt(frame),
             PromptState::ConfigReloadFailed { .. } => {
                 self.render_config_reload_failed_prompt(frame);
             }

@@ -42,6 +42,14 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/projects/{id}/leftover-folders/delete",
             axum::routing::post(delete_leftover_folder),
         )
+        .route(
+            "/api/v1/projects/{id}/worktrees/stop-programs",
+            axum::routing::post(stop_programs_and_delete_worktree),
+        )
+        .route(
+            "/api/v1/projects/{id}/worktrees/keep",
+            axum::routing::post(keep_worktree_with_programs),
+        )
         .route("/api/v1/projects/{id}/branches", get(list_branches))
 }
 
@@ -552,6 +560,13 @@ fn worktree_error_response(
     match error {
         RemovalError::Mounted(prose) => Answer::prose(Reason::Refused, prose).into_response(),
         RemovalError::InTheWay(prose) => Answer::prose(Reason::InTheWay, prose).into_response(),
+        // The question the browser opens its dialog for, its target in `ask`.
+        RemovalError::Programs(question) => {
+            let ask = question.ask().cloned();
+            Answer::status_text(Reason::InTheWay, *question)
+                .data("ask", ask)
+                .into_response()
+        }
         RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
                 "worktree removal left folder behind at {requested_path}: {leftover} ({})",
@@ -577,6 +592,102 @@ fn worktree_error_response(
             )
             .into_response()
         }
+    }
+}
+
+/// The answer "stop them and delete" to a worktree kept for the programs in it:
+/// the target the question's `ask` named, without the project, which is the path's.
+#[derive(Deserialize)]
+struct StopProgramsBody {
+    folder: String,
+    delete_branch: bool,
+    programs: Vec<dux_core::folder_programs::NamedProgram>,
+}
+
+/// `POST /api/v1/projects/:id/worktrees/stop-programs`: stop exactly the named
+/// programs, then delete the worktree as the manager does. `200` with the busy's
+/// `key` once it is under way; how it ends rides the status stream under that key.
+async fn stop_programs_and_delete_worktree(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    DuxJson(body): DuxJson<StopProgramsBody>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if body.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    let command = dux_core::wire::WireCommand::StopProgramsAndDeleteWorktree {
+        target: dux_core::folder_programs::StopProgramsTarget {
+            project_id: id,
+            folder: body.folder,
+            delete_branch: body.delete_branch,
+            programs: body.programs,
+        },
+    };
+    match state
+        .engine
+        .apply_wire_scoped(
+            command,
+            crate::rest_common::scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(outcome) => Json(serde_json::json!({
+            "key": outcome.status.and_then(|status| status.key),
+        }))
+        .into_response(),
+        Err(e) => crate::rest_common::refusal(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct KeepWorktreeBody {
+    folder: String,
+}
+
+/// `POST /api/v1/projects/:id/worktrees/keep`: keep a worktree kept for the
+/// programs in it. Nothing is stopped or deleted; the status says so.
+async fn keep_worktree_with_programs(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    DuxJson(body): DuxJson<KeepWorktreeBody>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if body.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    match state
+        .engine
+        .apply_wire_scoped(
+            dux_core::wire::WireCommand::KeepWorktreeWithPrograms {
+                folder: body.folder,
+            },
+            crate::rest_common::scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(_) => axum::http::StatusCode::OK.into_response(),
+        Err(e) => crate::rest_common::refusal(e),
     }
 }
 

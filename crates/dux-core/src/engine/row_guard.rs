@@ -197,6 +197,10 @@ impl DrivenFolders {
 
 /// What `command` would change; the exhaustive match makes a new command fail to
 /// build until it is answered here.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per group of WireCommand variants, exhaustive with no wildcard so a new command is answered here"
+)]
 pub fn row_change(command: &WireCommand) -> RowChange {
     match command {
         // Git writes in the agent's working copy.
@@ -284,6 +288,10 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ReorderPullRequests { .. }
         // Asks GitHub and writes only what it answers, as the background check does.
         | WireCommand::RefreshPullRequests { .. }
+        // A worktree no agent holds any more: the manager's removal, after the
+        // programs a question named are stopped.
+        | WireCommand::StopProgramsAndDeleteWorktree { .. }
+        | WireCommand::KeepWorktreeWithPrograms { .. }
         // Where rows sit in the list.
         | WireCommand::ReorderAgents { .. }
         | WireCommand::ReorderProjects { .. }

@@ -20,6 +20,7 @@ mod pr_refresh;
 mod pr_sync_control;
 mod project_base;
 mod providers_save;
+mod stop_programs;
 pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod mount_check;
 pub(crate) mod pull_requests;
@@ -76,6 +77,8 @@ mod resumed_removal_session_tests;
 #[cfg(test)]
 mod shell_in_worktree_and_link_tests;
 #[cfg(test)]
+mod stop_programs_tests;
+#[cfg(test)]
 mod switch_link_to_other_project_tests;
 #[cfg(test)]
 mod switch_overwrite_tests;
@@ -103,9 +106,9 @@ pub use events::{
     ProjectPersistenceView, RemovedBranches, StatusUpdate, WorktreeOnDelete, WorktreeRemoval,
     survivors_kept_worktree_message,
 };
-pub use events::{FolderFate, FolderOnDelete, KeptReason};
+pub use events::{FolderFate, FolderOnDelete, KeptReason, ProgramsKept};
 pub(crate) use events::{
-    RemovalCoordinationInputs, RemovalPlace, cwd_keeps_in, end_agent_processes_before_removal,
+    RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
     occupant_after_wait, perform_deferred_removal, push_started_in_folders,
     remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
 };

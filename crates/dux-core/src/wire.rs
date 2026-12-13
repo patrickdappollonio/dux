@@ -286,6 +286,19 @@ pub enum WireCommand {
         /// The agent.
         session_id: String,
     },
+    /// Answer a worktree kept for the programs in it: stop exactly the named
+    /// programs, then delete the worktree as the worktree manager does;
+    /// answered with a keyed busy whose final says how it ended.
+    StopProgramsAndDeleteWorktree {
+        /// What the question's ask named.
+        target: crate::folder_programs::StopProgramsTarget,
+    },
+    /// Answer a worktree kept for the programs in it by keeping it: nothing is
+    /// stopped or deleted, and the status says so.
+    KeepWorktreeWithPrograms {
+        /// The worktree, as the question's ask named it.
+        folder: String,
+    },
     /// Flip `ui.copy_on_select` and persist it. A low-stakes preference, written lazily.
     ToggleCopyOnSelect {},
     /// Flip `ui.always_show_tab_strip` and persist it. A low-stakes preference, written lazily.
@@ -1935,6 +1948,18 @@ pub fn delete_session_failure_message(
     facts: Option<&DeleteReportFacts>,
     error: &StatusText,
 ) -> StatusText {
+    // The agent is gone and its worktree waits for an answer: the delete did
+    // not fail, it asks.
+    if let Some(ask) = error.ask() {
+        let mut text = match facts {
+            Some(facts) if !facts.label.is_empty() => {
+                crate::status_text!["Deleted ", facts.agent_noun(), ". ", error]
+            }
+            _ => error.clone(),
+        };
+        text = text.with_ask(ask.clone());
+        return text;
+    }
     match facts {
         Some(facts) if !facts.label.is_empty() => crate::status_text![
             "Worktree delete failed for ",
@@ -1943,6 +1968,17 @@ pub fn delete_session_failure_message(
             error
         ],
         _ => crate::status_text!["Worktree delete failed: ", error],
+    }
+}
+
+/// The final of a delete whose worktree was kept: a warning that asks, when
+/// the sentence carries a question, else a failure.
+pub fn delete_failure_final(text: StatusText) -> crate::engine::Final {
+    if text.ask().is_some() {
+        // STICKY: a question the person answers.
+        crate::engine::Final::warning(text).sticky()
+    } else {
+        crate::engine::Final::error(text)
     }
 }
 
@@ -2285,7 +2321,7 @@ fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
         WebDeleteOutcome::SucceededGone => Final::info("Agent and worktree removed."),
         // STICKY: the agent row is gone but its worktree is still on disk, leaving an orphaned
         // directory only `git worktree remove` clears; the sentence is authored at the call site.
-        WebDeleteOutcome::Failed { message } => Final::error(message.clone()).sticky(),
+        WebDeleteOutcome::Failed { message } => delete_failure_final(message.clone()).sticky(),
         // STICKY: same half-done delete from the other side, the worktree went but the records
         // did not, so the agent can come back on restart.
         WebDeleteOutcome::CleanupFailed { message } => {
@@ -2876,6 +2912,18 @@ impl Engine {
             }
             WireCommand::RefreshPullRequests { session_id } => {
                 let update = self.refresh_pull_requests(&session_id)?;
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    WireStatus::from_update(&update),
+                )))
+            }
+            WireCommand::StopProgramsAndDeleteWorktree { target } => {
+                let update = self.stop_programs_and_delete_worktree(target)?;
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    WireStatus::from_update(&update),
+                )))
+            }
+            WireCommand::KeepWorktreeWithPrograms { folder } => {
+                let update = self.keep_worktree_with_programs(&folder);
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     WireStatus::from_update(&update),
                 )))
@@ -6047,6 +6095,8 @@ impl Engine {
             | WireCommand::MovePullRequest { .. }
             | WireCommand::ReorderPullRequests { .. }
             | WireCommand::RefreshPullRequests { .. }
+            | WireCommand::StopProgramsAndDeleteWorktree { .. }
+            | WireCommand::KeepWorktreeWithPrograms { .. }
             | WireCommand::SetChangesPaneVisible { .. }
             | WireCommand::SetInstanceIdentity { .. }
             | WireCommand::SetSettings(..)

@@ -542,6 +542,8 @@ impl App {
             | PromptState::ConfirmDeleteLeftoverFolder(_)
             | PromptState::KillRunning(_)
             | PromptState::ConfirmKillRunning(_)
+            // The agent is gone; the worktree is no row's.
+            | PromptState::StopPrograms(_)
             | PromptState::ConfigReloadFailed { .. }
             | PromptState::ConfirmCheckoutDefaultBranch { .. }
             | PromptState::ConfirmDeleteProject { .. }

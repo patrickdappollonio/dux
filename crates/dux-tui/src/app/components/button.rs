@@ -93,6 +93,8 @@ pub(crate) enum ButtonPressedTarget {
     RuntimeKillSelected,
     RuntimeKillVisible,
     ConfirmKillCancel,
+    StopProgramsKeep,
+    StopProgramsStop,
     ConfirmKillConfirm,
     ConfirmDeleteCancel,
     ConfirmDeleteConfirm,

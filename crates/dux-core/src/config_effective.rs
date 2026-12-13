@@ -686,6 +686,10 @@ fn logging_corrections(found: &mut Corrections, config: &Config) {
             &["server", "shutdown_timeout_seconds"][..],
             config.server.shutdown_timeout_seconds,
         ),
+        (
+            &["stop_programs_wait_seconds"][..],
+            config.stop_programs_wait_seconds,
+        ),
     ] {
         found.note(
             path,

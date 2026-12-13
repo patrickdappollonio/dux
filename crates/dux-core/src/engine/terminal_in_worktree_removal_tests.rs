@@ -164,8 +164,8 @@ fn an_old_session_with_a_live_job_is_not_forgotten_by_the_per_agent_cap() {
     );
 }
 
-/// The refusal names the terminal standing in the worktree and says how to
-/// get it out of the way; nothing is ended to make way for the removal.
+/// The question names the terminal standing in the worktree and offers to stop
+/// it; nothing is ended to make way for the removal before it is answered.
 #[test]
 fn the_kept_message_names_the_terminal_standing_in_the_worktree() {
     let (mut engine, tmp) = test_engine();
@@ -210,7 +210,10 @@ fn the_kept_message_names_the_terminal_standing_in_the_worktree() {
     assert!(worktree.exists(), "kept");
     assert!(alive, "the terminal was not ended to make way");
     assert!(message.contains("project terminal"), "{message}");
-    assert!(message.contains("leave that folder"), "{message}");
+    assert!(
+        message.contains("Stop it and delete the worktree, or keep the worktree."),
+        "{message}"
+    );
 }
 
 /// A folder that is, or holds, a dux project's repository is never deleted
@@ -405,10 +408,13 @@ fn worktree_manager_refusal_chips_terminal_agent_and_folder_when_terminal_occupi
     if let Some(t) = engine.companion_terminals.remove(&term_id) {
         t.client.force_terminate();
     }
-    let RemovalError::InTheWay(prose) = manager_err else {
-        panic!("expected RemovalError::InTheWay, got {manager_err:?}");
+    let RemovalError::Programs(question) = manager_err else {
+        panic!("expected RemovalError::Programs, got {manager_err:?}");
     };
-    assert_terminal_occupant_chips(prose.segments(), &term_label, &helper_label, &wt_free);
+    let segments = question
+        .segments()
+        .expect("the question must carry prose segments");
+    assert_terminal_occupant_chips(segments, &term_label, &helper_label, &wt_free);
 }
 
 #[test]

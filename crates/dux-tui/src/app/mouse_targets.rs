@@ -511,6 +511,17 @@ impl App {
                 column,
                 row,
             ),
+            OverlayMouseLayout::StopPrograms {
+                keep_button,
+                stop_button,
+            } => click_target(
+                &[
+                    (keep_button, PromptMouseTarget::StopProgramsKeep),
+                    (stop_button, PromptMouseTarget::StopProgramsStop),
+                ],
+                column,
+                row,
+            ),
             OverlayMouseLayout::ConfirmDeleteAgent {
                 cancel_button,
                 delete_button,

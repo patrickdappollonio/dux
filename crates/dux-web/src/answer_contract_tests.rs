@@ -472,6 +472,16 @@ const ROUTE_BODIES: &[RouteBody] = &[
         "/api/v1/projects/{id}/leftover-folders/delete",
         BodySpec::json(r#"{"path":"/tmp/wt-1","delete_branches":[]}"#),
     ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/worktrees/stop-programs",
+        BodySpec::json(r#"{"folder":"/tmp/wt-1","delete_branch":false,"programs":[]}"#),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/worktrees/keep",
+        BodySpec::json(r#"{"folder":"/tmp/wt-1"}"#),
+    ),
     ("POST", "/api/v1/projects/{id}/pull", BodySpec::Empty),
     ("POST", "/api/v1/projects/{id}/terminals", BodySpec::Empty),
     // Project terminal files

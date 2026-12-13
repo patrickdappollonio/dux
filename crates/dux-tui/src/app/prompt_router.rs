@@ -39,6 +39,8 @@ impl ButtonPressedTarget {
             }
             PromptMouseTarget::RuntimeKillVisible => Some(ButtonPressedTarget::RuntimeKillVisible),
             PromptMouseTarget::ConfirmKillCancel => Some(ButtonPressedTarget::ConfirmKillCancel),
+            PromptMouseTarget::StopProgramsKeep => Some(ButtonPressedTarget::StopProgramsKeep),
+            PromptMouseTarget::StopProgramsStop => Some(ButtonPressedTarget::StopProgramsStop),
             PromptMouseTarget::ConfirmKillConfirm => Some(ButtonPressedTarget::ConfirmKillConfirm),
             PromptMouseTarget::ConfirmDeleteCancel => {
                 Some(ButtonPressedTarget::ConfirmDeleteCancel)
@@ -596,6 +598,8 @@ impl App {
             | PromptMouseTarget::RuntimeKillVisible
             | PromptMouseTarget::ConfirmKillCancel
             | PromptMouseTarget::ConfirmKillConfirm
+            | PromptMouseTarget::StopProgramsKeep
+            | PromptMouseTarget::StopProgramsStop
             | PromptMouseTarget::ConfirmDeleteCancel
             | PromptMouseTarget::ConfirmDeleteConfirm
             | PromptMouseTarget::ConfirmDeleteWorktreeCancel
@@ -715,6 +719,12 @@ impl App {
             }
             ButtonPressedTarget::ConfirmKillConfirm => {
                 self.resolve_confirm_kill_running(ConfirmAnswer::Confirm)
+            }
+            ButtonPressedTarget::StopProgramsKeep => {
+                self.resolve_stop_programs(ConfirmAnswer::Cancel)
+            }
+            ButtonPressedTarget::StopProgramsStop => {
+                self.resolve_stop_programs(ConfirmAnswer::Confirm)
             }
             ButtonPressedTarget::ConfirmDeleteCancel => {
                 self.resolve_confirm_delete_agent(ConfirmAnswer::Cancel)

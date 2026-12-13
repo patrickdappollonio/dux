@@ -119,6 +119,8 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         | PromptState::ConfirmQuit { .. }
         | PromptState::ConfirmDiscardFile { .. }
         | PromptState::ConfirmKillRunning(_)
+        // The question about programs in a kept worktree: Keep / Stop and delete.
+        | PromptState::StopPrograms(_)
         | PromptState::ConfirmInitRepo { .. }
         | PromptState::ConfirmCreateInitialCommit { .. }
         | PromptState::ConfirmNonDefaultBranch { .. }
@@ -218,6 +220,7 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
 pub(crate) fn prompt_text_inputs(prompt: &PromptState) -> Vec<&TextInput> {
     match prompt {
         PromptState::None
+        | PromptState::StopPrograms(_)
         | PromptState::AgentInfo(_)
         | PromptState::AddProjectFailed { .. }
         | PromptState::FirstLoad(_)
@@ -364,6 +367,7 @@ pub(crate) fn layout_publishes_confirm_button(layout: &OverlayMouseLayout) -> bo
         // A button that commits.
         OverlayMouseLayout::KillRunning { .. }
         | OverlayMouseLayout::ConfirmKillRunning { .. }
+        | OverlayMouseLayout::StopPrograms { .. }
         | OverlayMouseLayout::ConfirmDeleteAgent { .. }
         | OverlayMouseLayout::ConfirmDeleteWorktree { .. }
         | OverlayMouseLayout::ConfirmDeleteLeftoverFolder { .. }
@@ -1038,6 +1042,22 @@ pub(super) mod tests {
                     target_ids: Vec::new(),
                     focus: ConfirmFocus::Cancel,
                 }),
+            ),
+            (
+                "StopPrograms",
+                PromptState::StopPrograms(Box::new(crate::app::StopProgramsPrompt {
+                    ask: dux_core::folder_programs::StopProgramsAsk {
+                        target: dux_core::folder_programs::StopProgramsTarget {
+                            project_id: "p1".to_string(),
+                            folder: "/w/agent".to_string(),
+                            delete_branch: false,
+                            programs: Vec::new(),
+                        },
+                        question: Vec::new(),
+                    },
+                    focus: ConfirmFocus::Cancel,
+                    stopping: None,
+                })),
             ),
             (
                 "ConfigReloadFailed",

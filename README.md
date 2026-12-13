@@ -253,6 +253,8 @@ Projects get terminals too. A **project terminal** is a plain shell opened at th
 
 And a **standalone terminal** belongs to nothing at all: no agent, no project. It opens in your home directory, so you can reach for one before you have added a single project. Open it from the `new-standalone-terminal` palette command in the TUI, or in the browser from the **▾** beside **New agent…** at the bottom of the sidebar, under **Terminals** (the cog menu's **New** submenu has the same entry). Its sidebar row shows the directory it opened in rather than an owner. Removing a project or deleting an agent closes their own terminals and leaves this one alone, so it ends when its shell exits, when you close it or when dux shuts down.
 
+Deleting an agent with its worktree stops everything that agent started. When something else dux started still has the worktree as its current folder, say a terminal you `cd`'d into it or a helper another agent's CLI left there, dux deletes the agent, keeps the worktree for the moment and asks: it names each program and the agent or terminal it runs under, and offers to stop exactly those and delete the worktree, or to keep it. Stopping waits `stop_programs_wait_seconds` (5 by default) before forcing them. The worktree manager asks the same question for a worktree a delete kept.
+
 ### Forking Sessions
 
 See an agent going down the wrong path? Fork it. dux creates a new worktree with the current files copied over so you can try a different approach without losing the original session. It's branching, but for your AI conversations.

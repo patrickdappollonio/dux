@@ -346,6 +346,10 @@ pub enum RemovalError {
     Mounted(crate::prose::Prose),
     /// Something is holding or running in the folder, so nothing was removed.
     InTheWay(crate::prose::Prose),
+    /// Programs dux started under another agent or terminal have the folder as
+    /// their current folder: the question whether to stop them and remove it,
+    /// a [`crate::folder_programs::question`].
+    Programs(Box<crate::status_text::StatusText>),
     /// Git unregistered the worktree, but its folder could not be removed and
     /// was left behind on disk.
     LeftoverFolder(Box<git::LeftoverWorktreeFolder>),
@@ -358,6 +362,7 @@ impl std::fmt::Display for RemovalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Mounted(prose) | Self::InTheWay(prose) => f.write_str(&prose.plain()),
+            Self::Programs(question) => f.write_str(question.message()),
             Self::LeftoverFolder(leftover) => std::fmt::Display::fmt(leftover, f),
             Self::Failed(message) => f.write_str(message),
         }
@@ -420,7 +425,8 @@ pub fn outcome_refusal_prose_listing(
                 .text(": ")
                 .then(crate::engine::strip_trailing_period(reason.prose()));
             Some(match reason {
-                crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+                crate::engine::KeptReason::AlreadyInstructs(_)
+                | crate::engine::KeptReason::Programs(_) => prose.text("."),
                 crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
                     ". Try again once it has stopped (close that terminal, or wait for the \
                      deleted agent to finish stopping).",
@@ -450,7 +456,9 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
         .text(" was kept: ")
         .then(crate::engine::strip_trailing_period(reason.prose()));
     match reason {
-        crate::engine::KeptReason::AlreadyInstructs(_) => prose.text("."),
+        crate::engine::KeptReason::AlreadyInstructs(_) | crate::engine::KeptReason::Programs(_) => {
+            prose.text(".")
+        }
         crate::engine::KeptReason::NeedsInstruction(_) => {
             prose.text(". Remove it from the worktree manager once that has finished.")
         }
@@ -554,24 +562,20 @@ fn end_processes_left_in(
     processes: &crate::engine::RemovalProcesses,
     worktree: &Path,
     requested: &str,
+    kept: &dyn Fn(crate::engine::KeptReason) -> RemovalError,
 ) -> Result<(), RemovalError> {
     // A standalone agent's processes are never ended; while any run here
     // the folder is kept, before anything else is ended.
-    if let Some(prose) = standalone_processes_in_the_way_prose(registry, worktree).or_else(|| {
-        crate::engine::cwd_keeps_in(
-            registry,
-            requested,
-            processes,
-            crate::engine::RemovalPlace::CreatedFolder,
-        )
-        .map(|reason| {
-            in_the_way_prose(
-                worktree,
-                &crate::engine::KeptReason::AlreadyInstructs(reason),
-            )
-        })
-    }) {
+    if let Some(prose) = standalone_processes_in_the_way_prose(registry, worktree) {
         return Err(RemovalError::InTheWay(prose));
+    }
+    if let Some(reason) = crate::engine::cwd_keeps_reason(
+        registry,
+        requested,
+        processes,
+        crate::engine::RemovalPlace::CreatedFolder,
+    ) {
+        return Err(kept(reason));
     }
     // The folder is deleted whole by git, so a mount at or inside it is found
     // before anything there is ended.
@@ -666,10 +670,19 @@ impl AdmittedRemoval {
             lease.finish(Err(crate::status_text::StatusText::from(prose.clone())));
             return Err(RemovalError::InTheWay(prose));
         }
+        // Programs standing in the worktree are a question: stop them and remove
+        // it, or keep it. Anything else in the way is said as it is.
+        let branch = if delete_branch {
+            BranchRemoval::Delete
+        } else {
+            BranchRemoval::Keep
+        };
+        let kept = |reason| kept_error(&project.id, &worktree, branch, reason);
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
-        if let Err(error) = end_processes_left_in(&registry, &processes, &worktree, &requested_text)
+        if let Err(error) =
+            end_processes_left_in(&registry, &processes, &worktree, &requested_text, &kept)
         {
             lease.finish(Err(removal_error_status(&error)));
             return Err(error);
@@ -692,18 +705,13 @@ impl AdmittedRemoval {
                     )
                 },
             )
-            .map_err(|reason| RemovalError::InTheWay(in_the_way_prose(&worktree, &reason)))
-        };
-        let branch_removal = if delete_branch {
-            BranchRemoval::Delete
-        } else {
-            BranchRemoval::Keep
+            .map_err(kept)
         };
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(&project, &paths, &[], &worktree, branch_removal)
-                    .map_err(|err| {
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, branch).map_err(
+                    |err| {
                         crate::leftover_folders::record_if_leftover(
                             &paths.sessions_db_path,
                             Path::new(&project.path),
@@ -711,7 +719,8 @@ impl AdmittedRemoval {
                             None,
                             err,
                         )
-                    })
+                    },
+                )
             },
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
@@ -726,11 +735,33 @@ impl AdmittedRemoval {
     }
 }
 
+/// The error for a worktree kept by `reason`: programs standing in it are the
+/// question whether to stop them and remove it; anything else is said as it is.
+fn kept_error(
+    project_id: &str,
+    worktree: &Path,
+    branch: BranchRemoval,
+    reason: crate::engine::KeptReason,
+) -> RemovalError {
+    match reason {
+        crate::engine::KeptReason::Programs(programs) => RemovalError::Programs(Box::new(
+            crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+                project_id: project_id.to_string(),
+                folder: worktree.to_string_lossy().into_owned(),
+                delete_branch: branch == BranchRemoval::Delete,
+                programs: programs.programs.iter().map(Into::into).collect(),
+            }),
+        )),
+        other => RemovalError::InTheWay(in_the_way_prose(worktree, &other)),
+    }
+}
+
 fn removal_error_status(error: &RemovalError) -> crate::status_text::StatusText {
     match error {
         RemovalError::Mounted(prose) | RemovalError::InTheWay(prose) => {
             crate::status_text::StatusText::from(prose.clone())
         }
+        RemovalError::Programs(question) => (**question).clone(),
         _ => crate::status_text::StatusText::plain(error.to_string()),
     }
 }
@@ -753,6 +784,7 @@ fn lease_outcome(
         Err(RemovalError::Mounted(prose) | RemovalError::InTheWay(prose)) => {
             Err(crate::status_text::StatusText::from(prose.clone()))
         }
+        Err(RemovalError::Programs(question)) => Err((**question).clone()),
         Err(error) => Err(crate::status_text::StatusText::plain(error.to_string())),
     }
 }

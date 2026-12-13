@@ -30,6 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
+import { type StopProgramsAsk, readStopProgramsAsk } from "./stopPrograms"
 import {
   AttachedReplyError,
   RecordFailedError,
@@ -567,6 +568,10 @@ export interface DuxState {
   attachWorktreeFromPicker: boolean
   deleteWorktreeTarget: { projectId: string; entry: ProjectWorktreeEntryView } | null
   deleteLeftoverTarget: { projectId: string; folder: LeftoverFolderView } | null
+  // The question a worktree kept for the programs in it puts, while it is open.
+  stopProgramsAsk: StopProgramsAsk | null
+  // True from the press of "Stop and delete" until the stop's final lands.
+  stopProgramsBusy: boolean
   // Worktree counts per project id for picker labels; null until loaded.
   projectWorktreeCounts: Record<string, number> | null
   createAgentTarget: CreateAgentTarget | null
@@ -923,6 +928,8 @@ let state: DuxState = {
   attachWorktreeFromPicker: false,
   deleteWorktreeTarget: null,
   deleteLeftoverTarget: null,
+  stopProgramsAsk: null,
+  stopProgramsBusy: false,
   projectWorktreeCounts: null,
   createAgentTarget: null,
   renameTarget: null,
@@ -1141,7 +1148,11 @@ registerPageRevisit(refreshChangesOnRevisit)
 
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
+  if (event.key && event.tone !== "busy") stopProgramsEnded(event.key)
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
+  // A worktree kept for the programs in it asks; the toast still says why.
+  const stopPrograms = readStopProgramsAsk(event.ask)
+  if (stopPrograms !== null) askStopPrograms(stopPrograms)
   // A question this page asked dux to raise opens its dialog, or shows as dux's
   // notice, even when the failure it ends was already told here, and takes
   // that notice away.
@@ -7368,7 +7379,66 @@ export function deleteProjectWorktree(
         return { kind: "went" }
       }
       refreshWorktreeManager(projectId)
+      // Programs in the worktree: the question takes the place of the refusal.
+      if (e instanceof ProjectsApiError && e.stopPrograms !== null) {
+        askStopPrograms(e.stopPrograms)
+        return { kind: "went" }
+      }
       return refusedChange(e, "remove the worktree", {})
+    },
+  )
+}
+
+// The key of the stop "Stop and delete" started, once the server named it,
+// and the finals that landed while the request was still on its way.
+let stopProgramsKey: string | null = null
+const stopProgramsEndedEarly = new Set<string>()
+
+/** Opens the question a worktree kept for the programs in it puts, unless
+ * one is already open. */
+export function askStopPrograms(ask: StopProgramsAsk): void {
+  if (state.stopProgramsAsk !== null) return
+  setState({ stopProgramsAsk: ask, stopProgramsBusy: false })
+}
+
+export function closeStopPrograms(): void {
+  stopProgramsKey = null
+  stopProgramsEndedEarly.clear()
+  setState({ stopProgramsAsk: null, stopProgramsBusy: false })
+}
+
+function stopProgramsEnded(key: string): void {
+  if (!state.stopProgramsBusy) return
+  if (key === stopProgramsKey) closeStopPrograms()
+  else if (stopProgramsKey === null) stopProgramsEndedEarly.add(key)
+}
+
+/** Keeps the worktree: nothing is stopped or deleted, and dux says so. */
+export function keepStopProgramsWorktree(): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null) return
+  closeStopPrograms()
+  projectsApi
+    .keepWorktree(ask.target.project_id, ask.target.folder)
+    .catch((e: unknown) => notifyError(errorNotice(e, "Could not keep the worktree.")))
+}
+
+/** Stops exactly the programs the question named and deletes the worktree;
+ * the dialog stays busy until the stop's final lands. */
+export function stopProgramsAndDeleteWorktree(): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null || state.stopProgramsBusy) return
+  setState({ stopProgramsBusy: true })
+  const { project_id, folder, delete_branch, programs } = ask.target
+  projectsApi.stopProgramsAndDeleteWorktree(project_id, folder, delete_branch, programs).then(
+    ({ key }) => {
+      if (state.stopProgramsAsk !== ask) return
+      if (key === null || stopProgramsEndedEarly.has(key)) closeStopPrograms()
+      else stopProgramsKey = key
+    },
+    (e: unknown) => {
+      if (state.stopProgramsAsk === ask) closeStopPrograms()
+      notifyError(errorNotice(e, "Could not stop the programs in the worktree."))
     },
   )
 }

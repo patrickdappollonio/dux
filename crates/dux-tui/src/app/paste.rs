@@ -245,6 +245,7 @@ impl App {
             | PromptState::ConfirmNonDefaultBranch { .. }
             | PromptState::ConfirmUseExistingBranch { .. }
             | PromptState::ConfirmKillRunning(_)
+            | PromptState::StopPrograms(_)
             | PromptState::PickEditor { .. }
             | PromptState::PickProjectWorktree(_)
             | PromptState::ManageWorktrees(_)

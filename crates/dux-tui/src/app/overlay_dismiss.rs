@@ -94,6 +94,7 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
         | PromptState::ConfirmDiscardFile { .. }
         | PromptState::ConfirmQuit { .. }
         | PromptState::ConfirmKillRunning(_)
+        | PromptState::StopPrograms(_)
         | PromptState::ConfirmInitRepo { .. }
         | PromptState::ConfirmCreateInitialCommit { .. }
         | PromptState::ConfirmNonDefaultBranch { .. }
@@ -249,6 +250,10 @@ impl App {
             // the whole stack.
             PromptState::ConfirmKillRunning(_) => {
                 self.resolve_confirm_kill_running(ConfirmAnswer::Cancel);
+            }
+            // Keeps the worktree, as its Keep button does.
+            PromptState::StopPrograms(_) => {
+                self.resolve_stop_programs(ConfirmAnswer::Cancel);
             }
 
             // Restores its `return_prompt` (the browser, as the user left it).

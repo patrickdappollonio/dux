@@ -984,12 +984,17 @@ impl App {
             && let Some(key) = &key
         {
             self.engine.attachments.finish_key(key);
+            self.stop_programs_ended(key);
         }
         // A status minted for one web connection is that browser's news, not
         // this surface's: the terminal's line never shows what only a browser
         // asked to be told.
         if matches!(scope, dux_core::statusline::StatusScope::Connection(_)) {
             return;
+        }
+        // A worktree kept for the programs in it asks whether to stop them.
+        if let Some(dux_core::status_text::StatusAsk::StopPrograms(question)) = &ask {
+            self.ask_stop_programs((**question).clone());
         }
         // A clone or add this surface started that stopped short of the agent for
         // want of the review-copy agreement leaves its project behind.

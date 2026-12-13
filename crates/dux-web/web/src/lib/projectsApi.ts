@@ -1,6 +1,7 @@
 import { forceConnectedQuery } from "./attached"
 import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
 import type { Prose } from "./prose"
+import { type NamedProgram, type StopProgramsAsk, readStopProgramsAsk } from "./stopPrograms"
 import { type Accepted, acceptedOr, send, statedMessage } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
@@ -16,9 +17,27 @@ import type {
 } from "./types"
 
 export class ProjectsApiError extends ReplyError {
-  constructor(message: string, status: number, read: AnswerRead) {
+  /** The question a worktree removal kept for the programs in it puts, or null. */
+  readonly stopPrograms: StopProgramsAsk | null
+
+  constructor(
+    message: string,
+    status: number,
+    read: AnswerRead,
+    stopPrograms: StopProgramsAsk | null = null,
+  ) {
     super(message, status, read)
     this.name = "ProjectsApiError"
+    this.stopPrograms = stopPrograms
+  }
+}
+
+function askInBody(text: string): StopProgramsAsk | null {
+  if (!text) return null
+  try {
+    return readStopProgramsAsk((JSON.parse(text) as { ask?: unknown } | null)?.ask)
+  } catch {
+    return null
   }
 }
 
@@ -35,7 +54,8 @@ export interface PatchProjectBody {
 const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status, _responseText, read) => new ProjectsApiError(message, status, read),
+  (message, status, responseText, read) =>
+    new ProjectsApiError(message, status, read, askInBody(responseText)),
 )
 
 /** What became of a settings save dux took: `saved`; `still-writing`, whose
@@ -183,6 +203,21 @@ export const projectsApi = {
       "DELETE",
       `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
     ),
+  // 200 with the busy's key once the named programs are being stopped; how it ends rides the status stream.
+  stopProgramsAndDeleteWorktree: (
+    id: string,
+    folder: string,
+    deleteBranch: boolean,
+    programs: NamedProgram[],
+  ) =>
+    request<{ key: string | null }>("POST", `${projectUrl(id)}/worktrees/stop-programs`, {
+      folder,
+      delete_branch: deleteBranch,
+      programs,
+    }),
+  // 200 once kept; the status that says so rides the status stream.
+  keepWorktree: (id: string, folder: string) =>
+    request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { folder }),
   // 200 when removed; non-2xx with x-dux-done when partly made, else a structured refusal or failure.
   deleteLeftoverFolder: (id: string, path: string, deleteBranches: string[]) =>
     request<DeleteLeftoverFolderReply>(

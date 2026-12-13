@@ -59,6 +59,41 @@ enum CwdVerdict<'a> {
     Unknown(&'a ProcRow),
 }
 
+/// What stands in a folder among the processes dux started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CwdOccupancy {
+    /// These programs have the folder, or a folder inside it, as their current
+    /// folder, in the order dux found them.
+    Programs(Vec<crate::folder_programs::FolderProgram>),
+    /// dux cannot tell whether something stands there; the sentence says why.
+    Unsure(crate::prose::Prose),
+}
+
+impl CwdOccupancy {
+    /// The refusal for one occupant: the first program found, or why dux
+    /// cannot tell.
+    pub(crate) fn first_reason(self) -> crate::prose::Prose {
+        match self {
+            Self::Programs(programs) => programs.first().map_or_default(occupant_reason),
+            Self::Unsure(reason) => reason,
+        }
+    }
+}
+
+/// "<who> is working in it (<command> (pid N) has it as its current folder);
+/// make it leave that folder or close it first".
+fn occupant_reason(program: &crate::folder_programs::FolderProgram) -> crate::prose::Prose {
+    program
+        .under
+        .clone()
+        .unwrap_or_else(|| crate::prose::Prose::from("a process dux started"))
+        .text(format!(
+            " is working in it ({} (pid {}) has it as its current folder); make it leave that \
+             folder or close it first",
+            program.command, program.pid
+        ))
+}
+
 /// Whether any of `running` stands in the folder. An unreadable process is judged
 /// by its nearest readable ancestor in its session, failing closed only there.
 fn judge_cwds<'a>(
@@ -1549,6 +1584,29 @@ impl AgentProcessRegistry {
         touches: &dyn Fn(&std::path::Path) -> bool,
         except: &[ProcessSession],
     ) -> Option<crate::prose::Prose> {
+        self.cwd_occupancy_where(touches, except)
+            .map(CwdOccupancy::first_reason)
+    }
+
+    /// Every process dux started, except those in `except`, that stands in
+    /// `folder` or under it, each named with what it runs under; or why dux
+    /// cannot tell. Blocking.
+    pub(crate) fn cwd_occupancy(
+        &self,
+        folder: &std::path::Path,
+        except: &[ProcessSession],
+    ) -> Option<CwdOccupancy> {
+        self.cwd_occupancy_where(
+            &|dir| crate::worktree_ops::folder_contains(folder, dir),
+            except,
+        )
+    }
+
+    fn cwd_occupancy_where(
+        &self,
+        touches: &dyn Fn(&std::path::Path) -> bool,
+        except: &[ProcessSession],
+    ) -> Option<CwdOccupancy> {
         type Tracked = (
             ProcessSession,
             std::path::PathBuf,
@@ -1558,7 +1616,9 @@ impl AgentProcessRegistry {
 
         // A leader reaped a moment ago may still have its record in flight.
         if let Err(reason) = self.recordings_settled() {
-            return Some(crate::prose::Prose::from(reason.as_str()));
+            return Some(CwdOccupancy::Unsure(crate::prose::Prose::from(
+                reason.as_str(),
+            )));
         }
         let tracked: Vec<Tracked> = {
             let inner = self.lock();
@@ -1589,13 +1649,16 @@ impl AgentProcessRegistry {
         let table = match read_process_table_strict() {
             Ok(table) => table,
             Err(why) => {
-                return Some(crate::prose::Prose::new().text(format!(
-                    "dux could not check whether anything it started is still working there: \
-                     the process list could not be read ({why}); try again in a moment"
+                return Some(CwdOccupancy::Unsure(crate::prose::Prose::new().text(
+                    format!(
+                        "dux could not check whether anything it started is still working \
+                         there: the process list could not be read ({why}); try again in a moment"
+                    ),
                 )));
             }
         };
         let self_pid = std::process::id();
+        let mut programs = Vec::new();
         for (session, started_in, known, label) in tracked {
             let running = members(&table, &[session], &known, self_pid);
             if running.is_empty() {
@@ -1603,22 +1666,23 @@ impl AgentProcessRegistry {
             }
             let pids: Vec<u32> = running.iter().map(|row| row.pid).collect();
             let report = crate::file_drop::process_cwds(&pids);
-            let who = || {
-                label
-                    .clone()
-                    .unwrap_or_else(|| crate::prose::Prose::from("a process dux started"))
-            };
             match judge_cwds(touches, &running, &table, &report, &started_in) {
                 CwdVerdict::Clear => {}
-                CwdVerdict::Inside(row) => {
-                    return Some(who().text(format!(
-                        " is working in it ({} (pid {}) has it as its current folder); make it \
-                         leave that folder or close it first",
-                        row.name, row.pid
-                    )));
-                }
+                CwdVerdict::Inside(row) => programs.push(crate::folder_programs::FolderProgram {
+                    pid: row.pid,
+                    start_time: row.start_time,
+                    command: row.name.clone(),
+                    under: label,
+                }),
                 CwdVerdict::Unknown(row) => {
-                    return Some(
+                    let who =
+                        label.unwrap_or_else(|| crate::prose::Prose::from("a process dux started"));
+                    // A program that stands there and was found first still
+                    // names the refusal, as it did before this one was seen.
+                    if let Some(first) = programs.into_iter().next() {
+                        return Some(CwdOccupancy::Unsure(occupant_reason(&first)));
+                    }
+                    return Some(CwdOccupancy::Unsure(
                         crate::prose::Prose::new()
                             .text(format!(
                                 "dux could not check where its terminals and processes are \
@@ -1626,7 +1690,7 @@ impl AgentProcessRegistry {
                                  started by ",
                                 row.name, row.pid,
                             ))
-                            .then(who())
+                            .then(who)
                             .text(format!(
                                 " in this folder{}, so it cannot rule out that it is still \
                                  standing here; close it or try again",
@@ -1635,11 +1699,11 @@ impl AgentProcessRegistry {
                                     .as_deref()
                                     .map_or_default(|why| format!(" ({why})"))
                             )),
-                    );
+                    ));
                 }
             }
         }
-        None
+        (!programs.is_empty()).then_some(CwdOccupancy::Programs(programs))
     }
 
     /// [`Self::register`] for a standalone agent's session (see

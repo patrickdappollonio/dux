@@ -1104,7 +1104,9 @@ fn busy_leftover_message(
         crate::engine::strip_trailing_period(reason.prose())
     ];
     match reason {
-        crate::engine::KeptReason::AlreadyInstructs(_) => text.push("."),
+        crate::engine::KeptReason::AlreadyInstructs(_) | crate::engine::KeptReason::Programs(_) => {
+            text.push(".");
+        }
         crate::engine::KeptReason::NeedsInstruction(_) => {
             text.push(". Try again once it has stopped.");
         }

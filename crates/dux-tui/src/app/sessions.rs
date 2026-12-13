@@ -3012,12 +3012,12 @@ impl App {
                         dux_core::engine::Final::clear()
                     }
                 }
-                TuiDeleteOutcome::FailedNamed { message } => dux_core::engine::Final::error(
+                TuiDeleteOutcome::FailedNamed { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(Some(&facts), message),
                 ),
                 // The session was already gone when the failure landed, so there
                 // is nothing to name and the formatter says the bare line.
-                TuiDeleteOutcome::FailedBare { message } => dux_core::engine::Final::error(
+                TuiDeleteOutcome::FailedBare { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(None, message),
                 ),
             }

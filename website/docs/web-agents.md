@@ -235,6 +235,9 @@ The manager checks again at the moment you confirm, and a few rules keep it safe
   rather than removed.
 - A removal that finds work still running in the worktree waits for it the same way an agent
   delete does.
+- A removal that finds a program dux started elsewhere working in the worktree (a terminal
+  you `cd`'d there, a helper of another agent's CLI) asks whether to stop it and delete the
+  worktree, or keep the worktree, exactly as an agent delete does.
 - A standalone agent inside a worktree keeps that worktree for as long as the agent exists,
   because dux never removes a folder you chose for a standalone agent. Delete that agent, or
   move its folder out, first. The same holds when you delete the worktree's own agent with the worktree box
@@ -617,10 +620,17 @@ When it cannot finish cleanly:
   worktree manager.
 - **Something refuses to stop even when killed.** dux keeps the worktree untouched and names
   the processes, so you can stop them and remove the worktree from the worktree manager.
-- **A terminal is standing in it.** A project or standalone terminal whose shell you `cd`'d
-  into the worktree, or anything else dux started elsewhere that is standing in it, is never
-  ended to make way. The worktree is kept and dux names the terminal: `cd` out of the folder
-  or close the terminal, then remove the worktree from the worktree manager.
+- **A program dux started somewhere else is working in it.** A project or standalone
+  terminal whose shell you `cd`'d into the worktree, or a helper another agent's CLI started
+  there (OpenCode's shared background service does this), is never ended without asking.
+  The agent is deleted, the worktree stays for now, and dux asks: it names each program,
+  its process id, and the agent or terminal it runs under. **Stop and delete** asks exactly
+  those programs to exit, waits up to `stop_programs_wait_seconds` in your `config.toml`
+  (5 seconds by default, `0` to force them at once), force-stops any still running, and
+  then removes the worktree, with its branch when your delete asked for that. The button
+  spins until it is done. **Keep the worktree** stops nothing and leaves it for the
+  worktree manager. A program that survives even the forced stop keeps the worktree, and
+  dux names it so you can stop it yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that
   folder can still write while git deletes it. git then removes the worktree from the
   repository but cannot delete the folder. See below.

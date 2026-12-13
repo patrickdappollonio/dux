@@ -2678,6 +2678,18 @@ pub(crate) enum DeleteWorktreeFocus {
     Checkbox,
 }
 
+/// The question a worktree kept for the programs in it puts.
+#[derive(Clone, Debug)]
+pub(crate) struct StopProgramsPrompt {
+    /// What the engine asked, sent back with the answer.
+    pub(crate) ask: dux_core::folder_programs::StopProgramsAsk,
+    /// Keep (the safe default) or Stop and delete.
+    pub(crate) focus: ConfirmFocus,
+    /// The key of the stop's busy while the programs stop; its final closes
+    /// the dialog.
+    pub(crate) stopping: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmKillRunningPrompt {
     pub(crate) previous: KillRunningPrompt,
@@ -3300,6 +3312,8 @@ pub(crate) enum PromptState {
     ConfirmDeleteLeftoverFolder(Box<ConfirmDeleteLeftoverFolderPrompt>),
     KillRunning(KillRunningPrompt),
     ConfirmKillRunning(ConfirmKillRunningPrompt),
+    /// A worktree kept for the programs in it: stop them and delete it, or keep it.
+    StopPrograms(Box<StopProgramsPrompt>),
     ConfigReloadFailed {
         error: String,
         recover_old_config: bool,
@@ -4350,6 +4364,10 @@ pub(crate) enum OverlayMouseLayout {
         cancel_button: Rect,
         kill_button: Rect,
     },
+    StopPrograms {
+        keep_button: Rect,
+        stop_button: Rect,
+    },
     ConfirmDeleteAgent {
         cancel_button: Rect,
         delete_button: Rect,
@@ -4583,6 +4601,8 @@ enum PromptMouseTarget {
     RuntimeKillSelected,
     RuntimeKillVisible,
     ConfirmKillCancel,
+    StopProgramsKeep,
+    StopProgramsStop,
     ConfirmKillConfirm,
     ConfirmDeleteCancel,
     ConfirmDeleteConfirm,
@@ -4997,6 +5017,7 @@ mod settings;
 mod sidebar;
 mod standalone_chooser;
 mod startup_log;
+mod stop_programs;
 mod tab_reorder;
 mod terminal_links;
 mod terminal_row_tabs;

@@ -82,6 +82,20 @@ async fn boot() -> Fixture {
 }
 
 async fn boot_with_wait(removal_wait_seconds: Option<u16>) -> Fixture {
+    boot_with(removal_wait_seconds, ProjectTerminal::Default).await
+}
+
+/// What a project terminal opened on the fixture runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectTerminal {
+    /// The configured default.
+    Default,
+    /// A shell that `cd`s into `free` and stays there; the test opens it.
+    StandingInFree,
+}
+
+/// [`boot_with_wait`], with what a project terminal runs.
+async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal) -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -143,6 +157,14 @@ async fn boot_with_wait(removal_wait_seconds: Option<u16>) -> Fixture {
     dux_core::test_provider::defuse_config(&mut engine.config);
     if let Some(secs) = removal_wait_seconds {
         engine.config.removal_wait_seconds = secs;
+    }
+    if terminal == ProjectTerminal::StandingInFree {
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            format!("cd '{}' && exec sleep 60", free.display()),
+        ];
+        engine.config.stop_programs_wait_seconds = 1;
     }
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let worktree_ops = handle.worktree_ops().clone();
@@ -625,6 +647,77 @@ async fn deleting_a_worktree_held_past_the_wait_answers_409_in_the_way() {
         "expected worktree path chip in segments: {body}"
     );
     assert!(f.free.exists(), "held worktree must survive");
+}
+
+/// A program dux started under a terminal stands in a free worktree: the
+/// manager's delete answers with the question in `ask`, naming the program, and
+/// sending that answer back stops exactly it and removes the worktree.
+#[tokio::test]
+async fn a_program_in_a_worktree_is_asked_about_and_stopping_it_removes_the_worktree() {
+    let f = boot_with(None, ProjectTerminal::StandingInFree).await;
+    let client = reqwest::Client::new();
+    let opened = client
+        .post(format!("http://{}/api/v1/projects/p1/terminals", f.addr))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("open the terminal");
+    assert!(
+        opened.status().is_success(),
+        "{}",
+        opened.text().await.unwrap_or_default()
+    );
+    let want = f.free.canonicalize().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let question = loop {
+        let (status, body) = delete(f.addr, "p1", &f.free).await;
+        let parsed = reply(&body);
+        if status == 409 && parsed["ask"]["kind"] == "stop_programs" {
+            break parsed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell never stood in {} ({status}: {body})",
+            want.display()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(question["error"], "in-the-way", "{question}");
+    let target = &question["ask"]["target"];
+    let programs = target["programs"].as_array().expect("programs");
+    assert_eq!(programs.len(), 1, "{question}");
+    assert_eq!(programs[0]["command"], "sleep", "{question}");
+    assert!(
+        programs[0]["start_time"].is_string(),
+        "a start time a browser can hold: {question}"
+    );
+    assert!(f.free.exists(), "nothing removed before the answer");
+
+    let answered = client
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "folder": target["folder"],
+            "delete_branch": target["delete_branch"],
+            "programs": target["programs"],
+        }))
+        .send()
+        .await
+        .expect("answer the question");
+    let status = answered.status().as_u16();
+    let body = answered.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    assert!(reply(&body)["key"].is_string(), "the busy's key: {body}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while f.free.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worktree was never removed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
