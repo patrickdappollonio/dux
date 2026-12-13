@@ -23617,6 +23617,136 @@ mod tests {
         assert_eq!(spans[4].style, theme.name_style());
     }
 
+    /// The picker draws a row's context through the chip path, so a quotation
+    /// mark brought back around a name, or a name drawn in plain text, shows
+    /// here and nowhere in the data.
+    #[test]
+    fn the_kill_picker_draws_every_rows_names_as_chips_and_no_quotation_mark() {
+        use crate::app::test_support::{
+            add_terminal, chips_drawn_in, modal_words, quotes_drawn_in, render_at,
+        };
+        use dux_core::model::TerminalOwner;
+
+        let mut app = test_app(default_bindings());
+        let worktree_path = app.engine.sessions[0]
+            .managed_worktree()
+            .expect("managed test session")
+            .to_string();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        app.engine.providers.insert(
+            app.engine.sessions[0].slot_tab_id().to_owned(),
+            crate::pty::PtyClient::spawn(
+                "/bin/sh",
+                &args,
+                std::path::Path::new(&worktree_path),
+                24,
+                80,
+                1_000,
+            )
+            .expect("spawn agent"),
+        );
+        let session_id = app.engine.sessions[0].id.clone();
+        let project_id = app.engine.projects[0].id.clone();
+        add_terminal(&mut app, "term-agent", TerminalOwner::Session(session_id));
+        add_terminal(&mut app, "term-project", TerminalOwner::Project(project_id));
+        add_terminal(&mut app, "term-standalone", TerminalOwner::Standalone);
+        app.open_kill_running();
+        // The selected row is repainted in the selection colours, so the
+        // selection rests on the standalone terminal, whose row names no chip.
+        let PromptState::KillRunning(prompt) = &mut app.prompt else {
+            panic!("expected the kill picker");
+        };
+        let standalone = prompt
+            .runtimes
+            .iter()
+            .position(|runtime| runtime.context.plain().starts_with("standalone"))
+            .expect("the standalone terminal's row");
+        prompt.list.selected = standalone;
+
+        let buf = render_at(&mut app, 140, 40);
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        let words = modal_words(&app, &buf);
+        for context in ["on agent", "at the repo root of project", "standalone, in"] {
+            assert!(words.contains(context), "{context}: {words}");
+        }
+        assert_eq!(
+            quotes_drawn_in(&buf, modal),
+            Vec::<String>::new(),
+            "a row draws a quotation mark"
+        );
+        let chips = chips_drawn_in(&buf, modal, &app.theme);
+        assert_eq!(
+            chips.iter().filter(|chip| *chip == "agent-branch").count(),
+            2,
+            "the agent's name is a chip on its row and on its terminal's: {chips:?}"
+        );
+        assert_eq!(
+            chips.iter().filter(|chip| *chip == "demo").count(),
+            3,
+            "the project's name is a chip on three rows: {chips:?}"
+        );
+    }
+
+    /// The picker's and the viewer's titles name an agent and its project, each
+    /// drawn as a chip with no quotation mark around it.
+    #[test]
+    fn the_startup_log_titles_draw_their_names_as_chips_and_no_quotation_mark() {
+        use crate::app::test_support::{chips_drawn_in, quotes_drawn_in, render_at};
+        use ratatui::layout::Rect;
+
+        let scope = || {
+            dux_core::prose::Prose::new()
+                .text("agent ")
+                .quoted("foxy-basilisk")
+                .text(" in project ")
+                .quoted("demo")
+        };
+
+        let mut app = test_app(default_bindings());
+        let mut prompt = crate::app::test_support::startup_command_logs_prompt();
+        prompt.scope_label = scope();
+        app.prompt = PromptState::StartupCommandLogs(prompt);
+        let buf = render_at(&mut app, 140, 40);
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        assert_eq!(
+            quotes_drawn_in(&buf, modal),
+            Vec::<String>::new(),
+            "the picker draws a quotation mark"
+        );
+        assert_eq!(
+            chips_drawn_in(&buf, modal, &app.theme),
+            ["foxy-basilisk", "demo"],
+            "the picker's title"
+        );
+
+        let mut app = test_app(default_bindings());
+        app.fullscreen_overlay = FullscreenOverlay::StartupLog;
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: scope(),
+            path: None,
+            display_name: "startup.log".to_string(),
+            content: "one\ntwo\nthree".to_string(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: crate::app::text_input::TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+        let buf = render_at(&mut app, 140, 40);
+        let viewer = centered_rect(96, 94, Rect::new(0, 0, 140, 40));
+        assert_eq!(
+            quotes_drawn_in(&buf, viewer),
+            Vec::<String>::new(),
+            "the viewer draws a quotation mark"
+        );
+        assert_eq!(
+            chips_drawn_in(&buf, viewer, &app.theme),
+            ["foxy-basilisk", "demo"],
+            "the viewer's title"
+        );
+    }
+
     #[test]
     fn path_completion_display_label_handles_unicode_leaf() {
         assert_eq!(path_completion_display_label("/tmp/项目/"), ".../项目/");

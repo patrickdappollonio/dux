@@ -3304,6 +3304,47 @@ pub(crate) fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
         .join(" ")
 }
 
+/// The text of each run of cells inside `area` that is drawn in the name
+/// chip's colours, without the chip's padding, left to right and top to bottom.
+pub(crate) fn chips_drawn_in(
+    buf: &ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    theme: &Theme,
+) -> Vec<String> {
+    let chip = theme.name_style();
+    let mut chips = Vec::new();
+    for y in area.y..area.bottom() {
+        let mut run = String::new();
+        for x in area.x..area.right() {
+            let cell = &buf[(x, y)];
+            if Some(cell.fg) == chip.fg && Some(cell.bg) == chip.bg {
+                run.push_str(cell.symbol());
+            } else if !run.is_empty() {
+                chips.push(std::mem::take(&mut run).trim().to_string());
+            }
+        }
+        if !run.is_empty() {
+            chips.push(run.trim().to_string());
+        }
+    }
+    chips
+}
+
+/// Every quotation mark drawn inside `area`, as the row text it sits in.
+pub(crate) fn quotes_drawn_in(
+    buf: &ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+) -> Vec<String> {
+    (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .filter(|row| row.contains('"'))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
