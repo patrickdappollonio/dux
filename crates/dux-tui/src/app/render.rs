@@ -1503,6 +1503,15 @@ pub(super) fn project_env_saved_message(
 
 /// The worktree-manager checkbox label naming the branch it would delete; `None` means
 /// a detached worktree, which has no branch and no checkbox to render.
+/// A provider row: the current marker and the name come first, then the
+/// provider's warning when it has one, then the status words, so a narrow modal
+/// clips the status before the warning.
+fn provider_row(warning: Vec<Span<'static>>, mut spans: Vec<Span<'static>>) -> ListItem<'static> {
+    let at = 2.min(spans.len());
+    spans.splice(at..at, warning);
+    ListItem::new(Line::from(spans))
+}
+
 #[cfg(test)]
 pub(super) fn delete_worktree_checkbox_label(branch: Option<&str>) -> String {
     delete_worktree_checkbox_prose(branch).plain()
@@ -7275,6 +7284,19 @@ impl App {
         modal_hint_line(&self.theme, &hints, width)
     }
 
+    /// The note a provider row carries when its command was not found: the
+    /// warning glyph, then the command as a chip and "not found". Empty for a
+    /// provider whose command was found or not looked for yet.
+    fn provider_warning_spans(&self, provider: &str) -> Vec<Span<'static>> {
+        let Some(warning) = self.engine.provider_command_warning(provider) else {
+            return Vec::new();
+        };
+        let style = Style::default().fg(self.theme.warning_fg);
+        let mut spans = vec![Span::styled(format!("  {}", self.glyphs().warning), style)];
+        spans.extend(prose_spans(&warning.note(), style, &self.theme));
+        spans
+    }
+
     fn render_change_agent_provider_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ChangeAgentProvider(prompt) = &self.prompt else {
             return;
@@ -7351,19 +7373,22 @@ impl App {
                         CurrentMark::Other
                     };
                 let name = pad_to_width(option.provider.as_str(), provider_col);
-                ListItem::new(Line::from(vec![
-                    active_provider_marker_span(is_no_op, &self.theme, self.glyphs()),
-                    Span::styled(
-                        name,
-                        Style::default()
-                            .fg(self.theme.help_section_header_fg)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("  {status}"),
-                        Style::default().fg(self.theme.hint_desc_fg),
-                    ),
-                ]))
+                provider_row(
+                    self.provider_warning_spans(option.provider.as_str()),
+                    vec![
+                        active_provider_marker_span(is_no_op, &self.theme, self.glyphs()),
+                        Span::styled(
+                            name,
+                            Style::default()
+                                .fg(self.theme.help_section_header_fg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {status}"),
+                            Style::default().fg(self.theme.hint_desc_fg),
+                        ),
+                    ],
+                )
             })
             .collect::<Vec<_>>();
         let list_block = Block::default()
@@ -7434,27 +7459,30 @@ impl App {
                     "available"
                 };
                 let name = pad_to_width(option.provider.as_str(), provider_col);
-                ListItem::new(Line::from(vec![
-                    active_provider_marker_span(
-                        if option.is_current {
-                            CurrentMark::Current
-                        } else {
-                            CurrentMark::Other
-                        },
-                        &self.theme,
-                        self.glyphs(),
-                    ),
-                    Span::styled(
-                        name,
-                        Style::default()
-                            .fg(self.theme.help_section_header_fg)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("  {status}"),
-                        Style::default().fg(self.theme.hint_desc_fg),
-                    ),
-                ]))
+                provider_row(
+                    self.provider_warning_spans(option.provider.as_str()),
+                    vec![
+                        active_provider_marker_span(
+                            if option.is_current {
+                                CurrentMark::Current
+                            } else {
+                                CurrentMark::Other
+                            },
+                            &self.theme,
+                            self.glyphs(),
+                        ),
+                        Span::styled(
+                            name,
+                            Style::default()
+                                .fg(self.theme.help_section_header_fg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {status}"),
+                            Style::default().fg(self.theme.hint_desc_fg),
+                        ),
+                    ],
+                )
             })
             .collect::<Vec<_>>();
         let list_block = Block::default()
@@ -7545,27 +7573,32 @@ impl App {
                     _ => "available",
                 };
                 let name = pad_to_width(&name, provider_col);
-                ListItem::new(Line::from(vec![
-                    active_provider_marker_span(
-                        if option.is_current {
-                            CurrentMark::Current
-                        } else {
-                            CurrentMark::Other
-                        },
-                        &self.theme,
-                        self.glyphs(),
-                    ),
-                    Span::styled(
-                        name,
-                        Style::default()
-                            .fg(self.theme.help_section_header_fg)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("  {status}"),
-                        Style::default().fg(self.theme.hint_desc_fg),
-                    ),
-                ]))
+                provider_row(
+                    option.provider.as_ref().map_or_else(Vec::new, |provider| {
+                        self.provider_warning_spans(provider.as_str())
+                    }),
+                    vec![
+                        active_provider_marker_span(
+                            if option.is_current {
+                                CurrentMark::Current
+                            } else {
+                                CurrentMark::Other
+                            },
+                            &self.theme,
+                            self.glyphs(),
+                        ),
+                        Span::styled(
+                            name,
+                            Style::default()
+                                .fg(self.theme.help_section_header_fg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {status}"),
+                            Style::default().fg(self.theme.hint_desc_fg),
+                        ),
+                    ],
+                )
             })
             .collect::<Vec<_>>()
     }

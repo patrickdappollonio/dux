@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ProjectSaveNotice } from "@/components/ProjectSaveNotice"
+import { ProviderName } from "@/components/ProviderWarningIcon"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -228,13 +229,21 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
               onValueChange={(value) => setProvider(value ?? "")}
             >
               <SelectTrigger {...field} className="w-full">
-                <SelectValue />
+                <SelectValue>
+                  {(value: string) =>
+                    value === "" ? (
+                      "Inherit global default"
+                    ) : (
+                      <ProviderName provider={value} focusable={false} />
+                    )
+                  }
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="">Inherit global default</SelectItem>
                 {providers.map((p) => (
                   <SelectItem key={p} value={p}>
-                    {p}
+                    <ProviderName provider={p} />
                   </SelectItem>
                 ))}
               </SelectContent>

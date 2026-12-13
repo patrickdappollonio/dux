@@ -1,3 +1,4 @@
+import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { NotRunningCard } from "@/components/NotRunningCard"
 import { startDormantTab } from "@/lib/store"
@@ -23,7 +24,10 @@ export function DormantTabCard({
     <NotRunningCard
       icon="large"
       title={
-        renderProse(prose`This ${chip(provider)} tab isn’t running.`)
+        <>
+          {renderProse(prose`This ${chip(provider)} tab isn’t running.`)}{" "}
+          <ProviderWarningIcon provider={provider} />
+        </>
       }
       subtitle={
         lastRunVerdict

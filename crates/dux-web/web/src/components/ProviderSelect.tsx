@@ -6,6 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { ProviderName } from "@/components/ProviderWarningIcon"
 import { useDux } from "@/lib/store"
 
 /** Configured provider picker; `labelled` shows a visible "Provider" label
@@ -33,12 +34,14 @@ export function ProviderSelect({
           disabled={disabled}
         >
           <SelectTrigger {...field} className="w-full">
-            <SelectValue />
+            <SelectValue>
+              {(value: string) => <ProviderName provider={value} focusable={false} />}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {providers.map((p) => (
               <SelectItem key={p} value={p}>
-                {p}
+                <ProviderName provider={p} />
               </SelectItem>
             ))}
           </SelectContent>

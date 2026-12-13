@@ -303,6 +303,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         unsaved_branch_drifts: std::collections::HashMap::new(),
         gh_status: crate::model::GhStatus::Unknown,
         gh_probe: GhProbeState::default(),
+        provider_commands: dux_core::engine::ProviderCommandProbe::default(),
         agent_prs: std::collections::HashMap::new(),
         pr_prefs: std::collections::HashMap::new(),
         pr_prefs_retry_at: None,

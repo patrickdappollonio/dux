@@ -53,6 +53,7 @@ import {
   type ProvidersEdit,
   type ShippedField,
 } from "@/components/providersDraft"
+import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { FormGroup, type NoteLine } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -317,6 +318,10 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
         describeRow={(item) => ({
           icon: <ProviderIcon mark={providerMarkForProgram(commandFileName(item.command))} />,
           title: item.name,
+          titleNote:
+            item.originName === null ? undefined : (
+              <ProviderWarningIcon provider={item.originName} focusable={false} />
+            ),
           emptyTitle: "Untitled provider",
           subtitle: providerRowSubtitle(item),
           emptySubtitle: "No command yet",

@@ -757,7 +757,7 @@ describe("the footer", () => {
           historyEntry={false}
           doors={[{ label: "Add a project…", icon: FolderPlus, onSelect: () => {} }]}
         />,
-        <ActionButton purpose="link" linkIn="standalone" size="lg" width="row" icon={FolderPlus}>
+        <ActionButton purpose="quiet" quietIn="list" size="lg" width="row" icon={FolderPlus}>
           Add a project…
         </ActionButton>,
       ],
@@ -912,6 +912,25 @@ describe("the footer", () => {
       expect(words.className.split(/\s+/).includes("truncate"), String(width)).toBe(width === COMPUTER)
       cleanup()
     }
+  })
+
+  // A door leaves the list, but it is a button: no underline, at rest or on hover.
+  it("draws a door as a button, never underlined", () => {
+    at(COMPUTER)
+    render(
+      <Modal
+        kind="picker"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        doors={[{ label: "Add a project…", icon: FolderPlus, onSelect: () => {} }]}
+      />,
+    )
+    const found = button("Add a project…").className.split(/\s+/)
+    expect(found).not.toContain("underline")
+    expect(found.some((token) => token.includes("hover:underline"))).toBe(false)
+    expect(found).not.toContain("text-primary")
   })
 
   it("says why a disabled action is disabled", async () => {

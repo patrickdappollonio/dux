@@ -512,6 +512,9 @@ pub(crate) const DEFAULT_PR_SETTLED_RECHECK_SECONDS: u32 = 43_200;
 /// Ceiling on that recheck (seven days), the same as the inactive poll's.
 pub(crate) const MAX_PR_SETTLED_RECHECK_SECONDS: u32 = 604_800;
 
+/// Default seconds between looks for each provider's command on the machine.
+pub(crate) const DEFAULT_PROVIDER_PROBE_INTERVAL_SECONDS: u16 = 30;
+
 /// Default seconds between re-checks of `gh` while dux cannot use it.
 pub(crate) const DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS: u16 = 300;
 
@@ -1628,6 +1631,11 @@ pub struct UiConfig {
     /// Clamped to
     /// `[MIN_GITHUB_PROBE_INTERVAL_SECONDS, MAX_GITHUB_PROBE_INTERVAL_SECONDS]`.
     pub github_probe_interval_secs: u16,
+    /// Seconds between looks for each configured provider's command, which is
+    /// what the "not installed or not detected" warning beside a provider's name
+    /// rests on. A change to a provider's command is looked at straight away
+    /// whatever this says; `0` leaves only that and the look at startup.
+    pub provider_probe_interval_secs: u16,
     /// Whether selecting text in the web terminal auto-copies it to the
     /// clipboard, on a mouse drag or at the end of a touch press-and-hold
     /// selection. Persisted from the web's Preferences dialog. Web-only behavior.
@@ -2166,6 +2174,7 @@ impl Default for UiConfig {
             pr_history_branches_per_cycle: DEFAULT_PR_HISTORY_BRANCHES_PER_CYCLE,
             pr_settled_recheck_seconds: DEFAULT_PR_SETTLED_RECHECK_SECONDS,
             github_probe_interval_secs: DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS,
+            provider_probe_interval_secs: DEFAULT_PROVIDER_PROBE_INTERVAL_SECONDS,
             copy_on_select: true,
             terminal_font_family: String::new(),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
@@ -5798,7 +5807,7 @@ pub(crate) fn check_provider_available(
     ])
 }
 
-fn provider_command_available(command: &str) -> bool {
+pub(crate) fn provider_command_available(command: &str) -> bool {
     if command.trim().is_empty() {
         return false;
     }

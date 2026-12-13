@@ -262,6 +262,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         unsaved_branch_drifts: std::collections::HashMap::new(),
         gh_status: GhStatus::Unknown,
         gh_probe: dux_core::engine::GhProbeState::default(),
+        provider_commands: dux_core::engine::ProviderCommandProbe::default(),
         agent_prs: std::collections::HashMap::new(),
         pr_prefs: std::collections::HashMap::new(),
         pr_prefs_retry_at: None,

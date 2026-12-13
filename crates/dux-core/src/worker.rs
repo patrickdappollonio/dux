@@ -838,6 +838,14 @@ pub enum WorkerEvent {
         /// What `gh` said.
         outcome: crate::gh::GhProbe,
     },
+    /// One look for the configured providers' commands finished; `generation`
+    /// lets the handler discard an answer an newer look has replaced.
+    ProviderCommandsChecked {
+        /// The look this answers.
+        generation: u64,
+        /// Whether each command looked for was found, by command.
+        found: std::collections::HashMap<String, bool>,
+    },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),
     /// The debounce that refused an agent's owed branch check has passed.

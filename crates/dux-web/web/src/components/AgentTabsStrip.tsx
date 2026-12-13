@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  CircleAlert,
   CircleStop,
   Pin,
   Plus,
@@ -8,6 +9,7 @@ import {
   X,
 } from "lucide-react"
 
+import type { Prose } from "@/lib/prose"
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { MenuItemReason, MenuReasonsHead } from "@/components/MenuReason"
 import { useMenuReason } from "@/hooks/use-menu-reason"
@@ -21,6 +23,7 @@ import {
 } from "@/components/TabStrip"
 import { AttentionDot } from "@/components/AttentionDot"
 import { ProviderIcon } from "@/components/ProviderIcon"
+import { ProviderName } from "@/components/ProviderWarningIcon"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -120,6 +123,7 @@ export function AgentTabsStrip({
           providers={providers}
           configured={configured}
           defaultProvider={defaultProvider}
+          defaultWarning={bootstrap?.provider_warnings?.[defaultProvider]}
           sessionId={session.id}
         />
       }
@@ -155,6 +159,7 @@ function AddTabControls({
   providers,
   configured,
   defaultProvider,
+  defaultWarning,
   sessionId,
 }: {
   disabled: boolean
@@ -164,6 +169,8 @@ function AddTabControls({
   providers: string[]
   configured: ConfiguredDropPaste
   defaultProvider: string
+  /** Why the default provider's command is not usable, when dux could not find it. */
+  defaultWarning?: Prose
   sessionId: string
 }) {
   return (
@@ -173,7 +180,7 @@ function AddTabControls({
       <div className="flex shrink-0 items-center gap-0.5 md:pointer-coarse:ml-0.5 md:pointer-coarse:gap-4">
         <ExplainedWhenDisabled
           disabled={disabled}
-          hint={newTabHint}
+          hint={defaultWarning && !disabled ? [`${newTabHint}. `, ...defaultWarning] : newTabHint}
           disabledClassName={TAB_STRIP_BUTTON_DISABLED_TAP_AREA}
         >
           <TabStripButton
@@ -182,7 +189,15 @@ function AddTabControls({
             loading={adding}
             onClick={() => addTab(sessionId)}
           >
-            <Plus className="size-4" />
+            <span className="relative inline-flex">
+              <Plus className="size-4" />
+              {defaultWarning && !disabled ? (
+                <CircleAlert
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-1.5 size-2.5 text-dux-warning"
+                />
+              ) : null}
+            </span>
           </TabStripButton>
         </ExplainedWhenDisabled>
         <ExplainedWhenDisabled
@@ -208,7 +223,7 @@ function AddTabControls({
                     ) : (
                       <ProviderIcon mark={providerMarkForProvider(configured, p)} />
                     )}
-                    {p}
+                    <ProviderName provider={p} />
                     {isDefault ? (
                       <span className="ml-auto text-xs text-muted-foreground">
                         default
@@ -322,7 +337,7 @@ function AgentTabPill({
                       ) : (
                         <ProviderIcon mark={providerMarkForProvider(configured, p)} />
                       )}
-                      {p}
+                      <ProviderName provider={p} />
                     </DropdownMenuItem>
                   )
                 })}

@@ -6,6 +6,7 @@ import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { HeaderButton } from "@/components/HeaderButton"
 import { ProviderIcon } from "@/components/ProviderIcon"
+import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useFoldHold } from "@/hooks/use-fold-to-fit"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -104,7 +105,7 @@ export function StackNewDialog({
           title="New agent tab"
           excerpt={
             <>
-              Starts <InlineCode>{provider}</InlineCode> beside this agent's other tabs.
+              Starts <InlineCode>{provider}</InlineCode> <ProviderWarningIcon provider={provider} /> beside this agent's other tabs.
             </>
           }
           disabled={tabDisabled}

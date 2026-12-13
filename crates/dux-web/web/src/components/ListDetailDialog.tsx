@@ -68,6 +68,8 @@ const WHOLE_MARKS = "[&_mark]:inline-block"
 export interface ListDetailRow {
   icon?: ReactNode
   title: string
+  /** Drawn right after the title, such as a warning icon. */
+  titleNote?: ReactNode
   emptyTitle: string
   subtitle: string
   /** Shown in italic (not monospace) when `subtitle` is empty. */
@@ -1251,6 +1253,7 @@ function EntryRowView({
                   <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
                 </span>
               )}
+              {row.titleNote}
             </div>
             {showEmptySubtitle ? (
               <span className="truncate text-xs text-muted-foreground italic">

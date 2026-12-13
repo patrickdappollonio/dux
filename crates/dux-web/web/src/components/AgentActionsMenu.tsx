@@ -24,6 +24,7 @@ import {
 
 import { MenuItemReason, MenuReasonsHead } from "@/components/MenuReason"
 import { ProviderIcon } from "@/components/ProviderIcon"
+import { ProviderName } from "@/components/ProviderWarningIcon"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
 import { ProjectMenuItems } from "@/components/ProjectMenuItems"
 import {
@@ -296,7 +297,7 @@ function AgentTabSubmenu({
                 ) : (
                   <ProviderIcon mark={providerMarkForProvider(configured, provider)} />
                 )}
-                {provider}
+                <ProviderName provider={provider} />
                 {isDefault ? (
                   <span className="ml-auto text-xs text-muted-foreground">
                     default

@@ -143,3 +143,29 @@ Instead, whenever dux loads or reloads its config and whenever an agent or tab s
 falls back to the configured default provider for new agents — or to `claude` if the
 default itself is not configured — and surfaces a warning naming both the missing provider
 and the one used in its place.
+
+## When a provider's command is not installed
+
+A provider whose `command` dux cannot find on your machine is flagged before you launch
+it, not after. In the browser, an exclamation icon sits next to its name everywhere you
+choose or launch a provider: the new-tab menu and the **+** on the tab strip, **Change
+provider…**, the standalone agent and change-provider dialogs, a project's default
+provider, the global default in Preferences, the **Edit agent providers…** list, and the
+cards of a tab or agent that is not running. Hover or focus the icon and it says the
+command is not installed or was not detected, names the command, and adds your
+`install_hint` when the provider has one. In the terminal UI, the provider pickers carry
+the same warning on the row, as the command followed by "not found".
+
+It is a warning only. The provider stays selectable, and launching it fails the way it
+always has, with the install hint. A provider whose command is found shows nothing extra.
+
+dux looks for each command in the background, at startup, straight away when a
+provider's `command` changes, and then on an interval you set:
+
+```toml
+[ui]
+provider_probe_interval_secs = 30  # 0 looks only at startup and when a command changes
+```
+
+So installing or removing a command is reflected within that many seconds, with no
+restart.

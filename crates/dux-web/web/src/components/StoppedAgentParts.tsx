@@ -1,3 +1,4 @@
+import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { NotRunningCard, RunOutput } from "@/components/NotRunningCard"
 import { StartAgentButton } from "@/components/StartAgentButton"
 import { ActionButton } from "@/components/ui/action-button"
@@ -32,7 +33,14 @@ export function StoppedAgentBand({
       className="flex min-h-9 pointer-coarse:min-h-11 shrink-0 items-center gap-3 border-b bg-muted/30 px-3 py-1 text-sm"
     >
       <p className="min-w-0 flex-1 truncate">
-        {slotTab ? renderProse(prose`${chip(slotTab.provider)} isn’t running.`) : "The agent isn’t running."}
+        {slotTab ? (
+          <>
+            {renderProse(prose`${chip(slotTab.provider)} isn’t running.`)}{" "}
+            <ProviderWarningIcon provider={slotTab.provider} />
+          </>
+        ) : (
+          "The agent isn’t running."
+        )}
         {verdict ? (
           <span className="text-muted-foreground"> {verdictSentenceNow(verdict)}</span>
         ) : null}
@@ -82,7 +90,10 @@ export function StoppedAgentShortCard({
       testId="stopped-agent-short-card"
       icon="small"
       title={
-        renderProse(prose`${chip(tab.provider)} isn’t running.`)
+        <>
+          {renderProse(prose`${chip(tab.provider)} isn’t running.`)}{" "}
+          <ProviderWarningIcon provider={tab.provider} />
+        </>
       }
       details="Start picks up its last conversation."
       start={{

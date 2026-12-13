@@ -1,3 +1,4 @@
+import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { DormantTabCard } from "@/components/DormantTabCard"
 import { NotRunningCard } from "@/components/NotRunningCard"
 import { Welcome } from "@/components/Welcome"
@@ -35,7 +36,12 @@ export function DormantTabSurface({
         <div className="mt-6">
           <NotRunningCard
             icon="none"
-            title={renderProse(prose`This ${chip(provider)} tab isn’t running.`)}
+            title={
+              <>
+                {renderProse(prose`This ${chip(provider)} tab isn’t running.`)}{" "}
+                <ProviderWarningIcon provider={provider} />
+              </>
+            }
             details={
               <>
                 Starting it picks up this provider&rsquo;s most recent

@@ -106,6 +106,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
             program: root.join("gh-is-not-installed").into_os_string(),
             ..Default::default()
         },
+        provider_commands: crate::engine::ProviderCommandProbe::default(),
         agent_prs: std::collections::HashMap::new(),
         pr_prefs: std::collections::HashMap::new(),
         pr_prefs_retry_at: None,
