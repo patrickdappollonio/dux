@@ -651,6 +651,7 @@ describe("store write actions route to REST", () => {
       "/order",
       { order: [key] },
     ],
+    ["refreshPullRequests", (m: Store) => m.refreshPullRequests("s1"), "POST", "/refresh", {}],
   ] as const)("%s sends the change the server's pull-request route reads", async (_, act, method, path, body) => {
     const mod = await loadStore()
     act(mod)
@@ -1235,6 +1236,14 @@ describe("store write actions surface REST errors as a toast", () => {
     expect(vi.mocked(toast.error).mock.calls[0][0]).toContain(
       "the server said no",
     )
+  })
+
+  it("refreshPullRequests shows the refusal as an error toast", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    mod.refreshPullRequests("s1")
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain("the server said no")
   })
 
   it("deleteSession shows an error toast on a non-2xx", async () => {

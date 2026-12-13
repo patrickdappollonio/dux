@@ -420,6 +420,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("set_pull_request_sort", PULL_REQUESTS),
     ("move_pull_request", PULL_REQUESTS),
     ("reorder_pull_requests", PULL_REQUESTS),
+    ("refresh_pull_requests", PULL_REQUESTS),
     ("add_project", PROJECT),
     ("patch_project", PROJECT),
     ("set_project_env_var", PROJECT),

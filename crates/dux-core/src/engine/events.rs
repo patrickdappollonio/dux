@@ -4930,38 +4930,58 @@ impl Engine {
     ) -> EventReaction {
         let checked_at = Instant::now();
         let now = Utc::now();
-        let mut changed = false;
-        // What the plan carries moved: when a branch or a row was last
-        // asked, which decides what the next cycle asks.
-        let mut plan_stale = false;
+        let mut all = PrStatusApplied::default();
         let mut finished: Vec<String> = Vec::new();
-        for crate::worker::PrStatusResult {
+        for result in results {
+            finished.push(result.session_id.clone());
+            let applied = self.apply_pr_status_result(result, checked_at, now);
+            all.changed |= applied.changed;
+            all.plan_stale |= applied.plan_stale;
+        }
+        for session_id in finished {
+            // A refresh someone asked for may have been waiting for this check.
+            self.start_waiting_pr_refresh(&session_id);
+            // Each finished check may have been holding up the one an agent is
+            // owed for the branch it moved to.
+            self.retry_owed_branch_check(&session_id);
+        }
+        self.settle_pr_status(all)
+    }
+
+    /// Apply what one check brought back for one agent, unless the agent is gone.
+    pub(crate) fn apply_pr_status_result(
+        &mut self,
+        result: crate::worker::PrStatusResult,
+        checked_at: Instant,
+        now: chrono::DateTime<Utc>,
+    ) -> PrStatusApplied {
+        let crate::worker::PrStatusResult {
             session_id,
             answers,
             asked,
             own_repo,
-        } in results
-        {
-            finished.push(session_id.clone());
-            if self.pr_status_result_is_current(&session_id, checked_at) {
-                if let Some(own_repo) = own_repo {
-                    changed |= self.record_own_pr_repository(&session_id, own_repo);
-                }
-                plan_stale |= !asked.is_empty();
-                match self.apply_pr_sync_answers(&session_id, answers, asked, now) {
-                    PrSyncApplied::Shown => changed = true,
-                    PrSyncApplied::Bookkeeping => plan_stale = true,
-                    PrSyncApplied::Nothing => {}
-                }
-            }
+        } = result;
+        let mut applied = PrStatusApplied::default();
+        if !self.pr_status_result_is_current(&session_id, checked_at) {
+            return applied;
         }
-        // Each finished check may have been holding up the one an agent is
-        // owed for the branch it moved to.
-        for session_id in finished {
-            self.retry_owed_branch_check(&session_id);
+        applied.current = true;
+        if let Some(own_repo) = own_repo {
+            applied.changed |= self.record_own_pr_repository(&session_id, own_repo);
         }
-        if !changed {
-            if plan_stale {
+        applied.plan_stale |= !asked.is_empty();
+        match self.apply_pr_sync_answers(&session_id, answers, asked, now) {
+            PrSyncApplied::Shown => applied.changed = true,
+            PrSyncApplied::Bookkeeping => applied.plan_stale = true,
+            PrSyncApplied::Nothing => {}
+        }
+        applied
+    }
+
+    /// Bring the pull-request plan and the list up to date after checks were applied.
+    pub(crate) fn settle_pr_status(&mut self, applied: PrStatusApplied) -> EventReaction {
+        if !applied.changed {
+            if applied.plan_stale {
                 self.write_pr_sync_plan();
             }
             return EventReaction::Nothing;
@@ -5743,9 +5763,15 @@ impl Engine {
                 // The one-shot check worker panicked; clear its guard so the next
                 // trigger can retry. The badge is left untouched.
                 self.clear_in_flight(&InFlightKey::PrCheck(session_id.clone()));
+                self.start_waiting_pr_refresh(&session_id);
                 self.retry_owed_branch_check(&session_id);
                 EventReaction::Nothing
             }
+            WorkerEvent::PullRequestsRefreshed {
+                session_id,
+                result,
+                failure,
+            } => self.process_pull_requests_refreshed(&session_id, result, failure),
             WorkerEvent::PullRequestReferenceResolved { .. } => {
                 // The requesting surface consumes PR resolution directly because
                 // it alone decides which screen the result opens.
@@ -5916,6 +5942,18 @@ impl Engine {
             }
         }
     }
+}
+
+/// What applying one check's result for one agent did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrStatusApplied {
+    /// The agent still exists, so the result was applied.
+    pub(crate) current: bool,
+    /// Something the agent shows changed.
+    pub(crate) changed: bool,
+    /// What the next cycle's plan reads moved: when a branch or a row was
+    /// last asked, which decides what the next cycle asks.
+    pub(crate) plan_stale: bool,
 }
 
 /// What applying one agent's sync answers changed.

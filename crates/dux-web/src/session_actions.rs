@@ -133,6 +133,10 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/sessions/{id}/pull-requests/branches",
             axum::routing::get(pull_request_branches),
         )
+        .route(
+            "/api/v1/sessions/{id}/pull-requests/refresh",
+            post(refresh_pull_requests),
+        )
 }
 
 // ── Create ───────────────────────────────────────────────────────────────────
@@ -1968,6 +1972,31 @@ async fn reorder_pull_requests(
         dux_core::answer::DonePart::Order,
     )
     .await
+}
+
+/// `POST /api/v1/sessions/:id/pull-requests/refresh`: ask GitHub about the
+/// agent's pull requests now. `200` once the refresh is under way or already
+/// running; how it ends rides the status stream, and the rows it changed the
+/// next workspace document.
+async fn refresh_pull_requests(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_session();
+    }
+    match state
+        .engine
+        .apply_wire_scoped(
+            WireCommand::RefreshPullRequests { session_id: id },
+            scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(_) => axum::http::StatusCode::OK.into_response(),
+        Err(e) => refusal(e),
+    }
 }
 
 /// `GET /api/v1/sessions/:id/pull-requests/branches`: every branch the agent's

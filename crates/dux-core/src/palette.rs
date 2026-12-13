@@ -580,6 +580,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         // Per-session: the web has the same action in the Changes pane's `⋯`
         // menu rather than the app menu, since it acts on the shown agent.
     },
+    PaletteCommand {
+        action: Action::RefreshPullRequests,
+        name: "refresh-pull-requests",
+        description: "Refresh the selected agent's pull request information from GitHub now",
+        // Per-session: the web has the same action in the pull request bar's
+        // menu rather than the app menu; the command line has none.
+    },
     // ── Manual reordering ─────────────────────────────────────────
     // The TUI equivalent of the web's drag-to-reorder; no web counterpart.
     PaletteCommand {

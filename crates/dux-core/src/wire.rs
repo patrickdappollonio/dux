@@ -280,6 +280,12 @@ pub enum WireCommand {
         /// Every shown pull request, in the order wanted.
         order: Vec<crate::viewmodel::PrKeyView>,
     },
+    /// Ask GitHub about one agent's pull requests now instead of waiting for the
+    /// background check; answered with a keyed busy whose final says how it ended.
+    RefreshPullRequests {
+        /// The agent.
+        session_id: String,
+    },
     /// Flip `ui.copy_on_select` and persist it. A low-stakes preference, written lazily.
     ToggleCopyOnSelect {},
     /// Flip `ui.always_show_tab_strip` and persist it. A low-stakes preference, written lazily.
@@ -2867,6 +2873,12 @@ impl Engine {
                         Ok(pull_request_change_answer(&update, self.declined.take()))
                     }
                 }
+            }
+            WireCommand::RefreshPullRequests { session_id } => {
+                let update = self.refresh_pull_requests(&session_id)?;
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    WireStatus::from_update(&update),
+                )))
             }
             other => {
                 self.declined = None;
@@ -6034,6 +6046,7 @@ impl Engine {
             | WireCommand::SetPullRequestSort { .. }
             | WireCommand::MovePullRequest { .. }
             | WireCommand::ReorderPullRequests { .. }
+            | WireCommand::RefreshPullRequests { .. }
             | WireCommand::SetChangesPaneVisible { .. }
             | WireCommand::SetInstanceIdentity { .. }
             | WireCommand::SetSettings(..)

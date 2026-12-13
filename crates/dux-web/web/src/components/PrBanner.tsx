@@ -29,6 +29,7 @@ export function PrBanner({
   onCursor,
   onManage,
   finished,
+  onRefresh,
   position = "top",
 }: {
   /** The agent's shown pull requests, in its order; never empty. */
@@ -39,6 +40,8 @@ export function PrBanner({
   /** Opens the Pull requests dialog. */
   onManage: () => void
   finished: FinishedPrsToggle
+  /** Asks GitHub about the agent's pull requests now. */
+  onRefresh: () => void
   position?: "top" | "bottom"
 }) {
   const index = prCursorIndex(prs, cursor)
@@ -103,7 +106,12 @@ export function PrBanner({
             side={position === "top" ? "bottom" : "top"}
             className="md:w-[min(27.5rem,calc(100vw-2rem))]"
           >
-            <PrListMenuItems prs={prs} onManage={onManage} finished={finished} />
+            <PrListMenuItems
+              prs={prs}
+              onManage={onManage}
+              finished={finished}
+              onRefresh={onRefresh}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

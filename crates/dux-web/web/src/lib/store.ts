@@ -5934,6 +5934,15 @@ export function toggleHideFinishedPullRequests(): void {
   })
 }
 
+export function refreshPullRequests(sessionId: string): void {
+  sessionsApi
+    .refreshPullRequests(sessionId)
+    .then(
+      tellPullRequestChange,
+      toastPullRequestRefusal("Could not refresh the pull request information."),
+    )
+}
+
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi
     .hidePullRequest(sessionId, pr)

@@ -1562,6 +1562,15 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         help: None,
         hint_contexts: &[],
     },
+    BindingDef {
+        // Palette-only: asks GitHub about the selected agent's pull requests now.
+        // No default key.
+        action: Action::RefreshPullRequests,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
     // Manual reordering: palette-only (no default keys, no help section), the TUI
     // equivalent of the web's drag-to-reorder.
     BindingDef {
@@ -3767,6 +3776,7 @@ mod tests {
                 "new-terminal-for-agent",
                 "agent-info",
                 "refresh-changes",
+                "refresh-pull-requests",
             ]
         );
     }
@@ -4101,7 +4111,7 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 91] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 92] = [
         "add-project",
         "add-terminal-tab",
         "agent-info",
@@ -4163,6 +4173,7 @@ mod tests {
         "reconnect-agent",
         "recreate-working-copy",
         "refresh-changes",
+        "refresh-pull-requests",
         "reload-config",
         "remove-project",
         "rename-agent",

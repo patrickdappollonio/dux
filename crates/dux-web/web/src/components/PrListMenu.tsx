@@ -1,4 +1,4 @@
-import { Eye, EyeOff, ExternalLink, GitBranch, GitPullRequest } from "lucide-react"
+import { Eye, EyeOff, ExternalLink, GitBranch, GitPullRequest, RefreshCw } from "lucide-react"
 
 import {
   DropdownMenuGroup,
@@ -19,10 +19,13 @@ export function PrListMenuItems({
   prs,
   onManage,
   finished,
+  onRefresh,
 }: {
   prs: PrView[]
   onManage: () => void
   finished: FinishedPrsToggle
+  /** Asks GitHub about this agent's pull requests now. */
+  onRefresh: () => void
 }) {
   return (
     <>
@@ -42,6 +45,10 @@ export function PrListMenuItems({
       <DropdownMenuItem onClick={finished.onToggle}>
         {finished.hidden ? <Eye /> : <EyeOff />}
         {finished.hidden ? "Show finished pull requests" : "Hide finished pull requests"}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={onRefresh}>
+        <RefreshCw />
+        Refresh pull request information
       </DropdownMenuItem>
     </>
   )

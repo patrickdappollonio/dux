@@ -16,6 +16,7 @@ mod in_flight;
 mod late_config_save;
 mod lifecycle;
 mod pending_removals;
+mod pr_refresh;
 mod pr_sync_control;
 mod project_base;
 mod providers_save;
@@ -56,6 +57,8 @@ mod link_recorded_folder_removal_tests;
 mod missing_provider_tests;
 #[cfg(test)]
 mod nested_folder_removal_tests;
+#[cfg(test)]
+mod pr_refresh_tests;
 #[cfg(test)]
 mod project_added_during_delete_tests;
 #[cfg(test)]
@@ -134,6 +137,7 @@ pub(crate) use pending_removals::{
     stored_occupant,
 };
 pub use pending_removals::{created_folder_occupant, recorded_at_or_through_link};
+pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
@@ -982,6 +986,8 @@ pub struct Engine {
     /// Manual PR-attach ops, shared by both surfaces: one keyed op spans resolve and
     /// attach, minted in [`Engine::dispatch_attach_pull_request`] and resolved in the worker event handler.
     pub pending_pr_attach_ops: HashMap<String, HandlerStatusOp<PrAttachOutcome>>,
+    /// Pull-request refreshes a person asked for, by session id; at most one per agent.
+    pub pending_pr_refreshes: HashMap<String, PendingPrRefresh>,
     /// Recreate-working-copy ops, shared by both surfaces and keyed by session id;
     /// the completion resolves it, or hands it to a pending tab restart.
     pub pending_recreate_ops: HashMap<String, PendingRecreate>,

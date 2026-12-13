@@ -549,6 +549,36 @@ mod tests {
         );
     }
 
+    /// Refreshing pull request information is offered wherever an agent has
+    /// pull request features, absent where it has none, and refuses with a
+    /// sentence while GitHub cannot be asked.
+    #[test]
+    fn command_palette_refreshes_pull_requests_only_where_an_agent_has_them() {
+        let mut app = test_app(default_bindings());
+        assert!(
+            palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
+            "a managed agent has pull request features"
+        );
+        app.execute_command("refresh-pull-requests")
+            .expect("the command runs");
+        let (tone, text) = app.status.most_recent_tui().expect("a status");
+        assert_eq!(tone, StatusTone::Error, "{text}");
+        assert!(text.contains("integration is turned off"), "{text}");
+
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen("/tmp/notes".to_string()),
+        );
+        assert!(
+            !palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
+            "a standalone agent with nothing attached has none"
+        );
+        attach_in_memory(&mut app, &pinned_stored_pr("session-1"));
+        assert!(
+            palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
+            "an attached pull request brings it back"
+        );
+    }
+
     /// While an attach is resolving for the selected agent, the engine refuses
     /// every one of that agent's pull-request operations, so the palette stops
     /// offering them. A background PR check (`PrCheck`) is not the same thing

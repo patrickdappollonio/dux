@@ -436,6 +436,7 @@ mod tests {
                 "kill-running",
                 "resource-monitor",
                 "refresh-changes",
+                "refresh-pull-requests",
             ]
         );
     }

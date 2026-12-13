@@ -136,6 +136,20 @@ impl App {
         }
     }
 
+    /// `refresh-pull-requests`: ask GitHub about the selected agent's pull
+    /// requests now.
+    pub(crate) fn refresh_selected_pull_requests(&mut self) {
+        let Some(session) = self.selected_session() else {
+            self.set_error("No agent selected. Select an agent to refresh its pull requests.");
+            return;
+        };
+        let session_id = session.id.clone();
+        match self.engine.refresh_pull_requests(&session_id) {
+            Ok(status) => self.apply_reaction(dux_core::engine::EventReaction::Status(status)),
+            Err(err) => self.set_engine_error(&err),
+        }
+    }
+
     /// `pull-requests`: open the modal for the selected agent.
     pub(crate) fn open_pull_requests_modal(&mut self) {
         let Some(session) = self.selected_session() else {

@@ -45,6 +45,7 @@ import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import {
   navigateUp,
   openPullRequests,
+  refreshPullRequests,
   selectSession,
   selectTerminal,
   toggleHideFinishedPullRequests,
@@ -374,6 +375,7 @@ function HeaderPrChip({ session }: { session: SessionView }) {
             prs={prs}
             onManage={() => openPullRequests(session.id)}
             finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
+            onRefresh={() => refreshPullRequests(session.id)}
           />
         </DropdownMenuContent>
       </DropdownMenu>

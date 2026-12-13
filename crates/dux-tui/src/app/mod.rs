@@ -5237,6 +5237,7 @@ impl App {
             pending_web_pr_lookup_ops: HashMap::new(),
             clones: Clones::default(),
             pending_pr_attach_ops: HashMap::new(),
+            pending_pr_refreshes: HashMap::new(),
             pending_recreate_ops: HashMap::new(),
             pending_delete_ops_web: HashMap::new(),
             pending_delete_reports_web: HashMap::new(),
@@ -6800,6 +6801,11 @@ impl App {
         }
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
+            // Not gated on GitHub: with the integration off or `gh` unusable the
+            // engine refuses with a sentence that says how to fix it.
+            Action::RefreshPullRequests => self
+                .selected_session()
+                .is_some_and(|s| self.engine.pull_request_refresh_offered(&s.id)),
             // Gated on the integration being on, not on the current status: the re-check is the way
             // back from an unusable `gh`, and with the integration off nothing shows to hide.
             Action::RecheckGithub | Action::ToggleHideFinishedPrs => {
@@ -7181,6 +7187,10 @@ impl App {
             }
             "pull-requests" => {
                 self.open_pull_requests_modal();
+                Ok(())
+            }
+            "refresh-pull-requests" => {
+                self.refresh_selected_pull_requests();
                 Ok(())
             }
             "toggle-project" => {

@@ -282,6 +282,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::SetPullRequestSort { .. }
         | WireCommand::MovePullRequest { .. }
         | WireCommand::ReorderPullRequests { .. }
+        // Asks GitHub and writes only what it answers, as the background check does.
+        | WireCommand::RefreshPullRequests { .. }
         // Where rows sit in the list.
         | WireCommand::ReorderAgents { .. }
         | WireCommand::ReorderProjects { .. }

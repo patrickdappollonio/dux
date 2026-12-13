@@ -182,13 +182,16 @@ The right end of the strip holds its controls, which are not part of the link:
   it. **Pull requests…** at the bottom opens the dialog below, and **Hide finished pull
   requests** under it turns on [hiding finished pull requests](#hiding-finished-pull-requests)
   for every agent (it reads **Show finished pull requests** while that is on).
+  **Refresh pull request information** beside them asks GitHub about this agent's pull
+  requests right now; see [Refreshing pull requests](#refreshing-pull-requests).
 
 ![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests… underneath.](/screens/pr-banner-list.png)
 
 On a phone the terminal screen's top bar carries a chip, such as **#123 +2**: the pull
 request the banner shows, and how many more the agent has. With more than one, or while
 finished pull requests are hidden, a tap on the chip opens the same list as a sheet, its
-**Show finished pull requests** included; otherwise it opens that one pull request.
+**Show finished pull requests** and **Refresh pull request information** included; otherwise
+it opens that one pull request.
 
 In the sidebar, an agent with more than one pull request wears a count beside the
 pull-request icon, colored by the one its banner shows first. Clicking the badge opens that
@@ -292,6 +295,25 @@ mark such a pull request "hidden because it is finished", `dux agents show` adds
 "(hidden because it is finished)" to it, and `dux agents prs ls` lists it as
 `hidden (finished)`. `dux agents prs unhide` and `dux agents prs move` on one say it is hidden
 because it is finished, change nothing and exit with code 1.
+
+### Refreshing pull requests
+
+dux checks pull requests in the background every few minutes, so one you just merged or
+closed on GitHub can keep its old state on screen for a while. **Refresh pull request
+information** in the banner's `⋯`, or `refresh-pull-requests` in the terminal UI's palette for
+the selected agent, asks GitHub about that agent's pull requests on the spot. A busy message
+shows while it runs and is replaced by one saying whether anything changed, or why it could
+not ask and what to do about it; the banner, the list and the sidebar pick up the answer in
+every browser and the terminal UI without a reload. Asking again while a refresh is still
+running starts nothing new and says so.
+
+- It needs GitHub integration and a signed-in `gh`. With the integration off, or `gh`
+  missing, signed out or unreachable, it is refused with a sentence that says what to fix.
+- It asks even while dux is pausing its background checks for a host after errors or GitHub
+  rate limits. If GitHub still refuses, the refresh says so and the pause stands.
+- A merged pull request is final, so a refresh does not ask about it again.
+- A project agent always has it; a standalone agent has it only while a pull request is
+  attached to it.
 
 ### Ordering
 

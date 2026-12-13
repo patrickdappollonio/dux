@@ -158,6 +158,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::ToggleRandomizedPetNameDefault
         | Action::TogglePrBannerPosition
         | Action::RefreshChanges
+        | Action::RefreshPullRequests
         | Action::ChangeTheme
         | Action::ReloadConfig
         | Action::StartWebServer
@@ -1017,6 +1018,10 @@ mod tests {
         (Action::RemoveProject, "project-level, decided separately"),
         (Action::ManageWorktrees, "project-level, decided separately"),
         (Action::RefreshChanges, "reads the Changes pane"),
+        (
+            Action::RefreshPullRequests,
+            "asks GitHub, as the background check does",
+        ),
         (Action::OpenDiff, "reads the Changes pane"),
         (Action::SearchFiles, "reads the Changes pane"),
         (Action::SearchNext, "reads the Changes pane"),
@@ -1071,6 +1076,7 @@ mod tests {
         (Action::ChangeProjectBaseBranch, "runs git on a worker"),
         (Action::ManageWorktrees, "runs git on a worker"),
         (Action::RefreshChanges, "runs git on a worker"),
+        (Action::RefreshPullRequests, "runs gh on a worker"),
     ];
 
     fn not_run(action: Action) -> bool {

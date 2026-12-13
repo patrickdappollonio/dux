@@ -424,6 +424,10 @@ export const sessionsApi = {
   // the shown set; one that changed meanwhile is refused as stale.
   reorderPullRequests: (id: string, order: PrKeyView[]) =>
     sendPullRequestChange("PUT", `${sessionUrl(id)}/pull-requests/order`, { order }),
+  // Asks GitHub about the agent's pull requests now; how it ends rides the
+  // status stream, and what changed arrives with the next workspace document.
+  refreshPullRequests: (id: string) =>
+    sendPullRequestChange("POST", `${sessionUrl(id)}/pull-requests/refresh`, {}),
   pullRequestBranches: (id: string) =>
     request<PrBranchesView>(
       "GET",

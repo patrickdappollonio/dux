@@ -707,6 +707,11 @@ const ROUTE_BODIES: &[RouteBody] = &[
     ),
     (
         "POST",
+        "/api/v1/sessions/{id}/pull-requests/refresh",
+        BodySpec::Empty,
+    ),
+    (
+        "POST",
         "/api/v1/sessions/{id}/pull-requests/show",
         BodySpec::json(r#"{"host":"github.com","owner_repo":"owner/repo","number":1}"#),
     ),

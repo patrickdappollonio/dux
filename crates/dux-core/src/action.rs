@@ -314,6 +314,9 @@ pub enum Action {
     ForceReconnectAgent,
     /// Recompute the selected agent's changed files immediately without waiting for the next poll.
     RefreshChanges,
+    /// Ask GitHub about the selected agent's pull requests now instead of
+    /// waiting for the background check.
+    RefreshPullRequests,
     /// Open a picker to switch the dux color theme.
     ChangeTheme,
     /// Reload the configuration file.
@@ -522,6 +525,7 @@ impl Action {
             Action::TogglePrBannerPosition => "toggle_pr_banner_position",
             Action::ForceReconnectAgent => "force_reconnect_agent",
             Action::RefreshChanges => "refresh_changes",
+            Action::RefreshPullRequests => "refresh_pull_requests",
             Action::ChangeTheme => "change_theme",
             Action::ReloadConfig => "reload_config",
             Action::StartWebServer => "start_web_server",
@@ -814,6 +818,9 @@ impl Action {
                 "Move PR banner between top and bottom of agent pane."
             }
             Action::ForceReconnectAgent => "Restart the agent without resuming the prior session.",
+            Action::RefreshPullRequests => {
+                "Refresh the selected agent's pull request information from GitHub now."
+            }
             Action::RefreshChanges => {
                 "Recompute the selected agent's changed files without waiting for the next poll."
             }
@@ -947,6 +954,7 @@ impl Action {
             | Action::ForceReconnectAgent
             | Action::PullRequests
             | Action::RefreshChanges
+            | Action::RefreshPullRequests
             | Action::ChangeDefaultProvider
             | Action::ChangeProjectDefaultProvider
             | Action::ChangeTheme

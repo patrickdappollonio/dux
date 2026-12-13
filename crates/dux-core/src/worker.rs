@@ -845,6 +845,15 @@ pub enum WorkerEvent {
     /// A one-shot PR check worker panicked; carries the session id so its
     /// `InFlightKey::PrCheck` guard is cleared without wiping the PR badge.
     PrCheckAborted(String),
+    /// A refresh of one agent's pull requests that a person asked for ended.
+    PullRequestsRefreshed {
+        /// The agent refreshed.
+        session_id: String,
+        /// What the check brought back; `None` when it never asked GitHub.
+        result: Option<PrStatusResult>,
+        /// Why GitHub's answer is missing, when it is.
+        failure: Option<PrRefreshFailure>,
+    },
     /// A typed pull request reference matched against every project's configured
     /// address; `result` carries a worker failure apart from an empty match list.
     PullRequestReferenceResolved {
@@ -1225,6 +1234,24 @@ pub struct PrStatusResult {
     /// The repository the agent's worktree remote names, when the sync read
     /// one: the agent's own repository.
     pub(crate) own_repo: Option<crate::git::GitHubRemote>,
+}
+
+/// Why a refresh a person asked for brought back no answer from GitHub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrRefreshFailure {
+    /// GitHub refused the call as over its rate limit on `host`.
+    RateLimited {
+        /// The GitHub host asked.
+        host: String,
+    },
+    /// `gh` brought back no usable answer from `host`: it failed, timed out or
+    /// printed something unreadable.
+    Unanswered {
+        /// The GitHub host asked.
+        host: String,
+    },
+    /// The check ended before it could ask, for the reason given.
+    Stopped(String),
 }
 
 /// Branch-discovery inputs for a managed agent's pull-request sync.

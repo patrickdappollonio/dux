@@ -14,7 +14,12 @@ import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { Welcome } from "@/components/Welcome"
 import { shouldShowTabStrip } from "@/lib/agentTabs"
 import { prHasKey, sessionPrs } from "@/lib/pr"
-import { openPullRequests, toggleHideFinishedPullRequests, useDux } from "@/lib/store"
+import {
+  openPullRequests,
+  refreshPullRequests,
+  toggleHideFinishedPullRequests,
+  useDux,
+} from "@/lib/store"
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import { readStackMemory } from "@/lib/stackMemory"
 import { ownerSessionId } from "@/lib/terminalOwner"
@@ -48,6 +53,7 @@ function PrLane({
       onCursor={(key) => onCursor(sessionId, key)}
       onManage={() => openPullRequests(sessionId)}
       finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
+      onRefresh={() => refreshPullRequests(sessionId)}
       position={position}
     />
   )

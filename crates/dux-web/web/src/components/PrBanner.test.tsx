@@ -49,6 +49,7 @@ function banner(
   onCursor: (key: PrKeyView) => void = () => {},
   onManage: () => void = () => {},
   finished: FinishedPrsToggle = { hidden: false, onToggle: () => {} },
+  onRefresh: () => void = () => {},
 ) {
   return (
     <PrBanner
@@ -57,6 +58,7 @@ function banner(
       onCursor={onCursor}
       onManage={onManage}
       finished={finished}
+      onRefresh={onRefresh}
     />
   )
 }
@@ -206,6 +208,21 @@ describe("PrBanner with several pull requests", () => {
       const manage = screen.getByText("Pull requests…")
       fireEvent.click(manage)
       expect(onManage).toHaveBeenCalled()
+    } finally {
+      media.restore()
+    }
+  })
+
+  it("offers to refresh the pull request information beside Pull requests…", async () => {
+    const media = stubMatchMedia()
+    const onRefresh = vi.fn()
+    try {
+      render(banner([a], null, () => {}, () => {}, { hidden: false, onToggle: () => {} }, onRefresh))
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("All pull requests"))
+      })
+      fireEvent.click(screen.getByText("Refresh pull request information"))
+      expect(onRefresh).toHaveBeenCalledTimes(1)
     } finally {
       media.restore()
     }
