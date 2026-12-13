@@ -893,22 +893,45 @@ fn stdout_without_line_ends(stdout: &[u8]) -> String {
         .to_string()
 }
 
+/// The words of a git failure, `failed to {what} for {path}`, with the names in
+/// `what` kept as names.
+fn failed_to(what: &crate::prose::Prose, path: &Path) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("failed to ")
+        .then(what.clone())
+        .text(format!(" for {}", path.display()))
+}
+
+/// `sentence` as an error whose names stay names for the surface that shows it.
+fn named(sentence: crate::prose::Prose) -> crate::answer::Refused {
+    crate::answer::Refused::prose(sentence)
+}
+
+/// [`named`], as an `anyhow` error.
+fn named_error(sentence: crate::prose::Prose) -> anyhow::Error {
+    named(sentence).into()
+}
+
 /// Run a git command producing a single line of stdout (a SHA, a ref, …), with
 /// its line end taken off; `Err` carries the stderr, and stdin is detached.
-fn run_git_capture(path: &Path, args: &[&str], what: &str) -> Result<String> {
+fn run_git_capture(
+    path: &Path,
+    args: &[&str],
+    what: impl Into<crate::prose::Prose>,
+) -> Result<String> {
+    let what = what.into();
     let out = Command::new("git")
         .arg("-C")
         .arg(path)
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .with_context(|| format!("failed to {what} for {}", path.display()))?;
+        .with_context(|| named(failed_to(&what, path)))?;
     if !out.status.success() {
-        return Err(anyhow!(
-            "failed to {what} for {}: {}",
-            path.display(),
+        return Err(named_error(failed_to(&what, path).text(format!(
+            ": {}",
             String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        ))));
     }
     Ok(stdout_without_line_ends(&out.stdout))
 }
@@ -1412,7 +1435,9 @@ fn branch_is_pushed_within(
     name: &str,
     timeout: std::time::Duration,
 ) -> Result<bool> {
-    let what = format!("look for a pushed copy of branch \"{name}\"");
+    let what = crate::prose::Prose::new()
+        .text("look for a pushed copy of branch ")
+        .quoted(name);
     let local = format!("refs/heads/{name}");
     let remotes = run_git_capture_bounded(repo_path, &["remote"], timeout, &what)?;
     let listing = run_git_capture_bounded(
@@ -1448,7 +1473,7 @@ fn run_git_capture_bounded(
     path: &Path,
     args: &[&str],
     timeout: std::time::Duration,
-    what: &str,
+    what: &crate::prose::Prose,
 ) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(path).args(args);
@@ -1461,23 +1486,21 @@ fn run_git_capture_bounded(
     ) {
         crate::bounded_command::CommandOutcome::Completed(output) => output,
         crate::bounded_command::CommandOutcome::TimedOut => {
-            return Err(anyhow!(
-                "failed to {what} for {}: git did not answer within {}s",
-                path.display(),
+            return Err(named_error(failed_to(what, path).text(format!(
+                ": git did not answer within {}s",
                 crate::duration_text::whole_seconds(timeout)
-            ));
+            ))));
         }
         crate::bounded_command::CommandOutcome::Failed(err)
         | crate::bounded_command::CommandOutcome::NotFound(err) => {
-            return Err(anyhow!("failed to {what} for {}: {err}", path.display()));
+            return Err(named_error(failed_to(what, path).text(format!(": {err}"))));
         }
     };
     if !output.status.success() {
-        return Err(anyhow!(
-            "failed to {what} for {}: {}",
-            path.display(),
+        return Err(named_error(failed_to(what, path).text(format!(
+            ": {}",
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        ))));
     }
     Ok(stdout_without_line_ends(&output.stdout))
 }
@@ -1889,7 +1912,12 @@ pub(crate) fn commits_missing_from(repo_path: &Path, have: &str, want: &str) -> 
     let text = run_git_capture(
         repo_path,
         &["rev-list", "--count", &have_ref, "--not", &want_ref, "--"],
-        &format!("count the commits \"{have}\" has and \"{want}\" lacks"),
+        crate::prose::Prose::new()
+            .text("count the commits ")
+            .quoted(have)
+            .text(" has and ")
+            .quoted(want)
+            .text(" lacks"),
     )?;
     text.parse::<u32>()
         .map_err(|_| anyhow!("git rev-list printed an unexpected count: {text}"))
@@ -1920,21 +1948,27 @@ pub(crate) fn branch_is_ancestor(
         ])
         .stdin(Stdio::null())
         .output()
-        .with_context(|| {
-            format!(
-                "failed to ask whether \"{ancestor}\" is an ancestor of \"{descendant}\" for {}",
-                repo_path.display()
-            )
-        })?;
+        .with_context(|| named(ancestor_question(ancestor, descendant, repo_path)))?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(anyhow!(
-            "failed to ask whether \"{ancestor}\" is an ancestor of \"{descendant}\" for {}: {}",
-            repo_path.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+        _ => Err(named_error(
+            ancestor_question(ancestor, descendant, repo_path)
+                .text(format!(": {}", String::from_utf8_lossy(&out.stderr).trim())),
         )),
     }
+}
+
+/// `failed to ask whether {ancestor} is an ancestor of {descendant} for {repo}`.
+fn ancestor_question(ancestor: &str, descendant: &str, repo_path: &Path) -> crate::prose::Prose {
+    failed_to(
+        &crate::prose::Prose::new()
+            .text("ask whether ")
+            .quoted(ancestor)
+            .text(" is an ancestor of ")
+            .quoted(descendant),
+        repo_path,
+    )
 }
 
 /// Whether the commit named by `commit` is in the history of local branch
@@ -1956,6 +1990,7 @@ pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &st
     let is_object_id =
         matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit());
     if !is_object_id {
+        // quote-ok: a commit id is not a listed kind of name.
         return Err(anyhow!("\"{commit}\" is not a full commit id"));
     }
     let branch_ref = format!("refs/heads/{branch}");
@@ -1966,17 +2001,25 @@ pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &st
         .stdin(Stdio::null())
         .output()
         .with_context(|| {
-            format!(
-                "failed to ask whether \"{branch}\" contains {commit} for {}",
-                repo_path.display()
-            )
+            named(failed_to(
+                &crate::prose::Prose::new()
+                    .text("ask whether ")
+                    .quoted(branch)
+                    .text(format!(" contains {commit}")),
+                repo_path,
+            ))
         })?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(anyhow!(
-            "git could not tell whether \"{branch}\" contains {commit}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+        _ => Err(named_error(
+            crate::prose::Prose::new()
+                .text("git could not tell whether ")
+                .quoted(branch)
+                .text(format!(
+                    " contains {commit}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )),
         )),
     }
 }
@@ -2010,7 +2053,9 @@ pub(crate) fn branch_tip(repo_path: &Path, branch: &str) -> Result<String> {
     run_git_capture(
         repo_path,
         &["rev-parse", "--verify", "--end-of-options", &branch_ref],
-        &format!("read the tip of branch \"{branch}\""),
+        crate::prose::Prose::new()
+            .text("read the tip of branch ")
+            .quoted(branch),
     )
 }
 
@@ -2039,6 +2084,7 @@ pub(crate) fn branch_behind_commit(
     commit: &str,
 ) -> Result<Option<String>> {
     if !is_object_id(commit) {
+        // quote-ok: a commit id is not a listed kind of name.
         return Err(anyhow!("\"{commit}\" is not a full commit id"));
     }
     let tip = branch_tip(repo_path, branch)?;
@@ -2052,17 +2098,25 @@ pub(crate) fn branch_behind_commit(
         .stdin(Stdio::null())
         .output()
         .with_context(|| {
-            format!(
-                "failed to ask whether \"{branch}\" is behind {commit} for {}",
-                repo_path.display()
-            )
+            named(failed_to(
+                &crate::prose::Prose::new()
+                    .text("ask whether ")
+                    .quoted(branch)
+                    .text(format!(" is behind {commit}")),
+                repo_path,
+            ))
         })?;
     match out.status.code() {
         Some(0) => Ok(Some(tip)),
         Some(1) => Ok(None),
-        _ => Err(anyhow!(
-            "git could not tell whether \"{branch}\" is behind {commit}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+        _ => Err(named_error(
+            crate::prose::Prose::new()
+                .text("git could not tell whether ")
+                .quoted(branch)
+                .text(format!(
+                    " is behind {commit}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )),
         )),
     }
 }
@@ -2088,6 +2142,7 @@ fn worktree_git(worktree: &Path, args: &[&str]) -> Command {
 /// `merge-base --is-ancestor` exit status, so a missing commit is an error.
 pub(crate) fn worktree_head_contains(worktree: &Path, commit: &str) -> Result<bool> {
     if !is_object_id(commit) {
+        // quote-ok: a commit id is not a listed kind of name.
         return Err(anyhow!("\"{commit}\" is not a full commit id"));
     }
     let out = worktree_git(
@@ -2210,15 +2265,22 @@ pub(crate) fn fast_forward_branch(
         .stdin(Stdio::null())
         .output()
         .with_context(|| {
-            format!(
-                "failed to move branch \"{branch}\" forward in {}",
-                repo_path.display()
+            named(
+                crate::prose::Prose::new()
+                    .text("failed to move branch ")
+                    .quoted(branch)
+                    .text(format!(" forward in {}", repo_path.display())),
             )
         })?;
     if !out.status.success() {
-        return Err(anyhow!(
-            "git did not move branch \"{branch}\" forward: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+        return Err(named_error(
+            crate::prose::Prose::new()
+                .text("git did not move branch ")
+                .quoted(branch)
+                .text(format!(
+                    " forward: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )),
         ));
     }
     Ok(())
@@ -2242,7 +2304,9 @@ pub(crate) fn refs_exist_below(repo_path: &Path, name: &str) -> Result<bool> {
             &local,
             &remote,
         ],
-        &format!("list the branches below \"{name}\""),
+        crate::prose::Prose::new()
+            .text("list the branches below ")
+            .quoted(name),
     )?;
     Ok(!text.is_empty())
 }
@@ -2757,7 +2821,11 @@ pub fn add_worktree_new_branch_at(
     // The refusal `git branch` makes before creating a branch: a dash-leading
     // name could never be attached by `worktree add`, and `HEAD` is not one.
     if branch_name.starts_with('-') || branch_name == "HEAD" {
-        return Err(anyhow!("'{branch_name}' is not a valid branch name"));
+        return Err(named_error(
+            crate::prose::Prose::new()
+                .quoted(branch_name)
+                .text(" is not a valid branch name"),
+        ));
     }
     // Resolve the start point to an object id first: the ref update takes nothing
     // else, an object id cannot be read as an option, and `--end-of-options` holds.
@@ -2770,7 +2838,9 @@ pub fn add_worktree_new_branch_at(
             "--end-of-options",
             &format!("{start_point}^{{commit}}"),
         ],
-        &format!("resolve start point '{start_point}'"),
+        crate::prose::Prose::new()
+            .text("resolve start point ")
+            .quoted(start_point),
     )?;
     let refname = format!("refs/heads/{branch_name}");
     // The empty old value makes the update create-only, failing rather than moving
@@ -2787,7 +2857,13 @@ pub fn add_worktree_new_branch_at(
             "",
         ],
     )
-    .with_context(|| format!("failed to create branch '{branch_name}'"))?;
+    .with_context(|| {
+        named(
+            crate::prose::Prose::new()
+                .text("failed to create branch ")
+                .quoted(branch_name),
+        )
+    })?;
     if let Err(err) = add_readable_worktree(repo_path, worktree_path, branch_name) {
         remove_branch_minted_for_failed_add(repo_path, &refname, &start);
         return Err(err);
@@ -11097,6 +11173,18 @@ mod tests {
         let worktree = repo.path().join("minted");
         let result = add_worktree_new_branch_at(repo.path(), &worktree, "-x", Some("HEAD"));
         assert!(result.is_err(), "expected a refused add: {result:?}");
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "\"-x\" is not a valid branch name");
+        assert_eq!(
+            crate::answer::reason_of(&error).segments,
+            Some(vec![
+                crate::prose::ProseSegment::Name {
+                    name: "-x".to_string(),
+                    quoted: true,
+                },
+                crate::prose::ProseSegment::Text(" is not a valid branch name".to_string()),
+            ])
+        );
         assert!(!worktree.exists(), "no worktree should have been created");
     }
 

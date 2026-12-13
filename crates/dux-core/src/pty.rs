@@ -1049,6 +1049,16 @@ impl ReaderLoopState {
     }
 }
 
+/// What fails when `command` cannot start in a PTY, naming the program as a name.
+fn spawn_failure(command: &str) -> crate::answer::Refused {
+    crate::answer::Refused::prose(
+        crate::prose::Prose::new()
+            .text("failed to spawn ")
+            .quoted(command)
+            .text(" in PTY"),
+    )
+}
+
 impl PtyClient {
     /// Spawn a CLI command in a new PTY with the given size.
     ///
@@ -1133,7 +1143,7 @@ impl PtyClient {
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .with_context(|| format!("failed to spawn '{command}' in PTY"))?;
+            .with_context(|| spawn_failure(command))?;
 
         // Drop slave so reads on master get EOF when child exits.
         drop(pair.slave);
@@ -1176,6 +1186,7 @@ impl PtyClient {
             exited: Arc::clone(&exited),
             exited_at: Arc::clone(&exited_at),
             read_error: Arc::clone(&read_error),
+            // quote-ok: a label for dux.log, never a status.
             label: format!("\"{command}\" in {}", cwd.display()),
             has_output: Arc::clone(&has_output),
             dirty: Arc::clone(&dirty),
@@ -3142,6 +3153,31 @@ mod tests {
     use super::*;
     use compact_str::CompactString;
     use portable_pty::CommandBuilder;
+
+    /// A program that cannot start fails with its name as a name, so a surface
+    /// draws it as a chip beside the system's reason.
+    #[test]
+    fn a_failed_spawn_names_the_program_as_a_name() {
+        let program = "/dux-no-such-folder/sh";
+        let Err(error) = PtyClient::spawn(program, &[], Path::new("/"), 24, 80, 10) else {
+            panic!("a program that is not there cannot start");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("failed to spawn \"{program}\" in PTY")
+        );
+        assert_eq!(
+            crate::answer::reason_of(&error).segments,
+            Some(vec![
+                crate::prose::ProseSegment::Text("failed to spawn ".to_string()),
+                crate::prose::ProseSegment::Name {
+                    name: program.to_string(),
+                    quoted: true,
+                },
+                crate::prose::ProseSegment::Text(" in PTY".to_string()),
+            ])
+        );
+    }
 
     /// The pgid guard behind `tcgetpgrp`: zero and negative raw values are
     /// invalid process-group ids and must map to `None`, never reach a
