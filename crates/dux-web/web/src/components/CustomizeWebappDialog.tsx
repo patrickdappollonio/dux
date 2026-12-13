@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react"
 import type { KeyboardEvent, RefObject } from "react"
-import { ProviderName } from "@/components/ProviderWarningIcon"
+import { ProviderName, ProviderRowTip } from "@/components/ProviderWarningIcon"
 import {
   Bot,
   Check,
@@ -366,16 +366,20 @@ function SettingControl({
           onValueChange={(v) => onChange(v as string)}
           disabled={disabled}
         >
-          <SelectTrigger {...field}>
-            <SelectValue>
-              {(v: string) => <ProviderName provider={v} focusable={false} />}
-            </SelectValue>
-          </SelectTrigger>
+          <ProviderRowTip provider={value as string}>
+            <SelectTrigger {...field}>
+              <SelectValue>
+                {(v: string) => <ProviderName provider={v} within />}
+              </SelectValue>
+            </SelectTrigger>
+          </ProviderRowTip>
           <SelectContent>
             {options.map((p) => (
-              <SelectItem key={p} value={p}>
-                <ProviderName provider={p} />
-              </SelectItem>
+              <ProviderRowTip key={p} provider={p}>
+                <SelectItem value={p}>
+                  <ProviderName provider={p} within />
+                </SelectItem>
+              </ProviderRowTip>
             ))}
           </SelectContent>
         </Select>

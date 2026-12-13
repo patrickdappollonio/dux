@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
@@ -17,6 +17,7 @@ vi.mock("@/hooks/use-agent-active-elsewhere", () => ({
 }))
 
 const { StackNewDialog } = await import("./StackNewDialog")
+const store = await import("@/lib/store")
 
 afterEach(() => cleanup())
 
@@ -58,5 +59,36 @@ describe("StackNewDialog", () => {
     const managed = seed({ kind: "managed", project_id: "p1", branch_name: "b", worktree_path: "/w" })
     render(<StackNewDialog session={managed} open onClose={() => {}} />)
     expect(screen.getByText("Another tab works in the same worktree; a terminal opens in its dock.")).toBeTruthy()
+  })
+
+  describe("a default provider whose command was not found", () => {
+    const withWarning = () => {
+      const session = seed({ kind: "managed", project_id: "p1", branch_name: "b", worktree_path: "/w" })
+      mockState.bootstrap = {
+        provider_warnings: {
+          claude: ["The command ", { name: "claude" }, " is not installed or was not detected."],
+        },
+      } as unknown as NonNullable<DuxState["bootstrap"]>
+      render(<StackNewDialog session={session} open onClose={() => {}} />)
+      return screen.getByText("New agent tab").closest("button") as HTMLButtonElement
+    }
+
+    it("nests no control in the row's button, and a click on the icon starts no tab", () => {
+      vi.mocked(store.addTab).mockClear()
+      const row = withWarning()
+      expect(row.querySelector('[tabindex]:not([tabindex="-1"]), a[href], button, input')).toBeNull()
+      fireEvent.click(row.querySelector('[role="img"]') as HTMLElement)
+      expect(store.addTab).not.toHaveBeenCalled()
+    })
+
+    it("shows the warning to a keyboard on the row", async () => {
+      const row = withWarning()
+      fireEvent.focus(row)
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toContain(
+          "is not installed or was not detected",
+        ),
+      )
+    })
   })
 })

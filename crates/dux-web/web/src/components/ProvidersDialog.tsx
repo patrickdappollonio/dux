@@ -320,7 +320,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           title: item.name,
           titleNote:
             item.originName === null ? undefined : (
-              <ProviderWarningIcon provider={item.originName} focusable={false} />
+              <ProviderWarningIcon provider={item.originName} within />
             ),
           emptyTitle: "Untitled provider",
           subtitle: providerRowSubtitle(item),
@@ -535,6 +535,9 @@ function ProviderFields({
   onChange: (patch: DraftProviderPatch) => void
 }) {
   const errors = providerFieldErrors(item, allItems)
+  // What dux found when it looked for the command this provider was saved with: the row's
+  // icon is no tab stop, so a keyboard reads the same sentence here, under the field.
+  const savedWarning = useDux().bootstrap?.provider_warnings?.[item.originName ?? ""]
   const waitUnitId = useId()
   const firstErrorField = showErrors
     ? (FOCUS_ERROR_ORDER.find((field) => errors[field] !== undefined) ?? null)
@@ -600,7 +603,10 @@ function ProviderFields({
         label="Command"
         help="The program dux runs for this provider: a name it finds on your PATH, or a full path."
         changed={changedFor("command")}
-        notes={shippedNotesFor(item, "command")}
+        notes={[
+          ...shippedNotesFor(item, "command"),
+          ...(savedWarning ? [{ words: renderProse(savedWarning), tone: "warning" as const }] : []),
+        ]}
         error={showErrors && errors.command ? renderProse(errors.command) : undefined}
       >
         {(field) => (

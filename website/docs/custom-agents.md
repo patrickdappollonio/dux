@@ -147,14 +147,34 @@ and the one used in its place.
 ## When a provider's command is not installed
 
 A provider whose `command` dux cannot find on your machine is flagged before you launch
-it, not after. In the browser, an exclamation icon sits next to its name everywhere you
-choose or launch a provider: the new-tab menu and the **+** on the tab strip, **Change
-provider…**, the standalone agent and change-provider dialogs, a project's default
-provider, the global default in Preferences, the **Edit agent providers…** list, and the
-cards of a tab or agent that is not running. Hover or focus the icon and it says the
-command is not installed or was not detected, names the command, and adds your
-`install_hint` when the provider has one. In the terminal UI, the provider pickers carry
-the same warning on the row, as the command followed by "not found".
+it, not after. The warning appears in three kinds of place.
+
+- **Where you choose a provider.** In the browser: the dropdown next to the tab strip's
+  **+**, **Change provider…**, the new-tab choice in an agent's menu, the standalone agent
+  and change-provider dialogs, a project's default provider, the global default in
+  Preferences, and the **Edit agent providers…** list. In the terminal UI: the pickers for
+  a new tab, for changing an agent's provider, for the global default and for a project's
+  default.
+- **Where you confirm something that starts a provider.** When a new agent, a fork, an
+  agent from a pull request or an agent from a worktree is about to start a provider whose
+  command is missing, the step where you confirm it says which provider that is and warns
+  about it; the terminal UI names the provider there even when nothing is missing. In the
+  browser the same goes for **New agent tab** in an agent's **Add to this agent** dialog
+  and for the **+** on the tab strip, whose tooltip carries it.
+- **Where you start a stopped tab or agent.** The cards that offer to start one, in both
+  surfaces.
+
+A project's **Inherit global default** choice carries the warning of the global default,
+since that is the provider a new agent there would start.
+
+In the browser the warning is an exclamation icon next to the provider's name. Hover it,
+tap it, or reach the row with the keyboard and the tooltip names the command and adds your
+`install_hint` when the provider has one. The icon is never a stop of its own inside a
+row, a menu item or a button, and pressing it never triggers the row's action. In the
+**Edit agent providers…** list the same sentence also sits under the **Command** field of
+the selected provider. In the terminal UI a picker row carries the command followed by
+"not found", and adds the install hint when the row has room for it; the cards and
+prompts carry the whole sentence.
 
 It is a warning only. The provider stays selectable, and launching it fails the way it
 always has, with the install hint. A provider whose command is found shows nothing extra.

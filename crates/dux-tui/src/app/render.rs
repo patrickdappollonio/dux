@@ -1503,15 +1503,6 @@ pub(super) fn project_env_saved_message(
 
 /// The worktree-manager checkbox label naming the branch it would delete; `None` means
 /// a detached worktree, which has no branch and no checkbox to render.
-/// A provider row: the current marker and the name come first, then the
-/// provider's warning when it has one, then the status words, so a narrow modal
-/// clips the status before the warning.
-fn provider_row(warning: Vec<Span<'static>>, mut spans: Vec<Span<'static>>) -> ListItem<'static> {
-    let at = 2.min(spans.len());
-    spans.splice(at..at, warning);
-    ListItem::new(Line::from(spans))
-}
-
 #[cfg(test)]
 pub(super) fn delete_worktree_checkbox_label(branch: Option<&str>) -> String {
     delete_worktree_checkbox_prose(branch).plain()
@@ -3707,6 +3698,11 @@ impl App {
                 .iter()
                 .map(|line| Line::from(Span::styled(line.clone(), dim_style)))
                 .collect(),
+            CardContent::Warning(sentence) => vec![Line::from(prose_spans(
+                sentence,
+                Style::default().fg(self.theme.warning_fg),
+                &self.theme,
+            ))],
             CardContent::KeyHint { before, key, after } => {
                 let mut spans: Vec<Span<'static>> = vec![Span::styled(before.clone(), desc_style)];
                 spans.extend(
@@ -3788,6 +3784,7 @@ impl App {
                     ..
                 }
                 | CardContent::Prose(_)
+                | CardContent::Warning(_)
                 | CardContent::KeyHint { .. } => {
                     render_centered_lines(
                         frame.buffer_mut(),
@@ -3823,6 +3820,7 @@ impl App {
         const RANK_RESUME_RULE: u16 = 3;
         const RANK_KEY_HINT: u16 = 2;
         const RANK_EXCERPT: u16 = 1;
+        const RANK_WARNING: u16 = 1;
         const RANK_ENDING: u16 = 0;
         self.welcome_logo.visible = false;
         self.mouse_layout.dormant_tab_button = None;
@@ -3871,6 +3869,12 @@ impl App {
                     .to_string(),
             ),
         ));
+        if let Some(warning) = self.stopped_tab_warning() {
+            blocks.push(PaneCardBlock::new(
+                RANK_WARNING,
+                CardContent::Warning(warning),
+            ));
+        }
         // The hint asks the bindings what launches a dormant tab, so a rebind keeps it right.
         blocks.push(PaneCardBlock::new(
             RANK_KEY_HINT,
@@ -7285,16 +7289,47 @@ impl App {
     }
 
     /// The note a provider row carries when its command was not found: the
-    /// warning glyph, then the command as a chip and "not found". Empty for a
-    /// provider whose command was found or not looked for yet.
-    fn provider_warning_spans(&self, provider: &str) -> Vec<Span<'static>> {
+    /// warning glyph, then the command as a chip and "not found", with the
+    /// provider's install hint after it when it has one and `room` columns hold
+    /// the whole of it. Empty for a provider whose command was found or not
+    /// looked for yet.
+    fn provider_warning_spans(&self, provider: &str, room: usize) -> Vec<Span<'static>> {
         let Some(warning) = self.engine.provider_command_warning(provider) else {
             return Vec::new();
         };
         let style = Style::default().fg(self.theme.warning_fg);
-        let mut spans = vec![Span::styled(format!("  {}", self.glyphs().warning), style)];
+        let glyph = Span::styled(format!("  {}", self.glyphs().warning), style);
+        let width = |spans: &[Span<'static>]| -> usize {
+            spans.iter().map(|span| display_width(&span.content)).sum()
+        };
+        let mut spans = vec![glyph];
+        let mut hinted = spans.clone();
+        hinted.extend(prose_spans(&warning.note_with_hint(), style, &self.theme));
+        if width(&hinted) <= room {
+            return hinted;
+        }
         spans.extend(prose_spans(&warning.note(), style, &self.theme));
         spans
+    }
+
+    /// A provider row: the current marker and the name come first, then the
+    /// provider's warning when it has one, then the status words, so a narrow
+    /// modal clips the status before the warning. `inner_width` is the row's
+    /// width inside the list's border; the install hint joins the warning only
+    /// when the whole row still fits.
+    fn provider_row(
+        &self,
+        provider: Option<&str>,
+        inner_width: u16,
+        mut spans: Vec<Span<'static>>,
+    ) -> ListItem<'static> {
+        let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
+        let room = usize::from(inner_width).saturating_sub(used);
+        let warning =
+            provider.map_or_else(Vec::new, |name| self.provider_warning_spans(name, room));
+        let at = 2.min(spans.len());
+        spans.splice(at..at, warning);
+        ListItem::new(Line::from(spans))
     }
 
     fn render_change_agent_provider_prompt(&mut self, frame: &mut Frame<'_>) {
@@ -7345,6 +7380,7 @@ impl App {
             .max()
             .unwrap_or(0)
             .max(8);
+        let row_width = list_area.width.saturating_sub(2);
         let items = prompt
             .options
             .iter()
@@ -7373,8 +7409,9 @@ impl App {
                         CurrentMark::Other
                     };
                 let name = pad_to_width(option.provider.as_str(), provider_col);
-                provider_row(
-                    self.provider_warning_spans(option.provider.as_str()),
+                self.provider_row(
+                    Some(option.provider.as_str()),
+                    row_width,
                     vec![
                         active_provider_marker_span(is_no_op, &self.theme, self.glyphs()),
                         Span::styled(
@@ -7449,6 +7486,7 @@ impl App {
             .max()
             .unwrap_or(0)
             .max(8);
+        let row_width = list_area.width.saturating_sub(2);
         let items = prompt
             .options
             .iter()
@@ -7459,8 +7497,9 @@ impl App {
                     "available"
                 };
                 let name = pad_to_width(option.provider.as_str(), provider_col);
-                provider_row(
-                    self.provider_warning_spans(option.provider.as_str()),
+                self.provider_row(
+                    Some(option.provider.as_str()),
+                    row_width,
                     vec![
                         active_provider_marker_span(
                             if option.is_current {
@@ -7523,7 +7562,7 @@ impl App {
             )
             .render(details_area, frame.buffer_mut());
 
-        let items = self.project_provider_items(prompt);
+        let items = self.project_provider_items(prompt, list_area.width.saturating_sub(2));
         let list_block = Block::default()
             .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
             .border_style(Style::default().fg(self.theme.overlay_border))
@@ -7542,6 +7581,7 @@ impl App {
     fn project_provider_items(
         &self,
         prompt: &crate::app::ChangeProjectDefaultProviderPrompt,
+        row_width: u16,
     ) -> Vec<ListItem<'static>> {
         let provider_col = prompt
             .options
@@ -7573,10 +7613,17 @@ impl App {
                     _ => "available",
                 };
                 let name = pad_to_width(&name, provider_col);
-                provider_row(
-                    option.provider.as_ref().map_or_else(Vec::new, |provider| {
-                        self.provider_warning_spans(provider.as_str())
-                    }),
+                // The inherit row stands for the global default, so it carries that
+                // provider's warning.
+                self.provider_row(
+                    Some(
+                        option
+                            .provider
+                            .as_ref()
+                            .unwrap_or(&prompt.global_default)
+                            .as_str(),
+                    ),
+                    row_width,
                     vec![
                         active_provider_marker_span(
                             if option.is_current {
@@ -13443,6 +13490,7 @@ impl App {
             1,
             context_height,
             3,
+            1,
             checkbox_spacing,
             randomize_checkbox_height,
             copy_checkbox_spacing,
@@ -13466,6 +13514,7 @@ impl App {
             label_area,
             context_area,
             input_area,
+            provider_area,
             _,
             randomize_checkbox_area,
             _,
@@ -13488,6 +13537,7 @@ impl App {
             input,
             FocusState::of(*focus, NameNewAgentFocus::Input),
         );
+        self.render_name_new_agent_provider(frame, provider_area, request);
 
         let (randomized_name_checkbox_rect, copy_checkbox_rect, review_copy_rect) = self
             .render_name_new_agent_boxes(
@@ -13751,6 +13801,27 @@ impl App {
             ]))
             .render(context_area, frame.buffer_mut());
         }
+    }
+
+    /// The line saying which provider the new agent starts, with the warning
+    /// when that provider's command was not found.
+    fn render_name_new_agent_provider(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        request: &CreateAgentRequest,
+    ) {
+        let provider = request.launch_provider(&self.engine.config);
+        let hint = Style::default().fg(self.theme.hint_desc_fg);
+        let mut spans = vec![
+            Span::styled(" Starts ", hint),
+            name_chip(provider.as_str(), &self.theme),
+            Span::styled(".", hint),
+        ];
+        let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
+        let room = usize::from(area.width).saturating_sub(used);
+        spans.extend(self.provider_warning_spans(provider.as_str(), room));
+        Paragraph::new(Line::from(spans)).render(area, frame.buffer_mut());
     }
 
     fn name_new_agent_hints(&self, focus: NameNewAgentFocus, width: u16) -> Line<'static> {
@@ -19947,6 +20018,32 @@ mod tests {
         assert!(
             !rendered.contains("Its last run"),
             "a tab with no recorded verdict says nothing about one; got:\n{rendered}"
+        );
+    }
+
+    /// The card that starts a dormant tab says so when the tab's provider
+    /// command was not found, in words that name the command, and says nothing
+    /// when it was found.
+    #[test]
+    fn dormant_tab_card_warns_of_a_missing_provider_command_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = crate::app::provider_warning_tests::app_that_has_looked(dir.path());
+        app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("gone");
+        let missing = card_prose(&dormant_card_rows(&mut app, None, 80, 24));
+        assert!(
+            missing.contains("dux-no-such-provider-cli is not installed or was not detected"),
+            "the card should warn; got:\n{missing}"
+        );
+        assert!(
+            missing.contains("get-gone-from-the-shop"),
+            "and say how to install it; got:\n{missing}"
+        );
+
+        app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("here");
+        let found = card_prose(&dormant_card_rows(&mut app, None, 80, 24));
+        assert!(
+            !found.contains("not installed"),
+            "a found command warns of nothing; got:\n{found}"
         );
     }
 

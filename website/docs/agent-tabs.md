@@ -52,6 +52,10 @@ it, or when the first tab closes and its place passes on.
 - **In the terminal UI**, the `new-agent-tab` palette command opens a picker of your
   configured providers with the project default preselected. With only one provider
   configured it skips the picker.
+- **A provider whose command dux cannot find** is flagged where you choose it: a small
+  exclamation on the `+` and beside its name in the dropdown on the web, and a note on its
+  row in the picker in the terminal UI. It is only a warning, so the tab still opens. See
+  [When a provider's command is not installed](/docs/custom-agents#when-a-providers-command-is-not-installed).
 - **To retarget a tab later**, use its `⋯` menu on the web, the
   `change-agent-provider` palette command in the terminal UI, or
   `dux agents tabs set <agent> <tab> --provider <name>` from a shell.

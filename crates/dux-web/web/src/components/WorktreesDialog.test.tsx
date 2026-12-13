@@ -441,6 +441,35 @@ describe("WorktreesDialog", () => {
     expect(screen.getByRole("heading").textContent).toBe("Worktrees in globex")
   })
 
+  it("says which provider the picked worktree's agent starts and warns when its command was not found", () => {
+    const warned = {
+      spine: { projects: [{ id: "p1", name: "acme", default_provider: "gone" }], sessions: [] },
+      bootstrap: {
+        provider_warnings: {
+          gone: ["The command ", { name: "gone-cli" }, " is not installed or was not detected."],
+        },
+      },
+    } as unknown as Partial<DuxState>
+    seed([entry({ worktree_path: "/wt/acme-one" })], warned)
+    const { unmount } = render(<WorktreesDialog />)
+    expect(screen.queryByText(/Starts/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    const line = screen.getByText(/Starts/)
+    expect(line.textContent).toContain("gone")
+    expect(line.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "The command gone-cli is not installed or was not detected.",
+    )
+    unmount()
+
+    seed([entry({ worktree_path: "/wt/acme-one" })], {
+      ...warned,
+      bootstrap: { provider_warnings: {} },
+    } as unknown as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    expect(screen.queryByText(/Starts/)).toBeNull()
+  })
+
   it("drops the pick and the typed name when the project it shows changes", () => {
     seed([entry({ worktree_path: "/wt/acme-one" })], {
       spine: {

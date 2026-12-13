@@ -33,6 +33,17 @@ function seed() {
   } as unknown as DuxState
 }
 
+// Anything a keyboard can land on or a pointer can press: nothing of the kind
+// may sit inside another control.
+const INTERACTIVE = '[tabindex]:not([tabindex="-1"]), a[href], button, input, select, textarea'
+
+async function tooltipText(): Promise<string> {
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-content"]')).not.toBeNull(),
+  )
+  return (document.querySelector('[data-slot="tooltip-content"]') as HTMLElement).textContent ?? ""
+}
+
 afterEach(cleanup)
 
 describe("ProviderWarningIcon", () => {
@@ -73,5 +84,61 @@ describe("ProviderWarningIcon", () => {
     fireEvent.pointerDown(gone, { pointerType: "mouse" })
     fireEvent.click(gone)
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith("gone"))
+  })
+})
+
+describe("the warning inside a control that has its own action", () => {
+  async function openPicker(provider = "here") {
+    seed()
+    const onChange = vi.fn()
+    render(<ProviderSelect provider={provider} onChange={onChange} />)
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }))
+    return { onChange, option: await screen.findByRole("option", { name: /gone/ }) }
+  }
+
+  it("is plain decoration in a picker option: no tab stop and no control nested in it", async () => {
+    const { option } = await openPicker()
+    expect(option.querySelector('[role="img"]')).not.toBeNull()
+    expect(option.querySelector(INTERACTIVE)).toBeNull()
+  })
+
+  it("reads the warning on a click and never chooses the provider", async () => {
+    const { onChange, option } = await openPicker()
+    fireEvent.pointerDown(option, { pointerType: "mouse" })
+    fireEvent.click(option.querySelector('[role="img"]') as HTMLElement)
+    expect(await tooltipText()).toContain("is not installed or was not detected")
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it("shows the warning to a keyboard on the option itself", async () => {
+    const { option } = await openPicker()
+    fireEvent.focus(option)
+    expect(await tooltipText()).toContain("is not installed or was not detected")
+  })
+
+  it("says nothing when a keyboard reaches an option whose command was found", async () => {
+    seed()
+    render(<ProviderSelect provider="gone" onChange={() => {}} />)
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }))
+    fireEvent.focus(await screen.findByRole("option", { name: /here/ }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+  })
+
+  it("keeps the trigger a single control: a click on its icon reads, and does not open the list", async () => {
+    seed()
+    render(<ProviderSelect provider="gone" onChange={() => {}} />)
+    const trigger = screen.getByRole("combobox", { name: "Provider" })
+    expect(trigger.querySelector(INTERACTIVE)).toBeNull()
+    fireEvent.click(trigger.querySelector('[role="img"]') as HTMLElement)
+    expect(await tooltipText()).toContain("is not installed or was not detected")
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  })
+
+  it("shows the warning to a keyboard on the trigger", async () => {
+    seed()
+    render(<ProviderSelect provider="gone" onChange={() => {}} />)
+    fireEvent.focus(screen.getByRole("combobox", { name: "Provider" }))
+    expect(await tooltipText()).toContain("is not installed or was not detected")
   })
 })

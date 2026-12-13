@@ -644,6 +644,24 @@ impl CreateAgentRequest {
             Self::Standalone { .. } | Self::StandaloneInNewFolder { .. } => None,
         }
     }
+
+    /// The provider this request starts, after `config` replaces one that is
+    /// no longer configured with the global default, the way the create does:
+    /// a fork starts its source agent's provider and every other request its
+    /// project's, or its own for a standalone agent.
+    pub fn launch_provider(&self, config: &crate::config::Config) -> crate::model::ProviderKind {
+        let named = match self {
+            Self::NewProject { project, .. }
+            | Self::PullRequest { project, .. }
+            | Self::ExistingManagedWorktree { project, .. }
+            | Self::ForkExternalWorktree { project, .. } => &project.default_provider,
+            Self::ForkSession { source_session, .. } => &source_session.provider,
+            Self::Standalone { provider, .. } | Self::StandaloneInNewFolder { provider, .. } => {
+                provider
+            }
+        };
+        crate::config::resolve_provider(config, named).provider
+    }
 }
 
 /// Whether a worktree has a branch checked out, as branch sync read it.
@@ -839,7 +857,7 @@ pub enum WorkerEvent {
         outcome: crate::gh::GhProbe,
     },
     /// One look for the configured providers' commands finished; `generation`
-    /// lets the handler discard an answer an newer look has replaced.
+    /// lets the handler discard an answer a newer look has replaced.
     ProviderCommandsChecked {
         /// The look this answers.
         generation: u64,

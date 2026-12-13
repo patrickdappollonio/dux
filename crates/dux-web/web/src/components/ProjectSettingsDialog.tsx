@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ProjectSaveNotice } from "@/components/ProjectSaveNotice"
-import { ProviderName } from "@/components/ProviderWarningIcon"
+import { ProviderName, ProviderRowTip, ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -83,6 +83,17 @@ function settingsPatch(base: Base, draft: Draft): PatchProjectBody {
   return patch
 }
 
+/** The inherit choice: what the project follows, with the warning of the provider it
+ * follows, since that is the command a new agent would start. */
+function InheritedProviderName({ provider }: { provider: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      Inherit global default
+      <ProviderWarningIcon provider={provider} within />
+    </span>
+  )
+}
+
 function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const { spine, bootstrap, projectSettingsTarget } = useDux()
   // The project this open is about, kept while the close animates.
@@ -94,6 +105,7 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
     spine?.projects.find((p) => p.id === targetId),
   )
   const providers = bootstrap?.available_providers ?? []
+  const globalDefault = bootstrap?.global_default_provider ?? "claude"
   // "" means "inherit the global default provider".
   const [base, setBase] = useState<Base>(() => baseOf(project))
   const [provider, setProvider] = useState<string>(() => base.provider ?? "")
@@ -228,23 +240,31 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
               value={provider}
               onValueChange={(value) => setProvider(value ?? "")}
             >
-              <SelectTrigger {...field} className="w-full">
-                <SelectValue>
-                  {(value: string) =>
-                    value === "" ? (
-                      "Inherit global default"
-                    ) : (
-                      <ProviderName provider={value} focusable={false} />
-                    )
-                  }
-                </SelectValue>
-              </SelectTrigger>
+              <ProviderRowTip provider={provider === "" ? globalDefault : provider}>
+                <SelectTrigger {...field} className="w-full">
+                  <SelectValue>
+                    {(value: string) =>
+                      value === "" ? (
+                        <InheritedProviderName provider={globalDefault} />
+                      ) : (
+                        <ProviderName provider={value} within />
+                      )
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+              </ProviderRowTip>
               <SelectContent>
-                <SelectItem value="">Inherit global default</SelectItem>
-                {providers.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    <ProviderName provider={p} />
+                <ProviderRowTip provider={globalDefault}>
+                  <SelectItem value="">
+                    <InheritedProviderName provider={globalDefault} />
                   </SelectItem>
+                </ProviderRowTip>
+                {providers.map((p) => (
+                  <ProviderRowTip key={p} provider={p}>
+                    <SelectItem value={p}>
+                      <ProviderName provider={p} within />
+                    </SelectItem>
+                  </ProviderRowTip>
                 ))}
               </SelectContent>
             </Select>

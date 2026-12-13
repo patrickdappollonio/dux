@@ -23,7 +23,7 @@ import {
 } from "@/components/TabStrip"
 import { AttentionDot } from "@/components/AttentionDot"
 import { ProviderIcon } from "@/components/ProviderIcon"
-import { ProviderName } from "@/components/ProviderWarningIcon"
+import { ProviderName, ProviderRowTip } from "@/components/ProviderWarningIcon"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -217,19 +217,21 @@ function AddTabControls({
               {providers.map((p) => {
                 const isDefault = p === defaultProvider
                 return (
-                  <DropdownMenuItem key={p} onClick={() => addTab(sessionId, p)}>
-                    {isDefault ? (
-                      <Check />
-                    ) : (
-                      <ProviderIcon mark={providerMarkForProvider(configured, p)} />
-                    )}
-                    <ProviderName provider={p} />
-                    {isDefault ? (
-                      <span className="ml-auto text-xs text-muted-foreground">
-                        default
-                      </span>
-                    ) : null}
-                  </DropdownMenuItem>
+                  <ProviderRowTip key={p} provider={p}>
+                    <DropdownMenuItem onClick={() => addTab(sessionId, p)}>
+                      {isDefault ? (
+                        <Check />
+                      ) : (
+                        <ProviderIcon mark={providerMarkForProvider(configured, p)} />
+                      )}
+                      <ProviderName provider={p} within />
+                      {isDefault ? (
+                        <span className="ml-auto text-xs text-muted-foreground">
+                          default
+                        </span>
+                      ) : null}
+                    </DropdownMenuItem>
+                  </ProviderRowTip>
                 )
               })}
             </DropdownMenuContent>
@@ -327,18 +329,19 @@ function AgentTabPill({
                 {providers.map((p) => {
                   const current = p === tab.provider
                   return (
-                    <DropdownMenuItem
-                      key={p}
-                      disabled={current}
-                      onClick={() => void retargetTab(session.id, tab.id, p)}
-                    >
-                      {current ? (
-                        <Check />
-                      ) : (
-                        <ProviderIcon mark={providerMarkForProvider(configured, p)} />
-                      )}
-                      <ProviderName provider={p} />
-                    </DropdownMenuItem>
+                    <ProviderRowTip key={p} provider={p}>
+                      <DropdownMenuItem
+                        disabled={current}
+                        onClick={() => void retargetTab(session.id, tab.id, p)}
+                      >
+                        {current ? (
+                          <Check />
+                        ) : (
+                          <ProviderIcon mark={providerMarkForProvider(configured, p)} />
+                        )}
+                        <ProviderName provider={p} within />
+                      </DropdownMenuItem>
+                    </ProviderRowTip>
                   )
                 })}
               </DropdownMenuSubContent>

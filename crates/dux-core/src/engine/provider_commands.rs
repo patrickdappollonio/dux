@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use super::events::EventReaction;
-use super::{Engine, spawn_worker::BackgroundWorkerSpec};
+use super::{Engine, InFlightKey, spawn_worker::BackgroundWorkerSpec};
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
@@ -44,6 +44,17 @@ impl ProviderCommandWarning {
     pub fn note(&self) -> Prose {
         Prose::new().name(&self.command).text(" not found")
     }
+
+    /// The note with the provider's install hint after it, for a row with room
+    /// for both; just the note when the provider has no hint.
+    pub fn note_with_hint(&self) -> Prose {
+        let mut note = self.note();
+        if let Some(hint) = &self.install_hint {
+            note.push_text(". Install it with: ");
+            note.push_name(hint);
+        }
+        note
+    }
 }
 
 /// What dux has learned about provider commands, and which commands the
@@ -55,8 +66,7 @@ pub struct ProviderCommandProbe {
     /// The commands the latest look was dispatched for; a configured command
     /// outside it is looked for at the next tick.
     covered: BTreeSet<String>,
-    /// Stamp that keeps overlapping looks ordered: a result carrying an older
-    /// one is discarded.
+    /// Stamp of the latest look: a result carrying another one is discarded.
     generation: u64,
     /// When the latest look was dispatched, which the interval counts from.
     last_probe_at: Option<Instant>,
@@ -138,9 +148,14 @@ impl Engine {
                 .any(|command| !configured().any(|configured| configured == command))
     }
 
-    /// Look for each configured provider's command on a worker. Overlapping
-    /// looks are safe: the generation stamp discards the older answer.
+    /// Look for each configured provider's command on a worker, unless a look
+    /// is still running: a look that hangs, say on a dead network folder in
+    /// `PATH`, is not joined by another each interval. A command that changed
+    /// meanwhile is looked for at the first tick after the running look ends.
     pub fn spawn_provider_command_check(&mut self) {
+        if self.is_in_flight(&InFlightKey::ProviderCommandCheck) {
+            return;
+        }
         let commands: BTreeSet<String> = self
             .config
             .providers
@@ -152,13 +167,19 @@ impl Engine {
         self.provider_commands.last_probe_at = Some(Instant::now());
         self.provider_commands.covered.clone_from(&commands);
         let generation = self.provider_commands.generation;
-        // A panicking or unspawnable worker leaves the last answers standing; the
-        // next interval or command change looks again.
+        // An unspawnable worker clears the key at once and the next tick looks
+        // again; a panicking one reports an empty answer, which clears the key
+        // and the warnings until the next look.
         let _spawned = self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "provider-command-check".into(),
-                in_flight_key: None,
-                panic_event: None,
+                in_flight_key: Some(InFlightKey::ProviderCommandCheck),
+                panic_event: Some(Box::new(move |_reason| {
+                    WorkerEvent::ProviderCommandsChecked {
+                        generation,
+                        found: HashMap::new(),
+                    }
+                })),
             },
             move |tx| {
                 let found = commands
@@ -181,6 +202,7 @@ impl Engine {
         generation: u64,
         found: HashMap<String, bool>,
     ) -> EventReaction {
+        self.clear_in_flight(&InFlightKey::ProviderCommandCheck);
         if generation != self.provider_commands.generation {
             return EventReaction::Nothing;
         }
@@ -280,8 +302,16 @@ mod tests {
                 absent.display()
             )
         );
+        assert_eq!(
+            gone.note_with_hint().plain(),
+            format!(
+                "{} not found. Install it with: brew install gone",
+                absent.display()
+            )
+        );
         let bare = engine.provider_command_warning("bare").expect("warned");
         assert_eq!(bare.install_hint, None);
+        assert_eq!(bare.note_with_hint().plain(), bare.note().plain());
         assert_eq!(
             bare.sentence().plain(),
             format!(
@@ -364,6 +394,57 @@ mod tests {
         assert_eq!(engine.provider_command_warning("mine"), None);
     }
 
+    /// How many finished looks reach the engine within `wait`, without
+    /// applying them.
+    fn finished_looks(engine: &Engine, wait: Duration) -> usize {
+        let deadline = Instant::now() + wait;
+        let mut looks = 0;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(WorkerEvent::ProviderCommandsChecked { .. }) =
+                engine.worker_rx.recv_timeout(left)
+            {
+                looks += 1;
+            }
+        }
+        looks
+    }
+
+    #[test]
+    fn a_look_asked_for_while_one_is_running_starts_no_second_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.clear();
+        engine.config.ui.provider_probe_interval_secs = 1;
+        configure(&mut engine, "mine", &dir.path().join("absent"), None);
+
+        engine.spawn_provider_command_check();
+        let first = engine.provider_commands.generation;
+        // The first look has not been adopted, as when it hangs on a dead
+        // network folder in PATH: every later ask finds it still running.
+        engine.provider_commands.last_probe_at = Instant::now().checked_sub(Duration::from_secs(5));
+        engine.poll_provider_command_schedule();
+        engine.spawn_provider_command_check();
+
+        assert_eq!(engine.provider_commands.generation, first);
+        assert_eq!(finished_looks(&engine, Duration::from_millis(500)), 1);
+    }
+
+    #[test]
+    fn a_finished_look_lets_the_next_ask_start_a_new_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.clear();
+        configure(&mut engine, "mine", &dir.path().join("absent"), None);
+
+        engine.spawn_provider_command_check();
+        settle(&mut engine);
+        let first = engine.provider_commands.generation;
+        engine.spawn_provider_command_check();
+
+        assert_eq!(engine.provider_commands.generation, first + 1);
+        settle(&mut engine);
+    }
+
     #[test]
     fn the_tick_looks_again_when_a_providers_command_changes_and_not_otherwise() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -375,6 +456,7 @@ mod tests {
         engine.poll_provider_command_schedule();
         let first = engine.provider_commands.generation;
         assert_eq!(first, 1, "the first tick looks, as startup does");
+        settle(&mut engine);
         engine.poll_provider_command_schedule();
         assert_eq!(
             engine.provider_commands.generation, first,
@@ -384,6 +466,7 @@ mod tests {
         configure(&mut engine, "mine", &dir.path().join("two"), None);
         engine.poll_provider_command_schedule();
         assert_eq!(engine.provider_commands.generation, first + 1);
+        settle(&mut engine);
         engine.config.providers.commands.clear();
         engine.poll_provider_command_schedule();
         assert_eq!(
@@ -424,6 +507,7 @@ mod tests {
         configure(&mut engine, "mine", &dir.path().join("one"), None);
         engine.poll_provider_command_schedule();
         let first = engine.provider_commands.generation;
+        settle(&mut engine);
 
         engine.poll_provider_command_schedule();
         assert_eq!(engine.provider_commands.generation, first);

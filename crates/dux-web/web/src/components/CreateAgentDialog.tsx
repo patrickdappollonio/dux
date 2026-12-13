@@ -6,11 +6,11 @@ import {
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
-import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
+import { StartsProviderNote } from "@/components/ProviderWarningIcon"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
-import { chip, prose, renderProse } from "@/lib/prose"
+import { renderProse } from "@/lib/prose"
 import type { KeyboardEvent } from "react"
 import {
   createAgentDialogView,
@@ -105,12 +105,7 @@ export function CreateAgentDialog() {
           generating={createAgentNamePending}
           onSubmit={handleSubmit}
         />
-        {launchProvider !== null && live.bootstrap?.provider_warnings?.[launchProvider] ? (
-          <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-            Starts {renderProse(prose`${chip(launchProvider)}`)}
-            <ProviderWarningIcon provider={launchProvider} />
-          </p>
-        ) : null}
+        {launchProvider !== null ? <StartsProviderNote provider={launchProvider} /> : null}
         <AgentOptions
           showCopyChanges={dialog.showCopyChanges}
           randomize={createAgentRandomize}

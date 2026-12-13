@@ -2,6 +2,7 @@
 //! capped by the pane, and a button on the bottom edge. It is not a modal, so
 //! navigation keeps working, and it sheds by the caller's rank, then its ring.
 
+use dux_core::prose::Prose;
 use ratatui::layout::{Alignment, Rect};
 
 use super::button::ButtonState;
@@ -37,6 +38,8 @@ pub(crate) enum CardContent {
         lines: Vec<String>,
         align: Alignment,
     },
+    /// A warning sentence in the warning tone, with its names as chips.
+    Warning(Prose),
     /// "Press <key> to <verb>." The caller looks the key up through the bindings.
     KeyHint {
         before: String,

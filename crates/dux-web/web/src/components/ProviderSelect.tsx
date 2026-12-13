@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { ProviderName } from "@/components/ProviderWarningIcon"
+import { ProviderName, ProviderRowTip } from "@/components/ProviderWarningIcon"
 import { useDux } from "@/lib/store"
 
 /** Configured provider picker; `labelled` shows a visible "Provider" label
@@ -33,16 +33,20 @@ export function ProviderSelect({
           onValueChange={(value) => onChange(value ?? provider)}
           disabled={disabled}
         >
-          <SelectTrigger {...field} className="w-full">
-            <SelectValue>
-              {(value: string) => <ProviderName provider={value} focusable={false} />}
-            </SelectValue>
-          </SelectTrigger>
+          <ProviderRowTip provider={provider}>
+            <SelectTrigger {...field} className="w-full">
+              <SelectValue>
+                {(value: string) => <ProviderName provider={value} within />}
+              </SelectValue>
+            </SelectTrigger>
+          </ProviderRowTip>
           <SelectContent>
             {providers.map((p) => (
-              <SelectItem key={p} value={p}>
-                <ProviderName provider={p} />
-              </SelectItem>
+              <ProviderRowTip key={p} provider={p}>
+                <SelectItem value={p}>
+                  <ProviderName provider={p} within />
+                </SelectItem>
+              </ProviderRowTip>
             ))}
           </SelectContent>
         </Select>

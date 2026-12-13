@@ -800,6 +800,7 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
         // project, and the admission keys, which the registry already answers.
         InFlightKey::FolderRepoProbe(_)
         | InFlightKey::ResourceStats
+        | InFlightKey::ProviderCommandCheck
         | InFlightKey::PrCheck(_)
         | InFlightKey::Terminal(_)
         | InFlightKey::MacroList

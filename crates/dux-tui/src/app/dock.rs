@@ -15,6 +15,7 @@ use crate::model::SessionSurface;
 use crate::theme::FocusState;
 use components::FocusStep;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use dux_core::prose::Prose;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::prelude::{Style, Widget};
@@ -745,6 +746,18 @@ impl App {
         !self.selected_agent_running() && !self.selected_dock_terminal_ids().is_empty()
     }
 
+    /// The warning for the selected agent's focused tab, when its provider's
+    /// command was not found: what its card shows beside the key that starts it.
+    pub(super) fn stopped_tab_warning(&self) -> Option<Prose> {
+        let session = self.selected_session()?;
+        let provider = self.focused_tab_provider(session);
+        Some(
+            self.engine
+                .provider_command_warning(provider.as_str())?
+                .sentence(),
+        )
+    }
+
     /// The short card a stopped agent shows beside its terminals: one line, the
     /// key that starts it and Start, without the logo and its tip.
     pub(super) fn render_short_agent_card(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -752,7 +765,8 @@ impl App {
             return;
         };
         let provider = self.focused_tab_provider(session).as_str().to_string();
-        let blocks = [
+        let warning = self.stopped_tab_warning();
+        let mut blocks = vec![
             PaneCardBlock::new(
                 0,
                 CardContent::Prose(format!(
@@ -779,6 +793,9 @@ impl App {
                 },
             ),
         ];
+        if let Some(warning) = warning {
+            blocks.insert(1, PaneCardBlock::new(1, CardContent::Warning(warning)));
+        }
         self.mouse_layout.dormant_tab_button = self.render_pane_card(frame, area, "", 40, &blocks);
     }
 
