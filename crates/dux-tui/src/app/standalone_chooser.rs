@@ -230,6 +230,7 @@ impl App {
 mod tests {
     use std::path::PathBuf;
 
+    use dux_core::engine::InFlightKey;
     use dux_core::standalone_shortcuts::{
         CAPTION, ProjectShortcut, ProjectShortcutList, ShortcutCheck, ShortcutState,
     };
@@ -241,7 +242,9 @@ mod tests {
     };
     use ratatui::layout::Rect;
 
-    use crate::app::test_support::{default_bindings, finish_ui_jobs, status_chip_names, test_app};
+    use crate::app::test_support::{
+        default_bindings, finish_ui_jobs, pick_standalone_folder, status_chip_names, test_app,
+    };
     use crate::app::{
         App, BrowserEntry, OverlayMouseLayout, PromptState, StandaloneProjectChooser,
     };
@@ -1859,6 +1862,64 @@ mod tests {
             status_chip_names(&app, "picker refusal").contains(&"demo".to_string()),
             "{}",
             app.status.text()
+        );
+    }
+    /// Picking a plain folder that is not a repository is accepted: the
+    /// add-project validator would have refused it, and this flow must not
+    /// consult it. Nothing is initialized in the folder either, and the pick
+    /// itself creates nothing at all: it asks for a name first.
+    #[test]
+    fn picking_a_plain_folder_for_a_standalone_agent_is_accepted() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+        let before: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+
+        pick_standalone_folder(&mut app, folder.path());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+
+        assert_ne!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "a plain folder is the ordinary case: {}",
+            app.status.text()
+        );
+        let after: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+        assert_eq!(
+            before, after,
+            "picking a folder must not initialize anything in it"
+        );
+    }
+
+    /// Picking the folder does not create anything: it asks for a name, the
+    /// same single field the web dialog shows once a folder is chosen.
+    #[test]
+    fn picking_a_folder_for_a_standalone_agent_asks_for_a_name_first() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+
+        pick_standalone_folder(&mut app, folder.path());
+
+        match &app.prompt {
+            PromptState::NameStandaloneAgent { folder: picked, .. } => {
+                assert_eq!(
+                    *picked,
+                    crate::app::StandaloneFolder::Picked(
+                        folder.path().to_string_lossy().to_string()
+                    )
+                );
+            }
+            other => panic!("expected the name prompt, got {other:?}"),
+        }
+        assert!(
+            !app.engine.is_in_flight(&InFlightKey::CreateAgent),
+            "picking the folder must not have created anything yet"
         );
     }
 }
