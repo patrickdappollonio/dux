@@ -20619,8 +20619,7 @@ mod tests {
     }
 
     /// Seeds an extra provider tab for `session_id` so tests can exercise the
-    /// two-or-more-tab strip layout. Mirrors the private helpers in
-    /// `sessions.rs`/`input.rs` (there is no shared test util for this).
+    /// two-or-more-tab strip layout.
     fn seed_render_tab(app: &mut App, session_id: &str, tab_id: &str, provider: &str, order: i64) {
         app.engine.agent_tabs.insert(
             TabId::new(tab_id),
