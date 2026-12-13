@@ -57,16 +57,22 @@ fn key_of(view: &PrKeyView) -> PrKey {
 
 /// A status line naming the shown pull request and, when the key is set, which
 /// key steps to the next one.
-fn stepped_message(index: usize, count: usize, agent: &str, key: &str) -> String {
+fn stepped_message(
+    index: usize,
+    count: usize,
+    agent: &str,
+    key: &str,
+) -> dux_core::status_text::StatusText {
     let tail = if key.is_empty() {
         String::new()
     } else {
         format!("; {key} steps to the next one")
     };
-    format!(
-        "Showing pull request {} of {count} on \"{agent}\"{tail}.",
-        index + 1
-    )
+    dux_core::status_text![
+        format!("Showing pull request {} of {count} on ", index + 1),
+        q(agent),
+        format!("{tail}.")
+    ]
 }
 
 impl App {
@@ -109,10 +115,11 @@ impl App {
             .band_pr(&session_id)
             .map_or((0, 0), |band| (band.count, band.index));
         match count {
-            0 => self.set_info(format!("\"{agent}\" has no pull requests.")),
-            1 => self.set_info(format!(
-                "\"{agent}\" has only one pull request, so there is nothing to step to."
-            )),
+            0 => self.set_info(dux_core::status_text![q(&agent), " has no pull requests."]),
+            1 => self.set_info(dux_core::status_text![
+                q(&agent),
+                " has only one pull request, so there is nothing to step to."
+            ]),
             _ => {
                 let to = dux_core::pr_list::step(count, from, Step::Next);
                 if let Some(key) = self
@@ -410,10 +417,11 @@ impl App {
                     return;
                 };
                 let Some(first) = branch.prs.first() else {
-                    self.set_info(format!(
-                        "Branch \"{}\" has no pull request dux knows of.",
-                        branch.name
-                    ));
+                    self.set_info(dux_core::status_text![
+                        "Branch ",
+                        q(&branch.name),
+                        " has no pull request dux knows of."
+                    ]);
                     return;
                 };
                 key_of(first)
@@ -1186,7 +1194,8 @@ mod tests {
         attach_in_memory, click_band, default_bindings, forwarded_echo, found_pr,
         install_mouse_forward_child, install_mouse_layout, install_pr_banner, key, mouse,
         nothing_opened, opened_url, pinned_stored_pr, recording_opener, reference_first_modal,
-        register_pr_lookup_op, resolved, resolved_pull_request, screen, test_app, wait_for_status,
+        register_pr_lookup_op, resolved, resolved_pull_request, screen, status_chip_names,
+        test_app, wait_for_status,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dux_core::worker::WorkerEvent;
@@ -1249,6 +1258,7 @@ mod tests {
             app.status.message(),
             format!("Showing pull request 2 of 3 on \"{agent}\"; Ctrl-n steps to the next one.")
         );
+        assert_eq!(status_chip_names(&app, "stepped"), [agent.clone()]);
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(band_number(&app), Some(415));
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -1277,6 +1287,7 @@ mod tests {
             app.status.message(),
             format!("\"{agent}\" has no pull requests.")
         );
+        assert_eq!(status_chip_names(&app, "no pull requests"), [agent.clone()]);
 
         let mut app = test_app(default_bindings());
         app.focus = FocusPane::Center;
@@ -1289,6 +1300,7 @@ mod tests {
             app.status.message(),
             format!("\"{agent}\" has only one pull request, so there is nothing to step to.")
         );
+        assert_eq!(status_chip_names(&app, "one pull request"), [agent]);
     }
 
     #[test]
@@ -1773,6 +1785,21 @@ mod tests {
         for n in 0..5 {
             assert!(shown.contains(&format!("branch-{n}")), "{n}: {shown}");
         }
+    }
+
+    #[test]
+    fn a_branch_with_no_pull_request_is_named_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        // The modal's own hint is ahead of it in the queue until the modal closes.
+        app.clear_prompt_hint();
+        assert_eq!(
+            app.status.message(),
+            "Branch \"agent-branch\" has no pull request dux knows of."
+        );
+        assert_eq!(status_chip_names(&app, "branch"), ["agent-branch"]);
     }
 
     #[test]
