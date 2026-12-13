@@ -988,7 +988,7 @@ async fn a_provider_named_unknown_tab_is_refused_as_a_provider() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(
         body["message"],
-        dux_core::provider::provider_not_configured("unknown tab")
+        dux_core::provider::provider_not_configured("unknown tab").plain()
     );
 }
 

@@ -35,6 +35,7 @@ pub(crate) fn branch_rename_log_line(
     original: &str,
 ) -> String {
     format!(
+        // quote-ok: a line for dux.log.
         "[{session_id}] agent \"{label}\" renamed branch to {new} from {previous} (original branch name was {original})"
     )
 }
@@ -49,6 +50,7 @@ pub(crate) fn branch_drift_log_line(
     original: &str,
 ) -> String {
     format!(
+        // quote-ok: a line for dux.log.
         "[{session_id}] agent \"{label}\" branch changed externally to {new} from {previous} \
          (original was {original}). If unexpected, check for git activity in the worktree outside dux"
     )
@@ -483,7 +485,7 @@ pub enum AgentLaunchReadyView {
         /// The create's success line.
         status_message: crate::status_text::StatusText,
         /// The startup command's error, when it failed.
-        startup_result_error: Option<String>,
+        startup_result_error: Option<StatusText>,
     },
     /// Non-Create launch found the session vanished. App does nothing
     /// (Engine has already logged the "dropping launched PTY" line).
@@ -516,7 +518,7 @@ pub enum AgentLaunchFailedOutcome {
         /// agent, which belongs to no project.
         project_id: Option<String>,
         /// Why the launch failed.
-        message: String,
+        message: StatusText,
     },
     /// Reconnect-family failure. `session_id` is the session being relaunched,
     /// used to key the failure status over its "launching…" busy toast.
@@ -527,7 +529,7 @@ pub enum AgentLaunchFailedOutcome {
         /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
-        message: String,
+        message: StatusText,
     },
     /// Force-reconnect failure. `session_id` carries the pre-existing session
     /// id for the same keying purpose as `Reconnect`.
@@ -538,7 +540,7 @@ pub enum AgentLaunchFailedOutcome {
         /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
-        message: String,
+        message: StatusText,
     },
     /// Engine logged + marked Detached; App has nothing to do.
     ResumeFallback,
@@ -551,7 +553,7 @@ pub enum AgentLaunchFailedOutcome {
         /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
-        message: String,
+        message: StatusText,
     },
     /// A tab launch failed. `tab_id` keys the failure toast to the tab; a fresh
     /// tab that never came up has its row deleted, while a relaunch keeps it.
@@ -564,7 +566,7 @@ pub enum AgentLaunchFailedOutcome {
         /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
-        message: String,
+        message: StatusText,
     },
     /// A launch failure for an extra tab whose row was deleted while the launch
     /// was in flight: silent, because the tab is already closed to the user.
@@ -3702,7 +3704,7 @@ impl Engine {
         let AgentLaunchFailedData { request, message } = data;
         // The spawn error is the whole diagnosis for a launch that never came up,
         // and every arm consumes `message`, so the tab's verdict takes a copy.
-        let launch_error = message.clone();
+        let launch_error = message.message().to_string();
         // Clear the tab-keyed in-flight lock (the slot tab id for the session-slot tab),
         // mirroring the success path in `process_agent_launch_ready`.
         let tab_id = request.tab_id.clone();
@@ -3731,14 +3733,14 @@ impl Engine {
                 None,
             ),
             AgentLaunchKind::ResumeFallback { .. } => {
-                self.resume_fallback_launch_failed(&session, &tab_id, &message);
+                self.resume_fallback_launch_failed(&session, &tab_id, message.message());
                 (AgentLaunchFailedOutcome::ResumeFallback, None)
             }
             AgentLaunchKind::StartupAutoReopen => {
                 logger::error(&format!(
                     "startup auto-reopen failed for agent \"{}\": {}",
                     session.display_label(),
-                    message,
+                    message.message(),
                 ));
                 (
                     AgentLaunchFailedOutcome::StartupAutoReopen {
@@ -3762,7 +3764,7 @@ impl Engine {
                 logger::error(&format!(
                     "extra tab {tab_id} launch failed for agent \"{}\": {}",
                     session.display_label(),
-                    message,
+                    message.message(),
                 ));
                 // A brand-new tab whose first spawn failed never had a
                 // conversation, so its row goes; an explicit relaunch of a dormant
@@ -3844,14 +3846,14 @@ impl Engine {
         &mut self,
         status_op_id: &str,
         session: &AgentSession,
-        message: String,
+        message: StatusText,
     ) -> (AgentLaunchFailedOutcome, Option<ResolvedFinal>) {
         self.clear_in_flight(&InFlightKey::CreateAgent);
         self.note_create_finished(status_op_id);
         let create_final = self.resolve_create_op(
             status_op_id,
             &CreateLaunchOutcome::Failed {
-                message: message.clone().into(),
+                message: message.clone(),
                 attempted_name: Some(session.display_label()),
             },
         );
@@ -10414,7 +10416,7 @@ mod tests {
                 wants_fullscreen: false,
                 status_quiet: QuietSurfaces::LOUD,
             },
-            message: message.to_string(),
+            message: message.to_string().into(),
         }
     }
 
@@ -10787,7 +10789,7 @@ mod tests {
                 wants_fullscreen: false,
                 status_quiet: QuietSurfaces::LOUD,
             },
-            message: message.to_string(),
+            message: message.to_string().into(),
         }
     }
 

@@ -109,17 +109,21 @@ pub(crate) fn standalone_bare_pr_number_refusal(
 }
 
 /// The refusal for moving `label`, one of `agent`'s hidden pull requests.
-pub(crate) fn hidden_move_refusal(label: &str, agent: &str) -> String {
-    format!("{label} is hidden on \"{agent}\"; show it again before moving it.")
+pub(crate) fn hidden_move_refusal(label: &str, agent: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .name(label)
+        .text(" is hidden on ")
+        .quoted(agent)
+        .text("; show it again before moving it.")
 }
 
 /// The refusal for a move to a position `agent`'s `visible` pull requests do
 /// not have.
-pub(crate) fn position_out_of_range_refusal(agent: &str, visible: usize) -> String {
-    format!(
-        "\"{agent}\" shows {}; a position is 1 to {visible}.",
+pub(crate) fn position_out_of_range_refusal(agent: &str, visible: usize) -> crate::prose::Prose {
+    crate::prose::Prose::new().quoted(agent).text(format!(
+        " shows {}; a position is 1 to {visible}.",
         pull_request_count(visible)
-    )
+    ))
 }
 
 /// What turning `[ui] hide_finished_pull_requests` on says.
@@ -150,18 +154,20 @@ struct PrChange {
 
 impl PrChange {
     fn index_of(&self, key: &PrKey) -> anyhow::Result<usize> {
-        match self.rows.iter().position(|row| row.is(key)) {
-            Some(index) => Ok(index),
-            None => Err(crate::answer::Refused::unknown(
-                crate::answer::Subject::PullRequest,
-                format!(
-                    "Agent \"{}\" has no pull request {}.",
-                    self.agent,
-                    key_label(key)
-                ),
-            )
-            .into()),
+        if let Some(index) = self.rows.iter().position(|row| row.is(key)) {
+            return Ok(index);
         }
+        let sentence = crate::prose::Prose::new()
+            .text("Agent ")
+            .quoted(&self.agent)
+            .text(" has no pull request ")
+            .name(key_label(key))
+            .text(".");
+        Err(crate::answer::Refused {
+            segments: Some(sentence.segments().to_vec()),
+            ..crate::answer::Refused::unknown(crate::answer::Subject::PullRequest, sentence.plain())
+        }
+        .into())
     }
 
     fn label(&self, index: usize) -> String {
@@ -670,9 +676,13 @@ impl Engine {
                     "move it."
                 ]))
             }
-            ArrangeOutcome::Stale => anyhow::bail!(hidden_move_refusal(&label, &agent)),
+            ArrangeOutcome::Stale => anyhow::bail!(crate::answer::Refused::prose(
+                hidden_move_refusal(&label, &agent)
+            )),
             ArrangeOutcome::OutOfRange { .. } => {
-                anyhow::bail!(position_out_of_range_refusal(&agent, visible))
+                anyhow::bail!(crate::answer::Refused::prose(
+                    position_out_of_range_refusal(&agent, visible)
+                ))
             }
         }
     }

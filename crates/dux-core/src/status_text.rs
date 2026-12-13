@@ -131,6 +131,26 @@ impl StatusText {
         }
     }
 
+    /// An engine error's sentence, with its names as chips when it carries them.
+    pub fn from_error(error: &anyhow::Error) -> Self {
+        Self::from_parts(error.to_string(), crate::answer::reason_of(error).segments)
+    }
+
+    /// [`Self::from_error`] for the whole chain, as `{error:#}` prints it: the
+    /// outer layer keeps its names as chips and its causes follow as words.
+    pub fn from_error_chain(error: &anyhow::Error) -> Self {
+        let outer = error.to_string();
+        let full = format!("{error:#}");
+        let prose = crate::answer::reason_of(error)
+            .segments
+            .map(Prose::from_segments)
+            .filter(|prose| prose.plain() == outer);
+        match (prose, full.strip_prefix(&outer)) {
+            (Some(prose), Some(causes)) => Self::from(prose.text(causes)),
+            _ => Self::plain(full),
+        }
+    }
+
     /// This sentence, marked as a question to put to the user.
     #[must_use]
     pub fn with_ask(mut self, ask: StatusAsk) -> Self {
@@ -202,6 +222,22 @@ impl StatusText {
         let mut prose = Prose::new();
         prose.push_names(names);
         self.push(prose);
+    }
+}
+
+#[cfg(test)]
+impl StatusText {
+    /// The names the sentence carries as chips, in reading order; empty for a
+    /// sentence that arrived as a finished string.
+    pub(crate) fn chip_names(&self) -> Vec<&str> {
+        self.segments()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|segment| match segment {
+                ProseSegment::Name { name, .. } => Some(name.as_str()),
+                ProseSegment::Text(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -323,6 +359,31 @@ impl PartialEq<String> for StatusText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_reads_as_a_sentence_with_its_names_as_chips() {
+        let refusal = anyhow::Error::new(crate::answer::Refused::prose(
+            Prose::new().text("failed to open ").quoted("main"),
+        ));
+        let sentence = StatusText::from_error(&refusal);
+        assert_eq!(sentence.message(), "failed to open \"main\"");
+        assert_eq!(sentence.chip_names(), ["main"]);
+
+        let caused = refusal.context("outer words");
+        let chain = StatusText::from_error_chain(&caused);
+        assert_eq!(chain.message(), "outer words: failed to open \"main\"");
+        assert!(
+            chain.chip_names().is_empty(),
+            "a plain outer layer has no names: {chain:?}"
+        );
+
+        let under = anyhow::Error::new(std::io::Error::other("no such file")).context(
+            crate::answer::Refused::prose(Prose::new().text("failed to open ").quoted("main")),
+        );
+        let chain = StatusText::from_error_chain(&under);
+        assert_eq!(chain.message(), "failed to open \"main\": no such file");
+        assert_eq!(chain.chip_names(), ["main"]);
+    }
 
     /// The plain message the terminal UI prints and the parts the web chips
     /// come from the same names, so both lose the bidi controls together.

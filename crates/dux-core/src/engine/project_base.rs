@@ -43,10 +43,11 @@ impl Engine {
             );
         }
         if branch.trim().is_empty() {
-            anyhow::bail!(
-                "Choose a branch to change the base of project \"{}\" to.",
-                project.name
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "Choose a branch to change the base of project ",
+                q(&project.name),
+                " to."
+            ]));
         }
         if let Err(refusal) = self.begin_project_folder_action(
             &project.path,

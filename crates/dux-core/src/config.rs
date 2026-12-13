@@ -120,10 +120,12 @@ pub(crate) fn checked_macro(
         anyhow::bail!("Macro name cannot be empty.");
     }
     if text.is_empty() {
+        // quote-ok: a macro name is not a listed kind of name.
         anyhow::bail!("Macro \"{name}\" has no text. Enter the text to send.");
     }
     let surface = MacroSurface::from_config_str(surface).ok_or_else(|| {
         anyhow::anyhow!(
+            // quote-ok: a macro name and a setting value are not listed kinds of name.
             "Macro \"{name}\" has an unknown surface \"{surface}\". Use \"agent\", \"terminal\", or \"both\"."
         )
     })?;
@@ -152,6 +154,7 @@ pub fn check_global_env_var(name: &str, value: &str) -> anyhow::Result<()> {
         return Err(crate::answer::Refused::invalid(
             Some("env"),
             format!(
+                // quote-ok: an environment variable name is not a listed kind of name.
                 "The value for \"{name}\" was not saved: it holds a NUL byte or a \
                  $NAME reference that is not a valid variable name."
             ),
@@ -740,6 +743,7 @@ impl TailscaleModeOutcome {
     /// requested. It says what happened to the listener and that the choice is
     /// saved.
     pub fn report(self, mode: TailscaleMode) -> TailscaleModeReport {
+        // quote-ok: a setting value, not a listed kind of name.
         let saved = format!("[server] tailscale is saved as \"{}\".", mode.as_str());
         match self {
             Self::Applied { bound: Some(addr) } => TailscaleModeReport {
@@ -3608,14 +3612,14 @@ fn misplaced_auth_problems_tagged(raw: &str) -> Vec<(crate::config_auth::Problem
             let parts: Vec<PathPart<'_>> = misplaced.shown.iter().map(PathStep::as_part).collect();
             let shown = shown_parts(raw, &parts);
             let message = if let Some(path) = misplaced.virtual_path {
-                // backtick-ok: one of the reasons a ConfigLoadError carries,
-                // relayed as the loader's error text (see its Display).
-                format!(
-                    "{shown} is not read: a plaintext password is not read from config.toml; set \
-                     one with `dux config set {}` and remove this line, so dux will not start \
-                     until it is removed",
-                    path.join(".")
-                )
+                crate::prose::Prose::new()
+                    .text(format!(
+                        "{shown} is not read: a plaintext password is not read from config.toml; \
+                         set one with "
+                    ))
+                    .quoted(format!("dux config set {}", path.join(".")))
+                    .text(" and remove this line, so dux will not start until it is removed")
+                    .plain()
             } else if misplaced.a_hash {
                 format!(
                     "{shown} is not read: a password hash belongs in [server.auth] as \
@@ -5771,24 +5775,27 @@ pub(crate) fn raw_has_removed_max_websocket_connections(raw: &str) -> bool {
 /// Returns `Ok(())` if found, or `Err(message)` with a user-friendly install hint.
 pub(crate) fn check_provider_available(
     config: &ProviderCommandConfig,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), crate::status_text::StatusText> {
     if provider_command_available(&config.command) {
         return Ok(());
     }
 
     let hint = config.install_hint.as_ref().map_or_else(
         || {
-            format!(
-                "Make sure '{}' is installed and on your PATH.",
-                config.command
-            )
+            crate::status_text![
+                "Make sure ",
+                q(&config.command),
+                " is installed and on your PATH."
+            ]
         },
-        |h| format!("Install with: {h}"),
+        |h| crate::status_text![format!("Install with: {h}")],
     );
-    Err(format!(
-        "CLI tool '{}' not found on PATH. {hint}",
-        config.command
-    ))
+    Err(crate::status_text![
+        "CLI tool ",
+        q(&config.command),
+        " not found on PATH. ",
+        hint
+    ])
 }
 
 fn provider_command_available(command: &str) -> bool {
@@ -6009,6 +6016,7 @@ pub(crate) fn parse_server_host(host: &str) -> Result<std::net::IpAddr, String> 
     let trimmed = host.trim();
     std::net::IpAddr::from_str(trimmed).map_err(|_| {
         format!(
+            // quote-ok: a setting value, not a listed kind of name.
             "[server] host = \"{trimmed}\" is not a valid IP address. Use an IP literal such as \
              127.0.0.1 (loopback) or 0.0.0.0 (all interfaces); hostnames are not resolved."
         )
@@ -6055,6 +6063,7 @@ pub fn resolve_server_plan(
         .map(|raw| {
             raw.parse().map_err(|_| {
                 anyhow!(
+                    // quote-ok: a command-line flag value, not a listed kind of name.
                     "invalid --bind address \"{raw}\": expected IP:port, e.g. 0.0.0.0:3890 \
                      (hostnames are not resolved)"
                 )
@@ -8051,6 +8060,24 @@ auth = { minimum_password_score = 9 }
         let err = check_provider_available(&cfg).expect_err("command should be missing");
         assert!(err.contains("definitely-missing-provider-command"));
         assert!(err.contains("Install with: install custom-tool"));
+
+        let bare = ProviderCommandConfig {
+            command: "definitely-missing-provider-command".to_string(),
+            ..Default::default()
+        };
+        let err = check_provider_available(&bare).expect_err("command should be missing");
+        assert_eq!(
+            err.message(),
+            "CLI tool \"definitely-missing-provider-command\" not found on PATH. Make sure \
+             \"definitely-missing-provider-command\" is installed and on your PATH."
+        );
+        assert_eq!(
+            err.chip_names(),
+            [
+                "definitely-missing-provider-command",
+                "definitely-missing-provider-command"
+            ]
+        );
     }
 
     // ── load_config tests ────────────────────────────────────────────────
@@ -8780,7 +8807,7 @@ max_websocket_connections = 16
             assert!(
                 problems.iter().any(|p| p.contains(
                     "a plaintext password is not read from \
-                     config.toml; set one with `dux config set server.auth.password`"
+                     config.toml; set one with \"dux config set server.auth.password\""
                 )),
                 "{body}: {problems:?}"
             );

@@ -14,6 +14,7 @@ use chrono::{DateTime, Local, Utc};
 
 use crate::config::{DuxPaths, StartupCommandTerminalConfig};
 use crate::model::{AgentSession, Project};
+use crate::status_text::StatusText;
 
 pub(crate) const LOG_ROOT: &str = "startup-command-logs";
 
@@ -46,7 +47,7 @@ pub struct StartupCommandResult {
     /// The log file the run wrote.
     pub log_path: PathBuf,
     /// `Ok` when the command succeeded, else the sentence saying how it failed.
-    pub status: Result<(), String>,
+    pub status: Result<(), StatusText>,
 }
 
 /// One recorded startup command run.
@@ -437,11 +438,11 @@ pub fn run_claimed_startup_command(
             run.session.id
         ));
         return StartupCommandResult {
-            status: Err(format!(
-                "agent \"{}\" was deleted before its startup command started, so dux did not \
-                 run it",
-                run.session.display_label()
-            )),
+            status: Err(crate::status_text![
+                "agent ",
+                q(run.session.display_label()),
+                " was deleted before its startup command started, so dux did not run it"
+            ]),
             session_id: run.session.id,
             project_name: run.project.name,
             log_path: log_dir.join("not-run.log"),
@@ -474,17 +475,21 @@ pub fn run_claimed_startup_command(
             Err(err) => format!("dux could not follow the command to its end ({err:#})"),
         };
         return StartupCommandResult {
-            status: Err(format!(
-                "agent \"{label}\" was deleted while its startup command was running: {how}, \
-                 and no log of the run was kept because the agent's logs were deleted with it"
-            )),
+            status: Err(crate::status_text![
+                "agent ",
+                q(label),
+                format!(
+                    " was deleted while its startup command was running: {how}, and no log of \
+                     the run was kept because the agent's logs were deleted with it"
+                )
+            ]),
             session_id: run.session.id,
             project_name: run.project.name,
             log_path,
         };
     }
 
-    let status = run_status(&log_path, &run, result, timestamp);
+    let status = run_status(&log_path, &run, result, timestamp).map_err(StatusText::plain);
 
     StartupCommandResult {
         session_id: run.session.id,
@@ -950,11 +955,13 @@ thread_local! {
 
 /// The refusal for a second startup-command run of one agent while the first
 /// is still going. Both surfaces say it in these words.
-pub(crate) fn startup_already_running_message(agent_label: &str) -> String {
-    format!(
-        "The startup command for agent \"{agent_label}\" is still running. Wait for it to \
-         finish, then run it again; its log will show how the current run went."
-    )
+pub(crate) fn startup_already_running_message(agent_label: &str) -> StatusText {
+    crate::status_text![
+        "The startup command for agent ",
+        q(agent_label),
+        " is still running. Wait for it to finish, then run it again; its log will show how \
+         the current run went."
+    ]
 }
 
 fn startup_shell_command(raw: &str) -> String {
@@ -1573,6 +1580,11 @@ mod tests {
         let result = run_startup_command(&paths, sleeper_run(tmp.path(), "touch ran"), &registry);
         let err = result.status.expect_err("the second run is refused");
         assert!(err.contains("is still running"), "{err}");
+        assert_eq!(
+            err.chip_names(),
+            ["feature/setup"],
+            "the agent is a chip: {err:?}"
+        );
         assert!(
             !tmp.path().join("ran").exists(),
             "the refused run never ran"
@@ -1670,6 +1682,11 @@ mod tests {
         let result = handle.join().expect("run thread");
         let err = result.status.expect_err("the run reports the deletion");
         assert!(err.contains("was deleted"), "{err}");
+        assert_eq!(
+            err.chip_names(),
+            ["feature/setup"],
+            "the agent is a chip: {err:?}"
+        );
         assert!(
             !agent_log_dir(&paths, "project-1", "session-1").exists(),
             "the deleted agent's log folder stays gone"

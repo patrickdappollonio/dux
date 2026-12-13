@@ -581,7 +581,7 @@ fn check_provider(client: &Client, provider: &str) -> Result<(), CliError> {
     }
     Err(CliError::new(
         Exit::Usage,
-        crate::provider::provider_not_configured(provider),
+        crate::provider::provider_not_configured(provider).plain(),
     ))
 }
 
@@ -3126,7 +3126,8 @@ pub fn agents_recreate(
                 made_by,
                 "recreate a working copy for",
                 "dux recreates only a worktree it manages for a project's agent.",
-            ),
+            )
+            .plain(),
         ));
     };
     // Nothing may have shown the agent since its folder went, so the dux looks
@@ -3231,7 +3232,8 @@ pub fn agents_startup_rerun(
                 "A startup command provisions a new worktree, and this agent runs in a folder \
                  that already exists. Add its folder as a project if you want dux to provision \
                  worktrees for it.",
-            ),
+            )
+            .plain(),
         ));
     };
     let projects = projects(client)?;
@@ -3251,11 +3253,18 @@ pub fn agents_startup_rerun(
     {
         return Err(CliError::new(
             Exit::Failed,
-            format!(
-                "Project {0} has no startup command, so there is nothing to run again. Set one \
-                 with \"dux projects set {1} --startup-command <command>\".",
-                project.name, project.id
-            ),
+            crate::prose::Prose::new()
+                .text(format!(
+                    "Project {} has no startup command, so there is nothing to run again. Set \
+                     one with ",
+                    project.name
+                ))
+                .quoted(format!(
+                    "dux projects set {} --startup-command <command>",
+                    project.id
+                ))
+                .text(".")
+                .plain(),
         ));
     }
     let mut planned = Planned::new(
@@ -3271,11 +3280,17 @@ pub fn agents_startup_rerun(
         None,
     )
     .forced(if_attached);
-    planned.started = Some(format!(
-        "The startup command of project {} is running in agent {name}'s worktree. Read its log \
-         with \"dux agents startup logs {}\" once it ends.",
-        project.name, agent.id
-    ));
+    planned.started = Some(
+        crate::prose::Prose::new()
+            .text(format!(
+                "The startup command of project {} is running in agent {name}'s worktree. Read \
+                 its log with ",
+                project.name
+            ))
+            .quoted(format!("dux agents startup logs {}", agent.id))
+            .text(" once it ends.")
+            .plain(),
+    );
     Ok(planned)
 }
 
@@ -3329,7 +3344,8 @@ pub fn agents_startup_logs(
                 "read startup command logs of",
                 "A startup command runs only in a worktree dux makes for a project's agent, \
                  so this agent has no startup command and no logs.",
-            ),
+            )
+            .plain(),
         ));
     }
     startup_logs(
@@ -3412,10 +3428,13 @@ fn startup_logs(
             if !logs.entries.iter().any(|entry| entry.name == name) {
                 return Err(CliError::new(
                     Exit::Failed,
-                    format!(
-                        "{owner} has no startup command log named {name}. List its logs with \
-                         \"{command} --list\"."
-                    ),
+                    crate::prose::Prose::new()
+                        .text(format!(
+                            "{owner} has no startup command log named {name}. List its logs with "
+                        ))
+                        .quoted(format!("{command} --list"))
+                        .text(".")
+                        .plain(),
                 ));
             }
             client
@@ -3465,7 +3484,8 @@ pub fn agents_rename(
                 made_by,
                 "rename in git",
                 "Leave out --rename-branch to rename only the agent.",
-            ),
+            )
+            .plain(),
         ));
     }
     let also_branch =
@@ -3765,7 +3785,8 @@ fn branch_pr_agent(client: &Client, query: &str) -> Result<Agent, CliError> {
                 made_by,
                 crate::engine::pull_requests::PR_BRANCHES_FEATURE,
                 crate::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
-            ),
+            )
+            .plain(),
         ));
     }
     Ok(agent)
@@ -3904,7 +3925,7 @@ pub fn prs_move(
     if !pr.hidden_as_finished() && !agent.prs.iter().any(|shown| shown.url == pr.url) {
         return Err(CliError::new(
             Exit::Usage,
-            crate::engine::pull_requests::hidden_move_refusal(&pr.label(), &name),
+            crate::engine::pull_requests::hidden_move_refusal(&pr.label(), &name).plain(),
         ));
     }
     if let PullRequestMove::Position(n) = to
@@ -3912,7 +3933,8 @@ pub fn prs_move(
     {
         return Err(CliError::new(
             Exit::Usage,
-            crate::engine::pull_requests::position_out_of_range_refusal(&name, agent.prs.len()),
+            crate::engine::pull_requests::position_out_of_range_refusal(&name, agent.prs.len())
+                .plain(),
         ));
     }
     let place = match to {
@@ -5029,10 +5051,12 @@ pub fn agents_sort(client: &Client, mode: &str) -> Result<Planned, CliError> {
     let now: AgentSortRead = client.get_json("/api/v1/bootstrap")?;
     if now.agent_sort == mode {
         return Ok(Planned::nothing(format!(
+            // quote-ok: a sort mode is not a listed kind of name.
             "The sidebar already sorts by \"{mode}\", so nothing changed.\n"
         )));
     }
     Ok(Planned::new(
+        // quote-ok: a sort mode is not a listed kind of name.
         format!("Sort the sidebar by \"{mode}\""),
         Method::Post,
         "/api/v1/ui/agent-sort".to_string(),
@@ -9619,7 +9643,8 @@ mod repair_tests {
                     crate::engine::FolderMadeBy::User,
                     "recreate a working copy for",
                     "dux recreates only a worktree it manages for a project's agent.",
-                ),
+                )
+                .plain(),
             ),
             (
                 agents_startup_rerun(c, "notes", IfAttached::Refuse).unwrap_err(),
@@ -9631,7 +9656,8 @@ mod repair_tests {
                     "A startup command provisions a new worktree, and this agent runs in a \
                      folder that already exists. Add its folder as a project if you want dux \
                      to provision worktrees for it.",
-                ),
+                )
+                .plain(),
             ),
             (
                 agents_startup_rerun(c, "plain", IfAttached::Refuse).unwrap_err(),
@@ -9649,7 +9675,8 @@ mod repair_tests {
                     "read startup command logs of",
                     "A startup command runs only in a worktree dux makes for a project's agent, \
                      so this agent has no startup command and no logs.",
-                ),
+                )
+                .plain(),
             ),
         ];
         for (error, exit, message) in refusals {

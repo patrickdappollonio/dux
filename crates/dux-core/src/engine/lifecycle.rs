@@ -2161,12 +2161,12 @@ impl Engine {
             .find(|p| p.id == project_id)
             .map(|p| std::path::PathBuf::from(&p.path))
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "The project agent \"{}\" belongs to is no longer in dux, so there is no \
-                     repository to check its branch out from. Add the project back, or delete \
-                     this agent.",
-                    inputs.agent_label
-                )
+                crate::answer::Refused::status(crate::status_text![
+                    "The project agent ",
+                    q(&inputs.agent_label),
+                    " belongs to is no longer in dux, so there is no repository to check its \
+                     branch out from. Add the project back, or delete this agent."
+                ])
             })?;
         Ok((inputs, repo_path))
     }

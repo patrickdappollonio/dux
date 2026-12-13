@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 
+use crate::answer::Refused;
 use crate::config::{
     Config, ProviderCommandConfig, WebDragDropPaste, default_provider_commands,
     is_built_in_provider, is_valid_provider_name, shipped_provider_config,
@@ -40,9 +41,11 @@ fn build_provider_config(
 ) -> anyhow::Result<ProviderCommandConfig> {
     let command = settings.command.trim();
     if command.is_empty() {
-        anyhow::bail!(
-            "Provider \"{name}\" has no command. Enter the program to run for it and try again."
-        );
+        anyhow::bail!(Refused::status(crate::status_text![
+            "Provider ",
+            q(name),
+            " has no command. Enter the program to run for it and try again."
+        ]));
     }
 
     let paste = match settings
@@ -53,10 +56,13 @@ fn build_provider_config(
     {
         None => WebDragDropPaste::Bare,
         Some(raw) => WebDragDropPaste::parse(raw).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Provider \"{name}\" has an unknown file-drop paste format \"{raw}\". \
-                 Choose bare, single_quoted, double_quoted, or backslash_escaped."
-            )
+            Refused::status(crate::status_text![
+                "Provider ",
+                q(name),
+                " has an unknown file-drop paste format ",
+                q(raw),
+                ". Choose bare, single_quoted, double_quoted, or backslash_escaped."
+            ])
         })?,
     };
 
@@ -81,12 +87,16 @@ fn build_provider_config(
     };
 
     if i64::try_from(settings.resume_wait_timeout_ms).is_err() {
-        anyhow::bail!(
-            "Provider \"{name}\" has a resume wait timeout of {} ms, which is too large \
-             to save in config.toml. Choose a timeout of at most {} ms and try again.",
-            settings.resume_wait_timeout_ms,
-            i64::MAX
-        );
+        anyhow::bail!(Refused::status(crate::status_text![
+            "Provider ",
+            q(name),
+            format!(
+                " has a resume wait timeout of {} ms, which is too large to save in \
+                 config.toml. Choose a timeout of at most {} ms and try again.",
+                settings.resume_wait_timeout_ms,
+                i64::MAX
+            )
+        ]));
     }
 
     let resume_wait_timeout_ms = if let Some(prev) = existing
@@ -325,33 +335,36 @@ fn validate_entries<'a>(
             );
         }
         if !is_valid_provider_name(&entry.name) {
-            anyhow::bail!(
-                "Provider name \"{}\" is not valid: use only ASCII letters, digits, \
-                 hyphens, and underscores. Change the name and try again.",
-                entry.name
-            );
+            anyhow::bail!(Refused::status(crate::status_text![
+                "Provider name ",
+                q(&entry.name),
+                " is not valid: use only ASCII letters, digits, hyphens, and underscores. \
+                 Change the name and try again."
+            ]));
         }
         if !new_names.insert(entry.name.as_str()) {
-            anyhow::bail!(
-                "Provider name \"{}\" appears more than once. Give each provider a \
-                 distinct name and try again.",
-                entry.name
-            );
+            anyhow::bail!(Refused::status(crate::status_text![
+                "Provider name ",
+                q(&entry.name),
+                " appears more than once. Give each provider a distinct name and try again."
+            ]));
         }
         if entry.is_new {
             if let Some(old) = entry.renamed_from.as_deref() {
-                anyhow::bail!(
-                    "Provider \"{}\" is marked as new but also as renamed from \"{old}\". \
-                     Reload the provider list and try again.",
-                    entry.name
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Provider ",
+                    q(&entry.name),
+                    " is marked as new but also as renamed from ",
+                    q(old),
+                    ". Reload the provider list and try again."
+                ]));
             }
             if is_built_in_provider(&entry.name) {
-                anyhow::bail!(
-                    "A new provider cannot take the name of built-in provider \"{}\". \
-                     Choose another name and try again.",
-                    entry.name
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "A new provider cannot take the name of built-in provider ",
+                    q(&entry.name),
+                    ". Choose another name and try again."
+                ]));
             }
         }
         if let Some(old) = entry
@@ -360,29 +373,38 @@ fn validate_entries<'a>(
             .filter(|old| *old != entry.name.as_str())
         {
             if is_built_in_provider(old) {
-                anyhow::bail!(
-                    "Built-in provider \"{old}\" cannot be renamed. Keep its name as \
-                     \"{old}\" and edit its settings instead."
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Built-in provider ",
+                    q(old),
+                    " cannot be renamed. Keep its name as ",
+                    q(old),
+                    " and edit its settings instead."
+                ]));
             }
             if is_built_in_provider(&entry.name) {
-                anyhow::bail!(
-                    "Provider \"{old}\" cannot be renamed to built-in provider \"{}\". \
-                     Choose a name that is not one of dux's built-in providers and try again.",
-                    entry.name
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Provider ",
+                    q(old),
+                    " cannot be renamed to built-in provider ",
+                    q(&entry.name),
+                    ". Choose a name that is not one of dux's built-in providers and try again."
+                ]));
             }
             if !existing.contains_key(old) {
-                anyhow::bail!(
-                    "Cannot rename provider \"{old}\" because it is not configured. \
-                     Reload the provider list and try again."
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Cannot rename provider ",
+                    q(old),
+                    " because it is not configured. Reload the provider list and try again."
+                ]));
             }
             if renamed_from_map.insert(old, entry.name.as_str()).is_some() {
-                anyhow::bail!(
-                    "Provider \"{old}\" cannot be renamed more than once. Keep a single \
-                     entry for \"{old}\" and try again."
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Provider ",
+                    q(old),
+                    " cannot be renamed more than once. Keep a single entry for ",
+                    q(old),
+                    " and try again."
+                ]));
             }
             renames.push((old.to_string(), entry.name.clone()));
         } else if !entry.is_new {
@@ -390,20 +412,29 @@ fn validate_entries<'a>(
         }
     }
 
-    for (built_in, _) in default_provider_commands() {
-        if !kept_names.contains(built_in) {
-            anyhow::bail!(
-                "Built-in provider \"{built_in}\" cannot be removed. Keep \"{built_in}\" \
-                 in the list; you can edit its settings or put back its shipped values."
-            );
-        }
-    }
+    keep_built_ins(&kept_names)?;
 
     Ok(ValidatedEntries {
         new_names,
         renamed_from_map,
         renames,
     })
+}
+
+/// Refuses a save that leaves out a built-in provider, which can be edited but not removed.
+fn keep_built_ins(kept_names: &HashSet<&str>) -> anyhow::Result<()> {
+    for (built_in, _) in default_provider_commands() {
+        if !kept_names.contains(built_in) {
+            anyhow::bail!(Refused::status(crate::status_text![
+                "Built-in provider ",
+                q(built_in),
+                " cannot be removed. Keep ",
+                q(built_in),
+                " in the list; you can edit its settings or put back its shipped values."
+            ]));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_next_default(
@@ -422,10 +453,12 @@ fn resolve_next_default(
                 );
             }
             if !new_names.contains(wanted.as_str()) {
-                anyhow::bail!(
-                    "Default provider \"{wanted}\" is not in the saved provider list. \
-                     Choose an existing provider as the default for new agents and try again."
-                );
+                anyhow::bail!(Refused::status(crate::status_text![
+                    "Default provider ",
+                    q(&wanted),
+                    " is not in the saved provider list. Choose an existing provider as the \
+                     default for new agents and try again."
+                ]));
             }
             Ok(wanted)
         }
@@ -446,14 +479,21 @@ fn resolve_next_default(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DefaultRemoved(pub(crate) String);
 
+impl DefaultRemoved {
+    /// The refusal, with the provider as a name.
+    pub(crate) fn sentence(&self) -> StatusText {
+        crate::status_text![
+            "Provider ",
+            q(&self.0),
+            " is the default for new agents and cannot be removed without picking a new \
+             default. Choose another provider as the default for new agents and try again."
+        ]
+    }
+}
+
 impl std::fmt::Display for DefaultRemoved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Provider \"{}\" is the default for new agents and cannot be removed without picking \
-             a new default. Choose another provider as the default for new agents and try again.",
-            self.0
-        )
+        f.write_str(self.sentence().message())
     }
 }
 
@@ -2310,6 +2350,71 @@ mod tests {
             assert!(ok, "git {args:?}");
         }
         repo
+    }
+
+    fn chips_of(error: &anyhow::Error) -> Vec<String> {
+        crate::answer::reason_of(error)
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// A refused provider save names the provider as a chip in every sentence
+    /// it can say about one, and its plain spelling keeps the quotation marks.
+    #[test]
+    fn a_refused_provider_save_carries_the_provider_as_a_name() {
+        let settings = |command: &str| WireProviderSettings {
+            command: command.to_string(),
+            args: Vec::new(),
+            resume_args: Vec::new(),
+            resume_wait_timeout_ms: 0,
+            install_hint: None,
+            forward_scroll: None,
+            web_dragdrop_paste: None,
+        };
+        let entry = |name: &str, renamed_from: Option<&str>| WireProviderEntry {
+            name: name.to_string(),
+            renamed_from: renamed_from.map(str::to_string),
+            is_new: false,
+            settings: settings("true"),
+        };
+
+        let error = build_provider_config("mine", &settings("  "), None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Provider \"mine\" has no command.")
+        );
+        assert_eq!(chips_of(&error), ["mine"]);
+
+        let entries = [entry("myclaude", Some("claude"))];
+        let existing: IndexMap<String, ProviderCommandConfig> = default_provider_commands()
+            .into_iter()
+            .map(|(name, config)| (name.to_string(), config))
+            .collect();
+        let Err(error) = validate_entries(&entries, &existing) else {
+            panic!("a built-in provider cannot be renamed");
+        };
+        assert!(
+            error
+                .to_string()
+                .starts_with("Built-in provider \"claude\" cannot be renamed."),
+            "{error}"
+        );
+        assert_eq!(chips_of(&error), ["claude", "claude"]);
+
+        let error = anyhow::Error::new(DefaultRemoved("grok".to_string()));
+        assert!(
+            error
+                .to_string()
+                .starts_with("Provider \"grok\" is the default")
+        );
+        assert_eq!(chips_of(&error), ["grok"]);
     }
 
     fn save_wire(engine: &mut Engine, providers: Vec<WireProviderEntry>) -> anyhow::Result<()> {

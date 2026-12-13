@@ -990,20 +990,24 @@ const NO_FREE_GENERATED_NAME: &str = "dux could not find a free name for the new
 
 /// The refusal for a create whose made-up name became a branch while the
 /// project was pulled, after it was picked.
-fn generated_name_taken_refusal(name: &str) -> String {
-    format!(
-        "The name dux picked for the new agent, \"{name}\", became a branch while the project \
-         was being pulled, so nothing was created. Try again, or give the agent a name."
-    )
+fn generated_name_taken_refusal(name: &str) -> crate::status_text::StatusText {
+    crate::status_text![
+        "The name dux picked for the new agent, ",
+        q(name),
+        ", became a branch while the project was being pulled, so nothing was created. Try \
+         again, or give the agent a name."
+    ]
 }
 
 /// The refusal for a create whose name is an existing branch nobody agreed to
 /// attach to.
-pub(crate) fn existing_branch_refusal(name: &str) -> String {
-    format!(
-        "A branch named \"{name}\" already exists. Creating this agent would attach to that \
-         branch's history. Confirm to attach, or pick a different name."
-    )
+pub(crate) fn existing_branch_refusal(name: &str) -> crate::status_text::StatusText {
+    crate::status_text![
+        "A branch named ",
+        q(name),
+        " already exists. Creating this agent would attach to that branch's history. Confirm \
+         to attach, or pick a different name."
+    ]
 }
 
 /// Where a new agent's name came from, which decides how a clash is told.
@@ -1320,7 +1324,8 @@ impl CreatePlanContext<'_> {
                 self.send_failure(crate::status_text![
                     format!("Failed to {} for project ", action),
                     q(project.name),
-                    format!(": {}", err)
+                    ": ",
+                    crate::status_text::StatusText::from_error(&err)
                 ]);
                 None
             }
@@ -1980,7 +1985,8 @@ impl CreatePlanContext<'_> {
                     n(format!("#{}", number)),
                     " from ",
                     n(owner_repo),
-                    format!(": {}", err)
+                    ": ",
+                    crate::status_text::StatusText::from_error(&err)
                 ]);
                 return None;
             }
@@ -2054,7 +2060,8 @@ impl CreatePlanContext<'_> {
                     n(format!("#{}", number)),
                     " from ",
                     n(owner_repo),
-                    format!(": {}", err)
+                    ": ",
+                    crate::status_text::StatusText::from_error(&err)
                 ],
             });
             return false;
@@ -2102,7 +2109,8 @@ impl CreatePlanContext<'_> {
                         n(format!("#{}", number)),
                         " in project ",
                         q(project_name),
-                        format!(": {}", err)
+                        ": ",
+                        crate::status_text::StatusText::from_error(&err)
                     ],
                 });
                 None
@@ -2350,7 +2358,8 @@ impl CreatePlanContext<'_> {
                     self.send_unnamed_failure(crate::status_text![
                         "Failed to inspect the source worktree for agent ",
                         q(source_label),
-                        format!(": {}", err)
+                        ": ",
+                        crate::status_text::StatusText::from_error(&err)
                     ]);
                     return None;
                 }
@@ -2377,7 +2386,8 @@ impl CreatePlanContext<'_> {
                     self.send_unnamed_failure(crate::status_text![
                         "Failed to create a forked worktree from agent ",
                         q(source_label),
-                        format!(": {}", err)
+                        ": ",
+                        crate::status_text::StatusText::from_error(&err)
                     ]);
                     return None;
                 }
@@ -2520,7 +2530,8 @@ impl CreatePlanContext<'_> {
                     self.send_unnamed_failure(crate::status_text![
                         "Failed to inspect external worktree ",
                         q(source_label),
-                        format!(": {}", err)
+                        ": ",
+                        crate::status_text::StatusText::from_error(&err)
                     ]);
                     return None;
                 }
@@ -2549,7 +2560,8 @@ impl CreatePlanContext<'_> {
                     self.send_unnamed_failure(crate::status_text![
                         "Failed to create a managed worktree from external worktree ",
                         q(source_label),
-                        format!(": {}", err)
+                        ": ",
+                        crate::status_text::StatusText::from_error(&err)
                     ]);
                     return None;
                 }
@@ -3072,7 +3084,7 @@ fn prepare_standalone_launch(
             "provider {} not found for a standalone create: {hint}",
             resolved.provider.as_str()
         ));
-        send_create_failed(worker_tx, create_key, hint.into());
+        send_create_failed(worker_tx, create_key, hint);
         return None;
     }
     match crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new()) {
@@ -3261,7 +3273,7 @@ fn launch_managed_create(
     };
     if let Err(hint) = check_provider_available(&provider_cfg) {
         logger::error(&format!("provider not found for {}: {hint}", session.id));
-        failed.report(&session, hint.into());
+        failed.report(&session, hint);
         return;
     }
     // The planned copy runs here, after the provider check and before the startup
@@ -3450,7 +3462,9 @@ impl ProvisionedCreate {
                     terminal: config.startup_command_terminal.clone(),
                     env: env.clone(),
                 };
-                run_create_startup_command(paths, run, &registry, worker_tx, create_key)
+                Box::new(run_create_startup_command(
+                    paths, run, &registry, worker_tx, create_key,
+                ))
             });
         send_create_launch_progress(
             worker_tx,
@@ -3847,7 +3861,7 @@ fn run_agent_launch_job_with(
 
     // Every failure ends the same way: take back what the create made, then
     // tell the engine the launch failed.
-    let fail = |request: AgentLaunchRequest, message: String| {
+    let fail = |request: AgentLaunchRequest, message: crate::status_text::StatusText| {
         roll_back_failed_create(&request, rollback);
         let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
             AgentLaunchFailedData { request, message },
@@ -3868,7 +3882,7 @@ fn run_agent_launch_job_with(
     let spawn_ticket = match gate.enter(Path::new(request.session.directory())) {
         Ok(ticket) => ticket,
         Err(refused) => {
-            let message = refused.sentence("start this agent there").to_string();
+            let message = refused.sentence("start this agent there");
             fail(request, message);
             return;
         }
@@ -3896,9 +3910,12 @@ fn run_agent_launch_job_with(
                 request.session.id
             ));
             let message = if matches!(request.kind, AgentLaunchKind::Create { .. }) {
-                format!("Failed to start {}: {err}", request.provider_config.command)
+                crate::status_text![
+                    format!("Failed to start {}: ", request.provider_config.command),
+                    crate::status_text::StatusText::from_error(&err)
+                ]
             } else {
-                err.to_string()
+                crate::status_text::StatusText::from_error(&err)
             };
             fail(request, message);
             return;
@@ -4679,7 +4696,8 @@ mod tests {
                 }
                 WorkerEvent::AgentLaunchFailed(failed) => {
                     run.launch_env = Some(failed.request.env.clone());
-                    run.failure.get_or_insert(failed.message.clone());
+                    run.failure
+                        .get_or_insert(failed.message.message().to_string());
                 }
                 _ => {}
             }
@@ -4944,6 +4962,24 @@ mod tests {
         );
     }
 
+    /// The two refusals for a create whose name became a branch carry the name
+    /// as a name, so a surface draws it as a chip.
+    #[test]
+    fn the_refusals_for_a_name_that_became_a_branch_carry_it_as_a_name() {
+        assert_eq!(
+            existing_branch_refusal("already-here").chip_names(),
+            ["already-here"]
+        );
+        let picked = generated_name_taken_refusal("quiet-otter");
+        assert_eq!(picked.chip_names(), ["quiet-otter"]);
+        assert!(
+            picked
+                .message()
+                .contains("\"quiet-otter\", became a branch"),
+            "{picked}"
+        );
+    }
+
     #[test]
     fn a_create_whose_name_became_a_branch_unasked_is_refused() {
         // A branch of the agent's name that nobody agreed to attach to refuses the create
@@ -4963,7 +4999,7 @@ mod tests {
         assert!(run.session.is_none(), "nothing was created");
         assert_eq!(
             run.failure.as_deref(),
-            Some(existing_branch_refusal("already-here").as_str())
+            Some(existing_branch_refusal("already-here").message())
         );
     }
 

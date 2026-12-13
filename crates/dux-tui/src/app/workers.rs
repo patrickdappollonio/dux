@@ -2231,7 +2231,8 @@ impl App {
                     dux_core::status_text![
                         "Couldn't auto-reopen agent ",
                         q(&agent_label),
-                        format!(": {message}")
+                        ": ",
+                        message
                     ],
                 );
             }
@@ -2247,7 +2248,8 @@ impl App {
                     dux_core::status_text![
                         "Tab launch failed for ",
                         q(&agent_label),
-                        format!(": {message}")
+                        ": ",
+                        message
                     ],
                 );
             }

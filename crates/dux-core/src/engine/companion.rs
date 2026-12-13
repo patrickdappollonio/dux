@@ -204,10 +204,11 @@ impl Engine {
             })?;
 
         if !Path::new(&project.path).is_dir() {
-            bail!(
-                "the project's path \"{}\" does not exist on disk, so a project terminal cannot be opened there",
-                project.path
-            );
+            bail!(crate::answer::Refused::status(crate::status_text![
+                "the project's path ",
+                q(&project.path),
+                " does not exist on disk, so a project terminal cannot be opened there"
+            ]));
         }
 
         let env = crate::engine::resolve_env_or_refuse(
@@ -1245,18 +1246,61 @@ mod tests {
         let name = project.name.clone();
         engine.projects.push(project);
 
-        let err = engine
+        let refusal = engine
             .create_project_terminal("p1", 24, 80)
-            .expect_err("the terminal is refused")
-            .to_string();
+            .expect_err("the terminal is refused");
+        let err = refusal.to_string();
 
         assert!(
             err.contains(&format!("the environment variables of project \"{name}\"")),
             "{err}"
         );
         assert!(
+            crate::answer::reason_of(&refusal)
+                .segments
+                .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
+                    name: name.clone(),
+                    quoted: true,
+                })),
+            "the project is a chip: {err}"
+        );
+        assert!(
             !err.contains("sk-pasted"),
             "the bad name is not repeated: {err}"
+        );
+        assert!(engine.companion_terminals.is_empty());
+    }
+
+    /// A project whose folder is gone gets no terminal, and the refusal names
+    /// the folder as a chip.
+    #[test]
+    fn a_project_terminal_is_refused_for_a_project_folder_that_is_gone() {
+        let (mut engine, tmp) = test_engine();
+        let gone = tmp.path().join("gone");
+        engine
+            .projects
+            .push(sample_project("p1", gone.to_string_lossy().as_ref()));
+
+        let refusal = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect_err("there is no folder to open a terminal in");
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "the project's path \"{}\" does not exist on disk, so a project terminal \
+                 cannot be opened there",
+                gone.display()
+            )
+        );
+        assert!(
+            crate::answer::reason_of(&refusal)
+                .segments
+                .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
+                    name: gone.display().to_string(),
+                    quoted: true,
+                })),
+            "the folder is a chip: {refusal}"
         );
         assert!(engine.companion_terminals.is_empty());
     }

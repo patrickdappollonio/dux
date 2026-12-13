@@ -1070,7 +1070,7 @@ impl App {
                 }
                 self.apply_reaction(reaction);
             }
-            Err(err) => self.set_error(format!("{err:#}")),
+            Err(err) => self.set_engine_error(&err),
         }
         false
     }

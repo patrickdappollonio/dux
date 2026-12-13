@@ -6034,7 +6034,12 @@ fn create_agent_tab_inner(
     let provider = match provider {
         Some(p) => {
             if !engine.config.providers.commands.contains_key(&p) {
-                return Err(dux_core::provider::provider_not_configured(&p).into());
+                return Err(WireError::of(
+                    &dux_core::answer::Refused::prose(dux_core::provider::provider_not_configured(
+                        &p,
+                    ))
+                    .into(),
+                ));
             }
             dux_core::model::ProviderKind::new(p)
         }

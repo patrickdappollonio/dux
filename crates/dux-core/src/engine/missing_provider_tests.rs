@@ -713,7 +713,7 @@ fn startup_auto_reopen_failure_with_missing_provider_emits_web_followup_warning(
     let reaction = engine.process_worker_event(WorkerEvent::AgentLaunchFailed(Box::new(
         crate::worker::AgentLaunchFailedData {
             request,
-            message: "spawn failed".to_string(),
+            message: "spawn failed".to_string().into(),
         },
     )));
     let followup = engine.drive_web_launch_followup(&reaction);
@@ -1135,7 +1135,12 @@ fn writing_an_unconfigured_provider_onto_a_project_or_agent_is_refused_in_the_en
             provider: Some("ghost".to_string()),
         })
         .expect_err("a project default naming an unconfigured provider");
-    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(refused.to_string(), sentence.plain());
+    assert_eq!(
+        crate::answer::reason_of(&refused).segments.as_deref(),
+        Some(sentence.segments()),
+        "the provider travels as a name"
+    );
     assert_eq!(
         engine.project_writes_in_flight, 0,
         "nothing was handed over"
@@ -1145,7 +1150,12 @@ fn writing_an_unconfigured_provider_onto_a_project_or_agent_is_refused_in_the_en
         .change_agent_provider("s1", &ProviderKind::new("ghost"))
         .map(|_| ())
         .expect_err("an agent provider naming an unconfigured provider");
-    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(refused.to_string(), sentence.plain());
+    assert_eq!(
+        crate::answer::reason_of(&refused).segments.as_deref(),
+        Some(sentence.segments()),
+        "the provider travels as a name"
+    );
     assert_eq!(engine.sessions[0].provider.as_str(), "claude");
 }
 

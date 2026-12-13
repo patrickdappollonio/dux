@@ -1074,7 +1074,7 @@ pub(crate) async fn require_configured_provider(
     {
         Ok(true) => Ok(()),
         Ok(false) => Err(Box::new(
-            crate::answer::Answer::new(
+            crate::answer::Answer::prose(
                 reason,
                 dux_core::provider::provider_not_configured(provider),
             )

@@ -1327,7 +1327,7 @@ impl Engine {
                 panic_event: Some(Box::new(move |reason| {
                     WorkerEvent::AgentLaunchFailed(Box::new(AgentLaunchFailedData {
                         request: panic_request,
-                        message: format!("Agent-launch worker panicked: {reason}"),
+                        message: format!("Agent-launch worker panicked: {reason}").into(),
                     }))
                 })),
             },
@@ -1749,6 +1749,7 @@ impl Engine {
                 if macros.entries.shift_remove(&name).is_none() {
                     return Err(crate::answer::Refused::unknown(
                         crate::answer::Subject::Macro,
+                        // quote-ok: a macro name is not a listed kind of name.
                         format!("unknown macro \"{name}\""),
                     )
                     .into());
@@ -2470,6 +2471,7 @@ impl Engine {
                 .map(|(name, _)| *name)
                 .collect();
             anyhow::bail!(
+                // quote-ok: a sort mode is not a listed kind of name.
                 "There is no sidebar sort \"{}\". Choose one of: {}.",
                 order.sort,
                 known.join(", ")
@@ -2883,7 +2885,7 @@ fn wait_for_predecessors(
     predecessors: &[LaunchPredecessor],
     request: &crate::worker::AgentLaunchRequest,
     tx: &std::sync::mpsc::Sender<WorkerEvent>,
-) -> Result<(), String> {
+) -> Result<(), crate::status_text::StatusText> {
     if predecessors.is_empty() {
         return Ok(());
     }
@@ -2904,11 +2906,12 @@ fn wait_for_predecessors(
             .saturating_duration_since(std::time::Instant::now())
             + crate::process_sessions::KILL_SETTLE;
         if !predecessor.gone.wait(bound) {
-            return Err(format!(
-                "the previous {provider} of agent \"{label}\" was still shutting down after \
-                 dux force-closed it, so this one was not started rather than run two of them \
-                 in one worktree. Try again in a moment."
-            ));
+            return Err(crate::status_text![
+                format!("the previous {provider} of agent "),
+                q(label),
+                " was still shutting down after dux force-closed it, so this one was not \
+                 started rather than run two of them in one worktree. Try again in a moment."
+            ]);
         }
     }
     Ok(())
@@ -2954,11 +2957,9 @@ pub(super) fn create_launch_final(
                 crate::status_text![
                     "Startup command failed for agent ",
                     q(branch_name),
-                    format!(
-                        ": {}. \
-             Open the startup command logs for details.",
-                        error
-                    )
+                    ": ",
+                    error.clone(),
+                    ". Open the startup command logs for details."
                 ]
             };
             Final::error(match notes {
@@ -3882,6 +3883,11 @@ mod tests {
                  the environment variables of project \"p1-name\", then try again."
             ),
             "{message}"
+        );
+        assert_eq!(
+            message.chip_names(),
+            ["s1-title", "p1-name"],
+            "the agent and the project are chips: {message:?}"
         );
         assert!(engine.tab_last_run_failed(session.slot_tab_id().as_str()));
         assert!(engine.providers.is_empty(), "nothing was started");

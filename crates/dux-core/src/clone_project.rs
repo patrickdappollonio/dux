@@ -747,15 +747,14 @@ impl ClonedFor {
 
     /// The agent exists but its startup command failed, after what the clone
     /// did.
-    pub(crate) fn startup_failed(&self, agent: &str, error: &str) -> StatusText {
+    pub(crate) fn startup_failed(&self, agent: &str, error: &StatusText) -> StatusText {
         crate::status_text![
             self.done_so_far(),
             ". Agent ",
             q(agent),
-            format!(
-                " was created, but its startup command failed: {error}. Open the startup \
-                 command logs for details."
-            )
+            " was created, but its startup command failed: ",
+            error.clone(),
+            ". Open the startup command logs for details."
         ]
     }
 }

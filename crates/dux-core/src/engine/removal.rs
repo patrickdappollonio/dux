@@ -271,7 +271,7 @@ impl Engine {
         worktree_path: &str,
     ) -> Result<StartupRerunClaim, StatusText> {
         let Some(run) = self.process_registry.begin_startup_run(session_id) else {
-            return Err(crate::startup::startup_already_running_message(agent_label).into());
+            return Err(crate::startup::startup_already_running_message(agent_label));
         };
         let hold = self
             .worktree_ops()

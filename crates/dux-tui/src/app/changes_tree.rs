@@ -1766,7 +1766,7 @@ impl App {
         ) {
             Ok(managed) => PathBuf::from(managed.worktree_path.clone()),
             Err(err) => {
-                self.set_error(err.to_string());
+                self.set_engine_error(&err);
                 return Ok(());
             }
         };
@@ -1792,7 +1792,7 @@ impl App {
         ) {
             Ok(managed) => managed.clone(),
             Err(err) => {
-                self.set_error(err.to_string());
+                self.set_engine_error(&err);
                 return Ok(());
             }
         };

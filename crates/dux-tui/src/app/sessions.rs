@@ -308,7 +308,10 @@ impl App {
         let (request, busy_message) = match self.planned_standalone_agent_create() {
             Some(Ok(planned)) => planned,
             Some(Err(err)) => {
-                self.set_error(format!("Could not create the standalone agent: {err:#}"));
+                self.set_error(dux_core::status_text![
+                    "Could not create the standalone agent: ",
+                    dux_core::status_text::StatusText::from_error_chain(&err)
+                ]);
                 return;
             }
             None => return,
@@ -1098,7 +1101,7 @@ impl App {
             "fork",
             dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
         ) {
-            self.set_error(err.to_string());
+            self.set_engine_error(&err);
             return;
         }
         // Fork is agent-scoped: the new worktree belongs to the SAME project as
@@ -3505,8 +3508,8 @@ impl App {
             .commands
             .contains_key(selected.provider.as_str())
         {
-            self.set_error(dux_core::provider::provider_not_configured(
-                selected.provider.as_str(),
+            self.set_error(dux_core::status_text::StatusText::from(
+                dux_core::provider::provider_not_configured(selected.provider.as_str()),
             ));
             return;
         }
@@ -4023,14 +4026,18 @@ impl App {
     fn startup_rerun_inputs(
         &self,
         project_id: &str,
-    ) -> Result<crate::app::StartupRerunInputs, String> {
+    ) -> Result<crate::app::StartupRerunInputs, dux_core::status_text::StatusText> {
         let project = self
             .engine
             .projects
             .iter()
             .find(|project| project.id == project_id)
             .cloned()
-            .ok_or_else(|| "Could not find the selected agent's project.".to_string())?;
+            .ok_or_else(|| {
+                dux_core::status_text::StatusText::plain(
+                    "Could not find the selected agent's project.",
+                )
+            })?;
         let command = project
             .startup_command
             .as_deref()
@@ -4038,10 +4045,10 @@ impl App {
             .filter(|command| !command.is_empty())
             .map(str::to_string)
             .ok_or_else(|| {
-                format!(
+                dux_core::status_text::StatusText::plain(format!(
                     "Project \"{}\" does not have a startup command.",
                     project.name
-                )
+                ))
             })?;
         let env = dux_core::engine::resolve_env_or_refuse(
             &self.engine.config.env,
@@ -4051,7 +4058,7 @@ impl App {
             },
             "rerun the startup command",
         )
-        .map_err(|refusal| refusal.to_string())?;
+        .map_err(|refusal| dux_core::status_text::StatusText::from_error(&refusal))?;
         Ok(crate::app::StartupRerunInputs {
             project,
             command,
@@ -4064,7 +4071,7 @@ impl App {
         &self,
         branch: &str,
         project_name: &str,
-    ) -> dux_core::engine::StatusOp<(), String> {
+    ) -> dux_core::engine::StatusOp<(), dux_core::status_text::StatusText> {
         // Resolve the palette key here and bake it into the op's outcomes; the
         // status rides a separate event from the worker.
         let palette_key = self.bindings.label_for(Action::OpenPalette);
@@ -4078,7 +4085,7 @@ impl App {
                 "Startup command completed for project \"{success_name}\". Press {palette_key} and run read-startup-command-logs to view the latest log.",
             ))
         })
-        .on_failure(move |err: &String| {
+        .on_failure(move |err: &dux_core::status_text::StatusText| {
             dux_core::engine::Final::error(format!(
                 "Startup command failed for project \"{failure_name}\": {err}. Run read-startup-command-logs for details.",
             ))
@@ -4099,7 +4106,7 @@ impl App {
         ) {
             Ok(managed) => managed.clone(),
             Err(err) => {
-                self.set_error(err.to_string());
+                self.set_engine_error(&err);
                 return;
             }
         };
@@ -4126,7 +4133,7 @@ impl App {
         let claim = match claimed {
             Ok(claim) => claim,
             Err(refusal) => {
-                self.set_error(refusal.to_string());
+                self.set_error(refusal);
                 return;
             }
         };
@@ -6730,11 +6737,17 @@ pub(super) fn combine_flip_warnings(detect: Option<String>, binds: Vec<String>) 
 
 /// The status a terminal that did not launch leaves: an environment refusal as it
 /// is, anything else behind `prefix`.
-pub(super) fn terminal_launch_failure(prefix: &str, err: &anyhow::Error) -> String {
+pub(super) fn terminal_launch_failure(
+    prefix: &str,
+    err: &anyhow::Error,
+) -> dux_core::status_text::StatusText {
     if err.downcast_ref::<dux_core::engine::EnvRefusal>().is_some() {
-        err.to_string()
+        dux_core::status_text::StatusText::from_error(err)
     } else {
-        format!("{prefix}: {err:#}")
+        dux_core::status_text![
+            format!("{prefix}: "),
+            dux_core::status_text::StatusText::from_error_chain(err)
+        ]
     }
 }
 

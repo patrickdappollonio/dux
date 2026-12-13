@@ -389,7 +389,7 @@ impl App {
         self.clear_prompt_hint();
         match outcome {
             Ok(update) => self.apply_reaction(EventReaction::Status(update)),
-            Err(err) => self.set_error(format!("{err:#}")),
+            Err(err) => self.set_error(dux_core::status_text::StatusText::from_error_chain(&err)),
         }
     }
 

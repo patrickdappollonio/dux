@@ -400,7 +400,7 @@ pub enum AgentLaunchKind {
         /// Whether this create made the worktree, so a failure removes it.
         owns_worktree: bool,
         /// How the project's startup command ran, when it ran.
-        startup_result: Option<crate::startup::StartupCommandResult>,
+        startup_result: Option<Box<crate::startup::StartupCommandResult>>,
         /// Opaque correlation id of the shared create-agent `HandlerStatusOp`
         /// (see `Engine::pending_create_ops`), threaded through to its final.
         status_op_id: String,
@@ -507,7 +507,7 @@ pub struct AgentLaunchFailedData {
     /// The launch that ran.
     pub request: AgentLaunchRequest,
     /// Why the spawn failed.
-    pub message: String,
+    pub message: crate::status_text::StatusText,
 }
 
 /// A managed agent and the folder it works in, carried on a pull request create

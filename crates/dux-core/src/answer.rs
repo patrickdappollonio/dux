@@ -516,6 +516,10 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
     } else if let Some(attached) = error.downcast_ref::<crate::engine::Attached>() {
         reasoned.reason = Reason::Attached;
         reasoned.blockers.clone_from(&attached.blockers);
+    } else if let Some(removed) = error.downcast_ref::<crate::engine::DefaultRemoved>() {
+        reasoned.segments = removed.sentence().segments().map(<[_]>::to_vec);
+    } else if let Some(refused) = error.downcast_ref::<crate::engine::EnvRefusal>() {
+        reasoned.segments = refused.sentence().segments().map(<[_]>::to_vec);
     } else if let Some(driven) = error.downcast_ref::<crate::engine::RowDriven>() {
         reasoned.reason = Reason::Driven;
         reasoned.segments = Some(driven.prose().into_segments());

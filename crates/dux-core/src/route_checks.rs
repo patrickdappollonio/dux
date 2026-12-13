@@ -153,11 +153,11 @@ pub fn check_add_project_create_initial_commit(
             return plain_add_checked(validated).map(InitialCommitChecked::Born);
         }
         git::CommitState::Indeterminate => {
-            return Err(crate::answer::Failed(anyhow::anyhow!(
-                "Couldn't determine the commit state of \"{}\"; not creating an initial commit. Check the repository and retry.",
-                validated.to_string_lossy()
-            ))
-            .into());
+            return Err(failed(crate::status_text![
+                "Couldn't determine the commit state of ",
+                q(validated.to_string_lossy()),
+                "; not creating an initial commit. Check the repository and retry."
+            ]));
         }
     }
     let branch = current_branch_for_add(&validated)?.unwrap_or_default();
@@ -221,10 +221,11 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
     let folder = crate::project_browser::canonical_or_original(Path::new(path.trim()));
     let could_not_look = |error: &anyhow::Error| {
         check_failed(
-            &format!(
-                "dux could not look at the folder \"{}\", so it did not add it",
-                folder.display()
-            ),
+            crate::status_text![
+                "dux could not look at the folder ",
+                q(folder.display()),
+                ", so it did not add it"
+            ],
             error,
         )
     };
@@ -295,21 +296,37 @@ fn current_branch_for_add(validated: &Path) -> anyhow::Result<Option<String>> {
 
 /// A check that could not be carried out, as dux's failure rather than a
 /// refusal: `what` happened, then git's own words and what to do next.
-fn check_failed(what: &str, error: &anyhow::Error) -> anyhow::Error {
+fn check_failed(
+    what: impl Into<crate::status_text::StatusText>,
+    error: &anyhow::Error,
+) -> anyhow::Error {
     let why = format!("{error:#}");
     let why = why.trim_end().trim_end_matches('.');
-    crate::answer::Failed(anyhow::anyhow!(
-        "{what}: {why}. Check that the folder is there and git can read it, then try again."
-    ))
+    failed(crate::status_text![
+        what.into(),
+        format!(": {why}. Check that the folder is there and git can read it, then try again.")
+    ])
+}
+
+/// `sentence` as dux's own failure, its names kept as chips.
+fn failed(sentence: crate::status_text::StatusText) -> anyhow::Error {
+    crate::answer::Refused {
+        reason: crate::answer::Reason::Failed,
+        ..crate::answer::Refused::status(sentence)
+    }
     .into()
 }
 
 /// The refusal for a worktree no agent may be started in.
 pub(crate) fn not_adoptable(worktree_path: &str, project_name: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "Worktree \"{worktree_path}\" is not an adoptable managed worktree for \
-         project \"{project_name}\". Refresh the list and pick a worktree that has no agent yet."
-    )
+    crate::answer::Refused::status(crate::status_text![
+        "Worktree ",
+        q(worktree_path),
+        " is not an adoptable managed worktree for project ",
+        q(project_name),
+        ". Refresh the list and pick a worktree that has no agent yet."
+    ])
+    .into()
 }
 
 /// The refusal for a worktree whose HEAD is detached, so it has no branch to
@@ -335,6 +352,59 @@ mod tests {
     use super::*;
     use crate::engine::test_support::{git, repo};
     use crate::test_scratch::ScratchDir;
+
+    /// What the refusals of the add and adopt checks carry as names, and the
+    /// reason they are answered by.
+    fn chips_and_reason(error: &anyhow::Error) -> (Vec<String>, crate::answer::Reason) {
+        let reasoned = crate::answer::reason_of(error);
+        let names = reasoned
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        (names, reasoned.reason)
+    }
+
+    #[test]
+    fn the_refusals_of_the_adopt_and_add_checks_name_the_folder_and_project_as_chips() {
+        let error = not_adoptable("/wt/gone", "web");
+        assert_eq!(
+            chips_and_reason(&error),
+            (
+                vec!["/wt/gone".to_string(), "web".to_string()],
+                crate::answer::Reason::Refused
+            )
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("Worktree \"/wt/gone\" is not an adoptable")
+        );
+
+        let cause = anyhow::anyhow!("git could not run");
+        let error = check_failed(
+            crate::status_text![
+                "dux could not look at the folder ",
+                q("/work/api"),
+                ", so it did not add it"
+            ],
+            &cause,
+        );
+        assert_eq!(
+            chips_and_reason(&error),
+            (vec!["/work/api".to_string()], crate::answer::Reason::Failed)
+        );
+        assert!(
+            error.to_string().starts_with(
+                "dux could not look at the folder \"/work/api\", so it did not add it: git could not run."
+            ),
+            "{error}"
+        );
+    }
 
     /// A project `p1` over a real repository in `root`, and the paths of a dux
     /// whose managed worktrees live under `root`.

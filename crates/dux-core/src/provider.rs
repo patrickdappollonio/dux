@@ -45,8 +45,11 @@ mod tests {
 
 /// The one refusal every surface gives for a provider name that has no
 /// `[providers]` block, so a palette command, a web route and a toast agree.
-pub fn provider_not_configured(provider: &str) -> String {
-    format!("Provider \"{provider}\" is not configured. Pick one of the configured providers.")
+pub fn provider_not_configured(provider: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Provider ")
+        .quoted(provider)
+        .text(" is not configured. Pick one of the configured providers.")
 }
 
 /// What is starting when a missing provider falls back on launch.

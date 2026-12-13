@@ -2098,6 +2098,7 @@ fn validate_settings_patch(
                 .ok_or_else(|| {
                     Refused::invalid(
                         Some("ui.pr_banner_position"),
+                        // quote-ok: a setting value, not a listed kind of name.
                         format!("unknown PR banner position \"{raw}\""),
                     )
                 })
@@ -2111,6 +2112,7 @@ fn validate_settings_patch(
                 .ok_or_else(|| {
                     Refused::invalid(
                         Some("ui.compose_bar"),
+                        // quote-ok: a setting value, not a listed kind of name.
                         format!("unknown compose bar mode \"{raw}\""),
                     )
                 })
@@ -2124,6 +2126,7 @@ fn validate_settings_patch(
                 .ok_or_else(|| {
                     Refused::invalid(
                         Some("ui.extended_keys"),
+                        // quote-ok: a setting value, not a listed kind of name.
                         format!("unknown extended keys mode \"{raw}\""),
                     )
                 })
@@ -2132,10 +2135,11 @@ fn validate_settings_patch(
     if let Some(provider) = &patch.default_provider
         && !config.providers.commands.contains_key(provider.as_str())
     {
-        return Err(Refused::invalid(
-            Some("defaults.provider"),
-            crate::provider::provider_not_configured(provider),
-        )
+        let sentence = crate::provider::provider_not_configured(provider);
+        return Err(Refused {
+            segments: Some(sentence.segments().to_vec()),
+            ..Refused::invalid(Some("defaults.provider"), sentence.plain())
+        }
         .into());
     }
     Ok(patch)
@@ -2244,10 +2248,11 @@ pub(crate) fn checkout_default_target(
         // On a normal HEAD: require a known default other than the branch itself.
         Some(current) => match remote_default {
             Some(default_branch) if default_branch != current => default_branch,
-            _ => anyhow::bail!(
-                "Cannot determine a default branch to check out for \"{}\". Switch branches in your terminal and retry.",
-                validated.display()
-            ),
+            _ => anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "Cannot determine a default branch to check out for ",
+                q(validated.display()),
+                ". Switch branches in your terminal and retry."
+            ])),
         },
         None => match remote_default {
             Some(default) => default,
@@ -3003,6 +3008,7 @@ impl Engine {
                 crate::config_effective::parse_server_favicon(&raw).ok_or_else(|| {
                     crate::answer::Refused::invalid(
                         Some("favicon"),
+                        // quote-ok: a setting value, not a listed kind of name.
                         format!("unknown favicon color \"{raw}\""),
                     )
                 })?,
@@ -3234,6 +3240,7 @@ impl Engine {
         let parsed = crate::config::TailscaleMode::parse(mode).ok_or_else(|| {
             crate::answer::Refused::invalid(
                 Some("mode"),
+                // quote-ok: a setting value, not a listed kind of name.
                 format!("Unknown Tailscale mode \"{mode}\". Expected one of: auto, yes, no."),
             )
         })?;
@@ -3509,7 +3516,9 @@ impl Engine {
         // Validate against the configured provider list, the source `available_providers` is
         // built from, so a forged or stale provider name is rejected with actionable copy.
         if !self.config.providers.commands.contains_key(provider) {
-            anyhow::bail!("{}", crate::provider::provider_not_configured(provider));
+            anyhow::bail!(crate::answer::Refused::prose(
+                crate::provider::provider_not_configured(provider)
+            ));
         }
         let provider = ProviderKind::new(provider);
 
@@ -3702,7 +3711,9 @@ impl Engine {
             return self.change_agent_provider_wire(session_id, provider);
         }
         if !self.config.providers.commands.contains_key(provider) {
-            anyhow::bail!("{}", crate::provider::provider_not_configured(provider));
+            anyhow::bail!(crate::answer::Refused::prose(
+                crate::provider::provider_not_configured(provider)
+            ));
         }
         let provider = ProviderKind::new(provider);
         let outcome = self.change_tab_provider(session_id, tab_id, &provider)?;
@@ -3817,10 +3828,11 @@ impl Engine {
             .filter(|command| !command.is_empty())
             .map(str::to_string)
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Project \"{}\" does not have a startup command.",
-                    project.name
-                )
+                crate::answer::Refused::status(crate::status_text![
+                    "Project ",
+                    q(&project.name),
+                    " does not have a startup command."
+                ])
             })?;
 
         // Resolved before the claim, so a refusal leaves nothing claimed.
@@ -3834,7 +3846,7 @@ impl Engine {
         )?;
         let claim = self
             .claim_startup_rerun(session_id, &session.display_label(), &managed.worktree_path)
-            .map_err(|refusal| anyhow::anyhow!(refusal.to_string()))?;
+            .map_err(crate::answer::Refused::status)?;
         let paths = self.paths.clone();
         let terminal = self.config.startup_command_terminal.clone();
         let branch = managed.branch_name.clone();
@@ -3852,13 +3864,15 @@ impl Engine {
                 ". Open the agent's startup command logs to view the latest run."
             ])
         })
-        .on_failure(move |err: &String| {
+        .on_failure(move |err: &StatusText| {
             // STICKY: provisioning stopped part-way, so the worktree is in an unknown state and
             // the message sends the user to the logs.
             crate::engine::Final::error(crate::status_text![
                 "Startup command failed for project ",
                 q(failure_name),
-                format!(": {}. Open the startup command logs for details.", err)
+                ": ",
+                err.clone(),
+                ". Open the startup command logs for details."
             ])
             .sticky()
         });
@@ -3896,10 +3910,10 @@ impl Engine {
         // resolve the project and refuse when its checkout path is missing.
         let project = self.project_or_unknown(project_id)?.clone();
         if project.path_missing {
-            anyhow::bail!(
-                "Cannot check out default branch: path not found for \"{}\"",
-                project.name
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "Cannot check out default branch: path not found for ",
+                q(&project.name)
+            ]));
         }
         // One at a time per repository, whichever surface asked first.
         if let Err(refusal) = self.begin_project_folder_action(
@@ -4091,9 +4105,11 @@ impl Engine {
             return Err(refused.into());
         }
         if !self.mark_in_flight(crate::engine::InFlightKey::InitialCommit(path_str.clone())) {
-            anyhow::bail!(
-                "An initial commit is already being created for \"{path_str}\". Please wait for it to finish."
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "An initial commit is already being created for ",
+                q(&path_str),
+                ". Please wait for it to finish."
+            ]));
         }
         let add = crate::worker::InitialCommitAdd {
             path: path_str.clone(),
@@ -4172,9 +4188,11 @@ impl Engine {
             return Err(refused.into());
         }
         if !self.mark_in_flight(crate::engine::InFlightKey::InitialCommit(path_str.clone())) {
-            anyhow::bail!(
-                "A repository is already being initialized in \"{path_str}\". Please wait for it to finish."
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "A repository is already being initialized in ",
+                q(&path_str),
+                ". Please wait for it to finish."
+            ]));
         }
         let add = crate::worker::InitialCommitAdd {
             path: path_str.clone(),
@@ -4262,10 +4280,10 @@ impl Engine {
         let project = self.project_or_unknown(project_id)?.clone();
         // Mirror the TUI's path-missing guard before dispatching the lookup.
         if project.path_missing {
-            anyhow::bail!(
-                "Cannot create an agent from a PR: path not found for \"{}\"",
-                project.name
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "Cannot create an agent from a PR: path not found for ",
+                q(&project.name)
+            ]));
         }
 
         // Parse the PR reference up front so garbage fails synchronously; the shared worker
@@ -5139,7 +5157,8 @@ impl Engine {
                         crate::status_text![
                             "Couldn't auto-reopen agent ",
                             q(agent_label),
-                            format!(": {}", message)
+                            ": ",
+                            message.clone()
                         ],
                     )],
                     clear_keys: Vec::new(),
@@ -5160,7 +5179,8 @@ impl Engine {
                             crate::status_text![
                                 "Tab launch failed for ",
                                 q(agent_label),
-                                format!(": {}", message)
+                                ": ",
+                                message.clone()
                             ],
                         )
                         .with_key(format!("tab-launch-{tab_id}")),
@@ -5355,7 +5375,10 @@ impl Engine {
     fn pull_project_command(&self, project_id: &str) -> anyhow::Result<Command> {
         let project = self.project_or_unknown(project_id)?.clone();
         if project.path_missing {
-            anyhow::bail!("Cannot refresh: path not found for \"{}\"", project.name);
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "Cannot refresh: path not found for ",
+                q(&project.name)
+            ]));
         }
         Ok(Command::Pull {
             repo_path: PathBuf::from(&project.path),
@@ -5607,7 +5630,9 @@ impl Engine {
                 crate::git::CreateAgentBranchPlan::ExistingBranch { .. }
             )
         {
-            anyhow::bail!("{}", crate::agent_job::existing_branch_refusal(name));
+            anyhow::bail!(crate::answer::Refused::status(
+                crate::agent_job::existing_branch_refusal(name)
+            ));
         }
         let request = CreateAgentRequest::NewProject {
             project,
@@ -5796,6 +5821,7 @@ impl Engine {
             let (name, checked) =
                 crate::config::checked_macro(&entry.name, entry.text, &entry.surface)?;
             if macros.entries.contains_key(&name) {
+                // quote-ok: a macro name is not a listed kind of name.
                 anyhow::bail!("Name \"{name}\" is already in use. Choose another.");
             }
             macros.entries.insert(name, checked);
@@ -7212,6 +7238,20 @@ mod tests {
             err.to_string().contains("does not have a startup command"),
             "err: {err}"
         );
+        assert_eq!(chip_names(&err), ["p1-name"], "the project is a chip");
+    }
+
+    /// The names a refusal carries as chips, as the web draws them.
+    fn chip_names(err: &anyhow::Error) -> Vec<String> {
+        crate::answer::reason_of(err)
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
     }
 
     /// A rerun while the previous run is still going is refused with a
@@ -7413,6 +7453,7 @@ mod tests {
                 .contains("Cannot refresh: path not found for \"p1-name\""),
             "err: {err}"
         );
+        assert_eq!(chip_names(&err), ["p1-name"], "the project is a chip");
     }
 
     /// A project pull takes the project folder's lock, shared with "Check out
@@ -9736,6 +9777,7 @@ mod tests {
                 .contains("Cannot check out default branch: path not found for \"p1-name\""),
             "err: {err}"
         );
+        assert_eq!(chip_names(&err), ["p1-name"], "the project is a chip");
     }
 
     #[test]
@@ -14720,7 +14762,7 @@ mod tests {
             EventReaction::AgentLaunchFailedView(Box::new(AgentLaunchFailedOutcome::Reconnect {
                 session_id: "s1".to_string(),
                 agent_label: "feat".to_string(),
-                message: "nope".to_string(),
+                message: "nope".to_string().into(),
             }));
         assert_eq!(wire_statuses_from_reaction(&r), Vec::<WireStatus>::new());
     }
@@ -19327,21 +19369,21 @@ mod tests {
             AgentLaunchFailedOutcome::Reconnect {
                 session_id: "s1".to_string(),
                 agent_label: "feat".to_string(),
-                message: "nope".to_string(),
+                message: "nope".to_string().into(),
             },
             AgentLaunchFailedOutcome::ForceReconnect {
                 session_id: "s2".to_string(),
                 agent_label: "feat".to_string(),
-                message: "nope".to_string(),
+                message: "nope".to_string().into(),
             },
             AgentLaunchFailedOutcome::StartupAutoReopen {
                 session_id: "s3".to_string(),
                 agent_label: "feat".to_string(),
-                message: "nope".to_string(),
+                message: "nope".to_string().into(),
             },
             AgentLaunchFailedOutcome::Create {
                 project_id: Some("p1".to_string()),
-                message: "boom".to_string(),
+                message: "boom".to_string().into(),
             },
             AgentLaunchFailedOutcome::ResumeFallback,
         ] {

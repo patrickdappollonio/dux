@@ -1078,7 +1078,7 @@ pub enum CreateLaunchOutcome {
         /// The agent's name.
         branch_name: String,
         /// Why the startup command failed.
-        error: String,
+        error: StatusText,
         /// What the create's notes said, when it had any.
         notes: Option<StatusText>,
     },
@@ -1122,14 +1122,14 @@ pub enum LaunchOutcome {
         /// The agent's name.
         branch_name: String,
         /// Why the relaunch failed.
-        message: String,
+        message: StatusText,
     },
     /// Force-restart failed; `branch_name`/`message` build the fresh-restart line.
     ForceReconnectFailed {
         /// The agent's name.
         branch_name: String,
         /// Why the restart failed.
-        message: String,
+        message: StatusText,
     },
     /// The session vanished between dispatch and launch; the busy is cleared with
     /// no replacement message.
@@ -1150,7 +1150,8 @@ pub fn launch_outcome_final(o: &LaunchOutcome) -> Final {
         } => Final::error(status_text![
             "Reconnect failed for agent ",
             q(branch_name),
-            format!(": {message}")
+            ": ",
+            message.clone()
         ]),
         LaunchOutcome::ForceReconnectFailed {
             branch_name,
@@ -1158,7 +1159,8 @@ pub fn launch_outcome_final(o: &LaunchOutcome) -> Final {
         } => Final::error(status_text![
             "Fresh restart failed for agent ",
             q(branch_name),
-            format!(": {message}")
+            ": ",
+            message.clone()
         ]),
         LaunchOutcome::Missing => Final::clear(),
     }
@@ -1998,10 +2000,14 @@ pub const PR_ATTACH_IN_FLIGHT_MARKER: &str = "already being attached";
 /// resolving for it, in the way of the change; actionable because every attach ends
 /// in a success or a failure.
 pub(crate) fn pr_attach_in_flight(agent_name: &str) -> anyhow::Error {
-    crate::wire::BusyRefusal(format!(
-        "A pull request is {PR_ATTACH_IN_FLIGHT_MARKER} to agent \"{agent_name}\". Wait for \
-         that attach to finish or fail, then try again."
-    ))
+    crate::answer::Refused::in_the_way_prose(
+        crate::prose::Prose::new()
+            .text(format!(
+                "A pull request is {PR_ATTACH_IN_FLIGHT_MARKER} to agent "
+            ))
+            .quoted(agent_name)
+            .text(". Wait for that attach to finish or fail, then try again."),
+    )
     .into()
 }
 
@@ -2186,15 +2192,18 @@ pub(crate) fn standalone_agent_refusal_in_folder(
     made_by: FolderMadeBy,
     feature: &str,
     remedy: &str,
-) -> String {
+) -> crate::prose::Prose {
     let folder = match made_by {
         FolderMadeBy::User => "a folder you chose",
         FolderMadeBy::Dux => "a folder dux created",
     };
-    format!(
-        "Agent \"{agent_name}\" is a standalone agent: it runs in {folder} and has \
-         no branch of its own, so there is nothing to {feature}. {remedy}"
-    )
+    crate::prose::Prose::new()
+        .text("Agent ")
+        .quoted(agent_name)
+        .text(format!(
+            " is a standalone agent: it runs in {folder} and has no branch of its own, so \
+             there is nothing to {feature}. {remedy}"
+        ))
 }
 
 /// The remedy sentence shared by the branch-identity refusals: adding the folder as
@@ -5917,6 +5926,7 @@ impl Engine {
         // `reconstruct_pr_from_stored` understands; anything else would seed a row it silently drops.
         if !matches!(state, "OPEN" | "MERGED" | "CLOSED") {
             anyhow::bail!(
+                // quote-ok: a pull request state value, not a name.
                 "cannot attach PR #{number}: \"{state}\" is not a state dux can track \
                  (expected OPEN, MERGED or CLOSED)."
             );
@@ -5994,10 +6004,11 @@ impl Engine {
                 .project_id()
                 .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
             else {
-                anyhow::bail!(
-                    "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
-                     dux no longer knows."
-                );
+                anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                    "Cannot attach a pull request: agent ",
+                    q(&agent_name),
+                    " belongs to a project dux no longer knows."
+                ]));
             };
             if raw_input.trim().is_empty() {
                 anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
@@ -6299,12 +6310,13 @@ impl Engine {
         let root = self.standalone_agents_root();
         let folder = crate::agent_folders::folder_path_for(&root, name);
         if let Some(existing) = self.agent_recorded_at_new_folder(&root, name) {
-            anyhow::bail!(
-                "The standalone agent was not created at \"{}\". Agent \"{}\" already has that \
-                 folder. Pick another name.",
-                crate::home_path::shorten_home(&folder),
-                existing.display_label()
-            );
+            anyhow::bail!(crate::answer::Refused::status(crate::status_text![
+                "The standalone agent was not created at ",
+                q(crate::home_path::shorten_home(&folder)),
+                ". Agent ",
+                q(existing.display_label()),
+                " already has that folder. Pick another name."
+            ]));
         }
         let busy_message = crate::status_text![
             "Creating the folder ",
@@ -6328,7 +6340,9 @@ impl Engine {
             match provider.map(str::trim).filter(|value| !value.is_empty()) {
                 Some(value) => {
                     if !self.config.providers.commands.contains_key(value) {
-                        anyhow::bail!("{}", crate::provider::provider_not_configured(value));
+                        anyhow::bail!(crate::answer::Refused::prose(
+                            crate::provider::provider_not_configured(value)
+                        ));
                     }
                     crate::model::ProviderKind::new(value)
                 }
@@ -6429,15 +6443,17 @@ impl Engine {
         };
         match session.workspace.as_managed() {
             Some(managed) => Ok(managed),
-            None => anyhow::bail!(standalone_agent_refusal_in_folder(
-                &session.display_label(),
-                if session.workspace.folder_created_by_dux() {
-                    FolderMadeBy::Dux
-                } else {
-                    FolderMadeBy::User
-                },
-                feature,
-                remedy
+            None => anyhow::bail!(crate::answer::Refused::prose(
+                standalone_agent_refusal_in_folder(
+                    &session.display_label(),
+                    if session.workspace.folder_created_by_dux() {
+                        FolderMadeBy::Dux
+                    } else {
+                        FolderMadeBy::User
+                    },
+                    feature,
+                    remedy
+                )
             )),
         }
     }
@@ -6475,14 +6491,14 @@ impl Engine {
 
     /// The refusal a launch of `session` gets when its environment cannot be
     /// resolved, or `None` when it can.
-    pub(crate) fn launch_env_refusal(&self, session: &AgentSession) -> Option<String> {
+    pub(crate) fn launch_env_refusal(&self, session: &AgentSession) -> Option<StatusText> {
         resolve_env_or_refuse(
             &self.config.env,
             self.session_env_overlay(session),
-            &format!("start agent \"{}\"", session.display_label()),
+            status_text!["start agent ", q(session.display_label())],
         )
         .err()
-        .map(|refusal| refusal.to_string())
+        .map(|refusal| StatusText::from_error(&refusal))
     }
 
     /// Where an agent lives, as a phrase a status line can drop into a sentence:
@@ -6719,10 +6735,9 @@ impl Engine {
             .commands
             .contains_key(provider.as_str())
         {
-            anyhow::bail!(
-                "{}",
+            anyhow::bail!(crate::answer::Refused::prose(
                 crate::provider::provider_not_configured(provider.as_str())
-            );
+            ));
         }
         Ok(())
     }
@@ -7125,10 +7140,9 @@ impl Engine {
             .commands
             .contains_key(provider.as_str())
         {
-            anyhow::bail!(
-                "{}",
+            anyhow::bail!(crate::answer::Refused::prose(
                 crate::provider::provider_not_configured(provider.as_str())
-            );
+            ));
         }
 
         // Per-agent cap. Every tab is a row, the slot tab included, so the
@@ -7771,11 +7785,18 @@ pub enum EnvOverlay<'a> {
 /// A start dux refused because its environment could not be resolved. Its text is a
 /// whole sentence, so a surface shows it as it is rather than behind a prefix of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnvRefusal(String);
+pub struct EnvRefusal(StatusText);
+
+impl EnvRefusal {
+    /// The sentence, with the names in it as chips.
+    pub fn sentence(&self) -> &StatusText {
+        &self.0
+    }
+}
 
 impl std::fmt::Display for EnvRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.0.message())
     }
 }
 
@@ -7803,7 +7824,7 @@ fn env_variable_fault(name: &str, value: &str) -> Option<&'static str> {
 pub fn resolve_env_or_refuse(
     global_env: &std::collections::BTreeMap<String, String>,
     overlay: EnvOverlay<'_>,
-    act: &str,
+    act: impl Into<StatusText>,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let empty = std::collections::BTreeMap::new();
     let project_env = match overlay {
@@ -7820,7 +7841,7 @@ pub fn resolve_env_or_refuse(
         .iter()
         .find_map(|(name, value)| env_variable_fault(name, value).map(|why| (name, why)));
     let project_place =
-        |project: &str| format!("the environment variables of project \"{project}\"");
+        |project: &str| status_text!["the environment variables of project ", q(project)];
     let (what, where_it_is) = match culprit {
         Some((name, why)) => {
             let place = match overlay {
@@ -7828,7 +7849,7 @@ pub fn resolve_env_or_refuse(
                     project_place(project)
                 }
                 EnvOverlay::Project { .. } | EnvOverlay::GlobalOnly => {
-                    "[env] in config.toml".to_string()
+                    StatusText::plain("[env] in config.toml")
                 }
             };
             let what = if crate::config::is_valid_env_name(name) {
@@ -7844,15 +7865,20 @@ pub fn resolve_env_or_refuse(
             format!("the environment variables could not be resolved ({err:#})"),
             match overlay {
                 EnvOverlay::Project { name: project, .. } => {
-                    format!("[env] in config.toml or {}", project_place(project))
+                    status_text!["[env] in config.toml or ", project_place(project)]
                 }
-                EnvOverlay::GlobalOnly => "[env] in config.toml".to_string(),
+                EnvOverlay::GlobalOnly => StatusText::plain("[env] in config.toml"),
             },
         ),
     };
-    let refusal =
-        format!("dux did not {act}: {what}. Fix or remove it in {where_it_is}, then try again.");
-    crate::logger::warn(&refusal);
+    let refusal = status_text![
+        "dux did not ",
+        act.into(),
+        format!(": {what}. Fix or remove it in "),
+        where_it_is,
+        ", then try again."
+    ];
+    crate::logger::warn(refusal.message());
     Err(anyhow::Error::new(EnvRefusal(refusal)))
 }
 
@@ -9207,6 +9233,44 @@ mod tests {
             enrolled,
             vec!["s1".to_string()],
             "a folder has no branch to open a pull request from"
+        );
+    }
+
+    /// The names an engine refusal carries as chips, as the web draws them.
+    fn chip_names_of(error: &anyhow::Error) -> Vec<String> {
+        crate::answer::reason_of(error)
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    /// The standalone agent and the unconfigured provider a refusal names are
+    /// chips, so both surfaces draw them the way they draw any name.
+    #[test]
+    fn the_standalone_and_provider_refusals_carry_their_names_as_chips() {
+        let (engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        let err = engine
+            .branch_git_workspace("sa1", "push", STANDALONE_ADD_AS_PROJECT_REMEDY)
+            .expect_err("a standalone agent has no branch to push");
+        assert!(
+            err.to_string()
+                .starts_with("Agent \"sa1-title\" is a standalone agent: it runs in"),
+            "{err}"
+        );
+        assert_eq!(chip_names_of(&err), ["sa1-title"]);
+
+        let err = engine
+            .require_configured_provider(&ProviderKind::new("ghost"))
+            .expect_err("a provider nobody configured is refused");
+        assert_eq!(chip_names_of(&err), ["ghost"]);
+        assert!(
+            err.to_string()
+                .starts_with("Provider \"ghost\" is not configured.")
         );
     }
 
@@ -13362,7 +13426,7 @@ mod tests {
         assert_eq!(
             launch_outcome_final(&LaunchOutcome::ReconnectFailed {
                 branch_name: "feat".to_string(),
-                message: "boom".to_string(),
+                message: "boom".to_string().into(),
             }),
             Final::error(crate::status_text![
                 "Reconnect failed for agent ",
@@ -13372,7 +13436,7 @@ mod tests {
         );
         let Final::Message { text, .. } = launch_outcome_final(&LaunchOutcome::ReconnectFailed {
             branch_name: "feat".to_string(),
-            message: "boom".to_string(),
+            message: "boom".to_string().into(),
         }) else {
             panic!("a failed reconnect has a message");
         };
@@ -13383,7 +13447,7 @@ mod tests {
         assert_eq!(
             launch_outcome_final(&LaunchOutcome::ForceReconnectFailed {
                 branch_name: "feat".to_string(),
-                message: "boom".to_string(),
+                message: "boom".to_string().into(),
             }),
             Final::error(crate::status_text![
                 "Fresh restart failed for agent ",
@@ -13394,7 +13458,7 @@ mod tests {
         let Final::Message { text, .. } =
             launch_outcome_final(&LaunchOutcome::ForceReconnectFailed {
                 branch_name: "feat".to_string(),
-                message: "boom".to_string(),
+                message: "boom".to_string().into(),
             })
         else {
             panic!("a failed fresh restart has a message");
@@ -14273,13 +14337,18 @@ mod tests {
         assert!(update.message.starts_with("Moved #1 to position 1 on "));
         assert!(update.quiet_on.web && !update.quiet_on.tui);
 
-        let refused = engine
+        let refusal = engine
             .move_pull_request("s1", &key(1), MoveTo::Position(4))
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        let refused = refusal.to_string();
         assert!(
             refused.ends_with("shows 3 pull requests; a position is 1 to 3."),
             "{refused}"
+        );
+        assert_eq!(
+            chip_names_of(&refusal).len(),
+            1,
+            "the agent is a chip: {refused}"
         );
 
         let update = engine
@@ -16061,7 +16130,7 @@ mod tab_ops_tests {
         engine.close_tab("s1", "s1-slot").expect("promotion");
         let (outcome, _) = engine.process_agent_launch_failed(AgentLaunchFailedData {
             request,
-            message: "boom".to_string(),
+            message: "boom".to_string().into(),
         });
 
         assert!(matches!(outcome, AgentLaunchFailedOutcome::Silent));
@@ -16109,7 +16178,7 @@ mod tab_ops_tests {
         engine.close_tab("s1", "s1-slot").expect("promotion");
         let (outcome, _) = engine.process_agent_launch_failed(AgentLaunchFailedData {
             request,
-            message: "boom".to_string(),
+            message: "boom".to_string().into(),
         });
         let _ = engine
             .drive_web_launch_followup(&EventReaction::AgentLaunchFailedView(Box::new(outcome)));
@@ -16170,7 +16239,7 @@ mod tab_ops_tests {
         engine.close_tab("s1", "s1-slot").expect("promotion");
         let (outcome, _) = engine.process_agent_launch_failed(AgentLaunchFailedData {
             request,
-            message: "boom".to_string(),
+            message: "boom".to_string().into(),
         });
         let reaction = EventReaction::AgentLaunchFailedView(Box::new(outcome));
         let _ = engine.drive_web_launch_followup(&reaction);
