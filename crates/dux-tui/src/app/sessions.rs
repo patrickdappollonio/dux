@@ -3352,19 +3352,30 @@ impl App {
         };
         self.rebuild_left_items();
 
+        self.say_agent_provider_swapped(&prompt.session_label, &selected.provider, &outcome);
+    }
+
+    /// Say what a swapped provider means for the worktree: still running and owed
+    /// a relaunch, or used from the next launch.
+    fn say_agent_provider_swapped(
+        &mut self,
+        session_label: &str,
+        provider: &ProviderKind,
+        outcome: &dux_core::engine::ChangeAgentProviderOutcome,
+    ) {
         let reconnect_key = self.bindings.label_for(Action::ReconnectAgent);
         if outcome.running {
             // Pinned: the swap has happened but the relaunch is owed until the
             // user exits the agent, so it outlasts the warning window.
             self.set_pinned_warning(dux_core::status_text![
                 "Worktree ",
-                q(&prompt.session_label),
+                q(session_label),
                 format!(
                     " is set to {}, but the {} agent is still running. Exit it and press {} to relaunch with {}.",
-                    selected.provider.as_str(),
+                    provider.as_str(),
                     outcome.previous.as_str(),
                     reconnect_key,
-                    selected.provider.as_str(),
+                    provider.as_str(),
                 )
             ]);
         } else {
@@ -3375,10 +3386,10 @@ impl App {
             };
             self.set_info(dux_core::status_text![
                 "Worktree ",
-                q(&prompt.session_label),
+                q(session_label),
                 format!(
                     " will use {} next launch. Press {} to start it.{}",
-                    selected.provider.as_str(),
+                    provider.as_str(),
                     reconnect_key,
                     resume_note,
                 )
@@ -3602,19 +3613,20 @@ impl App {
         };
         self.prompt = PromptState::None;
         if selected.is_current {
-            let message = match selected.provider {
-                Some(provider) => dux_core::status_text![
+            let message = if let Some(provider) = selected.provider {
+                dux_core::status_text![
                     format!("{} is already the project provider for ", provider.as_str()),
                     q(&prompt.project_name),
                     ". Pick a different option to change it."
-                ],
-                None => dux_core::status_text![
+                ]
+            } else {
+                dux_core::status_text![
                     q(&prompt.project_name),
                     format!(
                         " is already inheriting the global default provider ({}).",
                         prompt.global_default.as_str(),
                     )
-                ],
+                ]
             };
             self.set_info(message);
             return;
@@ -3639,23 +3651,8 @@ impl App {
         let project_name = prompt.project_name.clone();
         let global_default = prompt.global_default.clone();
         let provider = selected.provider.clone();
-        let success_message = match &provider {
-            Some(provider) => dux_core::status_text![
-                "Project provider for ",
-                q(&project_name),
-                format!(
-                    " changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
-                    provider.as_str(),
-                )
-            ],
-            None => dux_core::status_text![
-                q(&project_name),
-                format!(
-                    " now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
-                    global_default.as_str(),
-                )
-            ],
-        };
+        let success_message =
+            project_provider_changed(&project_name, provider.as_ref(), &global_default);
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
         let op = dux_core::engine::status_op(dux_core::status_text![
@@ -6867,6 +6864,32 @@ pub(super) fn combine_flip_warnings(detect: Option<String>, binds: Vec<String>) 
         None
     } else {
         Some(parts.join(" "))
+    }
+}
+
+/// The sentence a saved project provider choice ends on.
+fn project_provider_changed(
+    project_name: &str,
+    provider: Option<&ProviderKind>,
+    global_default: &ProviderKind,
+) -> dux_core::status_text::StatusText {
+    if let Some(provider) = provider {
+        dux_core::status_text![
+            "Project provider for ",
+            q(project_name),
+            format!(
+                " changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
+                provider.as_str(),
+            )
+        ]
+    } else {
+        dux_core::status_text![
+            q(project_name),
+            format!(
+                " now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
+                global_default.as_str(),
+            )
+        ]
     }
 }
 
@@ -19704,7 +19727,8 @@ mod tests {
 
     #[test]
     fn refusals_about_a_project_whose_folder_is_gone_name_it_as_a_chip() {
-        let cases: [(&str, fn(&mut App, Project)); 5] = [
+        type Refused = fn(&mut App, Project);
+        let cases: [(&str, Refused); 5] = [
             ("Cannot create an agent in project", |app, project| {
                 app.begin_new_agent_for_project(project);
             }),
@@ -19737,7 +19761,7 @@ mod tests {
         app.show_project_terminal(&project);
         assert_eq!(
             chips_of_status_saying(&app, "Launched project terminal"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
     }
 
@@ -19748,13 +19772,13 @@ mod tests {
         app.dispatch_pull_request_lookup(project.clone(), "#1".to_string());
         assert_eq!(
             chips_of_status_saying(&app, "Resolving PR for project"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
         let mut app = test_app(default_bindings());
         app.dispatch_create_agent_branch_inspection(project.clone());
         assert_eq!(
             chips_of_status_saying(&app, "Checking the current branch for project"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
         let mut app = test_app(default_bindings());
         app.dispatch_checkout_project_default_branch(project.clone());
@@ -19778,7 +19802,7 @@ mod tests {
         app.apply_change_project_default_provider_now();
         assert_eq!(
             chips_of_status_saying(&app, "is already inheriting"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
         let mut app = test_app(default_bindings());
         let mut current = prompt();
@@ -19788,7 +19812,7 @@ mod tests {
         app.apply_change_project_default_provider_now();
         assert_eq!(
             chips_of_status_saying(&app, "is already the project provider for"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
         let mut app = test_app(default_bindings());
         let mut gone = prompt();

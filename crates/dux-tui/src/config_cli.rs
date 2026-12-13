@@ -537,6 +537,23 @@ fn parse_set_args(args: &[String]) -> Result<SetArgs> {
     }
 }
 
+/// The refusal of a secret given on the command line. The value is deliberately
+/// not repeated: it may be the password.
+fn value_on_the_command_line_refusal(key: &Key) -> anyhow::Error {
+    anyhow!(
+        "{}",
+        dux_core::prose::Prose::new()
+            .text(format!(
+                "{} is never given on the command line, where shell history and the process \
+                 list would keep it. Run ",
+                key.dotted()
+            ))
+            .quoted(format!("dux config set {}", key.dotted()))
+            .text(" to be asked for it, or pipe it in with `--stdin`. Nothing was changed.")
+            .plain()
+    )
+}
+
 fn set_secret(
     key: &Key,
     parsed: &SetArgs,
@@ -545,19 +562,7 @@ fn set_secret(
     out: &mut dyn Write,
 ) -> Result<(Vec<StartProblem>, bool)> {
     if parsed.value.is_some() {
-        // The value is deliberately not repeated: it may be the password.
-        bail!(
-            "{}",
-            dux_core::prose::Prose::new()
-                .text(format!(
-                    "{} is never given on the command line, where shell history and the process \
-                     list would keep it. Run ",
-                    key.dotted()
-                ))
-                .quoted(format!("dux config set {}", key.dotted()))
-                .text(" to be asked for it, or pipe it in with `--stdin`. Nothing was changed.")
-                .plain()
-        );
+        return Err(value_on_the_command_line_refusal(key));
     }
     let is_password = matches!(
         key.policy,

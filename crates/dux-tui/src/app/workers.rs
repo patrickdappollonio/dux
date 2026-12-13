@@ -1834,22 +1834,23 @@ impl App {
         status_op_id: Option<&str>,
     ) {
         self.rebuild_left_items();
-        let success_message = match provider {
-            Some(provider) => dux_core::status_text![
+        let success_message = if let Some(provider) = provider {
+            dux_core::status_text![
                 "Project provider for ",
                 q(project_name),
                 format!(
                     " changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
                     provider.as_str(),
                 )
-            ],
-            None => dux_core::status_text![
+            ]
+        } else {
+            dux_core::status_text![
                 q(project_name),
                 format!(
                     " now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
                     global_default.as_str(),
                 )
-            ],
+            ]
         };
         self.save_runtime_projects_and_finish_status(
             change,
@@ -6427,21 +6428,37 @@ mod tests {
             let sentence = project_persistence_failure_message(action, "disk full");
             assert_eq!(
                 crate::app::test_support::chips_of(&sentence),
-                [name.clone()],
+                std::slice::from_ref(&name),
                 "{sentence:?}"
             );
         }
     }
 
-    /// Each saved project change, and each one whose config write failed, says
-    /// which project it was as a chip.
+    /// Apply a saved project change and say which project the line names.
+    fn assert_saved_change_names_the_project(
+        action: dux_core::worker::ProjectPersistenceAction,
+        view: dux_core::engine::ProjectPersistenceView,
+        said: &str,
+    ) {
+        let (mut app, _project) = app_with_one_project();
+        app.apply_project_persistence_outcome(dux_core::engine::ProjectPersistenceOutcome {
+            action,
+            view,
+            status_op_id: None,
+        });
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, said),
+            ["first".to_string()],
+            "{said}"
+        );
+    }
+
+    /// Each saved project change says which project it was as a chip.
     #[test]
-    fn saved_project_changes_name_the_project_as_a_chip() {
-        use dux_core::engine::{ProjectPersistenceOutcome, ProjectPersistenceView as View};
+    fn saved_removals_and_provider_changes_name_the_project_as_a_chip() {
+        use dux_core::engine::ProjectPersistenceView as View;
         use dux_core::worker::ProjectPersistenceAction as Action;
-        let changes: std::collections::BTreeMap<String, Option<String>> =
-            std::iter::once(("A".to_string(), Some("1".to_string()))).collect();
-        let views = [
+        let cases = [
             (
                 Action::Remove {
                     project_id: "p1".into(),
@@ -6490,6 +6507,20 @@ mod tests {
                 },
                 "now inherits the global default provider",
             ),
+        ];
+        for (action, view, said) in cases {
+            assert_saved_change_names_the_project(action, view, said);
+        }
+    }
+
+    /// So do the saved changes to a project's other settings.
+    #[test]
+    fn saved_setting_changes_name_the_project_as_a_chip() {
+        use dux_core::engine::ProjectPersistenceView as View;
+        use dux_core::worker::ProjectPersistenceAction as Action;
+        let changes: std::collections::BTreeMap<String, Option<String>> =
+            std::iter::once(("A".to_string(), Some("1".to_string()))).collect();
+        let cases = [
             (
                 Action::UpdateAutoReopen {
                     project_id: "p1".into(),
@@ -6539,18 +6570,8 @@ mod tests {
                 "environment variable",
             ),
         ];
-        for (action, view, said) in views {
-            let (mut app, _project) = app_with_one_project();
-            app.apply_project_persistence_outcome(ProjectPersistenceOutcome {
-                action,
-                view,
-                status_op_id: None,
-            });
-            assert_eq!(
-                crate::app::test_support::chips_of_status_saying(&app, said),
-                ["first".to_string()],
-                "{said}"
-            );
+        for (action, view, said) in cases {
+            assert_saved_change_names_the_project(action, view, said);
         }
     }
 

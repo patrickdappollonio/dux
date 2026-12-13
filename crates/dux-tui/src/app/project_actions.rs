@@ -1571,14 +1571,14 @@ mod tests {
                 dux_core::prose::ProseSegment::Text(_) => None,
             })
             .collect();
-        assert_eq!(names, [project.name.clone()]);
+        assert_eq!(names, std::slice::from_ref(&project.name));
 
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         app.open_change_base_branch(&project, None);
         assert_eq!(
             crate::app::test_support::chips_of_status_saying(&app, "Fetching origin"),
-            [project.name.clone()]
+            std::slice::from_ref(&project.name)
         );
         let op = app
             .pending_branch_listing

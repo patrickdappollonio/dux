@@ -1258,7 +1258,10 @@ mod tests {
             app.status.message(),
             format!("Showing pull request 2 of 3 on \"{agent}\"; Ctrl-n steps to the next one.")
         );
-        assert_eq!(status_chip_names(&app, "stepped"), [agent.clone()]);
+        assert_eq!(
+            status_chip_names(&app, "stepped"),
+            std::slice::from_ref(&agent)
+        );
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(band_number(&app), Some(415));
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -1287,7 +1290,10 @@ mod tests {
             app.status.message(),
             format!("\"{agent}\" has no pull requests.")
         );
-        assert_eq!(status_chip_names(&app, "no pull requests"), [agent.clone()]);
+        assert_eq!(
+            status_chip_names(&app, "no pull requests"),
+            std::slice::from_ref(&agent)
+        );
 
         let mut app = test_app(default_bindings());
         app.focus = FocusPane::Center;
