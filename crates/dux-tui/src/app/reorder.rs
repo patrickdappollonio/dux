@@ -1303,4 +1303,111 @@ mod tests {
         }
         app
     }
+    #[test]
+    fn leaving_the_sidebar_entirely_promotes_the_gesture() {
+        let mut app = drag_test_app();
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            app.mouse_layout.left_list.x,
+            left_row_y(&app, 0),
+        ));
+        let center = app.mouse_layout.center;
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            center.x + 2,
+            center.y + 2,
+        ));
+
+        let drag = app.row_drag.as_ref().expect("gesture still live");
+        assert!(
+            drag.promoted,
+            "the pointer left the row in a direction with no rows"
+        );
+        assert_eq!(drag.hover, None);
+    }
+
+    #[test]
+    fn move_agent_up_reorders_switches_to_manual_and_follows_the_selection() {
+        let mut app = test_app(default_bindings());
+        let now = Utc::now();
+        app.engine.sessions.clear();
+        app.engine
+            .sessions
+            .push(filter_test_session("s1", "b1", "p1", now));
+        app.engine
+            .sessions
+            .push(filter_test_session("s2", "b2", "p1", now));
+        app.engine
+            .sessions
+            .push(filter_test_session("s3", "b3", "p1", now));
+        app.engine.config.ui.agent_sort = "manual".to_string();
+        app.rebuild_left_items();
+        // Select the second agent (s2).
+        app.selected_left = 1;
+        assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s2"));
+
+        app.move_selected_agent(crate::app::reorder::MoveDir::Up);
+
+        // s2 moved above s1; s3 unchanged.
+        let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, vec!["s2", "s1", "s3"]);
+        // Sorting switched to manual, and the selection follows the moved agent.
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s2"));
+    }
+
+    #[test]
+    fn move_terminal_down_reorders_switches_to_manual_and_follows_the_selection() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.ui.agent_sort = "active".to_string();
+        for id in ["term-1", "term-2", "term-3"] {
+            add_terminal(&mut app, id, dux_core::model::TerminalOwner::Standalone);
+        }
+        app.reselect_left_terminal("term-1");
+
+        app.move_selected_terminal(crate::app::reorder::MoveDir::Down);
+
+        let terminals: Vec<LeftRow> = app
+            .left_rows
+            .iter()
+            .filter(|row| matches!(row, LeftRow::Terminal(_)))
+            .cloned()
+            .collect();
+        assert_eq!(
+            terminals,
+            ["term-2", "term-1", "term-3"].map(|id| LeftRow::Terminal(id.to_string())),
+        );
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(app.selected_terminal_row().as_deref(), Some("term-1"));
+    }
+
+    #[test]
+    fn move_terminal_refuses_without_a_terminal_row_selected() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.ui.agent_sort = "active".to_string();
+        add_terminal(
+            &mut app,
+            "term-1",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+        add_terminal(
+            &mut app,
+            "term-2",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+        app.reselect_left_session("session-1");
+
+        app.move_selected_terminal(crate::app::reorder::MoveDir::Down);
+
+        assert_eq!(app.engine.config.ui.agent_sort, "active", "nothing moved");
+        assert!(
+            app.status
+                .text()
+                .contains("Select a project or standalone terminal in the agents list"),
+            "{}",
+            app.status.text()
+        );
+    }
+
 }
