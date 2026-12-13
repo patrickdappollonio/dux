@@ -5125,4 +5125,118 @@ mod tests {
             "clearing must not leave the field"
         );
     }
+    #[test]
+    fn esc_clears_active_files_search() {
+        let mut app = test_app(default_bindings());
+        app.focus = FocusPane::Files;
+        app.right_section = RightSection::Unstaged;
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 2, 1)];
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+        for ch in ['m', 'a', 'i', 'n'] {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .unwrap();
+        }
+
+        assert!(app.files_search_active);
+        assert_eq!(app.files_search.text, "main");
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(!app.files_search_active);
+        assert!(app.files_search.is_empty());
+    }
+
+    /// `section`'s files.
+    fn changes_section_files(app: &App, section: RightSection) -> &[crate::model::ChangedFile] {
+        match section {
+            RightSection::Staged => &app.engine.staged_files,
+            _ => &app.engine.unstaged_files,
+        }
+    }
+
+    /// A click on a row above the selection of a scrolled changes list selects
+    /// the file drawn there without scrolling the rows under the pointer, and the
+    /// keys still scroll the window far enough to keep the selected row on screen.
+    /// Rendered rather than reasoned about: the row under the pointer has to be
+    /// the one the frame buffer shows there.
+    #[test]
+    fn a_click_on_a_scrolled_changes_row_leaves_the_rows_where_they_are() {
+        for section in [RightSection::Unstaged, RightSection::Staged] {
+            let (mut app, list, y, drawn) = a_scrolled_changes_list(section);
+
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+            assert_eq!(app.right_section, section);
+            assert_eq!(
+                changes_section_files(&app, section)[app.files_index].path,
+                format!("f{drawn}.txt"),
+                "{section:?}: the click selects the file drawn on that row"
+            );
+            let after_rows = screen(&render_at(&mut app, 120, 40));
+            let row = after_rows.lines().nth(usize::from(y)).unwrap_or_default();
+            assert!(
+                row.contains(&format!("f{drawn}.txt")),
+                "{section:?}: the click leaves the rows where they were; row {y} now draws: {row}"
+            );
+
+            for _ in 0..3 {
+                app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+                    .unwrap();
+            }
+            let moved_rows = screen(&render_at(&mut app, 120, 40));
+            let list = drawn_changes_list(&app, section);
+            let selected = changes_section_files(&app, section)[app.files_index]
+                .path
+                .clone();
+            let visible = moved_rows
+                .lines()
+                .skip(usize::from(list.y))
+                .take(usize::from(list.height));
+            assert!(
+                visible.clone().any(|row| row.contains(&selected)),
+                "{section:?}: the keys keep {selected} on screen, which now draws: {visible:?}"
+            );
+        }
+    }
+
+    /// Double-clicking a row of a scrolled changes list opens the diff of the
+    /// file drawn there, even when the row is above the selected one and a
+    /// frame is drawn between the two clicks.
+    #[test]
+    fn mouse_double_click_on_a_scrolled_changes_row_opens_the_drawn_file() {
+        for section in [RightSection::Unstaged, RightSection::Staged] {
+            let (mut app, list, y, drawn) = a_scrolled_changes_list(section);
+            let drawn_path = format!("f{drawn}.txt");
+            init_git_repo_with_modified_file(&app, &drawn_path, "one\n", "two\n");
+
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+            render_at(&mut app, 120, 40);
+            app.handle_mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                list.x + 1,
+                y,
+            ));
+
+            let CenterMode::Diff { rel_path, .. } = &app.center_mode else {
+                panic!(
+                    "{section:?}: a double click opens the diff, got {:?}",
+                    app.center_mode
+                );
+            };
+            assert_eq!(
+                rel_path, &drawn_path,
+                "{section:?}: the diff is for the file drawn under the click"
+            );
+        }
+    }
 }
