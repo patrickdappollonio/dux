@@ -6777,14 +6777,16 @@ mod tests {
     use crate::app::redraw::RedrawGate;
     use crate::app::test_support::*;
     use crate::app::{
-        ConfirmAnswer, InactiveTailState, LeftRowsState, MouseLayoutState, OneShotNotes,
+        ConfirmAnswer, InactiveTailState, LeftRow, LeftRowsState, MouseLayoutState, OneShotNotes,
         OverlayMouseLayout, OverlayMouseLayoutState, PaletteOpenedOver, PaneFlags, RawPaste,
         RightSection, ServingFlags, ViewPrefs, WelcomeLogo, default_url_opener,
     };
     use crate::clipboard::Clipboard;
     use crate::config::DuxPaths;
     use crate::keybindings::{BINDING_DEFS, RuntimeBindings};
-    use crate::model::{AgentSession, Project, ProviderKind, SessionStatus};
+    use crate::model::{
+        AgentSession, CompanionTerminalStatus, Project, ProviderKind, SessionStatus,
+    };
     use crate::pty::PtyClient;
     use crate::statusline::LiveStatusKeys;
     use crate::statusline::StatusScope;
@@ -16780,5 +16782,2491 @@ mod tests {
                 dux_core::prose::ProseSegment::Text(_) => None,
             })
             .collect()
+    }
+    /// Opening a DIFF is a git read, and it goes through the same folder gate.
+    /// Ungated it is worse than broken: the base version of every file comes
+    /// back empty in a folder with no repository, which the diff renders as a
+    /// fully added file.
+    #[test]
+    fn opening_a_diff_refuses_a_folder_with_no_repository_in_its_own_words() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::write(folder.path().join("notes.md"), "hello\n").expect("a file to diff");
+        let mut app = test_app(default_bindings());
+        select_standalone_agent(&mut app, folder.path());
+        app.engine.folder_repo_statuses.insert(
+            app.engine.sessions[0].id.clone(),
+            dux_core::git::FolderRepoStatus::NoRepo,
+        );
+        app.engine.unstaged_files = vec![changed_file("notes.md", "M", 1, 0)];
+        app.right_section = RightSection::Unstaged;
+        app.files_index = 0;
+
+        app.open_diff_for_selected_file();
+
+        assert!(
+            !matches!(app.center_mode, CenterMode::Diff { .. }),
+            "no diff is opened for a folder git cannot answer for"
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status.text().contains("no git repository"),
+            "got {}",
+            app.status.text()
+        );
+    }
+
+    /// Opening a diff must not compute it. Everything expensive rides a worker,
+    /// so the call returns with the pane switched, empty, and a request in
+    /// flight; the lines arrive on a later tick.
+    #[test]
+    fn opening_a_diff_returns_before_the_diff_is_computed() {
+        let repo = tempfile::tempdir().expect("repo");
+        let mut app = test_app(default_bindings());
+        select_a_modified_file_in_a_repo(&mut app, repo.path());
+
+        app.open_diff_for_selected_file();
+
+        let CenterMode::Diff { ref lines, .. } = app.center_mode else {
+            panic!("the pane switched to the diff view");
+        };
+        assert!(
+            lines.is_empty(),
+            "nothing is rendered until the worker answers"
+        );
+        let pending = app.pending_diff.as_ref().expect("a request is in flight");
+        assert_eq!(pending.key.rel_path, "notes.md");
+
+        // The worker's answer fills the pane on a later drain.
+        let answer = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the worker answers");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(answer).expect("hand it back for the drain");
+        app.pending_diff.as_mut().expect("pending").rx = rx;
+        app.drain_pending_diff();
+
+        let CenterMode::Diff { ref lines, .. } = app.center_mode else {
+            panic!("still the diff view");
+        };
+        assert!(
+            lines.iter().any(|line| line.to_string().contains("+world")),
+            "the computed diff landed"
+        );
+        assert!(app.pending_diff.is_none(), "the request is retired");
+    }
+
+    /// A diff of a big file can easily outlast the user's interest in it. An
+    /// answer whose request is no longer the pending one is dropped: painting
+    /// it would show one file's diff under another file's name.
+    #[test]
+    fn a_superseded_diff_answer_is_dropped() {
+        let repo = tempfile::tempdir().expect("repo");
+        let mut app = test_app(default_bindings());
+        select_a_modified_file_in_a_repo(&mut app, repo.path());
+
+        app.open_diff_for_selected_file();
+        let stale_key = app.pending_diff.as_ref().expect("pending").key.clone();
+        let real_answer = app
+            .pending_diff
+            .as_ref()
+            .expect("pending")
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the worker answers");
+        assert_eq!(real_answer.key, stale_key);
+
+        // The user asked again (a line-numbers toggle, say) before the first
+        // answer was drained, so the pending key moved on.
+        app.view_prefs.show_diff_line_numbers = !app.view_prefs.show_diff_line_numbers;
+        app.refresh_current_diff();
+        let live_key = app.pending_diff.as_ref().expect("pending").key.clone();
+        assert_ne!(live_key, stale_key);
+
+        // Deliver the stale answer on the live channel.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(real_answer).expect("send the stale answer");
+        app.pending_diff.as_mut().expect("pending").rx = rx;
+        app.drain_pending_diff();
+
+        let CenterMode::Diff { ref lines, .. } = app.center_mode else {
+            panic!("still the diff view");
+        };
+        assert!(
+            lines.is_empty(),
+            "the superseded answer never reaches the pane"
+        );
+    }
+
+    #[test]
+    fn rename_session_uses_custom_dialog_confirm_binding() {
+        let mut app = test_app(bindings_with_overrides(&[(Action::Confirm, &["tab"])]));
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("agent-label".to_string()),
+            rename_branch: false,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            app.engine.sessions[0].title.as_deref(),
+            Some("agent-label"),
+            "custom confirm binding should apply the rename"
+        );
+    }
+
+    #[test]
+    fn rename_tab_cycles_focus_and_only_space_flips_the_checkbox() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("test".to_string()),
+            rename_branch: true,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        // Tab moves focus onto the checkbox, leaving its value alone.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                rename_branch,
+                focus,
+                ..
+            } => {
+                assert_eq!(*focus, RenameSessionFocus::RenameBranchCheckbox);
+                assert!(*rename_branch, "Tab must not change the value");
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+
+        // Space acts on the focused control.
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                rename_branch,
+                input,
+                focus,
+                ..
+            } => {
+                assert!(!*rename_branch, "Space should toggle the focused checkbox");
+                assert_eq!(*focus, RenameSessionFocus::RenameBranchCheckbox);
+                assert_eq!(input.text, "test", "Space must not reach the name field");
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+
+        // Tab again returns focus to the field, still without touching it.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                rename_branch,
+                focus,
+                ..
+            } => {
+                assert_eq!(*focus, RenameSessionFocus::Input);
+                assert!(!*rename_branch, "the second Tab must not change the value");
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_shift_tab_moves_focus_backwards_without_changing_the_checkbox() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("test".to_string()),
+            rename_branch: true,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                rename_branch,
+                focus,
+                ..
+            } => {
+                assert_eq!(*focus, RenameSessionFocus::RenameBranchCheckbox);
+                assert!(*rename_branch, "Shift-Tab must not change the value");
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_movement_keys_navigate_while_the_checkbox_has_focus() {
+        // `h`/`l` and the horizontal arrows belong to the field only while the
+        // field has focus. On the checkbox there is no caret to move, so they
+        // navigate back to the field and never change the value.
+        for code in [
+            KeyCode::Char('h'),
+            KeyCode::Char('l'),
+            KeyCode::Left,
+            KeyCode::Right,
+        ] {
+            let mut app = test_app(default_bindings());
+            app.prompt = PromptState::RenameSession {
+                session_id: "session-1".to_string(),
+                input: TextInput::with_text("agent".to_string()),
+                rename_branch: true,
+                focus: RenameSessionFocus::RenameBranchCheckbox,
+                branch_named: true,
+                open_pr: None,
+                pushed: false,
+            };
+
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .unwrap();
+
+            match &app.prompt {
+                PromptState::RenameSession {
+                    input,
+                    rename_branch,
+                    focus,
+                    ..
+                } => {
+                    assert_eq!(
+                        *focus,
+                        RenameSessionFocus::Input,
+                        "{code:?} should navigate off the checkbox"
+                    );
+                    assert!(*rename_branch, "{code:?} must not change the value");
+                    assert_eq!(input.text, "agent", "{code:?} must not edit the field");
+                }
+                other => panic!("expected RenameSession, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn rename_arrows_move_the_caret_and_leave_the_checkbox_alone() {
+        // Left/Right are part of the shared ToggleSelection key set, but this
+        // modal owns a single-line text field: the arrows must reach it.
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("agent".to_string()),
+            rename_branch: true,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                input,
+                rename_branch,
+                ..
+            } => {
+                assert_eq!(input.cursor, 4, "Left should move the caret one char back");
+                assert!(
+                    *rename_branch,
+                    "Left must not toggle the rename-branch checkbox"
+                );
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                input,
+                rename_branch,
+                ..
+            } => {
+                assert_eq!(input.cursor, 5, "Right should move the caret forward");
+                assert!(
+                    *rename_branch,
+                    "Right must not toggle the rename-branch checkbox"
+                );
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
+    /// With the branch box ticked an empty name cannot confirm: the dialog
+    /// stays up and the status line says why, and nothing is renamed.
+    #[test]
+    fn an_empty_name_with_the_branch_box_ticked_keeps_the_dialog_open() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].title = Some("shiny".to_string());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text(String::new()),
+            rename_branch: true,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(
+            matches!(app.prompt, PromptState::RenameSession { .. }),
+            "the dialog stays open"
+        );
+        assert_eq!(
+            app.status.text(),
+            dux_core::engine::branch_rename_refusal(
+                &dux_core::engine::BranchRenameRejection::EmptyName
+            )
+        );
+        assert_eq!(app.engine.sessions[0].title.as_deref(), Some("shiny"));
+    }
+
+    /// Any refusal keeps the dialog open with the name as typed, so it can be
+    /// fixed rather than typed again, and the status line says why.
+    #[test]
+    fn a_refused_name_keeps_the_dialog_open_with_what_was_typed() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].title = Some("shiny".to_string());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("-bad".to_string()),
+            rename_branch: false,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        let PromptState::RenameSession { input, .. } = &app.prompt else {
+            panic!("the dialog stays open")
+        };
+        assert_eq!(input.text, "-bad");
+        assert_eq!(
+            app.status.text(),
+            dux_core::engine::branch_rename_refusal(
+                &dux_core::engine::BranchRenameRejection::MalformedName
+            )
+        );
+        assert_eq!(app.engine.sessions[0].title.as_deref(), Some("shiny"));
+    }
+
+    #[test]
+    fn create_agent_always_opens_name_prompt_empty_by_default() {
+        let mut app = test_app(default_bindings());
+
+        let project = app.selected_project().cloned().expect("selected project");
+        app.begin_new_agent_for_project(project);
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                request,
+                input,
+                randomize_name,
+                focus,
+                ..
+            } => {
+                assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
+                assert_eq!(input.text, "");
+                assert!(!*randomize_name);
+                assert_eq!(*focus, NameNewAgentFocus::Input);
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+        // Read the outcome from the status set, not the line: on a slow
+        // machine the deferred "still reading changed files" spinner can take
+        // the line first, which the queue allows, and the outcome waits behind it.
+        let outcome =
+            "Branch check complete for \"demo\". Confirm or edit the agent name to continue.";
+        assert!(
+            app.status
+                .snapshot()
+                .iter()
+                .any(|s| s.tone == "info" && s.message == outcome),
+            "the branch-check outcome must be recorded; got {:?}",
+            app.status.snapshot()
+        );
+    }
+
+    #[test]
+    fn name_new_agent_tab_cycles_forward_and_shift_tab_cycles_backward() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            input: TextInput::with_text("agent".to_string()),
+            randomize_name: false,
+            randomized_name: None,
+            copy_changes: false,
+            review_copy: None,
+            focus: NameNewAgentFocus::Input,
+        };
+
+        let focus_now = |app: &App| match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => *focus,
+            other => panic!("expected NameNewAgent, got {other:?}"),
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(focus_now(&app), NameNewAgentFocus::RandomizedNameCheckbox);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(focus_now(&app), NameNewAgentFocus::CopyChangesCheckbox);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(focus_now(&app), NameNewAgentFocus::Input);
+
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .unwrap();
+        assert_eq!(
+            focus_now(&app),
+            NameNewAgentFocus::CopyChangesCheckbox,
+            "Shift-Tab should cycle backward"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .unwrap();
+        assert_eq!(focus_now(&app), NameNewAgentFocus::RandomizedNameCheckbox);
+    }
+
+    #[test]
+    fn pull_request_agent_existing_branch_skips_use_existing_prompt() {
+        let mut app = test_app(default_bindings());
+        let repo_path = PathBuf::from(&app.engine.projects[0].path);
+        run_git(&repo_path, &["branch", "feature/pr-42"]);
+        app.engine.mark_in_flight(InFlightKey::CreateAgent);
+
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::PullRequest {
+                project: app.engine.projects[0].clone(),
+                host: "github.com".to_string(),
+                owner_repo: "octocat/Hello-World".to_string(),
+                number: 42,
+                title: "Fix issue".to_string(),
+                state: "OPEN".to_string(),
+                head_branch: "feature/pr-42".to_string(),
+                custom_name: Some("feature/pr-42".to_string()),
+                use_existing_branch: false,
+                agents: Vec::new(),
+                review_copy: ReviewCopyConsent::default(),
+                ask_id: None,
+                cloned: None,
+            },
+            input: TextInput::with_text("feature/pr-42".to_string()),
+            randomize_name: false,
+            randomized_name: None,
+            copy_changes: false,
+            review_copy: None,
+            focus: NameNewAgentFocus::Input,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status
+                .text()
+                .contains("An agent is already being created or forked.")
+        );
+    }
+
+    #[test]
+    fn new_agent_from_chooser_opens_naming_modal_honoring_randomize_config() {
+        // Creating a new agent from the project chooser must always open the
+        // naming modal, and that modal must follow the user's
+        // `enable_randomized_pet_name_by_default` config (never force a pet name).
+        for randomize in [true, false] {
+            let mut app = test_app(default_bindings());
+            app.engine
+                .config
+                .defaults
+                .enable_randomized_pet_name_by_default = randomize;
+            let project = app.engine.projects[0].clone();
+            let inspection = dux_core::worker::CreateAgentBranchInspection {
+                current_branch: "main".to_string(),
+                leading_branch: "main".to_string(),
+            };
+            // This is the branch-inspection completion the chooser's new-agent
+            // path dispatches into; it is what opens the naming prompt.
+            app.continue_create_agent_after_branch_inspection(project, inspection);
+            match &app.prompt {
+                PromptState::NameNewAgent {
+                    request,
+                    randomize_name,
+                    input,
+                    ..
+                } => {
+                    assert!(matches!(request, CreateAgentRequest::NewProject { .. }));
+                    assert_eq!(
+                        *randomize_name, randomize,
+                        "the naming modal's randomize toggle must follow config",
+                    );
+                    if randomize {
+                        assert!(!input.text.is_empty(), "a pet name is prefilled when on");
+                    } else {
+                        assert!(input.text.is_empty(), "no pet name is forced when off");
+                    }
+                }
+                other => panic!("expected name-new-agent prompt, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn new_agent_opens_chooser_listing_all_projects_with_agent_counts() {
+        let mut app = test_app(default_bindings());
+        // The fixture seeds one project ("demo") with one session; add a second,
+        // agent-less project so the chooser must surface both.
+        add_agentless_project(&mut app, "project-2", "empty");
+
+        app.execute_command("new-agent").unwrap();
+
+        match &app.prompt {
+            PromptState::PickProject {
+                intent, entries, ..
+            } => {
+                assert_eq!(*intent, ProjectChooserIntent::NewAgent);
+                assert_eq!(entries.len(), 2);
+                let demo = entries.iter().find(|e| e.id == "project-1").unwrap();
+                assert_eq!(demo.agent_count, 1);
+                let empty = entries.iter().find(|e| e.id == "project-2").unwrap();
+                assert_eq!(empty.agent_count, 0);
+            }
+            other => panic!("expected PickProject prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chooser_new_agent_on_agentless_project_proceeds_to_branch_inspection() {
+        let mut app = test_app(default_bindings());
+        // Point the second project at a real repo so branch inspection can run.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let repo = scratch.path().join("second-repo");
+        app.test_scratch_dirs.push(scratch);
+        std::fs::create_dir_all(&repo).unwrap();
+        init_test_repo(&repo);
+        app.engine.projects.push(Project {
+            id: "project-2".to_string(),
+            name: "second".to_string(),
+            path: repo.to_string_lossy().to_string(),
+            explicit_default_provider: None,
+            default_provider: ProviderKind::from_str("codex"),
+            leading_branch: Some("main".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::default(),
+            current_branch: "main".to_string(),
+            branch_status: ProjectBranchStatus::Unknown,
+            path_missing: false,
+            created_at: None,
+        });
+
+        app.execute_command("new-agent").unwrap();
+        // Move to the agent-less second project and confirm.
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        // Simulate the branch-inspection worker returning for the chosen project.
+        let project = app.engine.projects[1].clone();
+        assert_eq!(project.id, "project-2");
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::CreateAgentBranchInspected {
+                project,
+                result: Ok(CreateAgentBranchInspection {
+                    current_branch: "main".to_string(),
+                    leading_branch: "main".to_string(),
+                }),
+                status_op_id: None,
+            })
+            .unwrap();
+        app.drain_events();
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        match &app.prompt {
+            PromptState::NameNewAgent { request, .. } => match request {
+                CreateAgentRequest::NewProject { project, .. } => {
+                    assert_eq!(project.id, "project-2");
+                }
+                other => panic!("expected NewProject request, got {other:?}"),
+            },
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pr_chooser_respects_gh_gate() {
+        let mut app = test_app(default_bindings());
+        // gh integration is disabled in the fixture, so the command must fail
+        // fast without opening the chooser.
+        assert!(!app.github_pr_agent_command_available());
+
+        app.execute_command("new-agent-from-pr").unwrap();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status
+                .text()
+                .contains("GitHub PR agent creation requires")
+        );
+    }
+
+    /// Escape from a project's action list steps back to the project list,
+    /// with the same project under the cursor, and a second Escape closes it.
+    #[test]
+    fn esc_closes_the_project_chooser() {
+        let mut app = test_app(default_bindings());
+        let other = add_agentless_project(&mut app, "project-2", "empty");
+        app.execute_command("manage-projects").unwrap();
+        assert!(matches!(app.prompt, PromptState::PickProject { .. }));
+        let row_of_other = match &app.prompt {
+            PromptState::PickProject { entries, .. } => entries
+                .iter()
+                .position(|entry| entry.id == other)
+                .expect("the agent-less project is listed"),
+            _ => unreachable!(),
+        };
+        for _ in 0..row_of_other {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(
+            matches!(app.prompt, PromptState::ProjectActions(_)),
+            "Enter opens the project's actions, got {:?}",
+            app.prompt
+        );
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::PickProject {
+                intent,
+                entries,
+                list,
+            } => {
+                assert_eq!(*intent, ProjectChooserIntent::Manage);
+                let visible = list.visible_indices(entries, pick_project_matches);
+                assert_eq!(
+                    entries[visible[list.selected]].id, other,
+                    "the project list comes back on the project it left from"
+                );
+            }
+            other => panic!("Escape steps back to the project list, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    /// The fresh-agent prompt has exactly three focus stops (input, pet-name
+    /// checkbox, copy checkbox) and no pull-before-create checkbox.
+    #[test]
+    fn fresh_agent_prompt_does_not_expose_pull_before_create_checkbox() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .config
+            .defaults
+            .pull_before_creating_agent_by_default = true;
+
+        let project = app.selected_project().cloned().expect("selected project");
+        app.begin_new_agent_for_project(project);
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+
+        let expect_focus = |app: &App, expected: NameNewAgentFocus| match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => assert_eq!(*focus, expected),
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        expect_focus(&app, NameNewAgentFocus::RandomizedNameCheckbox);
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        expect_focus(&app, NameNewAgentFocus::CopyChangesCheckbox);
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        expect_focus(&app, NameNewAgentFocus::Input);
+    }
+
+    /// Fork prompts never show the copy checkbox: forks always copy, so the
+    /// focus cycle stays two stops.
+    #[test]
+    fn fork_prompt_has_no_copy_checkbox_focus_stop() {
+        let mut app = test_app(default_bindings());
+        app.fork_selected_session();
+        assert!(matches!(
+            &app.prompt,
+            PromptState::NameNewAgent {
+                request: CreateAgentRequest::ForkSession { .. },
+                ..
+            }
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => {
+                assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox);
+            }
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+        match &app.prompt {
+            PromptState::NameNewAgent { focus, .. } => assert_eq!(*focus, NameNewAgentFocus::Input),
+            other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+
+    /// Confirming the prompt writes the checkbox value into the `NewProject`
+    /// request (verified via the use-existing-branch detour, which carries the
+    /// finished request without dispatching a worker).
+    #[test]
+    fn name_prompt_confirm_writes_copy_checkbox_into_request() {
+        let mut app = test_app(default_bindings());
+        let repo_path = PathBuf::from(&app.engine.projects[0].path);
+        run_git(&repo_path, &["branch", "reuse-me"]);
+
+        app.prompt = PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject {
+                project: app.engine.projects[0].clone(),
+                custom_name: None,
+                use_existing_branch: false,
+                pull_before_create: false,
+                // Deliberately stale: the checkbox value must overwrite it.
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+            input: TextInput::with_text("reuse-me".to_string()),
+            randomize_name: false,
+            randomized_name: None,
+            copy_changes: true,
+            review_copy: None,
+            focus: NameNewAgentFocus::Input,
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        match &app.prompt {
+            PromptState::ConfirmUseExistingBranch { request, .. } => match request {
+                CreateAgentRequest::NewProject {
+                    copy_uncommitted_changes,
+                    ..
+                } => assert!(
+                    *copy_uncommitted_changes,
+                    "the checkbox value must be written into the request"
+                ),
+                other => panic!("expected NewProject request, got {other:?}"),
+            },
+            other => panic!("expected use-existing-branch prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn copy_path_copies_selected_session_worktree() {
+        let mut app = test_app(default_bindings());
+        let _worktree_path = app.engine.sessions[0]
+            .managed_worktree()
+            .expect("managed test session")
+            .to_string();
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+
+        app.copy_selected_path().unwrap();
+        // Result arrives via WorkerEvent; wait for it.
+        drain_until(&mut app, "agent path clipboard copy status", |app| {
+            app.status.text() == "Agent's path copied to clipboard."
+        });
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
+        assert_eq!(app.status.text(), "Agent's path copied to clipboard.");
+    }
+
+    #[test]
+    fn copy_path_copies_selected_agent_path() {
+        let mut app = test_app(default_bindings());
+        // Flat model: copy-path acts on the selected agent's worktree path.
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+
+        app.copy_selected_path().unwrap();
+        drain_until(&mut app, "agent path clipboard copy status", |app| {
+            app.status.text() == "Agent's path copied to clipboard."
+        });
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
+        assert_eq!(app.status.text(), "Agent's path copied to clipboard.");
+    }
+
+    #[test]
+    fn copy_path_with_no_agent_selected_copies_the_project_picked_from_the_list() {
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+
+        // An agent-less project has no row of its own to select.
+        let mut agentless = app.engine.projects[0].clone();
+        agentless.id = "project-empty".to_string();
+        agentless.name = "empty".to_string();
+        agentless.path = "/tmp/agentless-project".to_string();
+        app.engine.projects.push(agentless);
+
+        // Select a NON-agent row (the InactiveToggle) so there is no agent path.
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::InactiveToggle))
+            .expect("inactive toggle row");
+        assert!(app.selected_session().is_none());
+
+        app.execute_command("copy-path").unwrap();
+        let row = match &app.prompt {
+            PromptState::PickProject {
+                intent, entries, ..
+            } => {
+                assert_eq!(
+                    *intent,
+                    ProjectChooserIntent::Action(crate::app::ProjectAction::CopyPath)
+                );
+                entries
+                    .iter()
+                    .position(|entry| entry.id == "project-empty")
+                    .expect("the agent-less project is listed")
+            }
+            other => panic!("copy-path with no agent opens the project list, got {other:?}"),
+        };
+        for _ in 0..row {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        drain_until(&mut app, "project path clipboard copy status", |app| {
+            app.status.text() == "Project's path copied to clipboard."
+        });
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn copy_path_with_no_agent_and_no_projects_says_there_is_nothing_to_pick() {
+        let mut app = test_app(default_bindings());
+        app.engine.projects.clear();
+        app.left_items_cache.clear();
+        app.selected_left = 0;
+
+        app.copy_selected_path().unwrap();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert_eq!(app.status.text(), "No projects yet. Add one first.");
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn a_copy_the_clipboard_worker_cannot_take_says_so() {
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::without_worker();
+        app.copy_to_clipboard("selected text", "Terminal text copied to clipboard.");
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(
+            app.status
+                .text()
+                .contains("clipboard worker is not running"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A copy that outlasts the busy timeout keeps saying it is copying: its
+    /// operation is still running, so it must not be replaced by the warning
+    /// that says it timed out.
+    #[test]
+    fn a_copy_still_at_work_past_the_busy_timeout_keeps_saying_it_is_copying() {
+        let mut app = test_app(default_bindings());
+        // The answer is never drained, so the copy stays at work for the test.
+        app.clipboard = Clipboard::from_fn(|_| Ok(()));
+        app.copy_to_clipboard("selected text", "Terminal text copied to clipboard.");
+        let copying = app.status.text();
+        assert!(
+            copying.contains("Copying to the clipboard"),
+            "the copy starts as a busy: {copying}"
+        );
+
+        app.status.tick(
+            std::time::Instant::now() + dux_core::statusline::BUSY_TIMEOUT * 2,
+            dux_core::statusline::BUSY_TIMEOUT,
+        );
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Busy,
+            "a copy at work must not read as a timeout: {}",
+            app.status.text()
+        );
+        assert_eq!(app.status.text(), copying);
+    }
+
+    #[test]
+    fn copy_path_failure_sets_error_status() {
+        let mut app = test_app(default_bindings());
+        app.clipboard = Clipboard::from_fn(clipboard_fail);
+
+        app.copy_selected_path().unwrap();
+        drain_until(&mut app, "clipboard copy failure status", |app| {
+            app.status.text().contains("Clipboard copy failed")
+        });
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(app.status.text().contains("Clipboard copy failed"));
+        assert!(app.status.text().contains("linux clipboard unavailable"));
+    }
+
+    // -- The opener seam --
+
+    /// Opening a pull request in the browser names the address while it opens
+    /// and the pull request once it has opened, each as a chip.
+    #[test]
+    fn a_pull_request_opened_in_the_browser_draws_its_names_as_chips() {
+        let mut app = test_app(default_bindings());
+        let _opened = recording_opener(&mut app);
+        let url = install_pr_banner(&mut app);
+        app.open_current_pr_in_browser();
+        assert!(
+            crate::app::test_support::status_chip_names(&app, "the opening busy").contains(&url),
+            "{}",
+            app.status.text()
+        );
+        let _ = wait_for_status(&mut app, "Opened PR");
+        assert!(
+            crate::app::test_support::status_chip_names(&app, "the opened pull request")
+                .contains(&"owner/repo#42".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// A question a worker's answer would raise is not put over a pane the
+    /// user is typing into: it is dropped, and the status line says so.
+    #[test]
+    fn a_workers_question_does_not_open_over_an_interactive_pane() {
+        let mut app = test_app(default_bindings());
+        let repo_path = PathBuf::from(&app.engine.projects[0].path);
+        run_git(&repo_path, &["branch", "reuse-me"]);
+        app.prompt = name_new_agent_prompt(&app, "reuse-me");
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.input_target = InputTarget::Agent;
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        assert!(matches!(app.prompt, PromptState::None), "{:?}", app.prompt);
+        assert!(
+            app.status
+                .text()
+                .contains("a pane is taking your keystrokes"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn new_tab_picker_opens_modal_with_project_default_preselected() {
+        let mut app = test_app(default_bindings());
+        // test_app seeds project-1 with default_provider "codex".
+        app.open_new_tab_provider_prompt()
+            .expect("open new-agent-tab picker");
+        match &app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                assert_eq!(prompt.mode, ChangeAgentProviderMode::NewTab);
+                let preselected = &prompt.options[prompt.selected];
+                assert_eq!(preselected.provider.as_str(), "codex");
+            }
+            other => panic!("expected new-agent-tab picker prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_tab_picker_at_cap_reports_and_does_not_open() {
+        let mut app = test_app(default_bindings());
+        // The slot tab is a row like any other, so the agent starts at one tab
+        // of the cap. Persist it the way a real creation does, or the count the
+        // picker reads is a zero no agent ever has.
+        let session = app.engine.sessions[0].clone();
+        app.engine.session_store.create_session(&session).unwrap();
+
+        // Under the cap: one stored tab against a cap of two leaves room, so the
+        // picker opens.
+        app.engine.config.ui.agent_tabs_max = 2;
+        app.open_new_tab_provider_prompt()
+            .expect("open handler below the cap");
+        assert!(
+            matches!(app.prompt, PromptState::ChangeAgentProvider(_)),
+            "one tab against a cap of two leaves room for another"
+        );
+        app.prompt = PromptState::None;
+
+        // At the cap: a second stored tab against the same cap of two refuses,
+        // and says the true count.
+        app.engine
+            .session_store
+            .insert_agent_tab(&dux_core::model::AgentTab {
+                id: "tab-2".to_string(),
+                session_id: session.id.clone(),
+                provider: dux_core::model::ProviderKind::new("codex"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            })
+            .expect("store the second tab");
+        assert_eq!(
+            app.engine
+                .session_store
+                .count_agent_tabs(&session.id)
+                .unwrap(),
+            2
+        );
+
+        app.open_new_tab_provider_prompt()
+            .expect("open handler returns Ok even when it refuses");
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.status.text().contains("maximum") && app.status.text().contains('2'),
+            "expected a keyed cap-reached error, got: {}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn launch_companion_terminal_sets_runtime_state_and_opens_the_dock() {
+        let mut app = test_app(default_bindings());
+        let before = app.status.most_recent_tui().map(|(_, text)| text);
+
+        app.show_companion_terminal();
+
+        // The pane launches the shell and streams its prompt, which is the big
+        // and unmistakable change a confirmation is not owed for.
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            before,
+            "the launch announced itself"
+        );
+        assert_eq!(
+            app.selected_companion_terminal_status(),
+            CompanionTerminalStatus::Running
+        );
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+        assert!(app.active_terminal_id.is_some());
+        assert_eq!(app.session_surface, SessionSurface::Terminal);
+        assert_eq!(app.focus, FocusPane::Center);
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "the terminal opens windowed in the agent's dock"
+        );
+    }
+
+    #[test]
+    fn multiple_terminals_per_session() {
+        let mut app = test_app(default_bindings());
+        let before = app.status.most_recent_tui().map(|(_, text)| text);
+
+        app.show_companion_terminal();
+        let first_id = app.active_terminal_id.clone().unwrap();
+
+        // Close overlay, launch another.
+        app.fullscreen_overlay = FullscreenOverlay::None;
+        app.input_target = InputTarget::None;
+        app.session_surface = SessionSurface::Agent;
+
+        app.show_companion_terminal();
+        let second_id = app.active_terminal_id.clone().unwrap();
+
+        // Neither launch announces itself: both stream into the pane.
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, text)| text),
+            before,
+            "a launch announced itself"
+        );
+        assert_ne!(first_id, second_id);
+        assert_eq!(
+            app.dock_terminal_ids("session-1"),
+            vec![first_id, second_id],
+            "both terminals sit in the agent's dock, in the order they opened"
+        );
+        assert!(
+            app.left_terminals.is_empty(),
+            "an agent's own terminals are not rows of the agents list"
+        );
+    }
+
+    #[test]
+    fn show_or_open_first_terminal_spawns_when_none_exist() {
+        let mut app = test_app(default_bindings());
+
+        assert!(app.engine.companion_terminals.is_empty());
+
+        app.show_or_open_first_terminal();
+
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+        assert!(app.active_terminal_id.is_some());
+        assert_eq!(app.session_surface, SessionSurface::Terminal);
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "the terminal opens windowed in the agent's dock"
+        );
+        assert_eq!(app.focus, FocusPane::Center);
+    }
+
+    #[test]
+    fn show_or_open_first_terminal_reuses_existing() {
+        let mut app = test_app(default_bindings());
+
+        app.show_companion_terminal();
+        let first_id = app.active_terminal_id.clone().unwrap();
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+
+        // Close overlay to simulate returning to normal view.
+        app.fullscreen_overlay = FullscreenOverlay::None;
+        app.input_target = InputTarget::None;
+        app.session_surface = SessionSurface::Agent;
+
+        // Now use the "open first" method: it should reuse, not spawn.
+        app.show_or_open_first_terminal();
+
+        assert_eq!(
+            app.engine.companion_terminals.len(),
+            1,
+            "no new terminal spawned"
+        );
+        assert_eq!(app.active_terminal_id.as_deref(), Some(first_id.as_str()));
+        assert_eq!(app.session_surface, SessionSurface::Terminal);
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+        assert_eq!(app.focus, FocusPane::Center);
+    }
+
+    #[test]
+    fn show_or_open_first_terminal_returns_to_the_docks_active_terminal() {
+        let mut app = test_app(default_bindings());
+
+        app.show_companion_terminal();
+        let first_id = app.active_terminal_id.clone().unwrap();
+        app.show_companion_terminal();
+        let second_id = app.active_terminal_id.clone().unwrap();
+        assert_ne!(first_id, second_id);
+
+        // Back on the agent: the dock comes back on the terminal it last showed.
+        app.session_surface = SessionSurface::Agent;
+        app.show_or_open_first_terminal();
+        assert_eq!(app.active_terminal_id.as_deref(), Some(second_id.as_str()));
+
+        // With no terminal remembered, the dock opens on its first terminal.
+        app.dock_active.clear();
+        app.session_surface = SessionSurface::Agent;
+        app.show_or_open_first_terminal();
+        assert_eq!(app.active_terminal_id.as_deref(), Some(first_id.as_str()));
+        assert_eq!(
+            app.engine.companion_terminals.len(),
+            2,
+            "still two terminals"
+        );
+    }
+
+    #[test]
+    fn spawn_terminal_for_selected_terminal_creates_a_sibling_for_its_owner() {
+        let mut app = test_app(default_bindings());
+        add_terminal(
+            &mut app,
+            "term-project",
+            dux_core::model::TerminalOwner::Project("project-1".to_string()),
+        );
+        app.focus = FocusPane::Left;
+        app.reselect_left_terminal("term-project");
+
+        app.spawn_terminal_for_selected_terminal();
+
+        let new_id = app
+            .active_terminal_id
+            .clone()
+            .expect("a terminal on screen");
+        assert_ne!(new_id, "term-project", "a new terminal was created");
+        assert_eq!(
+            app.engine.companion_terminals[&new_id].owner,
+            dux_core::model::TerminalOwner::Project("project-1".to_string()),
+            "the sibling belongs to the selected terminal's project"
+        );
+        assert_eq!(app.session_surface, SessionSurface::Terminal);
+    }
+
+    #[test]
+    fn new_companion_terminal_warns_with_nothing_selected() {
+        let mut app = test_app(default_bindings());
+
+        // Deselect everything: no left item at this index.
+        app.selected_left = usize::MAX;
+
+        app.new_companion_terminal();
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Warning,
+            "should show yellow warning, not red error"
+        );
+        assert!(app.status.text().contains("Select an agent first"));
+        assert!(
+            app.engine.companion_terminals.is_empty(),
+            "no terminal should be spawned"
+        );
+    }
+
+    /// `new_companion_terminal` is agent-scoped: with a NON-agent row (the
+    /// Inactive toggle) selected it warns and spawns nothing, rather than
+    /// guessing a project terminal.
+    #[test]
+    fn new_companion_terminal_warns_on_inactive_toggle_row() {
+        let mut app = test_app(default_bindings());
+        // The seeded session is Detached, so the list has an Inactive toggle row.
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::InactiveToggle))
+            .expect("inactive toggle row");
+        assert!(app.selected_session().is_none());
+
+        app.new_companion_terminal();
+
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Warning);
+        assert!(app.status.text().contains("Select an agent first"));
+        assert!(
+            app.engine.companion_terminals.is_empty(),
+            "no terminal should be spawned from a non-agent row",
+        );
+    }
+
+    /// `new-terminal-for-project` opens the chooser with the `ProjectTerminal`
+    /// intent even while an agent is selected; confirming a project spawns a
+    /// PROJECT-owned terminal.
+    #[test]
+    fn new_terminal_for_project_opens_chooser_and_spawns_project_terminal() {
+        let mut app = test_app(default_bindings());
+        // An agent is selected (default fixture selects the session row's index).
+        app.selected_left = 1;
+
+        app.execute_command("new-terminal-for-project")
+            .expect("open project chooser");
+
+        match &app.prompt {
+            PromptState::PickProject { intent, .. } => {
+                assert_eq!(*intent, ProjectChooserIntent::ProjectTerminal);
+            }
+            other => panic!("expected PickProject prompt, got {other:?}"),
+        }
+
+        // Select the (only) project and confirm.
+        if let PromptState::PickProject { list, .. } = &mut app.prompt {
+            list.selected = 0;
+        }
+        app.confirm_project_chooser_selection()
+            .expect("confirm spawns project terminal");
+
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+        let owner = app
+            .engine
+            .companion_terminals
+            .values()
+            .next()
+            .map(|t| t.owner.clone())
+            .expect("one terminal");
+        assert!(
+            matches!(owner, dux_core::model::TerminalOwner::Project(_)),
+            "the spawned terminal must be project-owned, got {owner:?}",
+        );
+    }
+
+    #[test]
+    fn new_companion_terminal_spawns_when_session_selected() {
+        let mut app = test_app(default_bindings());
+
+        app.new_companion_terminal();
+
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+        assert!(app.active_terminal_id.is_some());
+        assert_eq!(app.session_surface, SessionSurface::Terminal);
+        assert_eq!(app.focus, FocusPane::Center);
+    }
+
+    /// TUI terminal spawn routes through the shared core creator, so every
+    /// terminal gets a DISTINCT monotonic `sort_order` (not a hardcoded `1`,
+    /// which would leave the default drag order at the mercy of `HashMap`
+    /// iteration order) and the canonical "Terminal N" identity label.
+    #[test]
+    fn tui_terminal_spawn_stamps_distinct_sort_order_and_identity_label() {
+        let mut app = test_app(default_bindings());
+
+        app.new_companion_terminal();
+        app.new_companion_terminal();
+
+        assert_eq!(app.engine.companion_terminals.len(), 2);
+        let mut orders: Vec<u64> = app
+            .engine
+            .companion_terminals
+            .values()
+            .map(|t| t.sort_order)
+            .collect();
+        orders.sort_unstable();
+        assert_eq!(
+            orders,
+            vec![1, 2],
+            "each spawned terminal must get a distinct, monotonic sort_order",
+        );
+        let mut labels: Vec<String> = app
+            .engine
+            .companion_terminals
+            .values()
+            .map(|t| t.label.clone())
+            .collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec!["Terminal 1".to_string(), "Terminal 2".to_string()],
+            "each terminal must carry the canonical Terminal N identity label",
+        );
+    }
+
+    /// The journey: the user runs `new-standalone-agent` from the palette with
+    /// nothing selected and no project in sight, and lands in the folder
+    /// browser. The browser is the SAME one adding a project uses; what differs
+    /// is that picking a folder here goes nowhere near the add-project
+    /// validator, which rejects exactly the plain folder that is the ordinary
+    /// case for a standalone agent.
+    #[test]
+    fn new_standalone_agent_command_opens_the_folder_browser_in_pick_a_folder_mode() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions.clear();
+        app.engine.projects.clear();
+
+        app.execute_command("new-standalone-agent")
+            .expect("should open the name step");
+        assert_in_the_standalone_name_step(&app, "palette");
+        use_existing_folder(&mut app);
+
+        match &app.prompt {
+            PromptState::BrowseProjects { purpose, .. } => {
+                assert_eq!(*purpose, crate::app::BrowsePurpose::StandaloneAgent);
+            }
+            other => panic!("expected the folder browser, got {other:?}"),
+        }
+    }
+
+    /// From the name step, move to its button and press it: the folder browser
+    /// for a folder the user already has.
+    fn use_existing_folder(app: &mut App) {
+        for _ in 0..2 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+                .expect("the focus key must be handled");
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+    }
+
+    /// Inside the project chooser, with the search idle, both keys fire:
+    /// nothing is typing, so the letter is a command like every other row key.
+    #[test]
+    fn the_idle_project_chooser_starts_a_standalone_agent_on_either_key() {
+        for key in [
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.execute_command("new-agent")
+                .expect("the chooser must open");
+            assert!(matches!(app.prompt, PromptState::PickProject { .. }));
+
+            app.handle_key(key).expect("the key must be handled");
+
+            assert_in_the_standalone_name_step(&app, &format!("{key:?}"));
+        }
+    }
+
+    /// The same modal also asks which project to manage, which one a pull
+    /// request is in, and which one to open a terminal in. "Start a standalone
+    /// agent instead" answers none of those, so the key is inert and the
+    /// chooser stays open.
+    #[test]
+    fn the_standalone_key_is_inert_in_the_choosers_other_intents() {
+        for intent in [
+            ProjectChooserIntent::Manage,
+            ProjectChooserIntent::FromPrReference,
+            ProjectChooserIntent::ProjectTerminal,
+        ] {
+            for key in [
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ] {
+                let mut app = test_app(default_bindings());
+                app.open_project_chooser(intent);
+
+                app.handle_key(key).expect("the key must be handled");
+
+                match &app.prompt {
+                    PromptState::PickProject {
+                        intent: still_open, ..
+                    } => assert_eq!(*still_open, intent, "{key:?}"),
+                    other => {
+                        panic!(
+                            "{intent:?} with {key:?} must stay on its own question, got {other:?}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// With the search engaged the letter belongs to the filter, and the chord
+    /// is what still reaches dux. This is the whole reason the action carries
+    /// two keys.
+    #[test]
+    fn the_searching_project_chooser_types_the_letter_and_fires_on_the_chord() {
+        let mut app = test_app(default_bindings());
+        app.execute_command("new-agent")
+            .expect("the chooser must open");
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .expect("search engages");
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+            .expect("the letter types");
+
+        match &app.prompt {
+            PromptState::PickProject { list, .. } => {
+                assert_eq!(
+                    list.filter.text, "s",
+                    "the letter must land in the filter, not start an agent"
+                );
+            }
+            other => panic!("expected the chooser to still be open, got {other:?}"),
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+            .expect("the chord must be handled");
+
+        assert_in_the_standalone_name_step(&app, "searching chooser");
+    }
+
+    /// The new key must not have taken the chooser's own confirm with it: the
+    /// highlighted project is still what Enter picks.
+    #[test]
+    fn the_project_chooser_confirm_key_still_picks_the_highlighted_project() {
+        let mut app = test_app(default_bindings());
+        app.execute_command("new-agent")
+            .expect("the chooser must open");
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+
+        assert!(
+            !matches!(app.prompt, PromptState::BrowseProjects { .. }),
+            "confirming a project must never land in the standalone folder browser"
+        );
+        assert!(
+            !matches!(app.prompt, PromptState::PickProject { .. }),
+            "the chooser must have closed onto the project it picked"
+        );
+    }
+
+    /// The key opens the new-folder name step with its field focused, so a name
+    /// typed straight after the key lands whole.
+    #[test]
+    fn a_name_typed_straight_after_the_standalone_key_lands_whole() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default = false;
+        app.focus = FocusPane::Left;
+
+        for ch in "stui-chosen".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .expect("the key must be handled");
+        }
+
+        match &app.prompt {
+            PromptState::NameStandaloneAgent { input, .. } => assert_eq!(input.text, "tui-chosen"),
+            other => panic!("expected the standalone name step, got {other:?}"),
+        }
+    }
+
+    /// The typed path reaches the same engine plan the navigated one does, so
+    /// the shared refusals (an occupied folder here) answer both identically.
+    #[test]
+    fn a_typed_standalone_path_goes_through_the_shared_refusals() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(folder.path().to_string_lossy().to_string()),
+        );
+
+        app.open_standalone_agent_browser();
+        type_path_and_confirm(&mut app, folder.path());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "the shared refusal must be reported: {}",
+            app.status.text()
+        );
+        assert!(
+            app.status.text().contains("already working in"),
+            "the refusal must be the shared occupied-folder one, got: {}",
+            app.status.text()
+        );
+        assert!(
+            !app.engine.is_in_flight(&InFlightKey::CreateAgent),
+            "a refused create must not have dispatched anything"
+        );
+    }
+
+    /// The title the open name prompt would create, or a panic naming what is
+    /// open instead. Asks the same function the confirm key asks, so the two
+    /// cannot answer differently.
+    fn planned_standalone_title(app: &App) -> String {
+        match app
+            .planned_standalone_agent_create()
+            .expect("the name prompt must be open")
+            .expect("the plan must be accepted")
+            .0
+        {
+            dux_core::worker::CreateAgentRequest::Standalone { title, .. } => title,
+            other => panic!("expected a standalone create, got {other:?}"),
+        }
+    }
+
+    /// An empty field is the ordinary case: the agent is named after the
+    /// folder, converted into a valid agent name, exactly as the web dialog's
+    /// placeholder promises.
+    #[test]
+    fn an_empty_standalone_name_creates_the_agent_named_after_the_folder() {
+        let mut app = test_app(default_bindings());
+        let parent = tempfile::tempdir().expect("folder");
+        let folder = parent.path().join("My Notes");
+        std::fs::create_dir(&folder).expect("named folder");
+
+        pick_standalone_folder(&mut app, &folder);
+        assert_eq!(planned_standalone_title(&app), "My-Notes");
+
+        // The name, then the provider question, left on the default.
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+        assert_eq!(planned_standalone_title(&app), "My-Notes");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "confirming must close the prompt"
+        );
+        assert!(
+            app.engine.is_in_flight(&InFlightKey::CreateAgent),
+            "confirming must have dispatched the create: {}",
+            app.status.text()
+        );
+    }
+
+    /// No branch is created here, but the field is the New agent prompt's: a
+    /// space types a dash and a character a name cannot hold is refused. The
+    /// one invalid name it lets through mid-typing, a trailing slash, keeps
+    /// the prompt open with the refusal, as the New agent prompt does.
+    #[test]
+    fn a_typed_standalone_agent_name_follows_the_agent_name_rules() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+
+        pick_standalone_folder(&mut app, folder.path());
+        for ch in "notes for q3?/".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+                .expect("the letter must type into the field");
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+        assert!(
+            matches!(app.prompt, PromptState::NameStandaloneAgent { .. }),
+            "an invalid name keeps the prompt open"
+        );
+        assert_eq!(
+            app.status.text(),
+            dux_core::git::invalid_agent_name_refusal("notes-for-q3/").plain()
+        );
+
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+            .expect("the backspace must be handled");
+        assert_eq!(planned_standalone_title(&app), "notes-for-q3");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+        assert!(
+            matches!(app.prompt, PromptState::ChangeAgentProvider(_)),
+            "a valid name moves on to the provider question"
+        );
+    }
+
+    /// The one-agent-per-folder refusal still runs on submit, and it is the
+    /// engine's, shared with the web. The name step stays open on it with what
+    /// was typed, so nothing the user entered is lost to the refusal.
+    #[test]
+    fn confirming_a_folder_that_already_hosts_an_agent_is_refused() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+        let occupied = folder.path().to_string_lossy().to_string();
+        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(occupied.clone()),
+        );
+
+        pick_standalone_folder(&mut app, folder.path());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+
+        assert!(
+            matches!(app.prompt, PromptState::NameStandaloneAgent { .. }),
+            "the refusal must keep the name step open: {:?}",
+            app.prompt
+        );
+        assert_eq!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Error,
+            "the refusal must be reported: {}",
+            app.status.text()
+        );
+        assert!(
+            app.status.text().contains("already working in"),
+            "the refusal must be the shared occupied-folder one, got: {}",
+            app.status.text()
+        );
+        assert!(
+            !app.engine.is_in_flight(&InFlightKey::CreateAgent),
+            "a refused create must not have dispatched anything"
+        );
+    }
+
+    /// Escape abandons the creation the way the web dialog's Cancel does: no
+    /// agent, nothing written into the folder, and the workspace back.
+    #[test]
+    fn escaping_the_standalone_name_prompt_creates_nothing() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+        let before: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+
+        pick_standalone_folder(&mut app, folder.path());
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("the close key must be handled");
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "escape must return to the workspace"
+        );
+        assert!(
+            !app.engine.is_in_flight(&InFlightKey::CreateAgent),
+            "escape must not create an agent"
+        );
+        let after: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+        assert_eq!(before, after, "escape must not touch the folder");
+    }
+
+    /// Every entry point ends in the same prompt: the palette command, both
+    /// agents-pane keys and the project chooser's chord reach the folder
+    /// browser, and picking there asks for a name.
+    #[test]
+    fn every_standalone_entry_point_ends_in_the_name_prompt() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut palette = test_app(default_bindings());
+        palette
+            .execute_command("new-standalone-agent")
+            .expect("the palette command must open the browser");
+        use_existing_folder(&mut palette);
+        aim_and_pick(&mut palette, folder.path());
+        assert!(
+            matches!(palette.prompt, PromptState::NameStandaloneAgent { .. }),
+            "the palette command must reach the name prompt"
+        );
+
+        for key in [
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = test_app(default_bindings());
+            app.focus = FocusPane::Left;
+            app.handle_key(key).expect("the key must be handled");
+            use_existing_folder(&mut app);
+            aim_and_pick(&mut app, folder.path());
+            assert!(
+                matches!(app.prompt, PromptState::NameStandaloneAgent { .. }),
+                "{key:?} must reach the name prompt"
+            );
+        }
+
+        // And the way out of the "New agent in project" chooser, for someone
+        // who is already there and finds that no project fits. The chord is
+        // the key that works there whether or not the search is engaged.
+        let mut chooser = test_app(default_bindings());
+        chooser
+            .execute_command("new-agent")
+            .expect("the chooser must open");
+        chooser
+            .handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+            .expect("the chord must be handled");
+        use_existing_folder(&mut chooser);
+        aim_and_pick(&mut chooser, folder.path());
+        assert!(
+            matches!(chooser.prompt, PromptState::NameStandaloneAgent { .. }),
+            "the project chooser must reach the name prompt too"
+        );
+    }
+
+    /// The journey: the user runs `new-standalone-terminal` from the palette with
+    /// nothing selected and no project in sight. A terminal opens, owned by
+    /// nothing, and it becomes the surface they are typing into.
+    #[test]
+    fn new_standalone_terminal_command_opens_a_terminal_owned_by_nothing() {
+        let mut app = test_app(default_bindings());
+        // Nothing selected, and the command still works: that is the whole point
+        // of the kind (the agent and project commands both refuse here).
+        app.engine.sessions.clear();
+        app.engine.projects.clear();
+
+        app.execute_command("new-standalone-terminal")
+            .expect("should spawn a standalone terminal");
+
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+        let terminal = app.engine.companion_terminals.values().next().unwrap();
+        assert_eq!(terminal.owner, dux_core::model::TerminalOwner::Standalone);
+        assert!(app.active_terminal_id.is_some());
+        assert_eq!(app.focus, FocusPane::Center);
+        // The lifetime it promises has to be the one dux keeps: shutdown closes
+        // every terminal, so a message saying nothing but the user closes it
+        // would be wrong on the one event that always happens.
+        assert!(
+            app.status.text().contains("dux shuts down"),
+            "the status must name every way the terminal ends; got {:?}",
+            app.status.text()
+        );
+    }
+
+    /// The "open in the OS" actions resolve their path from the picker's own
+    /// selection, not from the fullscreen VIEWER: with the picker open and a run
+    /// highlighted they must not report "No startup command log is selected."
+    #[test]
+    fn the_open_actions_resolve_the_pickers_own_selection() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::StartupCommandLogs(startup_command_logs_prompt());
+        assert!(
+            app.startup_log_viewer.is_none(),
+            "the picker is the only surface open, which is the bug's setup"
+        );
+
+        app.select_startup_command_log(1);
+
+        assert_eq!(
+            app.selected_startup_command_log_path(),
+            Some(PathBuf::from("/tmp/install.log")),
+            "the picker's highlighted run is what the open actions act on"
+        );
+        assert_eq!(
+            app.selected_startup_command_log_path()
+                .as_deref()
+                .and_then(std::path::Path::parent),
+            Some(std::path::Path::new("/tmp")),
+            "and the folder action reaches its directory"
+        );
+    }
+
+    /// The viewer keeps answering when it is the surface that is open, so the
+    /// fix adds the picker rather than swapping one surface for the other.
+    #[test]
+    fn the_open_actions_still_resolve_the_viewers_path_when_no_picker_is_open() {
+        let mut app = test_app(default_bindings());
+        app.startup_log_viewer = Some(StartupLogViewer {
+            scope_label: "project \"demo\"".to_string(),
+            path: Some(PathBuf::from("/tmp/viewer.log")),
+            display_name: "viewer.log".to_string(),
+            content: String::new(),
+            scroll_offset: 0,
+            wrap_width: 0,
+            wrapped: Vec::new(),
+            search: TextInput::new(),
+            searching: false,
+            return_to: None,
+        });
+
+        assert_eq!(
+            app.selected_startup_command_log_path(),
+            Some(PathBuf::from("/tmp/viewer.log"))
+        );
+    }
+
+    /// The fullscreen viewer is kept, promoted from the picker for full-screen
+    /// reading of whichever run is selected.
+    #[test]
+    fn the_picker_promotes_the_selected_run_to_the_fullscreen_viewer() {
+        let mut app = test_app(default_bindings());
+        let (older, _) = seed_two_startup_runs(&app);
+        app.open_startup_command_logs().expect("open logs");
+        drain_until(&mut app, "startup command logs picker to open", |app| {
+            matches!(app.prompt, PromptState::StartupCommandLogs(_))
+        });
+        tap(&mut app, KeyCode::Down);
+        drain_until(&mut app, "older startup log preview", |app| {
+            startup_logs_prompt(app).content == "old log"
+        });
+
+        tap(&mut app, KeyCode::Enter);
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "promoting closes the picker"
+        );
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::StartupLog);
+        let viewer = app.startup_log_viewer.as_ref().expect("log viewer");
+        assert_eq!(viewer.display_name, older);
+        assert_eq!(
+            viewer.content, "old log",
+            "the viewer shows the run the picker had selected, not the newest"
+        );
+    }
+
+    /// An empty scope opens nothing. It reports through the same keyed status
+    /// API every other outcome of this load reports through.
+    #[test]
+    fn a_scope_with_no_runs_reports_instead_of_opening_an_empty_picker() {
+        let mut app = test_app(default_bindings());
+
+        app.open_startup_command_logs().expect("open logs");
+        drain_until(&mut app, "empty startup command logs status", |app| {
+            app.status.message().contains("No startup command")
+        });
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "an empty picker is not a useful surface"
+        );
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+        assert!(
+            app.status.message().contains("No startup command"),
+            "the empty case is reported, not silent: {:?}",
+            app.status.message()
+        );
+    }
+
+    #[test]
+    fn closing_the_selected_terminal_row_leaves_the_cursor_off_it() {
+        let mut app = test_app(default_bindings());
+        add_terminal(
+            &mut app,
+            "term-1",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+        app.focus = FocusPane::Left;
+        app.reselect_left_terminal("term-1");
+
+        app.do_delete_terminal("term-1");
+
+        assert!(
+            !app.engine.companion_terminals.contains_key("term-1"),
+            "the terminal is closed"
+        );
+        assert!(
+            !app.left_rows
+                .contains(&LeftRow::Terminal("term-1".to_string()))
+        );
+        assert_eq!(app.selected_terminal_row(), None);
+    }
+
+    #[test]
+    fn change_default_provider_rejects_current_selection_without_mutating_config() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.defaults.provider = "codex".to_string();
+
+        app.open_change_default_provider_prompt();
+        match &mut app.prompt {
+            PromptState::ChangeDefaultProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|option| option.is_current)
+                    .expect("current option present");
+            }
+            other => panic!("expected change-default-provider prompt, got {other:?}"),
+        }
+
+        app.apply_change_default_provider();
+
+        assert_eq!(app.engine.config.defaults.provider, "codex");
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.status
+                .text()
+                .contains("is already the global default provider")
+        );
+    }
+
+    /// The close gesture on the agent's FIRST tab confirms like any other, and
+    /// the confirmation names the tab that will take the session slot.
+    #[test]
+    fn close_gesture_on_the_first_tab_confirms_and_names_its_successor() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        insert_extra_tab(&mut app, &session_id, "tab-1");
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("a session row");
+        app.set_focused_tab(&session_id, &slot_tab);
+
+        app.close_focused_tab_prompt();
+
+        assert!(
+            matches!(
+                &app.prompt,
+                PromptState::ConfirmCloseTab {
+                    tab_id,
+                    promoted_label: Some(label),
+                    focus,
+                    ..
+                } if tab_id == &slot_tab
+                    // Both tabs run codex here, so the successor wears the
+                    // strip's own disambiguating suffix: "Codex" would name
+                    // either pill, "Codex 2" names the one taking over.
+                    && label == "Codex 2"
+                    && matches!(focus, ConfirmFocus::Cancel)
+            ),
+            "the first tab confirms and names its successor, got {:?}",
+            app.prompt
+        );
+    }
+
+    /// An agent's ONLY tab still cannot be closed: the engine refuses it, so
+    /// the gesture says so on the status line rather than raising a
+    /// confirmation for something that cannot happen.
+    #[test]
+    fn close_gesture_on_the_only_tab_refuses_on_the_status_line() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        let worktree = std::path::PathBuf::from(
+            &app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        app.engine
+            .providers
+            .insert(TabId::new(slot_tab.clone()), spawn_test_provider(&worktree));
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("a session row");
+        app.set_focused_tab(&session_id, &slot_tab);
+
+        app.close_focused_tab_prompt();
+
+        assert!(matches!(app.prompt, PromptState::None), "no dialog opens");
+        let status = app
+            .status
+            .most_recent_tui()
+            .map_or_default(|(_, text)| text);
+        assert!(
+            status == dux_core::agent_tabs::ONLY_TAB_CLOSE_REFUSAL,
+            "the refusal is the one core-owned sentence, verbatim: {status}"
+        );
+        assert!(
+            app.engine.providers.contains_key(TabIdRef::new(&slot_tab)),
+            "the tab's PTY must survive the refused gesture"
+        );
+    }
+
+    /// The close gesture on an EXTRA tab opens the destructive confirmation,
+    /// focused on Cancel.
+    #[test]
+    fn close_gesture_on_an_extra_tab_still_confirms() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let tab_id = "tab-1".to_string();
+        insert_extra_tab(&mut app, &session_id, &tab_id);
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("a session row");
+        app.set_focused_tab(&session_id, &tab_id);
+
+        app.close_focused_tab_prompt();
+
+        assert!(matches!(
+            &app.prompt,
+            PromptState::ConfirmCloseTab { tab_id: t, focus, .. }
+                if t == "tab-1" && matches!(focus, ConfirmFocus::Cancel)
+        ));
+    }
+
+    #[test]
+    fn kill_running_lists_live_extra_tab_and_keeps_its_row() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let worktree = std::path::PathBuf::from(
+            &app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        let tab_id = "tab-1".to_string();
+        insert_extra_tab(&mut app, &session_id, &tab_id);
+        app.engine
+            .providers
+            .insert(TabId::new(tab_id.clone()), spawn_test_provider(&worktree));
+
+        let snapshot = app.running_runtime_snapshot();
+        assert!(
+            snapshot
+                .iter()
+                .any(|r| r.id == RuntimeTargetId::Tab(tab_id.clone())),
+            "a live extra tab should be a killable runtime"
+        );
+
+        let (agents, _terminals, _already_gone) =
+            app.kill_runtime_targets(&[RuntimeTargetId::Tab(tab_id.clone())]);
+        assert_eq!(agents, 1, "killing the extra tab counts as an agent kill");
+        assert!(
+            !app.engine.providers.contains_key(TabIdRef::new(&tab_id)),
+            "killing an extra tab stops its process"
+        );
+        assert!(
+            app.engine.agent_tabs.contains_key(TabIdRef::new(&tab_id)),
+            "killing an extra tab keeps its row (it becomes dormant)"
+        );
+    }
+
+    #[test]
+    fn name_new_agent_printable_does_not_edit_field_while_checkbox_focused() {
+        // A focused checkbox draws no caret, so a keystroke there must not
+        // silently append to the (unfocused) name field.
+        for focus in [
+            NameNewAgentFocus::RandomizedNameCheckbox,
+            NameNewAgentFocus::CopyChangesCheckbox,
+        ] {
+            let mut app = test_app(default_bindings());
+            app.prompt = name_new_agent_prompt_with_focus(&app, focus);
+
+            app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
+                .unwrap();
+
+            match &app.prompt {
+                PromptState::NameNewAgent {
+                    input,
+                    focus: current,
+                    ..
+                } => {
+                    assert_eq!(input.text, "agent", "printable must not edit the field");
+                    assert_eq!(*current, focus, "printable must not move focus");
+                }
+                other => panic!("expected NameNewAgent, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_create_the_engine_refuses_as_already_running_keeps_the_question_of_the_one_running() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let request = |name: &str| CreateAgentRequest::PullRequest {
+            project: project.clone(),
+            host: "github.com".to_string(),
+            owner_repo: "octo/hello".to_string(),
+            number: 42,
+            title: "Fix".to_string(),
+            state: "OPEN".to_string(),
+            head_branch: "pr-head".to_string(),
+            custom_name: Some(name.to_string()),
+            use_existing_branch: false,
+            review_copy: ReviewCopyConsent::default(),
+            ask_id: None,
+            agents: Vec::new(),
+            cloned: None,
+        };
+        app.dispatch_create_agent_request(request("first"), "Creating first".to_string())
+            .unwrap();
+        let (key, _) = app.pull_request_create.clone().expect("the first is armed");
+
+        // The engine allows one create at a time and refuses this one.
+        app.dispatch_create_agent_request(request("second"), "Creating second".to_string())
+            .unwrap();
+        let Some((still, CreateAgentRequest::PullRequest { custom_name, .. })) =
+            &app.pull_request_create
+        else {
+            panic!(
+                "the first create's question was lost: {:?}",
+                app.pull_request_create
+            );
+        };
+        assert_eq!(*still, key);
+        assert_eq!(custom_name.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn name_new_agent_space_toggles_focused_checkbox_and_types_in_the_field() {
+        let mut app = test_app(default_bindings());
+        app.prompt = name_new_agent_prompt_with_focus(&app, NameNewAgentFocus::CopyChangesCheckbox);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                copy_changes,
+                ..
+            } => {
+                assert!(*copy_changes, "Space should toggle the focused checkbox");
+                assert_eq!(input.text, "agent", "Space must not reach the field");
+            }
+            other => panic!("expected NameNewAgent, got {other:?}"),
+        }
+
+        app.prompt = name_new_agent_prompt_with_focus(&app, NameNewAgentFocus::Input);
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::NameNewAgent { input, .. } => {
+                assert_eq!(
+                    input.text, "agent ",
+                    "Space should type when the field owns focus"
+                );
+            }
+            other => panic!("expected NameNewAgent, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn name_new_agent_movement_keys_navigate_while_a_checkbox_has_focus() {
+        // With both checkboxes present the walk is
+        // Input → Randomized → Copy → Input, and its mirror backwards. None of
+        // these keys may edit the field or change a checkbox value.
+        let cases = [
+            (
+                KeyCode::Char('l'),
+                NameNewAgentFocus::RandomizedNameCheckbox,
+                NameNewAgentFocus::CopyChangesCheckbox,
+            ),
+            (
+                KeyCode::Right,
+                NameNewAgentFocus::RandomizedNameCheckbox,
+                NameNewAgentFocus::CopyChangesCheckbox,
+            ),
+            (
+                KeyCode::Char('h'),
+                NameNewAgentFocus::CopyChangesCheckbox,
+                NameNewAgentFocus::RandomizedNameCheckbox,
+            ),
+            (
+                KeyCode::Left,
+                NameNewAgentFocus::CopyChangesCheckbox,
+                NameNewAgentFocus::RandomizedNameCheckbox,
+            ),
+        ];
+
+        for (code, from, expected) in cases {
+            let mut app = test_app(default_bindings());
+            app.prompt = name_new_agent_prompt_with_focus(&app, from);
+
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .unwrap();
+
+            match &app.prompt {
+                PromptState::NameNewAgent {
+                    input,
+                    focus,
+                    randomize_name,
+                    copy_changes,
+                    ..
+                } => {
+                    assert_eq!(*focus, expected, "{code:?} from {from:?} should navigate");
+                    assert!(!*randomize_name, "{code:?} must not change a value");
+                    assert!(!*copy_changes, "{code:?} must not change a value");
+                    assert_eq!(input.text, "agent", "{code:?} must not edit the field");
+                }
+                other => panic!("expected NameNewAgent, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_pr_modal_opens_with_no_project_and_asks_for_none() {
+        let mut app = test_app(default_bindings());
+        // The command is gated on gh being usable; that gate has its own tests.
+        // What is being checked here is what opens once it passes.
+        app.engine.github_integration_enabled = true;
+        app.engine.gh_status = dux_core::model::GhStatus::Available;
+        app.open_new_agent_from_pr_prompt();
+        match &app.prompt {
+            PromptState::PullRequestInput { project, focus, .. } => {
+                assert!(
+                    project.is_none(),
+                    "the global command must not bake a project into the modal"
+                );
+                assert_eq!(*focus, crate::app::PullRequestInputFocus::Input);
+            }
+            other => panic!("expected the PR modal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_incomplete_answer_does_not_claim_there_is_no_checkout() {
+        let mut app = test_app(default_bindings());
+        app.apply_pull_request_reference_resolution(
+            "acme/widget#7".to_string(),
+            "acme/widget",
+            Ok(dux_core::pr_reference::ReferenceResolution {
+                matches: Vec::new(),
+                uninspected: vec![dux_core::pr_reference::UninspectedProject {
+                    name: "mirror".to_string(),
+                    reason: dux_core::pr_reference::Uninspectable::HostNotAllowed,
+                }],
+            }),
+            None,
+            None,
+        );
+
+        let status = app.status.text();
+        assert!(
+            status.contains("could not check every project"),
+            "the one project that mattered may be exactly the one dux could not read: {status}"
+        );
+        assert!(
+            status.contains("host dux may not ask about"),
+            "and it must say why: {status}"
+        );
+        let lowered = status.to_ascii_lowercase();
+        assert!(
+            !lowered.contains("clone") && !lowered.contains("download"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn no_matching_project_offers_the_clone_and_keeps_the_picker_for_when_it_cannot() {
+        // No offer is possible (no number, a host dux may not ask): the
+        // message names the repository and the picker opens.
+        let mut app = test_app(default_bindings());
+        app.apply_pull_request_reference_resolution(
+            "https://github.com/acme/unknown/pull/3".to_string(),
+            "github.com/acme/unknown",
+            Ok(resolved(Vec::new())),
+            None,
+            None,
+        );
+        assert_eq!(
+            app.status.text(),
+            "No project in dux is a checkout of github.com/acme/unknown. Choose a project that \
+             already has it, or add one from a directory on disk."
+        );
+        assert!(
+            matches!(
+                app.prompt,
+                PromptState::PickProject {
+                    intent: ProjectChooserIntent::FromPrReference,
+                    ..
+                }
+            ),
+            "the picker is offered so the user can point at a checkout they have, got {:?}",
+            app.prompt
+        );
+
+        // An offer was possible but the lookup failed: the same message with
+        // the lookup's own sentence, and the picker.
+        let mut app = test_app(default_bindings());
+        app.apply_pull_request_reference_resolution(
+            "https://github.com/acme/unknown/pull/3".to_string(),
+            "github.com/acme/unknown",
+            Ok(resolved(Vec::new())),
+            None,
+            Some("Failed to resolve PR #3 from acme/unknown: not found".to_string()),
+        );
+        assert_eq!(
+            app.status.text(),
+            "No project in dux is a checkout of github.com/acme/unknown. Choose a project that \
+             already has it, or add one from a directory on disk. dux could not look the pull \
+             request up to offer a clone: Failed to resolve PR #3 from acme/unknown: not found"
+        );
+        assert!(matches!(
+            app.prompt,
+            PromptState::PickProject {
+                intent: ProjectChooserIntent::FromPrReference,
+                ..
+            }
+        ));
+
+        // An offer: the form opens in place of the message and the picker,
+        // with projects and with none.
+        let start = tempdir().expect("start folder");
+        let mut app = app_with_start_folder(start.path());
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        let form = pr_form(&app);
+        assert_eq!(
+            form.body().plain(),
+            "github.com/acme/widget isn't a dux project yet. dux will clone it, add it as a \
+             project, and create the agent from pull request #3."
+        );
+        assert!(form.has_projects);
+
+        let mut app = app_with_start_folder(start.path());
+        app.engine.projects.clear();
+        open_pr_clone_form(
+            &mut app,
+            pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            ),
+        );
+        assert!(!pr_form(&app).has_projects);
+
+        // Some projects could not be checked: the incomplete wording.
+        let mut app = app_with_start_folder(start.path());
+        app.apply_pull_request_reference_resolution(
+            PR_REFERENCE.to_string(),
+            "github.com/acme/widget",
+            Ok(dux_core::pr_reference::ReferenceResolution {
+                matches: Vec::new(),
+                uninspected: vec![dux_core::pr_reference::UninspectedProject {
+                    name: "stale".to_string(),
+                    reason: dux_core::pr_reference::Uninspectable::AddressUnreadable,
+                }],
+            }),
+            Some(pr_offer(
+                "fix-docs",
+                dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+            )),
+            None,
+        );
+        assert_eq!(
+            pr_form(&app).body().plain(),
+            "dux could not find a checked project for github.com/acme/widget. dux could not \
+             check every project (1 has an address dux could not read), so one of them may \
+             already be a checkout of it. dux will clone it, add it as a project, and create \
+             the agent from pull request #3."
+        );
+    }
+
+    fn pick_project_state(app: &App) -> (bool, String, usize, usize) {
+        let PromptState::PickProject { entries, list, .. } = &app.prompt else {
+            panic!("expected the project chooser, got {:?}", app.prompt);
+        };
+        (
+            list.searching,
+            list.filter.text.clone(),
+            list.selected,
+            list.visible_indices(entries, pick_project_matches).len(),
+        )
+    }
+
+    #[test]
+    fn pick_project_search_moves_picks_and_escapes_in_one_press() {
+        let mut app = pick_project_app();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        let (searching, filter, selected, visible) = pick_project_state(&app);
+        assert!(searching && filter == "beta" && selected == 0);
+        assert_eq!(visible, 2, "the query must actually narrow the list");
+
+        // The movement keys walk the FILTERED results while search is on.
+        tap(&mut app, KeyCode::Down);
+        let (_, _, selected, _) = pick_project_state(&app);
+        assert_eq!(selected, 1, "Down must move through the filtered results");
+        tap(&mut app, KeyCode::Up);
+        let (_, _, selected, _) = pick_project_state(&app);
+        assert_eq!(selected, 0, "Up must move through the filtered results");
+
+        // One close key leaves search AND clears the query, in the same press,
+        // and the modal stays open showing everything.
+        tap(&mut app, KeyCode::Esc);
+        let (searching, filter, _, visible) = pick_project_state(&app);
+        assert!(!searching, "the first close key leaves search mode");
+        assert!(filter.is_empty(), "and clears the query in the same press");
+        assert_eq!(visible, 3, "so every row is visible again");
+
+        // The second one closes.
+        tap(&mut app, KeyCode::Esc);
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn pick_project_confirm_picks_the_highlighted_row_while_searching() {
+        let mut app = pick_project_app();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        tap(&mut app, KeyCode::Down);
+        tap(&mut app, KeyCode::Enter);
+        assert!(
+            !matches!(app.prompt, PromptState::PickProject { .. }),
+            "the confirm key must pick the highlighted row, not merely end search"
+        );
+    }
+    fn clipboard_fail(_: &str) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!("linux clipboard unavailable"))
     }
 }
