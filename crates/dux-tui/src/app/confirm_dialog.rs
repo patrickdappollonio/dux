@@ -4709,4 +4709,108 @@ mod tests {
         "ConfirmKillRunning",
         "PendingMacroDelete",
     ];
+    #[test]
+    fn rename_checkbox_click_toggles_it_and_moves_focus_there() {
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::RenameSession {
+            session_id: "session-1".to_string(),
+            input: TextInput::with_text("agent".to_string()),
+            rename_branch: false,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+        install_rename_overlay(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 26, 12));
+
+        match &app.prompt {
+            PromptState::RenameSession {
+                rename_branch,
+                focus,
+                ..
+            } => {
+                assert!(*rename_branch, "a click should toggle the checkbox");
+                assert_eq!(
+                    *focus,
+                    RenameSessionFocus::RenameBranchCheckbox,
+                    "a click should move focus onto what it acted on"
+                );
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+
+        // Clicking back into the field returns focus to it.
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 26, 10));
+
+        match &app.prompt {
+            PromptState::RenameSession { focus, .. } => {
+                assert_eq!(*focus, RenameSessionFocus::Input);
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mouse_click_rename_checkbox_toggles_branch_rename() {
+        let mut app = test_app(default_bindings());
+        let sid = app.engine.sessions[0].id.clone();
+        app.prompt = PromptState::RenameSession {
+            session_id: sid,
+            input: TextInput::with_text("rename me".to_string()),
+            rename_branch: false,
+            focus: RenameSessionFocus::Input,
+            branch_named: true,
+            open_pr: None,
+            pushed: false,
+        };
+        install_rename_overlay(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 12));
+
+        match &app.prompt {
+            PromptState::RenameSession { rename_branch, .. } => assert!(*rename_branch),
+            other => panic!("expected rename prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mouse_click_name_prompt_checkbox_toggles_randomized_name() {
+        let mut app = test_app(default_bindings());
+        let project = app.selected_project().cloned().expect("selected project");
+        app.begin_new_agent_for_project(project);
+        complete_create_agent_branch_inspection(&mut app, "main", "main");
+        install_name_new_agent_overlay(&mut app);
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 12));
+
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                randomize_name,
+                randomized_name,
+                focus,
+                ..
+            } => {
+                assert!(*randomize_name);
+                assert_eq!(*focus, NameNewAgentFocus::RandomizedNameCheckbox);
+                assert_ne!(input.text, "");
+                assert_eq!(randomized_name.as_deref(), Some(input.text.as_str()));
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    fn install_name_new_agent_overlay(app: &mut App) {
+        app.overlay_layout.active = OverlayMouseLayout::NameNewAgent {
+            input: Rect::new(24, 10, 30, 1),
+            checkbox: Some(OverlayCheckbox {
+                id: OverlayCheckboxId::NameNewAgentRandomizedPetName,
+                rect: Rect::new(24, 12, 34, 2),
+            }),
+            copy_checkbox: None,
+            review_copy_checkbox: None,
+        };
+    }
 }
