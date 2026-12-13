@@ -2599,13 +2599,19 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::app::{BrowsePurpose, TermGridPos, TerminalSelection};
+    use crate::app::test_support::*;
+    use crate::app::{BrowsePurpose, NameNewAgentFocus, TermGridPos, TerminalSelection};
     use crate::config::DuxPaths;
     use crate::model::{AgentSession, ProjectBranchStatus, SessionStatus};
+    use crate::pty::PtyClient;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dux_core::agent_job::CreateJobRegistries;
+    use dux_core::engine::InFlightKey;
+    use dux_core::ids::TabId;
     use dux_core::process_sessions::SpawnGate;
     use dux_core::term_identity::TerminalIdentity;
     use dux_core::worker::AgentLaunchRequest;
+    use dux_core::worker::ResolvedPullRequest;
     use std::collections::BTreeMap;
 
     /// An agent detaching is a fact about the workspace: a browser is
@@ -5707,6 +5713,592 @@ mod tests {
         assert!(
             status_chip_names(&app).contains(&project_name),
             "the project the save stopped for is a chip: {text}"
+        );
+    }
+    /// When the engine's own apply of a reload fails (a reload with deferred
+    /// commands), it keeps the new config: the view follows it, the pending
+    /// reload resolves as an apply that failed rather than a refused file,
+    /// and both surfaces read that the new settings are in force. A plain
+    /// reload failure (the file was refused) leaves the view alone, unsaved
+    /// resize included.
+    #[test]
+    fn an_adopted_reload_moves_the_view_and_a_refused_one_leaves_it() {
+        use dux_core::engine::EventReaction;
+        let mut app = test_app(default_bindings());
+        assert_ne!(app.left_width_pct, 37);
+        app.engine.config.ui.left_width_pct = 37;
+        app.engine.config.ui.show_changes_pane = false;
+        // Clients that asked for these two reloads wait on their records.
+        let ask_for_a_reload = |app: &mut App, id: &str| {
+            app.engine
+                .open_operation(id, dux_core::operations::OperationKind::ConfigReload);
+            app.engine
+                .operations
+                .await_reload(id, dux_core::engine::ReloadSlot::Now);
+            app.engine.operations.reload_closed();
+        };
+        let record_of = |app: &App, id: &str| {
+            app.engine
+                .operations
+                .peek(id, std::time::Instant::now())
+                .expect("the record is kept")
+        };
+        ask_for_a_reload(&mut app, "refused-reload");
+        app.apply_reaction(EventReaction::OpenConfigReloadFailedModal(
+            "the file is not valid TOML".to_string(),
+        ));
+        assert_ne!(app.left_width_pct, 37, "a refused reload adopts nothing");
+        let refused = record_of(&app, "refused-reload");
+        assert_eq!(refused.state, dux_core::operations::OperationState::Failed);
+        assert_eq!(
+            refused.message,
+            "Config reload failed: the file is not valid TOML"
+        );
+        app.prompt = PromptState::None;
+        ask_for_a_reload(&mut app, "adopted-reload");
+        let mut before = app.engine.config.clone();
+        before.ui.left_width_pct = 20;
+        before.ui.show_changes_pane = true;
+        while app.engine.worker_rx.try_recv().is_ok() {}
+        app.apply_reaction(EventReaction::ConfigAdopted {
+            github_was_enabled: before.ui.github_integration,
+            before: Box::new(before),
+            error: "the session database could not be read".to_string(),
+        });
+        assert_eq!(app.left_width_pct, 37);
+        assert!(app.panes.right_hidden);
+        assert!(
+            !matches!(app.prompt, PromptState::ConfigReloadFailed { .. }),
+            "the config was not refused"
+        );
+        let said = std::iter::from_fn(|| app.engine.worker_rx.try_recv().ok())
+            .find_map(|event| match event {
+                dux_core::worker::WorkerEvent::PollerStatus(status) => Some(status),
+                _ => None,
+            })
+            .expect("the outcome rides the lane both surfaces drain");
+        assert!(said.message.contains("in force"), "{}", said.message);
+        assert!(
+            said.message.contains("session database"),
+            "{}",
+            said.message
+        );
+        let adopted = record_of(&app, "adopted-reload");
+        assert_eq!(adopted.state, dux_core::operations::OperationState::Partial);
+        assert!(
+            adopted.message.contains("session database"),
+            "{}",
+            adopted.message
+        );
+    }
+
+    /// The name prompt the save leads to is not opened over a pane taking
+    /// keystrokes.
+    #[test]
+    fn the_name_prompt_after_the_save_does_not_open_over_an_interactive_pane() {
+        let mut app = test_app(default_bindings());
+        inspect_and_hold_the_save(&mut app);
+        app.input_target = InputTarget::Agent;
+
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        assert!(matches!(app.prompt, PromptState::None), "{:?}", app.prompt);
+        let said: Vec<String> = app
+            .status
+            .snapshot()
+            .into_iter()
+            .map(|status| status.message)
+            .collect();
+        assert!(
+            said.iter()
+                .any(|message| message.contains("a pane is taking your keystrokes")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn imported_managed_worktree_is_tracked_for_resume_fallback() {
+        let mut app = test_app(default_bindings());
+        let worktree = app
+            .engine
+            .paths
+            .worktrees_root
+            .join("demo")
+            .join("imported");
+        std::fs::create_dir_all(&worktree).expect("imported worktree");
+        let session = AgentSession {
+            id: "imported-session".to_string(),
+            slot_tab_id: "imported-session-slot".to_string(),
+            provider: ProviderKind::from_str("codex"),
+            title: Some("imported".to_string()),
+            started_providers: vec!["codex".to_string()],
+            desired_running: true,
+            auto_reopen_enabled: true,
+            status: SessionStatus::Active,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Managed(
+                dux_core::model::ManagedWorkspace {
+                    project_id: app.engine.projects[0].id.clone(),
+                    project_path: Some(app.engine.projects[0].path.clone()),
+                    source_branch: "main".to_string(),
+                    branch_name: "main".to_string(),
+                    initial_branch: "main".to_string(),
+                    branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                    worktree_path: worktree.to_string_lossy().to_string(),
+                },
+            ),
+        };
+        let args = vec!["-c".to_string(), "sleep 1".to_string()];
+        let client = PtyClient::spawn("/bin/sh", &args, &worktree, 24, 80, 1_000)
+            .expect("spawn imported agent");
+
+        let request = app.agent_launch_request(
+            session.clone(),
+            dux_core::model::ConversationStart::Resume,
+            AgentLaunchKind::Create {
+                birth_identity: None,
+                status_message: "imported".to_string().into(),
+                status_warns: false,
+                status_notes: None,
+                pull_request_pin: None,
+                repo_path: app.engine.projects[0].path.clone(),
+                owns_worktree: false,
+                startup_result: None,
+                status_op_id: String::new(),
+            },
+        );
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::AgentLaunchReady(Box::new(
+                crate::app::AgentLaunchReadyData {
+                    request,
+                    client,
+                    spawn_ticket: None,
+                },
+            )))
+            .unwrap();
+        app.drain_events();
+
+        assert!(
+            app.engine
+                .resume_fallback_candidates
+                .contains_key(session.slot_tab_id())
+        );
+        assert_eq!(
+            app.engine
+                .sessions
+                .iter()
+                .find(|candidate| candidate.id == session.id)
+                .and_then(|candidate| candidate.title.as_deref()),
+            Some("imported")
+        );
+    }
+
+    #[test]
+    fn resolved_pull_request_prefills_name_prompt_with_head_branch() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(ResolvedPullRequest {
+                    project,
+                    host: "github.com".to_string(),
+                    owner_repo: "octocat/Hello-World".to_string(),
+                    number: 42,
+                    title: "Fix issue".to_string(),
+                    state: "OPEN".to_string(),
+                    head_ref_name: "feature/pr-42".to_string(),
+                    custom_name: None,
+                    review_copy: ReviewCopyConsent::default(),
+                    ask_id: None,
+                    project_remote: None,
+                }),
+                status_op_id: None,
+            })
+            .expect("send PR resolution");
+        app.drain_events();
+
+        match &app.prompt {
+            PromptState::NameNewAgent { input, request, .. } => {
+                assert_eq!(input.text, "feature/pr-42");
+                match request {
+                    CreateAgentRequest::PullRequest {
+                        number,
+                        head_branch,
+                        custom_name,
+                        ..
+                    } => {
+                        assert_eq!(*number, 42);
+                        assert_eq!(head_branch, "feature/pr-42");
+                        assert_eq!(custom_name.as_deref(), Some("feature/pr-42"));
+                    }
+                    other => panic!("expected PullRequest request, got {other:?}"),
+                }
+            }
+            other => panic!("expected name-new-agent prompt, got {other:?}"),
+        }
+    }
+
+    /// A pull request's head branch is somebody else's text. The name the
+    /// prompt seeds (visible and editable) drops the bidi controls that would
+    /// redraw the dialog around it, while the head branch the create looks up
+    /// keeps its exact bytes.
+    #[test]
+    fn a_pull_request_head_branch_seeds_the_name_without_bidi_controls() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let crafted = "feat\u{202E}txt.exe";
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(ResolvedPullRequest {
+                    project,
+                    host: "github.com".to_string(),
+                    owner_repo: "octocat/Hello-World".to_string(),
+                    number: 42,
+                    title: "Fix issue".to_string(),
+                    state: "OPEN".to_string(),
+                    head_ref_name: crafted.to_string(),
+                    custom_name: None,
+                    review_copy: ReviewCopyConsent::default(),
+                    ask_id: None,
+                    project_remote: None,
+                }),
+                status_op_id: None,
+            })
+            .expect("send PR resolution");
+        app.drain_events();
+
+        let PromptState::NameNewAgent { input, request, .. } = &app.prompt else {
+            panic!("expected name-new-agent prompt, got {:?}", app.prompt);
+        };
+        assert_eq!(input.text, "feattxt.exe");
+        let CreateAgentRequest::PullRequest {
+            head_branch,
+            custom_name,
+            ..
+        } = request
+        else {
+            panic!("expected PullRequest request, got {request:?}");
+        };
+        assert_eq!(head_branch, crafted, "the lookup keeps the exact ref");
+        assert_eq!(custom_name.as_deref(), Some("feattxt.exe"));
+    }
+
+    /// A lookup that answers after the user asked for another one opens nothing:
+    /// only the answer to the lookup still awaited is theirs to act on.
+    #[test]
+    fn a_stale_pull_request_lookup_does_not_open_its_prompt() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let first = register_pr_lookup_op(&mut app, &project.name);
+        register_pr_lookup_op(&mut app, &project.name);
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(resolved_pull_request(&project, 41, "feature/first")),
+                status_op_id: Some(first),
+            })
+            .expect("send the stale resolution");
+        app.drain_events();
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the stale lookup must not open its prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    #[test]
+    fn pr_lookup_success_clears_its_keyed_busy_and_opens_prompt() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op_id = register_pr_lookup_op(&mut app, &project.name);
+
+        // The keyed busy is on the line until the lookup completes.
+        let snap = app.status.snapshot();
+        assert!(
+            snap.iter()
+                .any(|s| s.key.as_deref() == Some(op_id.as_str()) && s.tone == "busy"),
+            "the PR-lookup busy must be keyed by the op id while pending: {snap:?}"
+        );
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Ok(ResolvedPullRequest {
+                    project,
+                    host: "github.com".to_string(),
+                    owner_repo: "octocat/Hello-World".to_string(),
+                    number: 42,
+                    title: "Fix issue".to_string(),
+                    state: "OPEN".to_string(),
+                    head_ref_name: "feature/pr-42".to_string(),
+                    custom_name: None,
+                    review_copy: ReviewCopyConsent::default(),
+                    ask_id: None,
+                    project_remote: None,
+                }),
+                status_op_id: Some(op_id.clone()),
+            })
+            .expect("send PR resolution");
+        app.drain_events();
+
+        assert!(matches!(app.prompt, PromptState::NameNewAgent { .. }));
+        assert!(!app.pending_pr_lookup_ops.contains_key(&op_id));
+        let snap = app.status.snapshot();
+        assert!(
+            !snap
+                .iter()
+                .any(|s| s.key.as_deref() == Some(op_id.as_str())),
+            "the PR-lookup keyed busy must be cleared on success: {snap:?}"
+        );
+        // The visible final is the name-prompt confirmation (an anonymous info).
+        assert_eq!(
+            app.status.most_recent_tui().map(|(_, m)| m),
+            Some("Resolved PR #42: Fix issue. Confirm or edit the branch name.".to_string())
+        );
+    }
+
+    #[test]
+    fn pr_lookup_failure_clears_its_keyed_busy_and_shows_error() {
+        let mut app = test_app(default_bindings());
+        let project_name = app.engine.projects[0].name.clone();
+        let op_id = register_pr_lookup_op(&mut app, &project_name);
+
+        app.engine
+            .worker_tx
+            .send(WorkerEvent::PullRequestResolved {
+                result: Err("gh pr view failed".into()),
+                status_op_id: Some(op_id.clone()),
+            })
+            .expect("send PR failure");
+        app.drain_events();
+
+        assert!(!app.pending_pr_lookup_ops.contains_key(&op_id));
+        let snap = app.status.snapshot();
+        assert!(
+            !snap
+                .iter()
+                .any(|s| s.key.as_deref() == Some(op_id.as_str())),
+            "the PR-lookup keyed busy must be cleared on failure: {snap:?}"
+        );
+        assert_eq!(
+            app.status.most_recent_tui(),
+            Some((
+                crate::statusline::StatusTone::Error,
+                "gh pr view failed".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn resume_fallback_skipped_when_the_pty_left_readable_text() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        // Spawn a process that leaves readable text on screen before exiting.
+        // This simulates a real agent session that ran and then exited normally.
+        let args = vec!["-c".to_string(), "seq 1 30".to_string()];
+        let client =
+            PtyClient::spawn("/bin/sh", &args, worktree, 24, 80, 1_000).expect("spawn with output");
+        app.engine
+            .providers
+            .insert(TabId::new(slot_tab.clone()), client);
+        app.engine
+            .mark_session_status(&session_id, SessionStatus::Active);
+        app.engine
+            .resume_fallback_candidates
+            .insert(TabId::new(slot_tab.clone()), std::time::Instant::now());
+        app.selected_left = 1;
+        app.session_surface = SessionSurface::Agent;
+
+        // Wait for the process to produce output and exit.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drain_until(&mut app, "session to detach", |app| {
+            app.engine.sessions[0].status == SessionStatus::Detached
+        });
+
+        // The PTY left readable text behind, so the provider spoke and the
+        // fallback must NOT trigger. The session should be detached.
+        assert_eq!(app.engine.sessions[0].status, SessionStatus::Detached);
+        assert!(
+            !app.engine
+                .resume_fallback_candidates
+                .contains_key(TabIdRef::new(&slot_tab)),
+            "candidate should have been removed even when skipped"
+        );
+    }
+
+    #[test]
+    fn resume_fallback_triggers_when_the_run_left_nothing_readable() {
+        let mut app = test_app(default_bindings());
+        // Override the "codex" provider to use /bin/sh so the fallback spawn
+        // works on CI where codex is not installed.
+        app.engine.config.providers.commands.insert(
+            "codex".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "/bin/sh".to_string(),
+                ..Default::default()
+            },
+        );
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        // Spawn a process that writes only control codes and blanks before
+        // exiting, the way a CLI that came up and gave up at once does. Nothing
+        // readable is left on screen, so there is nothing to resume and nothing
+        // to quote: the fallback triggers.
+        let args = vec![
+            "-c".to_string(),
+            "printf '\\033[?1049h\\033[2J\\033[H  \\n\\033[?25l'".to_string(),
+        ];
+        let client =
+            PtyClient::spawn("/bin/sh", &args, worktree, 24, 80, 1_000).expect("spawn silent run");
+        app.engine
+            .providers
+            .insert(TabId::new(slot_tab.clone()), client);
+        app.engine
+            .mark_session_status(&session_id, SessionStatus::Active);
+        app.engine
+            .resume_fallback_candidates
+            .insert(TabId::new(slot_tab.clone()), std::time::Instant::now());
+        app.selected_left = 1;
+        app.session_surface = SessionSurface::Agent;
+
+        // Wait for the process to produce its one line and exit.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drain_until(&mut app, "resume fallback relaunch", |app| {
+            app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
+                && !app
+                    .engine
+                    .is_in_flight(&InFlightKey::AgentLaunch(TabId::new(slot_tab.clone())))
+                && app.status.text().contains("No prior session to resume")
+        });
+
+        // Bytes arrived but no words did, so the fallback triggers.
+        assert!(
+            app.engine.providers.contains_key(TabIdRef::new(&slot_tab)),
+            "provider should still be present after fallback retry"
+        );
+        assert_eq!(app.engine.sessions[0].status, SessionStatus::Active);
+        assert!(
+            app.status.text().contains("No prior session to resume"),
+            "status should inform user about fallback: {:?}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn a_pull_request_create_refused_for_a_review_copy_waits_for_the_box_before_it_is_sent_again() {
+        let mut app = test_app(default_bindings());
+        app.pull_request_create = Some((
+            "op-9".to_string(),
+            CreateAgentRequest::PullRequest {
+                project: app.engine.projects[0].clone(),
+                host: "github.com".to_string(),
+                owner_repo: "octo/hello".to_string(),
+                number: 42,
+                title: "Fix".to_string(),
+                state: "OPEN".to_string(),
+                head_branch: "pr-head".to_string(),
+                custom_name: Some("pr-head".to_string()),
+                use_existing_branch: false,
+                review_copy: ReviewCopyConsent::default(),
+                ask_id: None,
+                agents: Vec::new(),
+                cloned: None,
+            },
+        ));
+        let ask = dux_core::status_text::StatusAsk::ReviewCopy(Box::new(
+            dux_core::status_text::ReviewCopyAsk {
+                warned: "diverged:pr-head-review".to_string(),
+                warning: vec![dux_core::prose::ProseSegment::Text(
+                    "Pushes would land on the copy.".to_string(),
+                )],
+                request: None,
+                by_flag: false,
+                project_id: None,
+                pull_request: None,
+            },
+        ));
+        let refusal = |key: &str| {
+            dux_core::engine::EventReaction::Status(dux_core::engine::StatusUpdate::keyed(
+                key,
+                dux_core::statusline::StatusTone::Error,
+                dux_core::status_text::StatusText::plain("Pushes would land on the copy.")
+                    .with_ask(ask.clone()),
+            ))
+        };
+
+        // A question put to another create (a browser's, the command line's)
+        // is not this prompt's: it shows as the refusal it is.
+        app.apply_reaction(refusal("op-other"));
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(app.status.most_recent_tui().is_some());
+
+        // This create's spinner is retired by its question.
+        app.status.set(
+            std::time::Instant::now(),
+            Some("op-9".to_string()),
+            dux_core::statusline::StatusTone::Busy,
+            "Creating a new agent worktree...".to_string(),
+        );
+        app.status.clear("op-other", None);
+        app.apply_reaction(refusal("op-9"));
+
+        // The prompt is back with the typed name, and the status line did not
+        // take the sentence.
+        match &app.prompt {
+            PromptState::NameNewAgent {
+                input,
+                review_copy: Some(question),
+                focus,
+                ..
+            } => {
+                assert_eq!(input.text, "pr-head");
+                assert!(!question.agreed, "the box starts unticked");
+                assert_eq!(*focus, NameNewAgentFocus::ReviewCopyCheckbox);
+            }
+            other => panic!("expected the name prompt with the question, got {other:?}"),
+        }
+        assert!(app.status.most_recent_tui().is_none());
+
+        // Confirming with the box unticked sends nothing.
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::NameNewAgent { .. }));
+        assert!(app.pull_request_create.is_none(), "nothing was sent");
+
+        // Ticking it and confirming sends the agreement the warning was for.
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(app.prompt, PromptState::None));
+        let Some((_, CreateAgentRequest::PullRequest { review_copy, .. })) =
+            &app.pull_request_create
+        else {
+            panic!("the create was sent: {:?}", app.pull_request_create);
+        };
+        assert_eq!(
+            *review_copy,
+            dux_core::worker::ReviewCopyConsent::Warned("diverged:pr-head-review".to_string())
         );
     }
 }
