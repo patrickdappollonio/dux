@@ -3678,7 +3678,12 @@ impl EngineService {
                 }
                 EngineRequest::ReadRawConfig(reply) => self.raw_reads.read(&engine.config, reply),
                 EngineRequest::Shutdown(reply) => {
-                    // Trip the teardown flag first so any PTY forwarders exit promptly.
+                    // Refuse every later request at once, so its asker hears it was
+                    // never sent instead of waiting out the wind-down for no answer,
+                    // and `is_stopped` holds by the time the shutdown is acknowledged.
+                    self.req_rx.close();
+                    // Trip the teardown flag before the wind-down so any PTY forwarders
+                    // exit promptly.
                     self.shutdown_flag
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     // SIGTERM the children and mark the agents Detached. Handled here

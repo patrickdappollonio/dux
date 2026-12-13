@@ -976,17 +976,8 @@ pub(crate) enum RemovalPlace {
 }
 
 /// The final when a standalone agent's processes still run in (or under) the
-/// folder being removed: dux never ends them, so the folder is kept. `None` when
-/// none run. Blocking.
-#[cfg(test)]
-pub(crate) fn standalone_processes_keep(
-    registry: &crate::process_sessions::AgentProcessRegistry,
-    folder: &str,
-) -> Option<crate::prose::Prose> {
-    standalone_processes_keep_in(registry, folder, RemovalPlace::Worktree)
-}
-
-/// [`standalone_processes_keep`], worded for `place`.
+/// folder being removed, worded for `place`: dux never ends them, so the folder
+/// is kept. `None` when none run. Blocking.
 pub(crate) fn standalone_processes_keep_in(
     registry: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,

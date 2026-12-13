@@ -36,14 +36,17 @@ function Broken(): never {
 
 async function failAChunk(): Promise<typeof import("@/lib/authGate")> {
   const gate = await import("@/lib/authGate")
+  const check = vi.spyOn(gate, "confirmedSameDux")
   const { ChunkBoundary } = await import("./ChunkBoundary")
   render(
     <ChunkBoundary area="pane">
       <Broken />
     </ChunkBoundary>,
   )
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
-  for (let i = 0; i < 10; i++) await Promise.resolve()
+  expect(check).toHaveBeenCalledTimes(1)
+  // The boundary chained its reload decision onto this promise first, so that
+  // decision has run by the time this await resumes.
+  await check.mock.results[0]!.value
   return gate
 }
 

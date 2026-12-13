@@ -514,8 +514,12 @@ fn standalone_processes_keep_in_worktree_and_subfolder_names_both_places() {
         &sub,
     );
 
-    let prose = super::events::standalone_processes_keep(&registry, wt.to_str().unwrap())
-        .expect("standalone processes must keep worktree");
+    let prose = super::events::standalone_processes_keep_in(
+        &registry,
+        wt.to_str().unwrap(),
+        super::events::RemovalPlace::Worktree,
+    )
+    .expect("standalone processes must keep worktree");
     let _ = child_root.kill();
     let _ = child_root.wait();
     let _ = child_sub.kill();
