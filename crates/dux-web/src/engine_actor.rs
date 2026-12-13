@@ -8724,6 +8724,71 @@ mod tests {
         assert!(cleared.contains(&Some(key.clone())), "{cleared:?}");
     }
 
+    /// A browser's delete that passes its look reaches browsers as one delete
+    /// busy and one ending under its key, with the terminal UI draining every
+    /// worker event: the web layer starts one delete per look, because the
+    /// look's answer is consumed the first time it is processed.
+    #[test]
+    fn a_looked_delete_reaches_browsers_as_one_busy_and_one_ending() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut statuses = handle.subscribe_status();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let look = browser_deletes_s2(&mut engine, &mut svc);
+
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        let delete_key = loop {
+            assert!(
+                Instant::now() < deadline,
+                "the delete never ended: {seen:?}"
+            );
+            if let Ok(event) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                let reaction = engine.process_worker_event(event);
+                svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+            }
+            for removal in engine.reap_terminating_ptys().removals {
+                let _ = engine.dispatch_deferred_worktree_removal(removal);
+            }
+            while let Ok(status) = statuses.try_recv() {
+                seen.push(status);
+            }
+            let ended = seen.iter().find(|status| {
+                status.tone != "busy"
+                    && status.key.is_some()
+                    && status.key.as_deref() != Some(&look)
+            });
+            if let Some(ended) = ended {
+                break ended.key.clone().unwrap();
+            }
+        };
+        // A late duplicate would arrive with the events still queued.
+        while let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+        {
+            let reaction = engine.process_worker_event(event);
+            svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+        }
+        while let Ok(status) = statuses.try_recv() {
+            seen.push(status);
+        }
+
+        let delete: Vec<_> = seen
+            .iter()
+            .filter(|status| status.key.as_deref() != Some(look.as_str()))
+            .collect();
+        assert_eq!(delete.len(), 2, "{delete:?}");
+        assert_eq!(delete[0].tone, "busy", "{delete:?}");
+        assert_eq!(delete[0].key.as_deref(), Some(delete_key.as_str()));
+        assert_ne!(delete[1].tone, "busy", "{delete:?}");
+        assert_eq!(delete[1].key.as_deref(), Some(delete_key.as_str()));
+    }
+
     /// An agent whose own look is still pending when its project's removal
     /// settles it has that look withdrawn from browsers too.
     #[test]
