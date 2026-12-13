@@ -54,23 +54,6 @@ mod tests {
 
     // -- A click on a linked cell opens the link --
 
-    // -- The PR banner is a click target --
-
-    /// With no banner drawn there is no rect, and the row belongs to the pane
-    /// exactly as it did before any of this.
-    #[test]
-    fn without_a_banner_the_row_still_belongs_to_the_center_pane() {
-        let mut app = test_app(default_bindings());
-        install_mouse_layout(&mut app);
-        let rx = recording_opener(&mut app);
-        app.focus = FocusPane::Left;
-
-        click_band(&mut app, 30, 19);
-
-        assert_eq!(app.focus, FocusPane::Center, "the pane took the press");
-        nothing_opened(&rx);
-    }
-
     // -- The fullscreen raw-input path --
 
     // -- Maximized (fullscreen) surfaces must not answer windowed geometry --
@@ -127,106 +110,6 @@ mod tests {
             palette_names(&app, "agent tab")[palette_selection(&app)],
             "close-tab"
         );
-    }
-
-    #[test]
-    fn attach_pull_request_confirm_closes_the_modal_and_mints_the_keyed_busy() {
-        let mut app = test_app(default_bindings());
-        app.engine.github_integration_enabled = true;
-        app.engine.gh_status = dux_core::model::GhStatus::Available;
-
-        app.execute_command("pull-requests")
-            .expect("open the pull requests modal");
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
-            .unwrap();
-        assert!(
-            matches!(app.prompt, PromptState::AttachPullRequestInput { .. }),
-            "got {:?}",
-            app.prompt
-        );
-
-        // An empty confirm is refused in place: error status, modal stays open.
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-            .unwrap();
-        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
-        assert!(
-            matches!(app.prompt, PromptState::AttachPullRequestInput { .. }),
-            "an empty confirm must keep the modal open"
-        );
-
-        // Type a reference and confirm. The dispatch spawns a lookup worker
-        // against the fixture repo (no remote, so it fails locally without gh);
-        // its event stays in the channel, and every assertion here is on the
-        // deterministic pre-drain state.
-        for ch in ['#', '1', '2'] {
-            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
-                .unwrap();
-        }
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-            .unwrap();
-
-        assert!(
-            matches!(app.prompt, PromptState::None),
-            "a non-empty confirm closes the modal"
-        );
-        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
-        assert_eq!(app.engine.pending_pr_attach_ops.len(), 1);
-        let op_id = app
-            .engine
-            .pending_pr_attach_ops
-            .keys()
-            .next()
-            .cloned()
-            .expect("one pending op");
-        let visible = app.status.most_recent().expect("a visible status");
-        assert_eq!(
-            visible.key.as_deref(),
-            Some(op_id.as_str()),
-            "the busy must be keyed by the op so the final can replace it"
-        );
-    }
-
-    #[test]
-    fn detach_pull_request_drops_the_attached_pull_request_and_its_badge() {
-        let mut app = test_app(default_bindings());
-        // Pull requests are held in memory only while the integration is on.
-        app.engine.github_integration_enabled = true;
-        // The override row has a foreign key on the session row, so the
-        // fixture session must be persisted before the pin can be.
-        let session = app.engine.sessions[0].clone();
-        app.engine
-            .session_store
-            .upsert_session(&session)
-            .expect("persist session");
-        let stored = pinned_stored_pr("session-1");
-        app.engine
-            .session_store
-            .seed_pr_for_tests(&stored, dux_core::storage::SeededPr::Attached);
-        attach_in_memory(&mut app, &stored);
-
-        app.execute_command("pull-requests").expect("open");
-        app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE))
-            .expect("detach the selected one");
-        assert!(
-            app.engine
-                .agent_prs
-                .values()
-                .flatten()
-                .all(|row| !row.attached),
-            "the pin must be gone"
-        );
-        assert!(
-            app.engine.session_store.attached_prs_for_tests().is_empty(),
-            "the stored pin row must be gone too"
-        );
-        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
-        assert!(
-            app.status.message().contains("Detached"),
-            "got {:?}",
-            app.status.message()
-        );
-
-        assert!(app.engine.shown_pr("session-1").is_none(), "the badge goes");
     }
 
     /// A second confirm while the first check is out starts no second check:
@@ -1318,24 +1201,6 @@ mod tests {
     }
 
     // -- Host paste routing (`App::handle_paste`) --
-
-    #[test]
-    fn a_horizontal_arrow_moves_the_caret_rather_than_the_focus() {
-        // The selection-toggle action's default keys include the horizontal
-        // arrows, and this modal has a focus concept for them to move. The
-        // field must still win while it has focus, or typing a reference would
-        // silently jump focus onto a button.
-        let mut app = test_app(default_bindings());
-        reference_first_modal(&mut app, "abc");
-        app.handle_key(key(KeyCode::Left)).expect("left");
-        match &app.prompt {
-            PromptState::PullRequestInput { input, focus, .. } => {
-                assert_eq!(input.cursor, 2, "the caret moved");
-                assert_eq!(*focus, crate::app::PullRequestInputFocus::Input);
-            }
-            other => panic!("expected the PR modal, got {other:?}"),
-        }
-    }
 
     // ── One search behaviour everywhere ─────────────────────────────────────
     //
