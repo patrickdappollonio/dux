@@ -1810,8 +1810,6 @@ impl App {
             }
         }
     }
-
-    // -- Terminal text selection helpers --
 }
 
 /// Flip the delete dialog's folder box, where it is offered.

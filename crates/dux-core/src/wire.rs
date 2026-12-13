@@ -4427,7 +4427,7 @@ impl Engine {
                     }
                 };
                 let resolved_name = custom_name.clone().unwrap_or_default();
-                // Busy copy mirrors the TUI's PR create message (input.rs
+                // Busy copy mirrors the TUI's PR create message (sessions.rs
                 // NameNewAgent confirm, PullRequest arm).
                 let busy_message = crate::status_text![
                     "Creating a new agent worktree ",

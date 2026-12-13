@@ -19212,6 +19212,16 @@ mod tests {
         );
     }
 
+    // ── One search behaviour everywhere ─────────────────────────────────────
+    //
+    // Type to filter, the movement keys walk the filtered results, the confirm
+    // key acts on the highlighted one, the close key leaves search and clears
+    // the query in the same press, and a second close key shuts the modal.
+    //
+    // Every test below drives real keys through `handle_key` rather than
+    // poking the prompt, because the bug class these guard is a key falling
+    // through the wrong branch.
+
     fn pick_project_state(app: &App) -> (bool, String, usize, usize) {
         let PromptState::PickProject { entries, list, .. } = &app.prompt else {
             panic!("expected the project chooser, got {:?}", app.prompt);

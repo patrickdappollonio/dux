@@ -6,7 +6,7 @@ import { LF } from "@/lib/termkeys"
 /** Minimum CSS px movement between mousedown and mouseup to treat a gesture as a drag rather than a click. */
 export const DRAG_THRESHOLD_PX = 4
 
-/** xterm `scrollSensitivity` for local scrollback, matching `MOUSE_WHEEL_LINES` in `crates/dux-tui/src/app/input.rs`. */
+/** xterm `scrollSensitivity` for local scrollback, matching `MOUSE_WHEEL_LINES` in `crates/dux-tui/src/app/mouse_events.rs`. */
 export const WHEEL_SCROLL_SENSITIVITY = 3
 
 /** Replay-wait cover poll interval (ms); polls visible time (`lib/visibleClock.ts`) instead of `setTimeout`. */

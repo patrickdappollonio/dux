@@ -1536,6 +1536,13 @@ mod tests {
         );
     }
 
+    // -- Maximized (fullscreen) surfaces must not answer windowed geometry --
+    //
+    // These tests deliberately RENDER into a `TestBackend` instead of using
+    // `install_mouse_layout`. The synthetic fixture records no tab regions at
+    // all and hand-picks divider columns, so it cannot reproduce the bug:
+    // the stale rects only exist because a real frame recorded them.
+
     /// A tab strip an agent row drew leaves no clickable rects once a project
     /// terminal row is selected: a click where the pills used to be reaches the
     /// terminal's pane instead of being swallowed.
