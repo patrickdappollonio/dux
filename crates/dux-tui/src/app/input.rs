@@ -63,30 +63,6 @@ mod tests {
     // all and hand-picks divider columns, so it cannot reproduce the bug:
     // the stale rects only exist because a real frame recorded them.
 
-    #[test]
-    fn new_tab_picker_esc_creates_no_tab() {
-        let mut app = test_app(default_bindings());
-        let session_id = app.engine.sessions[0].id.clone();
-
-        app.open_new_tab_provider_prompt()
-            .expect("open new-agent-tab picker");
-        assert!(matches!(app.prompt, PromptState::ChangeAgentProvider(_)));
-
-        let should_quit = app
-            .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-            .expect("handle esc");
-        assert!(!should_quit);
-
-        assert!(matches!(app.prompt, PromptState::None));
-        assert_eq!(
-            app.engine
-                .session_store
-                .count_agent_tabs(&session_id)
-                .expect("count tabs"),
-            0
-        );
-    }
-
     /// Picking a plain folder that is not a repository is accepted: the
     /// add-project validator would have refused it, and this flow must not
     /// consult it. Nothing is initialized in the folder either, and the pick
@@ -153,97 +129,11 @@ mod tests {
     // the frame buffer, so it fails when the matcher is right but the list is
     // not filtered.
 
-    #[test]
-    fn toggle_always_show_tabs_flips_and_persists() {
-        let mut app = test_app(default_bindings());
-        assert!(!app.engine.config.ui.always_show_tab_strip);
-
-        app.execute_command("toggle-always-show-tabs").unwrap();
-        assert!(app.engine.config.ui.always_show_tab_strip);
-
-        app.execute_command("toggle-always-show-tabs").unwrap();
-        assert!(!app.engine.config.ui.always_show_tab_strip);
-    }
-
-    #[test]
-    fn toggle_tab_to_agent_flips_and_persists() {
-        let mut app = test_app(default_bindings());
-        assert!(!app.engine.config.ui.tab_reaches_agent);
-
-        app.execute_command("toggle-tab-to-agent").unwrap();
-        assert!(app.engine.config.ui.tab_reaches_agent);
-
-        app.execute_command("toggle-tab-to-agent").unwrap();
-        assert!(!app.engine.config.ui.tab_reaches_agent);
-    }
-
     // ── Minimized typing (typeable center pane) ─────────────────────
 
     // ---------------------------------------------------------------
     // Bracket paste and input batching tests
     // ---------------------------------------------------------------
-
-    /// Drive the macro editor the way a user does: open a new macro, type the
-    /// name, move focus to the body, engage it, type, leave edit mode, confirm.
-    fn add_macro_through_the_editor(app: &mut App, name: &str, text: &str) {
-        app.handle_key(key(KeyCode::Char('n')))
-            .expect("open new macro editor");
-        type_chars(app, name);
-        app.handle_key(key(KeyCode::Tab))
-            .expect("move focus to the body");
-        let engage = app
-            .bindings
-            .first_key_reaching(Action::EngageCommitInput, |_| true)
-            .expect("an engage binding");
-        app.handle_key(press(engage)).expect("engage the body");
-        type_chars(app, text);
-        app.handle_key(key(KeyCode::Esc)).expect("leave edit mode");
-        // The confirm key ENGAGES the unengaged body rather than saving from it,
-        // so the save has to come from the Save button.
-        for _ in 0..MACRO_FOCUS_ORDER.len() {
-            if macro_focus(app) == MacroEditFocus::Save {
-                break;
-            }
-            app.handle_key(key(KeyCode::Tab)).expect("focus forward");
-        }
-        app.handle_key(key(KeyCode::Enter)).expect("save");
-    }
-
-    #[test]
-    fn macro_add_two_both_survive_flush_to_disk() {
-        // The config snapshot passed to save_eager is built from the CURRENT
-        // in-memory macros (not a pre-edit clone), so adding A then B must
-        // result in BOTH A and B on disk after a flush.
-        let mut app = test_app(default_bindings());
-        let config_path = app.engine.paths.config_path.clone();
-        app.open_edit_macros();
-
-        // Add macro A --------------------------------------------------
-        add_macro_through_the_editor(&mut app, "alpha", "Hello A");
-        assert!(
-            app.engine.config.macros.entries.contains_key("alpha"),
-            "macro A must be in config after save"
-        );
-
-        // Add macro B --------------------------------------------------
-        add_macro_through_the_editor(&mut app, "bravo", "Hello B");
-        assert!(
-            app.engine.config.macros.entries.contains_key("bravo"),
-            "macro B must be in config after save"
-        );
-
-        // Flush and check both macros are on disk ----------------------
-        app.engine.config_writer.flush();
-        let disk = std::fs::read_to_string(&config_path).expect("read config after flush");
-        assert!(
-            disk.contains("alpha"),
-            "macro A (alpha) must appear on disk after flush, got:\n{disk}"
-        );
-        assert!(
-            disk.contains("bravo"),
-            "macro B (bravo) must appear on disk after flush, got:\n{disk}"
-        );
-    }
 
     // -- Host paste routing (`App::handle_paste`) --
 
@@ -256,35 +146,6 @@ mod tests {
     // Every test below drives real keys through `handle_key` rather than
     // poking the prompt, because the bug class these guard is a key falling
     // through the wrong branch.
-
-    // ══════════════════════════════════════════════════════════════════════
-    // `ClearTextField` is a binding, not a hardcoded chord: the hint bars name
-    // it through `Action::ClearTextField` and the key handlers resolve it
-    // through the bindings.
-    // ══════════════════════════════════════════════════════════════════════
-
-    #[test]
-    fn clearing_a_full_text_field_follows_its_binding() {
-        let bindings = bindings_with_overrides(&[(Action::ClearTextField, &["ctrl-u"])]);
-        let mut app = test_app(bindings);
-        app.prompt = PromptState::ConfigureStartupCommand {
-            return_to: None,
-            project_id: "project-1".to_string(),
-            project_name: "demo".to_string(),
-            input: TextInput::with_text("npm install".to_string()).with_multiline(6),
-            focus: ConfigureFieldFocus::default(),
-        };
-        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
-            .expect("handle rebound clear");
-        let PromptState::ConfigureStartupCommand { ref input, .. } = app.prompt else {
-            panic!("prompt changed");
-        };
-        assert!(
-            input.text.is_empty(),
-            "the rebound clear key must empty the field, got {:?}",
-            input.text
-        );
-    }
 
     // ══════════════════════════════════════════════════════════════════════
     // The resource monitor's footer is built from

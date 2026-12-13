@@ -2310,4 +2310,51 @@ cyan = "#00ffff"
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
         app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), column, row));
     }
+    #[test]
+    fn new_tab_picker_esc_creates_no_tab() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+
+        app.open_new_tab_provider_prompt()
+            .expect("open new-agent-tab picker");
+        assert!(matches!(app.prompt, PromptState::ChangeAgentProvider(_)));
+
+        let should_quit = app
+            .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("handle esc");
+        assert!(!should_quit);
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            app.engine
+                .session_store
+                .count_agent_tabs(&session_id)
+                .expect("count tabs"),
+            0
+        );
+    }
+
+    #[test]
+    fn toggle_always_show_tabs_flips_and_persists() {
+        let mut app = test_app(default_bindings());
+        assert!(!app.engine.config.ui.always_show_tab_strip);
+
+        app.execute_command("toggle-always-show-tabs").unwrap();
+        assert!(app.engine.config.ui.always_show_tab_strip);
+
+        app.execute_command("toggle-always-show-tabs").unwrap();
+        assert!(!app.engine.config.ui.always_show_tab_strip);
+    }
+
+    #[test]
+    fn toggle_tab_to_agent_flips_and_persists() {
+        let mut app = test_app(default_bindings());
+        assert!(!app.engine.config.ui.tab_reaches_agent);
+
+        app.execute_command("toggle-tab-to-agent").unwrap();
+        assert!(app.engine.config.ui.tab_reaches_agent);
+
+        app.execute_command("toggle-tab-to-agent").unwrap();
+        assert!(!app.engine.config.ui.tab_reaches_agent);
+    }
 }
