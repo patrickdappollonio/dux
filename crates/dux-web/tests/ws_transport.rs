@@ -1897,6 +1897,84 @@ async fn rest_create_session_that_fails_answers_its_record_at_once() {
     );
 }
 
+/// A person creates an agent in a project whose leading branch and origin's copy have each
+/// moved on: the create succeeds, its record says where the agent started in a sentence, and
+/// the agent's folder holds origin's latest code while the project's own branch is untouched.
+#[tokio::test]
+async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest() {
+    let origin = tempfile::tempdir().unwrap();
+    let origin_path = origin.path().to_path_buf();
+    let other_clone = tempfile::tempdir().unwrap();
+    let other_path = other_clone.path().to_path_buf();
+    let (addr, tmp) = boot_for_create_agent_with(|engine, root| {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let ok = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .expect("spawn git")
+                .success();
+            assert!(ok, "git {args:?} failed in {}", dir.display());
+        };
+        git(&origin_path, &["init", "-q", "--bare", "-b", "main"]);
+        let remote = origin_path.to_string_lossy().into_owned();
+        git(root, &["remote", "add", "origin", &remote]);
+        git(root, &["push", "-q", "origin", "main"]);
+        std::fs::write(root.join("local.txt"), "local\n").expect("write file");
+        git(root, &["add", "local.txt"]);
+        git(root, &["commit", "-q", "-m", "local"]);
+        let other = other_path.clone();
+        git(&other, &["clone", "-q", &remote, "."]);
+        git(&other, &["config", "user.email", "t@example.com"]);
+        git(&other, &["config", "user.name", "t"]);
+        std::fs::write(other.join("origin.txt"), "origin\n").expect("write file");
+        git(&other, &["add", "origin.txt"]);
+        git(&other, &["commit", "-q", "-m", "origin"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+        engine.config.defaults.pull_before_creating_agent_by_default = true;
+    })
+    .await;
+
+    let record = created_and_followed(
+        addr,
+        None,
+        "/api/v1/sessions",
+        serde_json::json!({"kind": "new", "project_id": "p1", "name": "from-origin"}),
+    )
+    .await;
+
+    assert_eq!(record["state"], "succeeded", "{record}");
+    let message = record["message"].as_str().unwrap();
+    assert!(
+        message.contains("has 1 commit that origin lacks and origin has 1 commit that")
+            && message.contains("started from origin's latest"),
+        "the record says where the agent started: {message}"
+    );
+    assert!(!message.contains("hint:"), "no raw git advice: {message}");
+    let listing = dux_core::test_git::fixture_git()
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("spawn git");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    let folder = listing
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .find(|path| path.ends_with("from-origin"))
+        .unwrap_or_else(|| panic!("the agent has a folder: {listing}"))
+        .to_string();
+    assert!(std::path::Path::new(&folder).join("origin.txt").exists());
+    assert!(!std::path::Path::new(&folder).join("local.txt").exists());
+    assert!(
+        tmp.path().join("local.txt").exists(),
+        "the project keeps its own commit"
+    );
+    assert!(
+        !tmp.path().join("origin.txt").exists(),
+        "the project checkout did not move"
+    );
+}
+
 /// The from-PR create answers at once with the record that follows its lookup
 /// and then the create the lookup hands off to. The repository has no remote,
 /// so the lookup cannot resolve and the record ends on its failure.

@@ -1170,6 +1170,18 @@ fn pull_origin_branch(
     timeout: Option<std::time::Duration>,
     started_by: StartedBy,
 ) -> Result<()> {
+    let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)?;
+    fast_forward_checkout(repo_path, &incoming, guard)
+}
+
+/// Fetches `branch` from `origin` and answers the commit it fetched, read from this
+/// checkout's own `FETCH_HEAD`; see [`pull_origin_branch`] for why the refspec is full.
+fn fetch_branch_from_origin(
+    repo_path: &Path,
+    branch: &str,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+) -> Result<String> {
     let refspec = format!("refs/heads/{branch}");
     let output = network_git(
         repo_path,
@@ -1181,17 +1193,25 @@ fn pull_origin_branch(
     if !output.status.success() {
         return Err(git_failure("git fetch", repo_path, &output));
     }
-    let incoming = crate::checkout_move::commit_id(repo_path, "FETCH_HEAD")?
-        .ok_or_else(|| anyhow!("git fetch of {branch} from origin left no commit to merge"))?;
+    crate::checkout_move::commit_id(repo_path, "FETCH_HEAD")?
+        .ok_or_else(|| anyhow!("git fetch of {branch} from origin left no commit to merge"))
+}
+
+/// Fast-forwards the checked-out branch to `incoming`, a fetched commit id.
+fn fast_forward_checkout(
+    repo_path: &Path,
+    incoming: &str,
+    guard: &crate::checkout_move::CheckoutMoveGuard,
+) -> Result<()> {
     // Only a fast-forward moves the tree: an up-to-date or diverged checkout
     // is left where it is (git says which below), so there is nothing to ask.
     let head = crate::checkout_move::commit_id(repo_path, "HEAD")?;
     let moves = match &head {
         None => true,
-        Some(head) => head != &incoming && is_ancestor(repo_path, head, &incoming)?,
+        Some(head) => head != incoming && is_ancestor(repo_path, head, incoming)?,
     };
     let _clearance = if moves {
-        Some(guard.clear(repo_path, &incoming, "pull")?)
+        Some(guard.clear(repo_path, incoming, "pull")?)
     } else {
         None
     };
@@ -1200,7 +1220,7 @@ fn pull_origin_branch(
     let _turn = crate::changes_lane::ticket(repo_path).wait();
     let lock = IndexLockWait::before_change(repo_path);
     let output = tree_move(repo_path, TreeMove::Merge)
-        .args(["--ff-only", "--no-edit", &incoming])
+        .args(["--ff-only", "--no-edit", incoming])
         .output()?;
     if !output.status.success() {
         return Err(lock.explain(
@@ -1210,6 +1230,86 @@ fn pull_origin_branch(
         ));
     }
     Ok(())
+}
+
+/// How a local leading branch and origin's copy of it have each moved on from the
+/// commit they share.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Divergence {
+    /// The commit id just fetched from origin.
+    pub origin_tip: String,
+    /// How many commits the local branch has that origin lacks.
+    pub local_only: u32,
+    /// How many commits origin has that the local branch lacks.
+    pub origin_only: u32,
+}
+
+/// What the pull before a new agent left as the commit to start it from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PulledBase {
+    /// The local branch, fast-forwarded or already current.
+    Local,
+    /// Both sides moved on, so the local branch was left alone; the agent starts at
+    /// origin's commit.
+    Diverged(Divergence),
+}
+
+/// Why the pull before a new agent did not finish.
+#[derive(Debug)]
+pub(crate) enum PullFailure {
+    /// origin could not be asked, or the fetch failed.
+    Fetch(anyhow::Error),
+    /// The fetch worked and the fast-forward did not.
+    FastForward(anyhow::Error),
+}
+
+/// The pull before a new agent on `branch`, which the checkout is already on: a fetch,
+/// then a fast-forward unless both sides moved on, in which case nothing in the
+/// project changes and the divergence is answered for the caller to start from.
+pub(crate) fn pull_for_new_agent(
+    repo_path: &Path,
+    branch: &str,
+    guard: &crate::checkout_move::CheckoutMoveGuard,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+) -> std::result::Result<PulledBase, PullFailure> {
+    let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)
+        .map_err(PullFailure::Fetch)?;
+    if let Some(divergence) =
+        divergence_from(repo_path, branch, &incoming).map_err(PullFailure::FastForward)?
+    {
+        return Ok(PulledBase::Diverged(divergence));
+    }
+    fast_forward_checkout(repo_path, &incoming, guard).map_err(PullFailure::FastForward)?;
+    Ok(PulledBase::Local)
+}
+
+/// The divergence of local `branch` from commit `incoming`, or `None` when one is an
+/// ancestor of the other, which a fast-forward or no move at all settles.
+fn divergence_from(repo_path: &Path, branch: &str, incoming: &str) -> Result<Option<Divergence>> {
+    let Some(local) = crate::checkout_move::commit_id(repo_path, &format!("refs/heads/{branch}"))?
+    else {
+        return Ok(None);
+    };
+    if is_ancestor(repo_path, &local, incoming)? || is_ancestor(repo_path, incoming, &local)? {
+        return Ok(None);
+    }
+    Ok(Some(Divergence {
+        origin_tip: incoming.to_string(),
+        local_only: commits_not_in(repo_path, &local, incoming)?,
+        origin_only: commits_not_in(repo_path, incoming, &local)?,
+    }))
+}
+
+/// How many commits `have` reaches that `want` does not, both full commit ids.
+fn commits_not_in(repo_path: &Path, have: &str, want: &str) -> Result<u32> {
+    let text = run_git_capture(
+        repo_path,
+        &["rev-list", "--count", have, "--not", want, "--"],
+        crate::prose::Prose::new().text("count the commits only one side has"),
+    )?;
+    text.parse::<u32>()
+        .map_err(|_| anyhow!("git rev-list printed an unexpected count: {text}"))
 }
 
 /// Whether commit `ancestor` is an ancestor of commit `descendant` (both

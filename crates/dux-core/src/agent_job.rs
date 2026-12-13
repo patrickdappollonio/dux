@@ -1197,12 +1197,14 @@ impl CreatePlanContext<'_> {
         });
     }
 
+    /// Pulls the leading branch before a create; answers the commit the agent starts
+    /// from when that is not the local branch, which is origin's when both moved on.
     fn try_pre_create_pull(
         &mut self,
         project: &crate::model::Project,
         repo_path: &Path,
         leading_branch: &str,
-    ) {
+    ) -> Option<String> {
         self.send_progress(crate::status_text![
             "Pulling latest changes for project ",
             q(project.name),
@@ -1218,7 +1220,7 @@ impl CreatePlanContext<'_> {
                 q(leading_branch),
                 format!(": {}. The agent starts from the local branch state.", err)
             ]);
-            return;
+            return None;
         }
         match git::has_origin_remote(repo_path) {
             // A base origin does not have (a project added on a local branch) has nothing
@@ -1242,25 +1244,48 @@ impl CreatePlanContext<'_> {
                 ));
             }
             Ok(true) => {
-                if let Err(err) = git::pull_branch(
+                match git::pull_for_new_agent(
                     repo_path,
                     leading_branch,
                     self.moves,
                     self.network_timeout,
                     git::StartedBy::User,
                 ) {
-                    logger::error(&format!(
-                        "pre-create pull failed for {}: {err}",
-                        project.path
-                    ));
-                    self.creation_notes.push(crate::status_text![
-                        "Warning: could not pull ",
-                        q(leading_branch),
-                        format!(
-                            " from origin: {}. The agent starts from the local branch state.",
-                            err
-                        )
-                    ]);
+                    Ok(git::PulledBase::Local) => {}
+                    Ok(git::PulledBase::Diverged(divergence)) => {
+                        logger::info(&format!(
+                            "pre-create pull for {}: {leading_branch} and origin diverged, so the agent starts at origin's {}",
+                            project.path, divergence.origin_tip
+                        ));
+                        self.creation_notes
+                            .push(diverged_start_notice(leading_branch, &divergence));
+                        return Some(divergence.origin_tip);
+                    }
+                    Err(git::PullFailure::Fetch(err)) => {
+                        logger::error(&format!(
+                            "pre-create fetch failed for {}: {err:#}",
+                            project.path
+                        ));
+                        self.creation_notes.push(crate::status_text![
+                            "Warning: could not fetch ",
+                            q(leading_branch),
+                            " from origin, so the agent starts from the local branch as it is. Check that origin can be reached and that you are signed in to it, then pull the project yourself; the details are in dux.log."
+                        ]);
+                    }
+                    Err(git::PullFailure::FastForward(err)) => {
+                        logger::error(&format!(
+                            "pre-create pull failed for {}: {err}",
+                            project.path
+                        ));
+                        self.creation_notes.push(crate::status_text![
+                            "Warning: could not pull ",
+                            q(leading_branch),
+                            format!(
+                                " from origin: {}. The agent starts from the local branch state.",
+                                err
+                            )
+                        ]);
+                    }
                 }
             }
             Ok(false) => logger::info(&format!(
@@ -1277,6 +1302,7 @@ impl CreatePlanContext<'_> {
                 ).into());
             }
         }
+        None
     }
 
     fn create_new_project_worktree(
@@ -1286,6 +1312,7 @@ impl CreatePlanContext<'_> {
         leading_branch: &str,
         resolved_name: &str,
         branch: BranchAttach,
+        start_commit: Option<&str>,
     ) -> Option<(String, PathBuf)> {
         let attach_existing = branch == BranchAttach::AttachExisting;
         let claim = |path: &Path| self.claim_worktree_path(path);
@@ -1302,7 +1329,7 @@ impl CreatePlanContext<'_> {
                 repo_path,
                 &self.paths.worktrees_root,
                 &project.name,
-                Some(leading_branch),
+                Some(start_commit.unwrap_or(leading_branch)),
                 Some(resolved_name),
                 &claim,
             )
@@ -1408,9 +1435,11 @@ impl CreatePlanContext<'_> {
         if self.refuse_occupied_folder(&project.name, &resolved_name) {
             return None;
         }
-        if pull == PreCreatePull::PullFirst {
-            self.try_pre_create_pull(&project, &repo_path, &leading_branch);
-        }
+        let pulled_start = if pull == PreCreatePull::PullFirst {
+            self.try_pre_create_pull(&project, &repo_path, &leading_branch)
+        } else {
+            None
+        };
         if self.refuse_an_existing_branch(&repo_path, &resolved_name, origin, branch, fresh) {
             return None;
         }
@@ -1446,6 +1475,7 @@ impl CreatePlanContext<'_> {
             &leading_branch,
             &resolved_name,
             attach,
+            pulled_start.as_deref(),
         )?;
         let resolved_provider =
             crate::config::resolve_provider(self.config, &project.default_provider);
@@ -3625,6 +3655,29 @@ struct CreateStatus {
     notes: Option<crate::status_text::StatusText>,
     /// The surfaces it is quiet on.
     quiet: crate::statusline::QuietSurfaces,
+}
+
+/// The notice for an agent started from origin's latest because the local branch and
+/// origin each hold commits the other lacks.
+fn diverged_start_notice(
+    branch: &str,
+    divergence: &git::Divergence,
+) -> crate::status_text::StatusText {
+    let commits = |count: u32| if count == 1 { " commit" } else { " commits" };
+    crate::status_text![
+        q(branch),
+        " has ",
+        n(divergence.local_only),
+        commits(divergence.local_only),
+        " that origin lacks and origin has ",
+        n(divergence.origin_only),
+        commits(divergence.origin_only),
+        " that ",
+        q(branch),
+        " lacks, so the agent started from origin's latest and ",
+        q(branch),
+        " was left as it is. To bring the project's checkout in line with origin, open a terminal on the project and merge or rebase it."
+    ]
 }
 
 impl CreateStatus {
@@ -7412,8 +7465,92 @@ mod tests {
         assert!(run.failure.is_none(), "creation must survive a failed pull");
         let status = run.status_message.unwrap();
         assert!(
-            status.contains("could not pull"),
-            "the pull failure must be visible in the status message, got: {status}"
+            status.contains("Warning: could not fetch \"main\" from origin")
+                && status.contains("starts from the local branch as it is"),
+            "the fetch failure must be visible in the status message, got: {status}"
+        );
+        assert!(
+            !status.contains('\n') && !status.contains("fatal") && !status.contains("/nonexistent"),
+            "git's own text stays in dux.log: {status}"
+        );
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert_eq!(
+            git_stdout(&worktree, &["rev-parse", "HEAD"]),
+            git_stdout(repo.path(), &["rev-parse", "main"]),
+            "the agent starts from the local branch"
+        );
+    }
+
+    /// Both sides moved on: the agent starts from origin's latest commit, the project's
+    /// own checkout and branch stay where they are, and the notice says so in a sentence.
+    #[test]
+    fn fresh_agent_starts_from_origins_latest_when_the_local_branch_has_diverged() {
+        let repo = init_test_repo();
+        let bare = tempfile::tempdir().unwrap();
+        git_in(bare.path(), &["init", "--bare", "-b", "main"]);
+        git_in(
+            repo.path(),
+            &["remote", "add", "origin", bare.path().to_str().unwrap()],
+        );
+        git_in(repo.path(), &["push", "origin", "main"]);
+        for name in ["local-one.txt", "local-two.txt"] {
+            std::fs::write(repo.path().join(name), "local\n").unwrap();
+            git_in(repo.path(), &["add", "-A"]);
+            git_in(repo.path(), &["commit", "-m", name]);
+        }
+        let staging = tempfile::tempdir().unwrap();
+        git_in(
+            staging.path(),
+            &["clone", bare.path().to_str().unwrap(), "."],
+        );
+        git_in(staging.path(), &["config", "user.name", "test"]);
+        git_in(staging.path(), &["config", "user.email", "t@t"]);
+        for name in ["origin-one.txt", "origin-two.txt", "origin-three.txt"] {
+            std::fs::write(staging.path().join(name), "origin\n").unwrap();
+            git_in(staging.path(), &["add", "-A"]);
+            git_in(staging.path(), &["commit", "-m", name]);
+        }
+        git_in(staging.path(), &["push", "origin", "main"]);
+        let origin_tip = git_stdout(bare.path(), &["rev-parse", "main"]);
+        let local_tip = git_stdout(repo.path(), &["rev-parse", "main"]);
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::LeaveInProject,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert_eq!(git_stdout(&worktree, &["rev-parse", "HEAD"]), origin_tip);
+        assert!(worktree.join("origin-three.txt").exists());
+        assert!(!worktree.join("local-two.txt").exists());
+        assert_eq!(git_stdout(repo.path(), &["rev-parse", "main"]), local_tip);
+        assert_eq!(git_stdout(repo.path(), &["rev-parse", "HEAD"]), local_tip);
+        assert!(repo.path().join("local-two.txt").exists());
+        assert!(!repo.path().join("origin-one.txt").exists());
+        let status = run.status_message.unwrap();
+        assert!(
+            status.contains(
+                "\"main\" has 2 commits that origin lacks and origin has 3 commits that \"main\" lacks"
+            ) && status.contains("started from origin's latest")
+                && status.contains("\"main\" was left as it is")
+                && status.contains("terminal"),
+            "the notice names both counts, where the agent started and the repair: {status}"
+        );
+        assert!(
+            !status.contains("hint:") && !status.contains("fatal") && !run.status_warns,
+            "a notice, with none of git's advice and not a failure: {status}"
+        );
+        // What the agent's branch shows afterwards: its commits are origin's, so none count as unpushed.
+        let branch = git_stdout(&worktree, &["symbolic-ref", "--short", "HEAD"]);
+        let unpushed = crate::git::unpushed_commit_count(repo.path(), &[branch.as_str()]).unwrap();
+        assert_eq!(
+            unpushed.count, 0,
+            "origin's commits are not the agent's to push"
         );
     }
 
@@ -7547,6 +7684,60 @@ mod tests {
         assert!(
             worktree.join("upstream.txt").exists(),
             "the pull must have run and brought in origin's newer commit"
+        );
+    }
+
+    /// A local branch that is only ahead of origin has nothing to repair: no notice, and the
+    /// agent starts from the local branch as before.
+    #[test]
+    fn fresh_agent_from_a_local_branch_ahead_of_origin_says_nothing_of_divergence() {
+        let repo = init_test_repo();
+        let bare = tempfile::tempdir().unwrap();
+        git_in(bare.path(), &["init", "--bare", "-b", "main"]);
+        git_in(
+            repo.path(),
+            &["remote", "add", "origin", bare.path().to_str().unwrap()],
+        );
+        git_in(repo.path(), &["push", "origin", "main"]);
+        std::fs::write(repo.path().join("local.txt"), "local\n").unwrap();
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-m", "local"]);
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::LeaveInProject,
+            ),
+        );
+
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert_eq!(
+            git_stdout(&worktree, &["rev-parse", "HEAD"]),
+            git_stdout(repo.path(), &["rev-parse", "main"])
+        );
+        let status = run.status_message.unwrap();
+        assert!(
+            !status.contains("origin lacks") && !status.contains("Warning"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn the_diverged_notice_counts_one_commit_in_the_singular() {
+        let notice = diverged_start_notice(
+            "main",
+            &git::Divergence {
+                origin_tip: "0".repeat(40),
+                local_only: 1,
+                origin_only: 12,
+            },
+        )
+        .to_string();
+        assert!(
+            notice.contains("has 1 commit that origin lacks and origin has 12 commits that"),
+            "{notice}"
         );
     }
 
