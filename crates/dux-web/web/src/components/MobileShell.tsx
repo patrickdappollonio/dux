@@ -19,7 +19,6 @@ import { PhoneAgentStack } from "@/components/PhoneAgentStack"
 import { agentStackModel } from "@/components/agentStackModel"
 import { PrListMenuItems } from "@/components/PrListMenu"
 import type { PaneMenuSubject } from "@/components/PaneMenu"
-import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { TheaterChrome } from "@/components/TheaterChrome"
 import { TheaterPill } from "@/components/TheaterPill"
 import { ActionButton } from "@/components/ui/action-button"
@@ -56,7 +55,6 @@ import {
   prAriaLabel,
   prIconClass,
   prIconHoverClass,
-  prStateLabel,
   sessionPrs,
 } from "@/lib/pr"
 import type { SelectedTarget, TerminalOwnerRef } from "@/lib/store"
@@ -351,50 +349,34 @@ function HeaderPrChip({ session }: { session: SessionView }) {
       </span>
     </>
   )
-  // The sheet holds the way to turn the hiding off, so it stays reachable.
-  if (prs.length > 1 || finishedHidden) {
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              aria-label={
-                prs.length > 1
-                  ? `${prAriaLabel(shown.number, shown.state)}, and ${prs.length - 1} more`
-                  : prAriaLabel(shown.number, shown.state)
-              }
-              className={chipClass}
-            />
-          }
-        >
-          {face}
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <PrListMenuItems
-            prs={prs}
-            onManage={() => openPullRequests(session.id)}
-            finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
-            onRefresh={() => refreshPullRequests(session.id)}
-          />
-        </DropdownMenuContent>
-      </DropdownMenu>
-    )
-  }
+  // Always the menu, a lone pull request included: it holds the refresh and the
+  // way to turn the hiding off, and its first row opens the pull request.
   return (
-    <SimpleTooltip
-      content={`#${shown.number} · ${prStateLabel(shown.state)} · ${shown.title}`}
-    >
-      <a
-        href={shown.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={prAriaLabel(shown.number, shown.state)}
-        className={chipClass}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label={
+              prs.length > 1
+                ? `${prAriaLabel(shown.number, shown.state)}, and ${prs.length - 1} more`
+                : prAriaLabel(shown.number, shown.state)
+            }
+            className={chipClass}
+          />
+        }
       >
         {face}
-      </a>
-    </SimpleTooltip>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <PrListMenuItems
+          prs={prs}
+          onManage={() => openPullRequests(session.id)}
+          finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
+          onRefresh={() => refreshPullRequests(session.id)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

@@ -1718,13 +1718,25 @@ describe("MobileShell agent header PR chip", () => {
     expect(cls).toMatch(/(?:^|\s)shrink-0(?:\s|$)/)
   })
 
-  it("keeps the state coloring and the same one-tap open", () => {
+  it("with one pull request opens the menu, whose first row opens it on its site", async () => {
     mockState = prState(openPr)
+    const sessions = (
+      mockState.spine as unknown as { sessions: Record<string, unknown>[] }
+    ).sessions
+    sessions[0].prs = [openPr]
     render(<MobileShell />)
-    expect(chip().className).toContain("text-dux-pr-open")
-    expect(chip().getAttribute("href")).toBe("https://github.com/o/r/pull/123")
-    expect(chip().getAttribute("target")).toBe("_blank")
-    expect(chip().getAttribute("rel")).toBe("noopener noreferrer")
+    const button = chip()
+    expect(button.className).toContain("text-dux-pr-open")
+    expect(button.getAttribute("href")).toBeNull()
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    expect(screen.getByText("1 pull request on this agent")).toBeTruthy()
+    const rows = screen.getAllByRole("menuitem")
+    expect(rows[0].getAttribute("href")).toBe("https://github.com/o/r/pull/123")
+    expect(rows[0].getAttribute("target")).toBe("_blank")
+    expect(rows[0].getAttribute("rel")).toBe("noopener noreferrer")
+    expect(screen.getByText("Refresh pull request information")).toBeTruthy()
   })
 
   it("keeps the state coloring for a merged and a closed pull request", () => {
