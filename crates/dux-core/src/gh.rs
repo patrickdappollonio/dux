@@ -1853,11 +1853,11 @@ pub fn run_pull_request_lookup_job(
         Some(remote) => {
             parse_pull_request_lookup(raw_input, &remote.host, &remote.owner_repo, policy)
         }
-        None => Err(format!(
-            "Project \"{}\" does not have a GitHub origin remote.",
-            project.name
-        )
-        .into()),
+        None => Err(crate::status_text![
+            "Project ",
+            q(project.name),
+            " does not have a GitHub origin remote."
+        ]),
     };
     let lookup = match lookup {
         Ok(lookup) => lookup,
@@ -1981,12 +1981,14 @@ pub(crate) fn parse_attach_pull_request_lookup(
                 q("gh auth login --hostname <host>"),
                 ", or paste the full PR URL instead."
             ]),
-            git::RemoteResolution::Unresolved => Err(format!(
-                "Project \"{project_name}\" does not have a GitHub origin remote, so a bare PR \
-                 number cannot be resolved. Paste the full PR URL (or owner/repo#{number}) \
-                 instead."
-            )
-            .into()),
+            git::RemoteResolution::Unresolved => Err(crate::status_text![
+                "Project ",
+                q(*project_name),
+                format!(
+                    " does not have a GitHub origin remote, so a bare PR number cannot be \
+                     resolved. Paste the full PR URL (or owner/repo#{number}) instead."
+                )
+            ]),
         },
     }
 }
@@ -2254,11 +2256,13 @@ pub mod probe_test_support {
     pub fn stand_in_gh_serving(dir: &Path, hosts: &[&str]) -> PathBuf {
         let entries: Vec<String> = hosts
             .iter()
+            // quote-ok: stand-in gh program text for tests.
             .map(|h| format!(r#""{h}":[{{"state":"success","active":true,"host":"{h}"}}]"#))
             .collect();
         let json = format!(r#"{{"hosts":{{{}}}}}"#, entries.join(","));
         stand_in_gh(
             dir,
+            // quote-ok: stand-in gh program text for tests.
             &format!("case \"$*\" in\n  *--json*) printf '%s' '{json}' ;;\n  *) exit 1 ;;\nesac\n"),
         )
     }
@@ -2296,19 +2300,23 @@ pub mod probe_test_support {
             .iter()
             .map(|(h, protocol)| {
                 format!(
+                    // quote-ok: stand-in gh program text for tests.
                     r#""{h}":[{{"state":"success","active":true,"host":"{h}","gitProtocol":"{protocol}"}}]"#
                 )
             })
             .collect();
         let auth = format!(r#"{{"hosts":{{{}}}}}"#, entries.join(","));
         let answer = |outcome: Result<&str, &str>| match outcome {
+            // quote-ok: stand-in gh program text for tests.
             Ok(json) => format!("printf '%s' '{json}'"),
+            // quote-ok: stand-in gh program text for tests.
             Err(message) => format!("echo '{message}' >&2; exit 1"),
         };
         let (pr, repo) = (answer(pull_request), answer(repository));
         stand_in_gh(
             dir,
             &format!(
+                // quote-ok: stand-in gh program text for tests.
                 "case \"$1\" in\n  auth) printf '%s' '{auth}' ;;\n  pr) {pr} ;;\n  repo) {repo} ;;\n  *) exit 1 ;;\nesac\n"
             ),
         )
@@ -4208,6 +4216,14 @@ mod tests {
             .expect_err("no GitHub origin means no bare-number resolution");
         assert!(err.contains("GitHub origin remote"), "got {err}");
         assert!(err.contains("proj"), "got {err}");
+        assert!(
+            err.segments()
+                .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
+                    name: "proj".to_string(),
+                    quoted: true,
+                })),
+            "the project is a chip: {err:?}"
+        );
 
         let denied = AttachLookupContext::Project {
             project_name: "proj",
