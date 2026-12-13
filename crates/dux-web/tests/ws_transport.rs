@@ -996,7 +996,8 @@ async fn a_half_done_delete_reports_a_sticky_error_to_the_watching_connection() 
 }
 
 /// A delete's look for a mount that finds none is withdrawn from the browser
-/// as soon as it ends, rather than staying up until it times out.
+/// as soon as it ends, rather than staying up until it times out, and the
+/// delete that follows reaches the browser as one busy and one ending.
 #[tokio::test]
 async fn a_delete_that_finds_no_mount_withdraws_its_look_at_once() {
     let (addr, _tmp) = boot_with_extra_sessions(&["s2"]).await;
@@ -1019,14 +1020,45 @@ async fn a_delete_that_finds_no_mount_withdraws_its_look_at_once() {
     .await
     .expect("the look's busy reaches the connection");
     let key = look["key"].as_str().expect("the look is keyed").to_string();
-    let cleared = wait_for_frame_text(&mut ws, Duration::from_secs(10), |frame| {
-        frame["event"] == "status_cleared" && frame["key"] == key.as_str()
-    })
-    .await;
+
+    // Every frame after the look's busy until the delete ends, and a second
+    // more for a late duplicate.
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    let ended = |frames: &[serde_json::Value]| {
+        frames.iter().any(|frame| {
+            frame["event"] == "status" && frame["tone"] != "busy" && frame["key"] != key.as_str()
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline && !ended(&frames) {
+        if let Some(frame) =
+            wait_for_frame_text(&mut ws, Duration::from_millis(200), |_| true).await
+        {
+            frames.push(frame);
+        }
+    }
+    while let Some(frame) = wait_for_frame_text(&mut ws, Duration::from_secs(1), |_| true).await {
+        frames.push(frame);
+    }
+
     assert!(
-        cleared.is_some(),
-        "the look {key} was never withdrawn from the browser"
+        frames
+            .iter()
+            .any(|frame| frame["event"] == "status_cleared" && frame["key"] == key.as_str()),
+        "the look {key} was never withdrawn from the browser: {frames:?}"
     );
+    // The delete itself reaches the browser once: one busy and one ending
+    // under one key of its own, and no other status.
+    let delete: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["event"] == "status")
+        .collect();
+    assert_eq!(delete.len(), 2, "{delete:?}");
+    assert_eq!(delete[0]["tone"], "busy", "{delete:?}");
+    assert_ne!(delete[1]["tone"], "busy", "{delete:?}");
+    assert!(delete[0]["key"].is_string(), "{delete:?}");
+    assert_ne!(delete[0]["key"], key.as_str(), "{delete:?}");
+    assert_eq!(delete[0]["key"], delete[1]["key"], "{delete:?}");
 }
 
 /// The first frame within `timeout` that `matches`, parsed.
