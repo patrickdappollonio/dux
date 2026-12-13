@@ -2997,6 +2997,26 @@ impl EngineService {
         self.mutation_version = self.mutation_version.wrapping_add(1);
     }
 
+    /// Send `statuses` to browsers, first publishing the workspace document if
+    /// the engine moved, so a status never reaches a browser before the change
+    /// it reports: the events socket sends a waiting document ahead of a status.
+    fn send_statuses(&mut self, engine: &Engine, statuses: Vec<WireStatus>) {
+        if statuses.is_empty() {
+            return;
+        }
+        self.spine_check.check(
+            engine,
+            self.mutation_version,
+            self.streaming_version,
+            &self.pty_input_owners,
+            &self.spine_change_tx,
+            &self.workspace_tx,
+        );
+        for status in statuses {
+            let _ = self.status.send(status);
+        }
+    }
+
     /// The web-side follow-ups for one drained reaction, taken by reference because the
     /// terminal UI applies the same reaction by value afterwards.
     pub(crate) fn fanout_reaction(
@@ -3005,9 +3025,10 @@ impl EngineService {
         reaction: &EventReaction,
         routing: FollowupRouting,
     ) {
-        for status in dux_core::wire::wire_statuses_from_reaction(reaction) {
-            let _ = self.status.send(status);
-        }
+        self.send_statuses(
+            engine,
+            dux_core::wire::wire_statuses_from_reaction(reaction),
+        );
         // `gh_available` and the other GitHub facts ride the bootstrap document, so a flip
         // in any of them rides `config.changed` for clients to refetch it.
         if peek_gh_availability_changed(reaction).is_some() || peeks_bootstrap_moved(reaction) {
@@ -3021,35 +3042,28 @@ impl EngineService {
                 view.followup_owner() == dux_core::engine::FollowupOwner::Web
             }
         };
-        for status in engine.drive_delete_followup_begun_by(reaction, &begins_here) {
-            let _ = self.status.send(status);
-        }
+        let begun = engine.drive_delete_followup_begun_by(reaction, &begins_here);
+        self.send_statuses(engine, begun);
         // The checkout-default-branch inspection produced a Known-default reaction:
         // spawn the switch worker, whose final flows back through the drain above.
         if Self::web_owns(engine, reaction, routing) {
-            for status in engine.drive_checkout_followup(reaction) {
-                let _ = self.status.send(status);
-            }
+            let checkout = engine.drive_checkout_followup(reaction);
+            self.send_statuses(engine, checkout);
             // The add-project "Check Out & Add" switch succeeded: drive the actual
             // project add here. A switch failure already surfaced as a status above.
-            for status in engine.drive_add_project_followup(reaction) {
-                let _ = self.status.send(status);
-            }
+            let add_project = engine.drive_add_project_followup(reaction);
+            self.send_statuses(engine, add_project);
             // A new-agent-from-PR lookup resolved: the web already has the name, so
             // drive the create. A lookup failure already surfaced as a keyed status.
             let pr_followup = engine.drive_pr_lookup_followup(reaction);
-            for status in pr_followup.statuses {
-                let _ = self.status.send(status);
-            }
+            self.send_statuses(engine, pr_followup.statuses);
             for key in pr_followup.clear_keys {
                 self.status.clear(key);
             }
             // A clone is ready: add the project and dispatch its agent, whose
             // busy takes over from the clone's, which is dismissed.
             let clone_followup = engine.drive_clone_followup(reaction);
-            for status in clone_followup.statuses {
-                let _ = self.status.send(status);
-            }
+            self.send_statuses(engine, clone_followup.statuses);
             for key in clone_followup.clear_keys {
                 self.status.clear(key);
             }
@@ -3058,9 +3072,7 @@ impl EngineService {
         // A reconnect or force-restart launch reported back: resolve its web op so its
         // busy is replaced by the same-key final. Create-kind finals resolve engine-side.
         let launch_followup = engine.drive_web_launch_followup(reaction);
-        for status in launch_followup.statuses {
-            let _ = self.status.send(status);
-        }
+        self.send_statuses(engine, launch_followup.statuses);
         for key in launch_followup.clear_keys {
             self.status.clear(key);
         }
@@ -4372,12 +4384,34 @@ impl SpineCheck {
         if !signalled && !backstop {
             return;
         }
-        self.last_checked_mutation = mutation_version;
-        self.last_checked_streaming = streaming_version;
-        self.last_checked_ownership = ownership_generation;
         if backstop {
             self.ticks_since_backstop = 0;
         }
+        self.check(
+            engine,
+            mutation_version,
+            streaming_version,
+            owners,
+            spine_change_tx,
+            workspace_tx,
+        );
+    }
+
+    /// Run the fingerprint compare now, whatever the change signals say, and on a
+    /// real change send the matching [`SpineChange`] and rebuild the cached JSON.
+    fn check(
+        &mut self,
+        engine: &Engine,
+        mutation_version: u64,
+        streaming_version: u64,
+        owners: &PtySizeOwners,
+        spine_change_tx: &broadcast::Sender<SpineChange>,
+        workspace_tx: &watch::Sender<Option<Arc<WorkspaceDoc>>>,
+    ) {
+        self.last_checked_mutation = mutation_version;
+        self.last_checked_streaming = streaming_version;
+        // Read before the build, as in `new`.
+        self.last_checked_ownership = owners.ownership_generation();
         #[cfg(test)]
         {
             self.fp_call_count += 1;
@@ -7023,6 +7057,40 @@ mod tests {
             .try_recv()
             .expect("a worker-completing final must reach clients through the seam");
         assert_eq!(emitted.message, "Pulled main.");
+        drop(handle);
+    }
+
+    /// A final that reports a change goes out after the workspace document that
+    /// shows it, with no spine check in between: a browser reading the document
+    /// when the final lands must not see the state from before.
+    #[test]
+    fn a_final_goes_out_after_the_document_that_shows_its_change() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut statuses = handle.subscribe_status();
+        let docs = handle.workspace_docs();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+
+        engine.sessions.push(sample_session(
+            "added-by-a-worker",
+            "project-1",
+            "a-new-agent",
+            "/tmp/a-new-agent",
+        ));
+        svc.note_mutation();
+        svc.fanout_reaction(
+            &mut engine,
+            &EventReaction::Status(dux_core::engine::StatusUpdate::info(
+                "Added agent a-new-agent.".to_string(),
+            )),
+            FollowupRouting::RunEverything,
+        );
+
+        statuses.try_recv().expect("the final reaches clients");
+        let doc = docs.borrow().clone().expect("a published document");
+        assert!(doc.json.contains("added-by-a-worker"), "{}", doc.json);
+        assert!(svc.spine_check.doc.json.contains("added-by-a-worker"));
         drop(handle);
     }
 

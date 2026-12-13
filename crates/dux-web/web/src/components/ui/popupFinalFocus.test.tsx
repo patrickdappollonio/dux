@@ -22,7 +22,11 @@ afterEach(cleanup)
 // A browser plays the popup's exit animation before base-ui unmounts it and
 // hands focus back, so the dialog opened beside it has taken focus by then.
 // jsdom has no animations; a closing popup is given one that ends a moment later.
+// The animation, the frames a closed dialog waits before handing focus back and
+// the waits below run on a fake clock, so how busy the machine is cannot move
+// one past another.
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] })
   Element.prototype.getAnimations = function (this: Element) {
     if (!this.hasAttribute("data-ending-style") && !this.hasAttribute("data-closed")) return []
     const finished = new Promise((resolve) => setTimeout(resolve, 30))
@@ -31,11 +35,14 @@ beforeEach(() => {
 })
 afterEach(() => {
   delete (Element.prototype as Partial<Element>).getAnimations
+  vi.useRealTimers()
 })
 
+// Runs every timer and frame due in the next second, each after the promises
+// the one before it settled.
 async function settle() {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await vi.advanceTimersByTimeAsync(1000)
   })
 }
 
