@@ -1157,6 +1157,7 @@ mod tests {
     use crate::keybindings::Action;
     use crate::model::SessionSurface;
     use crate::pty::PtyClient;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dux_core::ids::TabId;
 
     /// Seed an attention flag on the selected session's focused tab so the
@@ -2245,5 +2246,52 @@ mod tests {
             ready, 1,
             "the unread tail of the burst must still be readable"
         );
+    }
+    /// A custom exit key migrated off the retired `exit_interactive` still
+    /// minimizes the fullscreen pane, and (bound to a chord) it re-enters
+    /// fullscreen from the minimized center pane through the same activation.
+    /// The custom key must be a CHORD to reach the bindings from the typeable
+    /// pane: a typing-owned key like Home now belongs to the agent there.
+    #[test]
+    fn a_migrated_custom_exit_key_reopens_a_minimized_agent() {
+        let bindings = bindings_with_overrides(&[(Action::ToggleFullscreen, &["ctrl-e"])]);
+        let mut app = test_app(bindings);
+        app.interactive_patterns = app.bindings.interactive_byte_patterns();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        app.engine.providers.insert(
+            TabId::new(slot_tab.clone()),
+            PtyClient::spawn(
+                "sh",
+                &["-c".to_string(), "printf ready; sleep 0.2".to_string()],
+                std::path::Path::new("."),
+                10,
+                10,
+                100,
+            )
+            .expect("spawn pty"),
+        );
+
+        app.focus = FocusPane::Center;
+        app.input_target = InputTarget::Agent;
+        app.session_surface = SessionSurface::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        // Ctrl-e is 0x05 on the wire; the raw path must honor the custom key.
+        app.process_raw_input_bytes(&[0x05]);
+
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+        assert_eq!(
+            app.focus,
+            FocusPane::Center,
+            "minimizing lands on the typeable center pane"
+        );
+
+        // The two-way toggle re-enters from the pane focus landed on.
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert_eq!(app.input_target, InputTarget::Agent);
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::Agent);
+        assert_eq!(app.focus, FocusPane::Center);
     }
 }
