@@ -500,9 +500,9 @@ mod tests {
                     agent.context,
                     dux_core::prose::Prose::new()
                         .text("on agent ")
-                        .name("agent-branch")
+                        .quoted("agent-branch")
                         .text(" under project ")
-                        .name("demo")
+                        .quoted("demo")
                 );
 
                 let terminal = prompt
@@ -515,9 +515,9 @@ mod tests {
                     terminal.context,
                     dux_core::prose::Prose::new()
                         .text("on agent ")
-                        .name("agent-branch")
+                        .quoted("agent-branch")
                         .text(" under project ")
-                        .name("demo")
+                        .quoted("demo")
                 );
             }
             other => panic!("expected kill-running prompt, got {other:?}"),

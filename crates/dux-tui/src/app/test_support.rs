@@ -3287,6 +3287,23 @@ pub(crate) fn confirm_kill_running_prompt() -> ConfirmKillRunningPrompt {
     }
 }
 
+/// The words inside the topmost modal's border ring, joined across the rows
+/// the prose wraps to, so a test can look for a sentence it says.
+pub(crate) fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
+    let modal = app.overlay_layout.frame.get().expect("modal");
+    (modal.y + 1..modal.bottom().saturating_sub(1))
+        .flat_map(|y| {
+            let row: String = (modal.x + 1..modal.right().saturating_sub(1))
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            row.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

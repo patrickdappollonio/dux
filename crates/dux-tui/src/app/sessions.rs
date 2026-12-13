@@ -4299,9 +4299,9 @@ impl App {
             (
                 Prose::new()
                     .text("agent ")
-                    .name(session.display_label())
+                    .quoted(session.display_label())
                     .text(" in project ")
-                    .name(project_name),
+                    .quoted(project_name),
                 crate::startup::StartupCommandLogScope::Agent {
                     project_id,
                     session_id: session.id,
@@ -4320,7 +4320,7 @@ impl App {
     /// Load the startup-command logs of every agent in `project`.
     pub(crate) fn open_project_startup_command_logs(&mut self, project: &Project) {
         self.spawn_startup_command_log_load(
-            Prose::new().text("project ").name(&project.name),
+            Prose::new().text("project ").quoted(&project.name),
             crate::startup::StartupCommandLogScope::Project {
                 project_id: project.id.clone(),
             },
@@ -5816,9 +5816,9 @@ impl App {
     fn agent_runtime_context(agent_name: &str, project_name: &str) -> Prose {
         Prose::new()
             .text("on agent ")
-            .name(agent_name)
+            .quoted(agent_name)
             .text(" under project ")
-            .name(project_name)
+            .quoted(project_name)
     }
 
     /// Where a terminal in the kill overlay lives, in the words its sidebar row
@@ -5851,7 +5851,7 @@ impl App {
                     .map_or_else(|| project_id.clone(), |project| project.name.clone());
                 Prose::new()
                     .text("at the repo root of project ")
-                    .name(project_name)
+                    .quoted(project_name)
             }
             // No owner to name, so the kill overlay says where it is instead,
             // which is the same thing its sidebar row says.
@@ -18990,7 +18990,9 @@ mod tests {
     fn the_open_actions_still_resolve_the_viewers_path_when_no_picker_is_open() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: Some(PathBuf::from("/tmp/viewer.log")),
             display_name: "viewer.log".to_string(),
             content: String::new(),

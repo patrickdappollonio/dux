@@ -1103,9 +1103,9 @@ mod tests {
             prompt.scope_label,
             dux_core::prose::Prose::new()
                 .text("agent ")
-                .name(session.display_label())
+                .quoted(session.display_label())
                 .text(" in project ")
-                .name(app.engine.project_name_for_session(session)),
+                .quoted(app.engine.project_name_for_session(session)),
             "the picker's label holds the agent and the project as names"
         );
         assert_eq!(
@@ -1139,7 +1139,9 @@ mod tests {
         let mut app = test_app(default_bindings());
         let before = app.status.most_recent_tui().map(|(_, text)| text);
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: Some(PathBuf::from("/tmp/viewer.log")),
             display_name: "viewer.log".to_string(),
             content: String::new(),
@@ -1166,7 +1168,9 @@ mod tests {
     fn startup_log_fullscreen_search_scrolls_to_match() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: (0..30)
@@ -1218,7 +1222,9 @@ mod tests {
         let content = format!("{long}\nneedle line\n{tail}");
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content,
@@ -1311,7 +1317,9 @@ mod tests {
         let content = format!("{long}\nneedle line\n{tail}");
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content,
@@ -1393,7 +1401,9 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),
@@ -1464,7 +1474,9 @@ mod tests {
             .join("\n");
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content,
@@ -1511,7 +1523,9 @@ mod tests {
     fn a_resized_fullscreen_startup_log_draws_no_highlight_from_the_old_width() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: (0..40)
@@ -1549,7 +1563,9 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),
@@ -1589,7 +1605,9 @@ mod tests {
     fn a_host_focus_loss_ends_a_fullscreen_startup_log_drag() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: (0..10)
@@ -1648,7 +1666,9 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.clipboard = Clipboard::from_fn(|_| Ok(()));
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: "first line\nsecond line".to_string(),
@@ -1730,7 +1750,9 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.clipboard = Clipboard::from_fn(record);
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content,
@@ -1825,7 +1847,9 @@ mod tests {
         };
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             entries: vec![entry(&newest), entry(&older)],
             selected: 0,
             filter: TextInput::new(),
@@ -2108,7 +2132,9 @@ mod tests {
     fn the_startup_log_journey_opens_the_picker_and_the_viewer_is_its_promotion() {
         let mut app = test_app(default_bindings());
         app.apply_reaction(dux_core::engine::EventReaction::StartupLogsArrived {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             listing: crate::startup::StartupCommandLogListing {
                 entries: vec![crate::startup::StartupCommandLogEntry {
                     path: PathBuf::from("/tmp/run.log"),
@@ -2549,7 +2575,9 @@ mod tests {
     fn paging_the_fullscreen_log_past_the_u16_rows_reaches_its_last_line() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: long_startup_log("log line"),

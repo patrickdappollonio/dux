@@ -16218,7 +16218,7 @@ fn bare_repositories_kept_line(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
 
     /// Whether a test's row drag has moved far enough to become a drag.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16253,8 +16253,8 @@ pub(crate) mod tests {
 
     use crate::app::test_support::{
         agent_provider_prompt, default_bindings, default_provider_prompt, draw_frame,
-        enter_scroll_mode, project_default_provider_prompt, screen, seed_input_tab, test_app,
-        test_terminal, wait_for_agent_cursor, wait_for_parsed_output,
+        enter_scroll_mode, modal_words, project_default_provider_prompt, screen, seed_input_tab,
+        test_app, test_terminal, wait_for_agent_cursor, wait_for_parsed_output,
     };
     use crate::model::{CompanionTerminal, PrInfo, PrState, SessionSurface};
     use crate::pty::PtyClient;
@@ -25904,23 +25904,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The words inside the topmost modal's border ring, joined across the rows
-    /// the prose wraps to, so a test can look for a sentence it says.
-    pub(crate) fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
-        let modal = app.overlay_layout.frame.get().expect("modal");
-        (modal.y + 1..modal.bottom().saturating_sub(1))
-            .flat_map(|y| {
-                let row: String = (modal.x + 1..modal.right().saturating_sub(1))
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect();
-                row.split_whitespace()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     #[test]
     fn the_help_overlay_bottom_is_reachable_at_a_narrow_width() {
         use ratatui::Terminal;
@@ -28241,7 +28224,9 @@ pub(crate) mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: "one\ntwo\nthree".to_string(),
@@ -28353,7 +28338,9 @@ pub(crate) mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: content.clone(),
@@ -28425,7 +28412,9 @@ pub(crate) mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
+            scope_label: dux_core::prose::Prose::new()
+                .text("project ")
+                .quoted("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: content.to_string(),

@@ -8511,9 +8511,9 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         let scope_label = crate::prose::Prose::new()
             .text("agent ")
-            .name("feat/login")
+            .quoted("feat/login")
             .text(" in project ")
-            .name("shop");
+            .quoted("shop");
 
         let reaction = engine.process_worker_event(WorkerEvent::StartupCommandLogsLoaded {
             scope_label,
@@ -8525,7 +8525,7 @@ mod tests {
         };
         assert_eq!(
             update.message,
-            "Could not read startup command logs for agent feat/login in project shop: disk gone"
+            "Could not read startup command logs for agent \"feat/login\" in project \"shop\": disk gone"
         );
         let names: Vec<_> = update
             .segments

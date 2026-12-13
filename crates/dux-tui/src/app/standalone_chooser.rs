@@ -1243,7 +1243,7 @@ mod tests {
         // The dialog wraps the sentence where the scratch folder's path length
         // decides, so it is read as the modal's words across line breaks.
         let drawn = buffer(&mut app, 120, 40);
-        let words = crate::app::render::tests::modal_words(&app, &drawn);
+        let words = crate::app::test_support::modal_words(&app, &drawn);
         assert!(words.contains("dux creates the folder."), "{words}");
         assert!(text.contains("Use an existing folder or project"), "{text}");
         let planned = app
