@@ -1065,5 +1065,4 @@ mod tests {
         );
         assert!(matches!(app.prompt, PromptState::None));
     }
-
 }

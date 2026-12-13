@@ -3248,3 +3248,20 @@ pub(crate) fn confirm_kill_running_prompt() -> ConfirmKillRunningPrompt {
         focus: ConfirmFocus::Confirm,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "timed out waiting for a condition that never holds")]
+    fn drain_until_panics_naming_what_it_waited_for_on_timeout() {
+        let mut app = test_app(default_bindings());
+        drain_until_with_timeout(
+            &mut app,
+            "a condition that never holds",
+            std::time::Duration::from_millis(20),
+            |_| false,
+        );
+    }
+}

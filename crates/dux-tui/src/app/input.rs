@@ -42,18 +42,6 @@ mod tests {
     use ratatui::text::Line;
     use tempfile::tempdir;
 
-    #[test]
-    #[should_panic(expected = "timed out waiting for a condition that never holds")]
-    fn drain_until_panics_naming_what_it_waited_for_on_timeout() {
-        let mut app = test_app(default_bindings());
-        drain_until_with_timeout(
-            &mut app,
-            "a condition that never holds",
-            std::time::Duration::from_millis(20),
-            |_| false,
-        );
-    }
-
     /// When the engine's own apply of a reload fails (a reload with deferred
     /// commands), it keeps the new config: the view follows it, the pending
     /// reload resolves as an apply that failed rather than a refused file,

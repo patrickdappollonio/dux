@@ -1409,5 +1409,4 @@ mod tests {
             app.status.text()
         );
     }
-
 }
