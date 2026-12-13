@@ -320,6 +320,7 @@ fn migrate_server_bind(
     .unwrap_or_else(|| crate::config_keys::NOT_SHOWN.to_string());
     // backtick-ok: written to dux.log only.
     warn_once(&format!(
+        // quote-ok: written to dux.log only.
         "[server] migrated the deprecated `bind = {bind}` to host = \"{}\" and port = {}. \
          This server listens on a non-loopback address; only run it on a network you trust.",
         addr.ip(),
@@ -358,6 +359,7 @@ fn migrate_tailscale_enabled(
     }
     table["tailscale"] = toml_edit::value(mode.as_str());
     warn_once(&format!(
+        // quote-ok: written to dux.log only.
         "[server] tailscale_enabled = {enabled} has been replaced by the tri-state \
          tailscale = \"auto\" | \"yes\" | \"no\", and is being read as \"{}\" for this run. \
          Set [server] tailscale yourself to choose: \"auto\" binds your Tailscale address \

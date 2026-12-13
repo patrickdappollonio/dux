@@ -153,6 +153,7 @@ impl Engine {
                 if let Some(key) = &spec.in_flight_key {
                     self.clear_in_flight(key);
                 }
+                // quote-ok: a background worker label is not a listed kind of name.
                 let msg = format!("Could not start background worker '{label}': {err}");
                 crate::logger::error(&msg);
                 let Some(key) = busy_key else {

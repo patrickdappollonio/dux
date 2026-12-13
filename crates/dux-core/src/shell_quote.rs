@@ -3,6 +3,7 @@
 
 /// `s` as one POSIX shell word, whatever it contains.
 pub(crate) fn single_quote(s: &str) -> String {
+    // quote-ok: shell quoting, not a sentence.
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

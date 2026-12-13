@@ -214,6 +214,7 @@ impl std::fmt::Display for DropDirError {
                 err,
             } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "could not open the destination folder \"{}\": {err}",
                 folder.display()
             ),
@@ -222,6 +223,7 @@ impl std::fmt::Display for DropDirError {
             }
             Self::Create { folder, err } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "could not create the destination folder \"{}\": {err}",
                 folder.display()
             ),
@@ -232,6 +234,7 @@ impl std::fmt::Display for DropDirError {
             ),
             Self::UploadPathBlocked { component } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "the upload folder could not be created because \"{component}\" is a \
                  symlink, or a file rather than a folder. Remove it, or point \
                  [ui] upload_directory somewhere else."
@@ -239,11 +242,13 @@ impl std::fmt::Display for DropDirError {
             Self::TreeDirRefused(why) => write!(f, "{why}"),
             Self::TreePathBlocked { component } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "the file was not saved because \"{component}\" is a symlink, or a \
                  file rather than a folder"
             ),
             Self::TreeDirMissing { component } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "the folder \"{component}\" is not there any more, so nothing was \
                  saved. Refresh the file explorer and drop it again."
             ),
@@ -332,6 +337,7 @@ impl std::fmt::Display for DropSaveError {
             Self::Name(e) => write!(f, "{e}"),
             Self::Symlink { name } => write!(
                 f,
+                // quote-ok: no surface prints this Display; file_drop_routes.rs words each failure.
                 "a symlink named \"{name}\" is already there, and dux will not write through it"
             ),
             Self::NoUsableName => {

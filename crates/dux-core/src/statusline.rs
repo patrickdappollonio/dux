@@ -1433,6 +1433,7 @@ impl KeyedStatusController {
         // message queued under `Retain` is stored under a synthetic id.
         let named = entry.key.as_deref().map_or_else(
             || "anonymous status".to_string(),
+            // quote-ok: a status key is an internal id, not a listed kind of name.
             |key| format!("status key \"{key}\""),
         );
         crate::logger::warn(&format!(

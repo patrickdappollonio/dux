@@ -56,6 +56,7 @@ pub fn is_known_color_setting(setting: &str) -> bool {
 
 /// The warning for an unrecognized `[server] color` value.
 pub fn unknown_color_warning(setting: &str) -> String {
+    // quote-ok: a setting value, not a listed kind of name.
     format!("[server] color = \"{setting}\" is not auto/always/never. Using \"auto\".")
 }
 

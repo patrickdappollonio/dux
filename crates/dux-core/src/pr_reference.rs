@@ -299,6 +299,7 @@ const AMBIGUOUS_PORT_OR_OWNER: &str = "The digits after the colon can be read as
 /// git's scp-like reading both name a repository.
 fn ambiguous_scheme_separator(scheme: &str) -> String {
     format!(
+        // quote-ok: a URL scheme the user typed, not a listed kind of name.
         "\"{scheme}:\" with no \"//\" after it can be read two ways, and they name different \
          repositories: a browser reads what follows as the host, and git reads it as a path on a \
          host literally named \"{scheme}\". Write the full address so only one reading is \

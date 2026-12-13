@@ -300,6 +300,7 @@ impl SessionStore {
             ",
         )?;
         self.conn.execute_batch(
+            // quote-ok: SQL text, not a sentence.
             r"
             create table if not exists projects (
                 id text primary key,
@@ -321,6 +322,7 @@ impl SessionStore {
         ensure_column(&self.conn, "projects", "leading_branch", "text")?;
         ensure_column(&self.conn, "projects", "auto_reopen_agents", "integer")?;
         ensure_column(&self.conn, "projects", "startup_command", "text")?;
+        // quote-ok: SQL text, not a sentence.
         ensure_column(&self.conn, "projects", "env", "text not null default '{}'")?;
         ensure_column(
             &self.conn,
@@ -2660,6 +2662,7 @@ impl SessionStore {
         )?;
         // A write that matched no row saved nothing, and must not read as saved.
         if updated == 0 {
+            // quote-ok: an internal project id inside a database refusal, not a name the user knows.
             anyhow::bail!("no project with id \"{project_id}\" is stored");
         }
         Ok(())

@@ -82,6 +82,7 @@ pub(crate) fn macro_label(name: &str) -> String {
 /// The refusal for removing a macro the list does not hold.
 pub(crate) fn unknown_macro(name: &str) -> crate::answer::Refused {
     let message = match shown_name("", "macros", name) {
+        // quote-ok: a macro name is not a listed kind of name.
         (name, false) => format!("unknown macro \"{name}\""),
         (label, true) => format!("unknown macro: {label}"),
     };
@@ -91,6 +92,7 @@ pub(crate) fn unknown_macro(name: &str) -> crate::answer::Refused {
 /// The refusal for removing a variable the global environment does not hold.
 pub(crate) fn unknown_env_var(name: &str) -> crate::answer::Refused {
     let message = match shown_name("", "env", name) {
+        // quote-ok: an environment variable name is not a listed kind of name.
         (name, false) => format!("unknown global environment variable \"{name}\""),
         (label, true) => format!("unknown global environment variable: {label}"),
     };

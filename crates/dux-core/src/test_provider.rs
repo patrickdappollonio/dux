@@ -93,6 +93,7 @@ pub(crate) fn is_allowed_test_command(command: &str) -> bool {
 /// leave the test waiting; the ordinary spawn-failure path reports it instead.
 pub(crate) fn refuse_unlisted_spawn(command: &str) -> anyhow::Result<()> {
     if !is_allowed_test_command(command) {
+        // quote-ok: printed only by the guard of a test build.
         let message = format!(
             "test guard: refused to spawn '{command}', which is not one of the programs tests \
              may run. If a test resolved a provider to a real agent CLI, build its config with \
@@ -114,6 +115,7 @@ pub(crate) fn refuse_unlisted_spawn(command: &str) -> anyhow::Result<()> {
 /// ordinary error path.
 pub(crate) fn refuse_unlisted_launch(what: &str, command: &str) -> anyhow::Result<()> {
     if !is_allowed_test_command(command) {
+        // quote-ok: printed only by the guard of a test build.
         let message = format!(
             "test guard: refused to launch the {what} '{command}', which is not one of the \
              programs tests may run. A test must never open a program on the developer's \

@@ -88,6 +88,7 @@ fn install_panic_hook() {
                 |l| format!("{}:{}:{}", l.file(), l.line(), l.column()),
             );
             error(&format!(
+                // quote-ok: a line for dux.log.
                 "thread '{name}' panicked at {location}: {message}"
             ));
             previous(info);
