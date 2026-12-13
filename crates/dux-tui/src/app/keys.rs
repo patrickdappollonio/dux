@@ -364,8 +364,9 @@ mod tests {
     use super::*;
     use crate::app::test_support::*;
     use crate::app::{CenterMode, RightSection, TextInput};
-    use crossterm::event::{KeyCode, KeyModifiers};
-    use dux_core::ids::TabIdRef;
+    use crate::pty::PtyClient;
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+    use dux_core::ids::{TabId, TabIdRef};
 
     /// A global binding that only extends a chord gives it to the focused
     /// pane's binding naming it exactly, and keeps it where nothing does.
@@ -775,4 +776,294 @@ mod tests {
             "Enter must be forwarded to the agent as a keystroke"
         );
     }
+    #[test]
+    fn an_armed_but_unmoved_press_does_not_swallow_the_cancel_key() {
+        let mut app = drag_test_app();
+        app.agent_filter = Some(TextInput::with_text("s".to_string()));
+        app.rebuild_left_items();
+        let x = app.mouse_layout.left_list.x;
+
+        // Pressed, never moved: this is a click in progress, not a drag, so the
+        // cancel key belongs to whatever it normally closes.
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        assert!(app.row_drag.is_some(), "the press armed a gesture");
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("key handled");
+
+        assert!(app.row_drag.is_none(), "the keystroke still retires it");
+        assert!(
+            app.agent_filter.is_none(),
+            "the cancel key reached its normal target",
+        );
+    }
+
+    #[test]
+    fn a_moved_gesture_swallows_the_cancel_key() {
+        let mut app = drag_test_app();
+        app.agent_filter = Some(TextInput::with_text("s".to_string()));
+        app.rebuild_left_items();
+        let x = app.mouse_layout.left_list.x;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("key handled");
+
+        assert!(app.row_drag.is_none(), "the drag is cancelled");
+        assert!(
+            app.agent_filter.is_some(),
+            "cancelling a live drag does nothing else",
+        );
+    }
+
+    #[test]
+    fn scroll_page_up_resolves_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollPageUp),
+        );
+    }
+
+    #[test]
+    fn scroll_page_down_resolves_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollPageDown),
+        );
+    }
+
+    #[test]
+    fn scroll_to_top_resolves_home_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollToTop),
+        );
+    }
+
+    #[test]
+    fn scroll_to_top_resolves_home_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollToTop),
+        );
+    }
+
+    #[test]
+    fn scroll_to_bottom_resolves_end_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollToBottom),
+        );
+    }
+
+    #[test]
+    fn scroll_to_bottom_resolves_end_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollToBottom),
+        );
+    }
+
+    #[test]
+    fn ctrl_b_does_not_resolve_scroll_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert_ne!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollPageUp),
+        );
+    }
+
+    #[test]
+    fn ctrl_f_does_not_resolve_scroll_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert_ne!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollPageDown),
+        );
+    }
+
+    #[test]
+    fn scroll_line_up_resolves_arrow_up_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollLineUp),
+        );
+    }
+
+    #[test]
+    fn scroll_line_down_resolves_arrow_down_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollLineDown),
+        );
+    }
+
+    #[test]
+    fn scroll_line_up_resolves_arrow_up_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollLineUp),
+        );
+    }
+
+    #[test]
+    fn scroll_line_down_resolves_arrow_down_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollLineDown),
+        );
+    }
+
+    #[test]
+    fn scroll_line_down_resolves_space_in_center_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Center),
+            Some(Action::ScrollLineDown),
+        );
+    }
+
+    /// The quit confirmation counts running agents, not their tabs: one agent
+    /// with three live tabs is one agent.
+    #[test]
+    fn the_quit_prompt_counts_one_agent_however_many_tabs_it_lives_in() {
+        let mut app = test_app(default_bindings());
+        let worktree = std::path::PathBuf::from(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        let (command, args) = ("/bin/sh", vec!["-c".to_string(), "sleep 5".to_string()]);
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        for tab_id in ["tab-1", "tab-2"] {
+            insert_extra_tab(&mut app, &session_id, tab_id);
+        }
+        for tab_id in [slot_tab, "tab-1".to_string(), "tab-2".to_string()] {
+            let provider = PtyClient::spawn(command, &args, &worktree, 24, 80, 1_000)
+                .expect("spawn test agent");
+            app.engine.providers.insert(TabId::new(tab_id), provider);
+        }
+
+        let should_quit = app
+            .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .expect("handle quit");
+
+        assert!(!should_quit);
+        match &app.prompt {
+            PromptState::ConfirmQuit { agent_count, .. } => assert_eq!(
+                *agent_count, 1,
+                "three live tabs of one agent are one running agent"
+            ),
+            other => panic!("the quit confirmation did not open: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn focus_skips_removed_git_pane_forward() {
+        let mut app = test_app(default_bindings());
+        app.panes.right_hidden = true;
+        app.focus = FocusPane::Center;
+
+        // Tab from Center should skip Files and go to Left
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.focus, FocusPane::Left);
+    }
+
+    /// An open prompt makes the pane non-typeable, so the bypass never runs and
+    /// a dialog resolves Tab in its own scope whatever the option says: the
+    /// delete confirmation's `ToggleSelection` still moves between Cancel and
+    /// Delete over what was a typeable pane a keystroke ago.
+    #[test]
+    fn a_dialogs_tab_still_toggles_selection_when_the_option_is_on() {
+        let mut app = app_with_minimized_typeable_agent();
+        app.engine.config.ui.tab_reaches_agent = true;
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
+        app.engine.config.macros.entries.insert(
+            "greet".to_string(),
+            crate::config::MacroEntry {
+                text: "hello".to_string(),
+                surface: crate::config::MacroSurface::Agent,
+            },
+        );
+        app.open_edit_macros();
+        tap_center(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+        assert_eq!(pending_delete_state(&app), Some(("greet", false)));
+        app.engine.pty_input.remove(&session_id);
+
+        tap_center(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+
+        assert_eq!(
+            pending_delete_state(&app),
+            Some(("greet", true)),
+            "Tab must move the dialog's focus to the confirm button"
+        );
+        assert!(
+            !app.engine.pty_input.contains_key(&slot_tab),
+            "a dialog's Tab must not also reach the agent"
+        );
+    }
+
+    /// With extended keys, Ctrl-`[` is Esc wherever dux handles keys, as a
+    /// classic terminal sends it: it closes a dialog the way Esc does.
+    #[test]
+    fn ctrl_left_bracket_closes_a_dialog_the_way_esc_does() {
+        let mut app = test_app(default_bindings());
+        app.set_extended_keys(crate::keybindings::ExtendedKeys::On);
+        send_key_event(
+            &mut app,
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+            crossterm::event::KeyEventKind::Press,
+        );
+        assert!(matches!(app.prompt, PromptState::Command { .. }));
+        send_key_event(
+            &mut app,
+            KeyCode::Char('['),
+            KeyModifiers::CONTROL,
+            crossterm::event::KeyEventKind::Press,
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
 }
