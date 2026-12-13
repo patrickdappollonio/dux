@@ -485,11 +485,23 @@ mod tests {
             },
         );
 
+        let project_id = app.engine.projects[0].id.clone();
+        crate::app::test_support::add_terminal(
+            &mut app,
+            "term-project",
+            dux_core::model::TerminalOwner::Project(project_id),
+        );
+        crate::app::test_support::add_terminal(
+            &mut app,
+            "term-standalone",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+
         app.open_kill_running();
 
         match &app.prompt {
             PromptState::KillRunning(prompt) => {
-                assert_eq!(prompt.runtimes.len(), 2);
+                assert_eq!(prompt.runtimes.len(), 4);
                 let agent = prompt
                     .runtimes
                     .iter()
@@ -508,7 +520,7 @@ mod tests {
                 let terminal = prompt
                     .runtimes
                     .iter()
-                    .find(|runtime| matches!(runtime.id, RuntimeTargetId::Terminal(_)))
+                    .find(|runtime| runtime.label == "python")
                     .expect("terminal runtime");
                 assert_eq!(terminal.label, "python");
                 assert_eq!(
@@ -518,6 +530,26 @@ mod tests {
                         .quoted("agent-branch")
                         .text(" under project ")
                         .quoted("demo")
+                );
+
+                let context_of = |id: &str| {
+                    prompt
+                        .runtimes
+                        .iter()
+                        .find(|runtime| runtime.id == RuntimeTargetId::Terminal(id.to_string()))
+                        .unwrap_or_else(|| panic!("runtime {id}"))
+                        .context
+                        .clone()
+                };
+                assert_eq!(
+                    context_of("term-project"),
+                    dux_core::prose::Prose::new()
+                        .text("at the repo root of project ")
+                        .quoted("demo")
+                );
+                assert_eq!(
+                    context_of("term-standalone"),
+                    dux_core::prose::Prose::new().text("standalone, in .")
                 );
             }
             other => panic!("expected kill-running prompt, got {other:?}"),
