@@ -9,7 +9,7 @@ use super::settings::provider_picker_kind;
 use super::{
     App, ClickCount, CloneProjectFocus, ConfigureFieldFocus, ConfirmAnswer,
     ConfirmNonDefaultBranchFocus, FirstLoadButton, KillRunningFooterAction, MacroEditFocus,
-    MouseClickTarget, PressPlace, PromptState, StartupCommandLogFocus,
+    MouseClickTarget, PressPlace, PromptState, StartupCommandLogFocus, pick_project_matches,
 };
 use anyhow::Result;
 use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -657,6 +657,19 @@ impl App {
         }
 
         false
+    }
+
+    pub(super) fn click_project_picker_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        if let PromptState::PickProject { entries, list, .. } = &mut self.prompt {
+            let visible_items = list.visible_indices(entries, pick_project_matches).len();
+            if index < visible_items {
+                list.selected = index;
+            }
+        }
+        if double_click && let Err(err) = self.confirm_project_chooser_selection() {
+            self.set_error(format!("{err:#}"));
+        }
     }
 
     /// Fire the action for a button pressed and released over its own bounds.

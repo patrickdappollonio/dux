@@ -19,8 +19,8 @@ use super::kill_running::killed_runtime_message;
 use super::modal::{ModalFamily, ModalKeyStep, modal_key_step, modal_spec};
 use super::{
     App, ConfigReloadFailedFocus, ConfirmAnswer, ConfirmFocus, ConfirmNonDefaultBranchFocus,
-    DeleteAgentFocus, DeleteWorktreeFocus, FolderOp, MouseClickTarget, OverlayCheckboxId,
-    PromptState, RecreateWorkingCopyFocus, pick_project_matches,
+    DeleteAgentFocus, DeleteWorktreeFocus, FolderOp, OverlayCheckboxId, PromptState,
+    RecreateWorkingCopyFocus,
 };
 use crate::keybindings::{Action, BindingScope};
 use crate::model::ChangedFile;
@@ -1808,19 +1808,6 @@ impl App {
                     *focus = ConfigReloadFailedFocus::Checkbox;
                 }
             }
-        }
-    }
-
-    pub(super) fn click_project_picker_item(&mut self, index: usize) {
-        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
-        if let PromptState::PickProject { entries, list, .. } = &mut self.prompt {
-            let visible_items = list.visible_indices(entries, pick_project_matches).len();
-            if index < visible_items {
-                list.selected = index;
-            }
-        }
-        if double_click && let Err(err) = self.confirm_project_chooser_selection() {
-            self.set_error(format!("{err:#}"));
         }
     }
 
