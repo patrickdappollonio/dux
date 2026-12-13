@@ -133,7 +133,6 @@ ansi_darkgray = "#808080"
 "dux.input_label_fg"       = "ansi_white"
 
 # ── Misc UI surfaces ─────────────────────────────────────────────────
-"dux.runtime_context_value_fg" = "#7d96a0"
 "dux.nudge_border"         = "#b49632"
 "dux.tip_pill_fg"          = "#b4b4b4"
 "dux.tip_pill_bg"          = "#463278"
