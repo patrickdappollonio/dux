@@ -851,11 +851,18 @@ async fn a_final_is_replayable_continuously_from_the_moment_it_is_broadcast() {
     let (mut ws_a, _id_a) = connect_events(addr).await;
 
     // No `X-Connection-Id`, so the create's statuses are `All`-scoped and every
-    // connection is entitled to them.
+    // connection is entitled to them. The copy notes the paths of dux's own state in
+    // this folder it leaves behind, which makes the web hear the final of a create it
+    // would otherwise leave to the new row.
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/sessions"))
-        .json(&serde_json::json!({"kind":"new","project_id":"p1","name":"replay"}))
+        .json(&serde_json::json!({
+            "kind": "new",
+            "project_id": "p1",
+            "name": "replay",
+            "copy_uncommitted_changes": true,
+        }))
         .send()
         .await
         .expect("POST create");
@@ -1743,10 +1750,17 @@ async fn rest_create_session_answers_its_record_and_scopes_status() {
 
     // Followed as an operation, the create answers its id at once, and the
     // record ends on the create's own final and names the agent it made.
+    // The copy notes the paths of dux's own state in this folder it leaves behind, which
+    // makes the web hear the final of a create it would otherwise leave to the new row.
     let resp = client
         .post(format!("http://{addr}/api/v1/sessions?operation=1"))
         .header("x-connection-id", &id_a)
-        .json(&serde_json::json!({"kind":"new","project_id":"p1","name":"followed"}))
+        .json(&serde_json::json!({
+            "kind": "new",
+            "project_id": "p1",
+            "name": "followed",
+            "copy_uncommitted_changes": true,
+        }))
         .send()
         .await
         .expect("POST create");
@@ -1827,10 +1841,13 @@ async fn rest_create_session_running_answers_its_record_and_a_retry_the_same_one
     // so a socket opened afterwards could miss the operation entirely.
     let (mut ws, conn_id) = connect_events(addr).await;
 
+    // The copy notes the paths of dux's own state in this folder it leaves behind, which
+    // makes the web hear the final of a create it would otherwise leave to the new row.
     let body = serde_json::json!({
         "kind": "new",
         "project_id": "p1",
         "name": "deferred",
+        "copy_uncommitted_changes": true,
     });
     let started = std::time::Instant::now();
     let op_id = running_create(addr, &conn_id, "/api/v1/sessions", Some("gated-1"), &body).await;
@@ -1897,46 +1914,77 @@ async fn rest_create_session_that_fails_answers_its_record_at_once() {
     );
 }
 
+/// Gives the project at `root` an origin at `origin` that has a commit `root` lacks, made
+/// through a clone at `other`, after `root` made one of its own, fetches it, and leaves an
+/// uncommitted file in `root`'s checkout; creates pull first.
+fn diverge_project(
+    engine: &mut dux_core::engine::Engine,
+    root: &std::path::Path,
+    origin: &std::path::Path,
+    other: &std::path::Path,
+) {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git {args:?} failed in {}", dir.display());
+    };
+    git(origin, &["init", "-q", "--bare", "-b", "main"]);
+    let remote = origin.to_string_lossy().into_owned();
+    git(root, &["remote", "add", "origin", &remote]);
+    git(root, &["push", "-q", "origin", "main"]);
+    std::fs::write(root.join("local.txt"), "local\n").expect("write file");
+    git(root, &["add", "local.txt"]);
+    git(root, &["commit", "-q", "-m", "local"]);
+    git(other, &["clone", "-q", &remote, "."]);
+    git(other, &["config", "user.email", "t@example.com"]);
+    git(other, &["config", "user.name", "t"]);
+    std::fs::write(other.join("origin.txt"), "origin\n").expect("write file");
+    git(other, &["add", "origin.txt"]);
+    git(other, &["commit", "-q", "-m", "origin"]);
+    git(other, &["push", "-q", "origin", "main"]);
+    git(root, &["fetch", "-q", "origin"]);
+    engine.config.defaults.pull_before_creating_agent_by_default = true;
+    // dux's own state lives in this folder too; only the files above are the project's.
+    std::fs::create_dir_all(root.join(".git/info")).expect("create .git/info");
+    std::fs::write(
+        root.join(".git/info/exclude"),
+        "/*\n!/f.txt\n!/local.txt\n!/origin.txt\n!/mine.txt\n",
+    )
+    .expect("write exclude");
+    std::fs::write(root.join("mine.txt"), "uncommitted\n").expect("write file");
+}
+
+/// The folder of the agent named `name`, from the project's worktree list.
+fn agent_folder(project: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let listing = dux_core::test_git::fixture_git()
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(project)
+        .output()
+        .expect("spawn git");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    listing
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .find(|path| path.ends_with(name))
+        .unwrap_or_else(|| panic!("the agent has a folder: {listing}"))
+        .into()
+}
+
 /// A person creates an agent in a project whose leading branch and origin's copy have each
-/// moved on: the create succeeds, its record says where the agent started in a sentence, and
-/// the agent's folder holds origin's latest code while the project's own branch is untouched.
+/// moved on, without asking to copy uncommitted changes: the create succeeds, its record
+/// says where the agent started in a sentence and nothing about copying, and the agent's
+/// folder holds origin's latest code while the project's own branch and change are untouched.
 #[tokio::test]
 async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest() {
     let origin = tempfile::tempdir().unwrap();
-    let origin_path = origin.path().to_path_buf();
-    let other_clone = tempfile::tempdir().unwrap();
-    let other_path = other_clone.path().to_path_buf();
+    let other = tempfile::tempdir().unwrap();
+    let (origin_path, other_path) = (origin.path().to_path_buf(), other.path().to_path_buf());
     let (addr, tmp) = boot_for_create_agent_with(|engine, root| {
-        let git = |dir: &std::path::Path, args: &[&str]| {
-            let ok = dux_core::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .expect("spawn git")
-                .success();
-            assert!(ok, "git {args:?} failed in {}", dir.display());
-        };
-        git(&origin_path, &["init", "-q", "--bare", "-b", "main"]);
-        let remote = origin_path.to_string_lossy().into_owned();
-        git(root, &["remote", "add", "origin", &remote]);
-        git(root, &["push", "-q", "origin", "main"]);
-        std::fs::write(root.join("local.txt"), "local\n").expect("write file");
-        git(root, &["add", "local.txt"]);
-        git(root, &["commit", "-q", "-m", "local"]);
-        let other = other_path.clone();
-        git(&other, &["clone", "-q", &remote, "."]);
-        git(&other, &["config", "user.email", "t@example.com"]);
-        git(&other, &["config", "user.name", "t"]);
-        std::fs::write(other.join("origin.txt"), "origin\n").expect("write file");
-        git(&other, &["add", "origin.txt"]);
-        git(&other, &["commit", "-q", "-m", "origin"]);
-        git(&other, &["push", "-q", "origin", "main"]);
-        engine.config.defaults.pull_before_creating_agent_by_default = true;
-        assert!(
-            engine.config.defaults.copy_uncommitted_changes_by_default,
-            "the journey runs on the copy default"
-        );
-        std::fs::write(root.join("mine.txt"), "uncommitted\n").expect("write file");
+        diverge_project(engine, root, &origin_path, &other_path);
     })
     .await;
 
@@ -1949,29 +1997,15 @@ async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest(
     .await;
 
     assert_eq!(record["state"], "succeeded", "{record}");
-    let message = record["message"].as_str().unwrap();
     assert_eq!(
-        message,
+        record["message"].as_str().unwrap(),
         "Created claude agent \"from-origin\" in project \"p1-name\". The new worktree is ready in a fresh session. \
          \"main\" has 1 commit that origin lacks and origin has 1 commit that \"main\" lacks, so the agent started from origin's latest and \"main\" was left as it is. \
-         To bring the project's checkout in line with origin, open a terminal on the project and merge or rebase it. \
-         Uncommitted changes were not copied: the agent started from origin's latest commit of \"main\", which is not the commit the project checkout is on. \
-         They are still in the project checkout."
+         To bring the project's checkout in line with origin, open a terminal on the project and merge or rebase it."
     );
-    let listing = dux_core::test_git::fixture_git()
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(tmp.path())
-        .output()
-        .expect("spawn git");
-    let listing = String::from_utf8_lossy(&listing.stdout);
-    let folder = listing
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .find(|path| path.ends_with("from-origin"))
-        .unwrap_or_else(|| panic!("the agent has a folder: {listing}"))
-        .to_string();
-    assert!(std::path::Path::new(&folder).join("origin.txt").exists());
-    assert!(!std::path::Path::new(&folder).join("local.txt").exists());
+    let folder = agent_folder(tmp.path(), "from-origin");
+    assert!(folder.join("origin.txt").exists());
+    assert!(!folder.join("local.txt").exists());
     assert!(
         tmp.path().join("local.txt").exists(),
         "the project keeps its own commit"
@@ -1981,9 +2015,104 @@ async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest(
         "the project checkout did not move"
     );
     assert!(
-        tmp.path().join("mine.txt").exists()
-            && !std::path::Path::new(&folder).join("mine.txt").exists(),
+        tmp.path().join("mine.txt").exists() && !folder.join("mine.txt").exists(),
         "the uncommitted file stayed in the project"
+    );
+}
+
+/// The same project, with the copy asked for: before creating, the dialog's question about
+/// the project answers the warning without asking origin; the create then starts the agent
+/// from the local branch with the uncommitted file, and its record says why and that the
+/// agent is behind origin.
+#[tokio::test]
+async fn rest_create_session_that_copies_from_a_diverged_project_starts_from_the_local_branch() {
+    let origin = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (origin_path, other_path) = (origin.path().to_path_buf(), other.path().to_path_buf());
+    let (addr, tmp) = boot_for_create_agent_with(|engine, root| {
+        diverge_project(engine, root, &origin_path, &other_path);
+    })
+    .await;
+
+    let outlook: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/api/v1/projects/p1/new-agent-outlook"
+        ))
+        .send()
+        .await
+        .expect("GET outlook")
+        .json()
+        .await
+        .expect("outlook body");
+    assert_eq!(
+        outlook["copy_changes_warning"],
+        serde_json::json!([
+            "The agent will start from the local ",
+            {"name": "main", "quoted": true},
+            ", behind origin, so that the uncommitted changes in the project checkout can be copied into it: ",
+            {"name": "main", "quoted": true},
+            " has 1 commit that origin lacks and origin has 1 commit that ",
+            {"name": "main", "quoted": true},
+            " lacks. Untick the box to start it from origin's latest instead."
+        ]),
+        "{outlook}"
+    );
+
+    let record = created_and_followed(
+        addr,
+        None,
+        "/api/v1/sessions",
+        serde_json::json!({
+            "kind": "new",
+            "project_id": "p1",
+            "name": "with-changes",
+            "copy_uncommitted_changes": true,
+        }),
+    )
+    .await;
+
+    assert_eq!(record["state"], "succeeded", "{record}");
+    assert_eq!(
+        record["message"].as_str().unwrap(),
+        "Created claude agent \"with-changes\" in project \"p1-name\". The new worktree is ready in a fresh session. \
+         The agent started from the local \"main\" because the project checkout's uncommitted changes were copied into it, and as \"main\" has 1 commit that origin lacks and origin has 1 commit that \"main\" lacks, the agent is behind origin. \
+         To bring in origin's commits, open a terminal on the agent and merge or rebase its branch."
+    );
+    let folder = agent_folder(tmp.path(), "with-changes");
+    assert!(folder.join("local.txt").exists());
+    assert!(!folder.join("origin.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("mine.txt")).unwrap(),
+        "uncommitted\n"
+    );
+}
+
+/// With nothing uncommitted in the checkout there is nothing to warn of, diverged or not.
+#[tokio::test]
+async fn the_new_agent_outlook_has_no_warning_without_uncommitted_changes() {
+    let origin = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (origin_path, other_path) = (origin.path().to_path_buf(), other.path().to_path_buf());
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, root| {
+        diverge_project(engine, root, &origin_path, &other_path);
+        std::fs::remove_file(root.join("mine.txt")).expect("remove file");
+    })
+    .await;
+
+    let outlook: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/api/v1/projects/p1/new-agent-outlook"
+        ))
+        .send()
+        .await
+        .expect("GET outlook")
+        .json()
+        .await
+        .expect("outlook body");
+    assert_eq!(
+        outlook,
+        serde_json::json!({"copy_changes_warning": null}),
+        "{outlook}"
     );
 }
 

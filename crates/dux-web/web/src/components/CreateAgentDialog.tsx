@@ -7,9 +7,10 @@ import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
+import { StatusPill } from "@/components/StatusPill"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
-import { renderProse } from "@/lib/prose"
+import { type Prose, renderProse } from "@/lib/prose"
 import type { KeyboardEvent } from "react"
 import {
   createAgentDialogView,
@@ -37,6 +38,7 @@ export function CreateAgentDialog() {
   const createAgentDraft = useHeldWhileClosed(open, live.createAgentDraft)
   const createAgentRandomize = useHeldWhileClosed(open, live.createAgentRandomize)
   const createAgentCopyChanges = useHeldWhileClosed(open, live.createAgentCopyChanges)
+  const createAgentCopyWarning = useHeldWhileClosed(open, live.createAgentCopyWarning)
   const createAgentNamePending = useHeldWhileClosed(open, live.createAgentNamePending)
   const createAgentPrInput = useHeldWhileClosed(open, live.createAgentPrInput)
   const createAgentPrResolving = useHeldWhileClosed(open, live.createAgentPrResolving)
@@ -105,6 +107,7 @@ export function CreateAgentDialog() {
           showCopyChanges={dialog.showCopyChanges}
           randomize={createAgentRandomize}
           copyChanges={createAgentCopyChanges}
+          copyWarning={createAgentCopyWarning}
           held={held}
         />
       </fieldset>
@@ -228,6 +231,8 @@ interface AgentOptionsProps {
   showCopyChanges: boolean
   randomize: boolean
   copyChanges: boolean
+  // Said while the copy box is ticked; see `createAgentCopyWarning` in the store.
+  copyWarning: Prose | null
   held: boolean
 }
 
@@ -235,6 +240,7 @@ function AgentOptions({
   showCopyChanges,
   randomize,
   copyChanges,
+  copyWarning,
   held,
 }: AgentOptionsProps) {
   return (
@@ -253,6 +259,9 @@ function AgentOptions({
         >
           Copy uncommitted changes from the project checkout
         </CheckboxRow>
+      )}
+      {showCopyChanges && copyChanges && copyWarning !== null && (
+        <StatusPill tone="warning">{renderProse(copyWarning)}</StatusPill>
       )}
     </>
   )

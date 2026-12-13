@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { renderNotice } from "@/components/renderNotice"
-import { Check, CircleAlert, TriangleAlert } from "lucide-react"
-import { Spinner } from "@/components/Spinner"
+import { TriangleAlert } from "lucide-react"
+import { StatusPill } from "@/components/StatusPill"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Notice } from "@/components/Notice"
@@ -261,68 +261,22 @@ function AnimatedHeight({ children }: { children: ReactNode }) {
   )
 }
 
-function useWrapped(el: RefObject<HTMLElement | null>): boolean {
-  const [wrapped, setWrapped] = useState(false)
-  useEffect(() => {
-    const node = el.current
-    if (!node || typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver((entries) => {
-      const box = entries[entries.length - 1]?.borderBoxSize?.[0]
-      const height = box ? box.blockSize : node.getBoundingClientRect().height
-      const line = parseFloat(getComputedStyle(node).lineHeight)
-      setWrapped(Number.isFinite(line) && height > line * 1.5)
-    })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [el])
-  return wrapped
-}
-
 // Reserves a two-line pill height from frame one to avoid layout shift:
 // 10px vertical padding + 2px border + 1px extra for an inline code chip.
 const PILL_SLOT = "min-h-[calc(2*var(--text-xs)*var(--text-xs--line-height)+13px)]"
 
-const QUIET_PILL = "border-border/60 bg-muted/40 text-muted-foreground"
-const WARNING_PILL = "border-dux-warning/30 bg-dux-warning/10"
-
 function BranchCheckPill({ check }: { check: BranchCheck }) {
-  const text = useRef<HTMLSpanElement>(null)
-  const wrapped = useWrapped(text)
-  const [icon, prose, tone] =
+  const [tone, prose] =
     check.state === "pending"
-      ? [
-          <span className="mt-px flex">
-            <Spinner kind="ring" size="sm" />
-          </span>,
-          branchesCheckingProse(),
-          QUIET_PILL,
-        ]
+      ? (["pending", branchesCheckingProse()] as const)
       : check.state === "none" ||
           (check.state === "checked" && !check.losesCommits)
-        ? [
-            <Check className="mt-px size-3.5 shrink-0" />,
-            check.prose,
-            QUIET_PILL,
-          ]
-        : [
-            <CircleAlert className="mt-px size-3.5 shrink-0 text-dux-warning" />,
-            check.prose,
-            WARNING_PILL,
-          ]
+        ? (["quiet", check.prose] as const)
+        : (["warning", check.prose] as const)
   return (
-    <div
-      role="status"
-      className={cn(
-        "flex items-start gap-1.5 self-start border px-2.5 py-[5px] text-xs",
-        check.state === "failed" || wrapped ? "rounded-lg" : "rounded-full",
-        tone,
-      )}
-    >
-      {icon}
-      <span ref={text} className="min-w-0">
-        {renderProse(prose)}
-      </span>
-    </div>
+    <StatusPill tone={tone} boxed={check.state === "failed"}>
+      {renderProse(prose)}
+    </StatusPill>
   )
 }
 

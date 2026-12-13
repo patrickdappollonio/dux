@@ -94,6 +94,31 @@ describe("CreateAgentDialog", () => {
     expect(getSnapshot().createAgentDraft).toBe("my-agent")
   })
 
+  it("warns in a pill of a start from the local branch only while the copy box is ticked", async () => {
+    const warning = [
+      "The agent will start from the local ",
+      { name: "main", quoted: true },
+      ", behind origin.",
+    ]
+    seed(
+      { kind: "new", projectId: "p1" },
+      { createAgentCopyChanges: true, createAgentCopyWarning: warning } as Partial<DuxState>,
+    )
+    render(<CreateAgentDialog />)
+    const pill = screen.getByText(/The agent will start from the local/).closest("[role=status]")
+    expect(pill).not.toBeNull()
+    expect(pill!.textContent).toBe("The agent will start from the local main, behind origin.")
+    expect(screen.getByText("main", { selector: "code" })).toBeTruthy()
+    cleanup()
+
+    seed(
+      { kind: "new", projectId: "p1" },
+      { createAgentCopyChanges: false, createAgentCopyWarning: warning } as Partial<DuxState>,
+    )
+    render(<CreateAgentDialog />)
+    expect(screen.queryByText(/The agent will start from the local/)).toBeNull()
+  })
+
   it("requires a branch name when forking", async () => {
     seed({ kind: "fork", sessionId: "s1" })
     render(<CreateAgentDialog />)

@@ -43,6 +43,72 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(delete_leftover_folder),
         )
         .route("/api/v1/projects/{id}/branches", get(list_branches))
+        .route(
+            "/api/v1/projects/{id}/new-agent-outlook",
+            get(new_agent_outlook),
+        )
+}
+
+// ── New agent outlook ──────────────────────────────────────────────────────────
+
+/// What the create dialog says before a new agent is made in the project.
+#[derive(Serialize)]
+struct NewAgentOutlook {
+    /// Shown while the copy box is ticked: the agent would start from the local
+    /// leading branch, behind origin, so the checkout's uncommitted changes can be
+    /// copied; `null` when that is not so. See
+    /// [`dux_core::agent_job::copy_start_warning`].
+    copy_changes_warning: Option<Prose>,
+}
+
+/// `GET /api/v1/projects/{id}/new-agent-outlook`: read from the project's checkout
+/// and what dux last fetched, never from origin.
+async fn new_agent_outlook(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    let spine = match state.engine.spine().await {
+        Ok(spine) => spine,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let Some(project) = spine.projects.into_iter().find(|p| p.id == id) else {
+        return unknown_project();
+    };
+    let pull_before_create = match state.engine.bootstrap().await {
+        Ok(bootstrap) => bootstrap.pull_before_creating_agent_by_default,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    if project.path_missing {
+        return Json(NewAgentOutlook {
+            copy_changes_warning: None,
+        })
+        .into_response();
+    }
+    let path = PathBuf::from(&project.path);
+    let current = (!project.current_branch.is_empty()).then_some(project.current_branch);
+    let leading = project.leading_branch;
+    let warning = tokio::task::spawn_blocking(move || {
+        let leading = leading.unwrap_or_else(|| {
+            dux_core::project_browser::leading_branch_for_project(&path, current.as_deref())
+        });
+        pull_before_create
+            .then(|| dux_core::agent_job::copy_start_warning(&path, &leading))
+            .flatten()
+    })
+    .await
+    .unwrap_or_else(|error| {
+        dux_core::logger::error(&format!(
+            "the new-agent outlook for project {id} stopped: {error}"
+        ));
+        None
+    });
+    Json(NewAgentOutlook {
+        copy_changes_warning: warning,
+    })
+    .into_response()
 }
 
 // ── Branches ───────────────────────────────────────────────────────────────────

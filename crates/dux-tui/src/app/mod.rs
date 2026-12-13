@@ -3552,6 +3552,9 @@ pub(crate) enum PromptState {
         /// Whether the new worktree copies uncommitted changes; only surfaced for
         /// `CreateAgentRequest::NewProject`.
         copy_changes: bool,
+        /// Shown under the copy box while it is ticked: the agent would start from the
+        /// local branch, behind origin, so the changes can be copied.
+        copy_start_warning: Option<dux_core::prose::Prose>,
         /// Set when a pull-request create was refused for want of agreement to
         /// a review copy; see [`ReviewCopyQuestion`].
         review_copy: Option<ReviewCopyQuestion>,

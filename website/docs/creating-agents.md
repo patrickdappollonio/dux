@@ -259,23 +259,38 @@ dux refused because it would have deleted a folder it knows about (see [Switchin
 When your local leading branch and `origin`'s copy of it have each moved on, so neither
 can fast-forward to the other, dux does not touch the project's checkout or its branch.
 The new agent starts from the latest commit it just fetched from `origin`, and the status
-message says how many commits each side has that the other lacks. Uncommitted changes in
-the checkout are not copied then, because the agent starts on a different commit than the
-checkout is on; they stay in the checkout, and the status message says so. Bring the checkout in
+message says how many commits each side has that the other lacks. Bring the checkout in
 line yourself, from a terminal on the project, whenever you like. When `origin` cannot be
 reached, the agent starts from the local branch and the status message says the fetch
 failed; the details are in `dux.log`.
 
+The one exception is a create that [copies uncommitted changes](#copying-uncommitted-changes)
+when the checkout has some. Those changes only fit the commit the checkout is on, so the
+agent starts from your local leading branch instead, behind `origin`, with the changes
+copied in. The status message says so, with both counts; merge or rebase the agent's branch
+from a terminal on the agent when you want `origin`'s commits. The naming prompt warns you
+before you create: with the copy box ticked, a warning under it (a pill in the browser)
+says the agent will start from the local branch and how far the two sides have moved
+apart. Untick the box and the warning goes, and the agent starts from `origin`'s latest
+with the changes left in the checkout. The warning compares the branch with `origin`'s copy
+as dux last fetched it, without contacting `origin`, so it can miss commits pushed since;
+the fetch when you press create decides, and the status message says where the agent
+really started.
+
 ### Copying uncommitted changes
 
-By default, creating an agent copies the project checkout's uncommitted and untracked
-changes into the new worktree, so in-progress work travels with the agent. Both surfaces
-have a per-agent checkbox in the naming prompt, and the default lives in config:
+Creating an agent can copy the project checkout's uncommitted and untracked changes into
+the new worktree, so in-progress work travels with the agent. Both surfaces have a
+per-agent checkbox in the naming prompt. It starts unticked; to have it start ticked, set
+the default in config:
 
 ```toml
 [defaults]
 copy_uncommitted_changes_by_default = true
 ```
+
+On the command line, `dux agents add` copies only when you pass `--copy-uncommitted`,
+whatever the setting says.
 
 Changes are copied only when the project checkout and the new worktree are on the same
 commit. When they are not, creation still proceeds and the status message notes that

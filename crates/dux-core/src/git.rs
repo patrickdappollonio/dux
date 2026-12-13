@@ -1340,6 +1340,18 @@ fn divergence_from(repo_path: &Path, branch: &str, incoming: &str) -> Result<Opt
     }))
 }
 
+/// The divergence of local `branch` from origin's copy as dux last fetched it, read from
+/// `refs/remotes/origin/<branch>` without asking origin; `None` when that ref is missing or
+/// one side contains the other.
+pub(crate) fn recorded_divergence(repo_path: &Path, branch: &str) -> Result<Option<Divergence>> {
+    let Some(origin) =
+        crate::checkout_move::commit_id(repo_path, &format!("refs/remotes/origin/{branch}"))?
+    else {
+        return Ok(None);
+    };
+    divergence_from(repo_path, branch, &origin)
+}
+
 /// How many commits `have` reaches that `want` does not, both full commit ids.
 fn commits_not_in(repo_path: &Path, have: &str, want: &str) -> Result<u32> {
     let text = run_git_capture(
@@ -14172,6 +14184,26 @@ mod tests {
         run_git(repo, &["commit", "--allow-empty", "-m", "local one"]);
         let local_tip = head_commit(repo).unwrap();
         (remote, local_tip, origin_tip)
+    }
+
+    /// The answer comes from what dux last fetched: origin itself is gone, and the
+    /// divergence is still told; a branch origin never had has none.
+    #[test]
+    fn recorded_divergence_reads_the_last_fetch_without_asking_origin() {
+        let repo = init_test_repo();
+        let (remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        drop(remote);
+
+        assert_eq!(
+            recorded_divergence(repo.path(), "main").unwrap(),
+            Some(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+        run_git(repo.path(), &["branch", "only-here", &local_tip]);
+        assert_eq!(recorded_divergence(repo.path(), "only-here").unwrap(), None);
     }
 
     fn pull_for_new_agent_in(repo: &Path) -> std::result::Result<PulledBase, PullFailure> {

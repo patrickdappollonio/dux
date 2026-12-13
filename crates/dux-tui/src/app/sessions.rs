@@ -1018,6 +1018,7 @@ impl App {
     ) {
         project.current_branch = inspection.current_branch;
         project.leading_branch = Some(inspection.leading_branch);
+        let copy_start_warning = inspection.copy_start_warning;
         project.branch_status =
             if project.leading_branch.as_deref() == Some(&project.current_branch) {
                 ProjectBranchStatus::Leading
@@ -1041,6 +1042,13 @@ impl App {
                     .copy_uncommitted_changes_by_default,
                 cloned: None,
             });
+            if let PromptState::NameNewAgent {
+                copy_start_warning: shown,
+                ..
+            } = &mut self.prompt
+            {
+                *shown = copy_start_warning;
+            }
         }
     }
 
@@ -1489,6 +1497,7 @@ impl App {
                 .config
                 .defaults
                 .copy_uncommitted_changes_by_default,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -1906,6 +1915,7 @@ impl App {
             " before creating an agent..."
         ]);
         let worker_tx = self.engine.worker_tx.clone();
+        let defaults = self.engine.config.defaults.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
             let tx_panic = worker_tx.clone();
@@ -1916,6 +1926,7 @@ impl App {
                     project,
                     &worker_tx,
                     Some(status_op_id),
+                    &defaults,
                 );
             })) {
                 let reason = dux_core::engine::format_panic_payload(&*payload);
@@ -15323,6 +15334,7 @@ mod tests {
             randomize_name: true,
             randomized_name: Some("pet-name".to_string()),
             copy_changes: true,
+            copy_start_warning: None,
             review_copy: Some(crate::app::ReviewCopyQuestion {
                 warned: "diverged:pr-head-review".to_string(),
                 warning: dux_core::prose::Prose::new()
@@ -15470,6 +15482,7 @@ mod tests {
                 result: Ok(CreateAgentBranchInspection {
                     current_branch: "main".to_string(),
                     leading_branch: "main".to_string(),
+                    copy_start_warning: None,
                 }),
                 status_op_id: None,
             })
@@ -15548,6 +15561,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -15597,6 +15611,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -15648,6 +15663,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -16846,6 +16862,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -16994,6 +17011,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -17588,6 +17606,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -17646,6 +17665,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
@@ -17677,6 +17697,7 @@ mod tests {
             let inspection = dux_core::worker::CreateAgentBranchInspection {
                 current_branch: "main".to_string(),
                 leading_branch: "main".to_string(),
+                copy_start_warning: None,
             };
             // This is the branch-inspection completion the chooser's new-agent
             // path dispatches into; it is what opens the naming prompt.
@@ -17702,6 +17723,55 @@ mod tests {
                 other => panic!("expected name-new-agent prompt, got {other:?}"),
             }
         }
+    }
+
+    /// The prompt shows the core's warning under the copy box while it is ticked, and
+    /// drops it when the box is unticked.
+    #[test]
+    fn the_new_agent_prompt_warns_of_a_local_start_only_while_the_copy_box_is_ticked() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .config
+            .defaults
+            .copy_uncommitted_changes_by_default = true;
+        let project = app.engine.projects[0].clone();
+        app.continue_create_agent_after_branch_inspection(
+            project,
+            dux_core::worker::CreateAgentBranchInspection {
+                current_branch: "main".to_string(),
+                leading_branch: "main".to_string(),
+                copy_start_warning: Some(
+                    dux_core::prose::Prose::new()
+                        .text("The agent will start from the local ")
+                        .quoted("main")
+                        .text(", behind origin."),
+                ),
+            },
+        );
+        let frame = |app: &mut App| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))
+                .expect("terminal");
+            terminal.draw(|frame| app.render(frame)).expect("render");
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        assert!(
+            frame(&mut app).contains("The agent will start from the local"),
+            "{}",
+            frame(&mut app)
+        );
+        if let PromptState::NameNewAgent { copy_changes, .. } = &mut app.prompt {
+            *copy_changes = false;
+        }
+        assert!(!frame(&mut app).contains("The agent will start from the local"));
     }
 
     #[test]
@@ -17771,6 +17841,7 @@ mod tests {
                 result: Ok(CreateAgentBranchInspection {
                     current_branch: "main".to_string(),
                     leading_branch: "main".to_string(),
+                    copy_start_warning: None,
                 }),
                 status_op_id: None,
             })
@@ -17944,6 +18015,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: true,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
