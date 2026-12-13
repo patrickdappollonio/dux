@@ -63,7 +63,6 @@ fn stepped_message(index: usize, count: usize, agent: &str, key: &str) -> String
     } else {
         format!("; {key} steps to the next one")
     };
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     format!(
         "Showing pull request {} of {count} on \"{agent}\"{tail}.",
         index + 1

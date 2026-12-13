@@ -83,7 +83,7 @@ impl ButtonState {
     }
 }
 
-/// Identifier for every modal button that can be activated by mouse; `app::input`
+/// Identifier for every modal button that can be activated by mouse; `app::prompt_router`
 /// converts the broader hit-test target `PromptMouseTarget` to these and returns
 /// `None` for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

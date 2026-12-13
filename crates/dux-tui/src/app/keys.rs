@@ -1065,4 +1065,13 @@ mod tests {
         );
         assert!(matches!(app.prompt, PromptState::None));
     }
+    #[test]
+    fn scroll_line_down_resolves_space_in_interactive_scope() {
+        let bindings = default_bindings();
+        let key = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(
+            bindings.lookup(&key, BindingScope::Interactive),
+            Some(Action::ScrollLineDown),
+        );
+    }
 }

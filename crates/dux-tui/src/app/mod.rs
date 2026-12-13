@@ -4950,7 +4950,6 @@ mod confirm_dialog;
 mod debug_input;
 mod dock;
 mod first_load;
-mod input;
 mod keys;
 mod kill_running;
 mod loading;
@@ -9779,7 +9778,7 @@ mod tests {
     use super::*;
     use crate::app::test_support::*;
     use crate::model::{PrInfo, PrState};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+    use crossterm::event::{MouseButton, MouseEventKind};
     use std::collections::BTreeMap;
 
     #[test]
