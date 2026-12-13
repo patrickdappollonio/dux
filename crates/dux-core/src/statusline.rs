@@ -2,7 +2,7 @@
 //! warning and error messages, which the terminal UI shows as its status line
 //! and the web as toasts.
 
-use crate::prose::ProseSegment;
+use crate::prose::{Prose, ProseSegment};
 use crate::status_text::StatusText;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -429,14 +429,45 @@ enum BusyUpgrade {
     Stalled,
 }
 
+/// The warning a busy that said `message` becomes when nothing ended it in time,
+/// naming what was running with the names in `segments` kept as names.
+fn timed_out_sentence(message: &str, segments: Option<&[ProseSegment]>) -> Prose {
+    const AFTER: &str = ". It may have finished anyway; check dux.log for what happened.";
+    let mut running = match segments {
+        Some(segments) => segments.to_vec(),
+        None => vec![ProseSegment::Text(message.to_string())],
+    };
+    if let Some(ProseSegment::Text(last)) = running.last_mut() {
+        let trimmed = last
+            .trim_end()
+            .trim_end_matches(['\u{2026}', '.'])
+            .trim_end()
+            .len();
+        last.truncate(trimmed);
+    }
+    let running = Prose::from_segments(running);
+    if running.plain().trim().is_empty() {
+        return Prose::from(
+            "dux stopped showing an operation as running because nothing reported how it \
+             ended. It may have finished anyway; check dux.log for what happened.",
+        );
+    }
+    Prose::new()
+        .text("dux stopped showing this as running because nothing reported how it ended: ")
+        .then(running)
+        .text(AFTER)
+}
+
 impl BusyUpgrade {
-    fn message(self) -> String {
+    /// The warning that replaces a busy which said `message`, built from its
+    /// `segments` when it had them.
+    fn sentence(self, message: &str, segments: Option<&[ProseSegment]>) -> Prose {
         match self {
-            BusyUpgrade::TimedOut => "timed out, check dux.log".to_string(),
-            BusyUpgrade::Stalled => format!(
+            BusyUpgrade::TimedOut => timed_out_sentence(message, segments),
+            BusyUpgrade::Stalled => Prose::from(format!(
                 "This operation has reported nothing for {} minutes, so dux has stopped showing it as running. It may still be going; check dux.log.",
                 BUSY_LIVE_CEILING.as_secs() / 60
-            ),
+            )),
         }
     }
 
@@ -1143,9 +1174,10 @@ impl KeyedStatusController {
             "anonymous status left Busy with no final (\"{}\"); upgrading to a timed-out warning",
             anon.message
         ));
+        let warning = BusyUpgrade::TimedOut.sentence(&anon.message, anon.segments.as_deref());
         anon.tone = StatusTone::Warning;
-        anon.message = "timed out, check dux.log".to_string();
-        anon.segments = None;
+        anon.message = warning.plain();
+        anon.segments = anon.segments.is_some().then(|| warning.into_segments());
         anon.since = now;
         anon.heartbeat = now;
         anon.generation = Generation(self.next_gen);
@@ -1155,8 +1187,8 @@ impl KeyedStatusController {
         changes.upgraded.push(KeyedWireStatus {
             key: None,
             tone: StatusTone::Warning.as_wire().to_string(),
-            message: "timed out, check dux.log".to_string(),
-            segments: None,
+            message: anon.message.clone(),
+            segments: anon.segments.clone(),
             scope: anon.scope.clone(),
             sticky: false,
         });
@@ -1445,9 +1477,10 @@ impl KeyedStatusController {
         let seq = self.next_seq;
         self.next_gen += 1;
         self.next_seq += 1;
+        let warning = reason.sentence(&entry.message, entry.segments.as_deref());
         entry.tone = StatusTone::Warning;
-        entry.message = reason.message();
-        entry.segments = None;
+        entry.message = warning.plain();
+        entry.segments = entry.segments.is_some().then(|| warning.into_segments());
         entry.sticky = false;
         entry.generation = generation;
         entry.since = now;
@@ -1457,7 +1490,7 @@ impl KeyedStatusController {
             key: entry.key.clone(),
             tone: StatusTone::Warning.as_wire().to_string(),
             message: entry.message.clone(),
-            segments: None,
+            segments: entry.segments.clone(),
             scope: entry.scope.clone(),
             sticky: entry.sticky,
         })
@@ -1660,7 +1693,7 @@ mod tests {
         assert_eq!(changes.upgraded[0].tone, "warning");
         let mr = c.most_recent().unwrap();
         assert_eq!(mr.tone, "warning");
-        assert!(mr.message.to_lowercase().contains("timed out"));
+        assert!(mr.message.contains("check dux.log"), "{}", mr.message);
     }
 
     #[test]
@@ -1683,7 +1716,7 @@ mod tests {
         assert_eq!(changes.upgraded[0].tone, "warning");
         let mr = c.most_recent().unwrap();
         assert_eq!(mr.tone, "warning");
-        assert!(mr.message.to_lowercase().contains("timed out"));
+        assert!(mr.message.contains("check dux.log"), "{}", mr.message);
     }
 
     #[test]
@@ -2256,7 +2289,11 @@ mod tests {
         let changes = c.tick(t0 + BUSY_TIMEOUT, BUSY_TIMEOUT);
         assert_eq!(changes.upgraded.len(), 1, "got {:?}", changes.upgraded);
         assert_eq!(changes.upgraded[0].tone, "warning");
-        assert_eq!(changes.upgraded[0].message, "timed out, check dux.log");
+        assert_eq!(
+            changes.upgraded[0].message,
+            "dux stopped showing this as running because nothing reported how it ended: \
+             Creating. It may have finished anyway; check dux.log for what happened."
+        );
         assert_eq!(
             changes.refreshed,
             Vec::<crate::statusline::KeyedWireStatus>::new()
@@ -2438,8 +2475,11 @@ mod tests {
         assert_eq!(changes.refreshed[0].segments.as_deref(), busy.segments());
     }
 
+    /// The warning a timed-out busy becomes says what was running, with its
+    /// names still chips, and what the person can do.
     #[test]
-    fn a_timed_out_busy_drops_the_parts_of_the_sentence_it_replaced() {
+    fn a_timed_out_busy_names_what_was_running() {
+        use crate::prose::ProseSegment;
         let t0 = Instant::now();
         let mut c = KeyedStatusController::emitting_finals();
         let busy = crate::status_text!["Pulling ", q("main"), "\u{2026}"];
@@ -2452,9 +2492,46 @@ mod tests {
             crate::statusline::Stickiness::Dismisses,
         );
         let changes = c.tick(t0 + BUSY_TIMEOUT, BUSY_TIMEOUT);
-        assert_eq!(changes.upgraded[0].message, "timed out, check dux.log");
-        assert_eq!(changes.upgraded[0].segments, None);
-        assert_eq!(c.snapshot()[0].segments, None);
+        assert_eq!(
+            changes.upgraded[0].message,
+            "dux stopped showing this as running because nothing reported how it ended: \
+             Pulling \"main\". It may have finished anyway; check dux.log for what happened."
+        );
+        let segments = Some(vec![
+            ProseSegment::Text(
+                "dux stopped showing this as running because nothing reported how it ended: \
+                 Pulling "
+                    .to_string(),
+            ),
+            ProseSegment::Name {
+                name: "main".to_string(),
+                quoted: true,
+            },
+            ProseSegment::Text(
+                ". It may have finished anyway; check dux.log for what happened.".to_string(),
+            ),
+        ]);
+        assert_eq!(changes.upgraded[0].segments, segments);
+        assert_eq!(c.snapshot()[0].segments, segments);
+    }
+
+    /// An unkeyed busy that times out is named the same way.
+    #[test]
+    fn a_timed_out_unkeyed_busy_names_what_was_running() {
+        for mut c in [
+            KeyedStatusController::emitting_finals(),
+            KeyedStatusController::with_clear_after(Duration::from_secs(6)),
+        ] {
+            let t0 = Instant::now();
+            c.set(t0, None, StatusTone::Busy, "Saving the layout\u{2026}");
+            let changes = c.tick(t0 + BUSY_TIMEOUT, BUSY_TIMEOUT);
+            assert_eq!(changes.upgraded.len(), 1, "{changes:?}");
+            assert_eq!(
+                changes.upgraded[0].message,
+                "dux stopped showing this as running because nothing reported how it ended: \
+                 Saving the layout. It may have finished anyway; check dux.log for what happened."
+            );
+        }
     }
 
     #[test]
@@ -3640,7 +3717,10 @@ mod tests {
         assert!(c.clear("foreground", None));
         assert_eq!(
             run(&mut c, t0 + BUSY_TIMEOUT).as_deref(),
-            Some("timed out, check dux.log"),
+            Some(
+                "dux stopped showing this as running because nothing reported how it ended: \
+                 background. It may have finished anyway; check dux.log for what happened."
+            ),
             "the upgraded warning takes the line it was queued for"
         );
         // And the info is still there: a background operation going quiet says
