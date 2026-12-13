@@ -4804,6 +4804,10 @@ mod tests {
             serde_json::json!({
                 "error": "refused",
                 "message": "\"seeded\" shows 1 pull request; a position is 1 to 1.",
+                "segments": [
+                    { "name": "seeded", "quoted": true },
+                    " shows 1 pull request; a position is 1 to 1."
+                ],
             })
         );
 
