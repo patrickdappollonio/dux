@@ -3444,6 +3444,7 @@ impl EngineService {
         // Re-ask `gh` when the periodic re-check is due. The terminal UI runs this
         // from its own loop, so with the background server on it is not doubled.
         engine.poll_gh_probe_schedule();
+        engine.poll_provider_command_schedule();
 
         // These compares also run inside `check_spine`; running them here as well
         // preserves this loop's original ordering, and the second call costs nothing.

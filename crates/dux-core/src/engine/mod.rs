@@ -19,6 +19,7 @@ mod pending_removals;
 mod pr_refresh;
 mod pr_sync_control;
 mod project_base;
+mod provider_commands;
 mod providers_save;
 pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod mount_check;
@@ -139,6 +140,7 @@ pub(crate) use pending_removals::{
 pub use pending_removals::{created_folder_occupant, recorded_at_or_through_link};
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
+pub use provider_commands::{ProviderCommandProbe, ProviderCommandWarning};
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
@@ -815,6 +817,9 @@ pub struct Engine {
     /// State owned by the `gh` host probe: which hosts qualify, the generation
     /// stamp that keeps overlapping probes ordered, and the program to run.
     pub gh_probe: GhProbeState,
+    /// Whether each configured provider's command was found, as the last look
+    /// on a worker left it.
+    pub provider_commands: ProviderCommandProbe,
     /// Every pull request each agent has, found or attached, by session id: the
     /// in-memory mirror of `session_pull_requests`. What an agent shows is [`Engine::shown_pr`].
     pub agent_prs: HashMap<String, Vec<crate::model::AgentPr>>,

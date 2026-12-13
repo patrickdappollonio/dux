@@ -674,6 +674,13 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::U16(c.ui.github_probe_interval_secs),
         },
         ConfigEntry::Field {
+            key: "provider_probe_interval_secs",
+            comment: Some(CommentSource::Static(
+                "# Seconds between looks for each provider's command on this machine.\n# A provider whose command dux cannot find gets a warning that it is\n# not installed or not detected wherever you choose or launch it, and this is how\n# stale that warning can get after you install or remove the command. A change to a provider's\n# command in this file is looked at straight away, whatever this says.\n# Set to 0 to look only at startup and when a provider's command changes.",
+            )),
+            value_fn: |c| FieldValue::U16(c.ui.provider_probe_interval_secs),
+        },
+        ConfigEntry::Field {
             key: "pr_poll_interval_seconds",
             comment: Some(CommentSource::Static(
                 "# Seconds between blind GitHub PR-status safety polls.\n# Some PR checks run on events (focusing an agent, creating one, or an\n# agent exiting); this poll is what notices a push, and changes made on\n# GitHub itself.\n# Each cycle is batched into as few GraphQL requests as possible (one per\n# host, up to ~100 PRs each) to stay cheap on your API quota.\n# Set to 0 to disable the blind poll (updates then come only from events).\n# That switches off the inactive poll below as well: it rides these same\n# cycles, so with no cycles there is nothing for it to ride.",

@@ -2062,6 +2062,12 @@ fn patch_ui_timing_and_github(doc: &mut DocumentMut, config: &Config) {
         "github_probe_interval_secs",
         config.ui.github_probe_interval_secs,
     );
+    patch_table_u16(
+        doc,
+        "ui",
+        "provider_probe_interval_secs",
+        config.ui.provider_probe_interval_secs,
+    );
     patch_table_value(doc, "ui", "copy_on_select", config.ui.copy_on_select);
 }
 

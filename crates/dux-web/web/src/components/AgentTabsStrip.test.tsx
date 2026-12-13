@@ -141,6 +141,41 @@ describe("AgentTabsStrip", () => {
     expect(menu.getByText("default")).toBeTruthy()
   })
 
+  describe("a provider whose command was not found, in the caret menu", () => {
+    const INTERACTIVE = '[tabindex]:not([tabindex="-1"]), a[href], button, input, select, textarea'
+    const seedWarning = () => {
+      mockState.bootstrap = {
+        available_providers: ["claude", "codex", "opencode"],
+        provider_warnings: { opencode: ["The command ", { name: "opencode" }, " is not installed or was not detected."] },
+      } as unknown as DuxState["bootstrap"]
+    }
+    const openMenu = async () => {
+      render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+      fireEvent.click(screen.getByLabelText("Choose provider for the new agent tab"))
+      const menu = within(await screen.findByRole("menu"))
+      return menu.getByText("opencode").closest('[role="menuitem"]') as HTMLElement
+    }
+
+    it("has no control nested in the item, and a click on the icon adds no tab", async () => {
+      seedWarning()
+      const item = await openMenu()
+      expect(item.querySelector(INTERACTIVE)).toBeNull()
+      fireEvent.click(item.querySelector('[role="img"]') as HTMLElement)
+      expect(addTabMock).not.toHaveBeenCalled()
+    })
+
+    it("shows the warning to a keyboard on the item", async () => {
+      seedWarning()
+      const item = await openMenu()
+      fireEvent.focus(item)
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toContain(
+          "is not installed or was not detected",
+        ),
+      )
+    })
+  })
+
   it("picking a provider from the caret menu adds a tab targeting it", async () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
     fireEvent.click(screen.getByLabelText("Choose provider for the new agent tab"))

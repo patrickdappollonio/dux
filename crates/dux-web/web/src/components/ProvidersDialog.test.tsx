@@ -279,6 +279,31 @@ describe("ProvidersDialog framing, loading and list", () => {
     expect(noCmd.className).not.toContain("font-mono")
   })
 
+  it("marks a saved provider whose command was not found on its row, and says why under its Command field for a keyboard", async () => {
+    seed({
+      bootstrap: {
+        provider_warnings: {
+          aider: ["The command ", { name: "aider" }, " is not installed or was not detected."],
+        },
+      } as unknown as DuxState["bootstrap"],
+    })
+    render(<ProvidersDialog />)
+    await settle()
+
+    const mark = row("aider").querySelector('[role="img"]') as HTMLElement
+    expect(mark.getAttribute("aria-label")).toBe("The command aider is not installed or was not detected.")
+    expect(mark.hasAttribute("tabindex")).toBe(false)
+    expect(row("claude").querySelector('[role="img"]')).toBeNull()
+
+    await click(entry("aider"))
+    const command = await screen.findByRole("textbox", { name: "Command" })
+    const described = (command.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ")
+    expect(described).toContain("The command aider is not installed or was not detected.")
+  })
+
   it("filters by Built in / Yours and searches by name, command or args", async () => {
     render(<ProvidersDialog />)
     await settle()

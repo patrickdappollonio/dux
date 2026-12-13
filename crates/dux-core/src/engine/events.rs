@@ -5745,6 +5745,9 @@ impl Engine {
                 generation,
                 outcome,
             } => self.process_gh_status_checked(generation, outcome),
+            WorkerEvent::ProviderCommandsChecked { generation, found } => {
+                self.process_provider_commands_checked(generation, found)
+            }
             WorkerEvent::PrStatusReady(results) => self.process_pr_status_ready(results),
             WorkerEvent::PrCheckOwedDue(session_id) => {
                 self.retry_owed_branch_check(&session_id);

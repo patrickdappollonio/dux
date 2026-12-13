@@ -23,6 +23,9 @@ pub enum InFlightKey {
     RecreateWorkingCopy(String),
     /// A resource monitor sample is running.
     ResourceStats,
+    /// A look for the providers' commands is running, one at a time: a look
+    /// that hangs is never joined by another; cleared when its answer lands.
+    ProviderCommandCheck,
     /// A one-shot PR check is running for this session id, bounding concurrent
     /// `gh` subprocesses; cleared by the `PrStatusReady`/`PrCheckAborted` handlers.
     PrCheck(String),

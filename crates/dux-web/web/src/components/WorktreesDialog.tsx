@@ -20,6 +20,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu"
 import { AgentNameInput } from "@/components/AgentNameFields"
+import { StartsProviderNote } from "@/components/ProviderWarningIcon"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { FormGroup } from "@/components/ui/form-group"
@@ -694,7 +695,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
       </ScrollArea>
 
       {selected ? (
-        <div className="shrink-0">
+        <div className="grid shrink-0 gap-2">
           <FormGroup
             layout="stacked"
             control="single"
@@ -714,6 +715,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
               />
             )}
           </FormGroup>
+          {project ? <StartsProviderNote provider={project.default_provider} /> : null}
         </div>
       ) : null}
       </fieldset>

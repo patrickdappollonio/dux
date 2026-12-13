@@ -974,6 +974,13 @@ so pressing on keeps today's behavior; closing the list creates nothing. With on
 provider configured it does not ask. The command line takes a `--provider` option on
 `dux agents add`.
 
+A provider whose command dux cannot find is flagged in that list and in the dialog's
+**Provider** field with the same warning you see everywhere you choose a provider; it
+stays selectable. A project's agents start the project's provider, and when that
+provider's command is missing, the step where you confirm a new agent, a fork, an agent
+from a pull request or an agent from a worktree says which provider will start and warns
+about it (the terminal UI names the provider there in every case). See [When a provider's command is not installed](/docs/custom-agents#when-a-providers-command-is-not-installed).
+
 ### Using a folder you already have
 
 Below the name box, **Use an existing folder or project…** (a button under the field in

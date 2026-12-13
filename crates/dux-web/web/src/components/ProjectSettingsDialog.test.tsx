@@ -249,4 +249,41 @@ describe("ProjectSettingsDialog", () => {
     )
     expect(notice.notifyError).not.toHaveBeenCalled()
   })
+
+  describe("the inherit choice, when the global default's command was not found", () => {
+    const seedGlobal = (warned: boolean) => {
+      mockState = {
+        projectSettingsTarget: "p1",
+        spine: { sessions: [], projects: [project] },
+        bootstrap: {
+          available_providers: ["codex", "gone"],
+          global_default_provider: "gone",
+          provider_warnings: warned
+            ? { gone: ["The command ", { name: "gone-cli" }, " is not installed or was not detected."] }
+            : {},
+        },
+      } as unknown as DuxState
+    }
+
+    it("carries the warning on the trigger and on its option, and only then", async () => {
+      seedGlobal(true)
+      render(<ProjectSettingsDialog />)
+      const trigger = screen.getByRole("combobox", { name: "Default provider" })
+      expect(trigger.textContent).toContain("Inherit global default")
+      expect(trigger.querySelector('[role="img"]')).not.toBeNull()
+      fireEvent.click(trigger)
+      const inherit = await screen.findByRole("option", { name: /Inherit global default/ })
+      expect(inherit.querySelector('[role="img"]')).not.toBeNull()
+      expect(inherit.querySelector('[tabindex]:not([tabindex="-1"]), button')).toBeNull()
+      const codex = await screen.findByRole("option", { name: "codex" })
+      expect(codex.querySelector('[role="img"]')).toBeNull()
+    })
+
+    it("shows nothing when the global default was found", async () => {
+      seedGlobal(false)
+      render(<ProjectSettingsDialog />)
+      const trigger = screen.getByRole("combobox", { name: "Default provider" })
+      expect(trigger.querySelector('[role="img"]')).toBeNull()
+    })
+  })
 })

@@ -2063,6 +2063,7 @@ impl App {
             return;
         }
         let pty_size = self.pty_size_for_launch();
+        let missing = self.engine.provider_command_warning(provider.as_str());
         let Some(created) = self.row_create_tab(session_id, provider, pty_size) else {
             return;
         };
@@ -2073,10 +2074,16 @@ impl App {
                 self.tui_launched_ptys.insert(tab_id.clone());
                 self.set_focused_tab(session_id, &tab_id);
                 self.rebuild_left_items();
-                self.set_info(
-                    "Added a tab. It starts fresh: a new tab does not resume a prior conversation."
-                        .to_string(),
-                );
+                let added =
+                    "Added a tab. It starts fresh: a new tab does not resume a prior conversation.";
+                match missing {
+                    Some(warning) => self.set_warning(
+                        dux_core::prose::Prose::new()
+                            .text(format!("{added} "))
+                            .then(warning.sentence()),
+                    ),
+                    None => self.set_info(added.to_string()),
+                }
             }
             Err(e) => self.set_error(format!("Could not add tab: {e}")),
         }
@@ -7081,6 +7088,7 @@ mod tests {
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),
+            provider_commands: dux_core::engine::ProviderCommandProbe::default(),
             agent_prs: std::collections::HashMap::new(),
             pr_prefs: std::collections::HashMap::new(),
             pr_prefs_retry_at: None,
@@ -7550,6 +7558,7 @@ mod tests {
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),
+            provider_commands: dux_core::engine::ProviderCommandProbe::default(),
             agent_prs: std::collections::HashMap::new(),
             pr_prefs: std::collections::HashMap::new(),
             pr_prefs_retry_at: None,

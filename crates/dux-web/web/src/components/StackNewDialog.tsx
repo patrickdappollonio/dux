@@ -6,6 +6,7 @@ import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { HeaderButton } from "@/components/HeaderButton"
 import { ProviderIcon } from "@/components/ProviderIcon"
+import { ProviderRowTip, ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useFoldHold } from "@/hooks/use-fold-to-fit"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -104,9 +105,11 @@ export function StackNewDialog({
           title="New agent tab"
           excerpt={
             <>
-              Starts <InlineCode>{provider}</InlineCode> beside this agent's other tabs.
+              Starts <InlineCode>{provider}</InlineCode>{" "}
+              <ProviderWarningIcon provider={provider} within /> beside this agent's other tabs.
             </>
           }
+          warnFor={provider}
           disabled={tabDisabled}
           onActivate={() => run(() => addTab(session.id))}
         />
@@ -126,16 +129,19 @@ function NewRow({
   icon,
   title,
   excerpt,
+  warnFor,
   disabled = false,
   onActivate,
 }: {
   icon: ReactNode
   title: string
   excerpt: ReactNode
+  /** The provider the row starts, whose warning a keyboard on the row reads. */
+  warnFor?: string
   disabled?: boolean
   onActivate: () => void
 }) {
-  return (
+  const row = (
     <button
       type="button"
       disabled={disabled}
@@ -154,4 +160,5 @@ function NewRow({
       </span>
     </button>
   )
+  return warnFor === undefined ? row : <ProviderRowTip provider={warnFor}>{row}</ProviderRowTip>
 }

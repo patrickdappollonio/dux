@@ -24,6 +24,7 @@ import {
 
 import { MenuItemReason, MenuReasonsHead } from "@/components/MenuReason"
 import { ProviderIcon } from "@/components/ProviderIcon"
+import { ProviderName, ProviderRowTip } from "@/components/ProviderWarningIcon"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
 import { ProjectMenuItems } from "@/components/ProjectMenuItems"
 import {
@@ -287,22 +288,21 @@ function AgentTabSubmenu({
           {providers.map((provider) => {
             const isDefault = provider === defaultProvider
             return (
-              <DropdownMenuItem
-                key={provider}
-                onClick={() => addTab(sessionId, provider)}
-              >
-                {isDefault ? (
-                  <Check />
-                ) : (
-                  <ProviderIcon mark={providerMarkForProvider(configured, provider)} />
-                )}
-                {provider}
-                {isDefault ? (
-                  <span className="ml-auto text-xs text-muted-foreground">
-                    default
-                  </span>
-                ) : null}
-              </DropdownMenuItem>
+              <ProviderRowTip key={provider} provider={provider}>
+                <DropdownMenuItem onClick={() => addTab(sessionId, provider)}>
+                  {isDefault ? (
+                    <Check />
+                  ) : (
+                    <ProviderIcon mark={providerMarkForProvider(configured, provider)} />
+                  )}
+                  <ProviderName provider={provider} within />
+                  {isDefault ? (
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      default
+                    </span>
+                  ) : null}
+                </DropdownMenuItem>
+              </ProviderRowTip>
             )
           })}
         </DropdownMenuSubContent>

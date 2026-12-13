@@ -7999,6 +7999,7 @@ mod tests {
         let obj = json.as_object().expect("bootstrap must be a JSON object");
         for field in [
             "available_providers",
+            "provider_warnings",
             "macros",
             "welcome_tips",
             "dux_version",

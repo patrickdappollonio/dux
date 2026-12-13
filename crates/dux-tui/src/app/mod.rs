@@ -4985,6 +4985,8 @@ mod no_branch_notice;
 mod picker_lists;
 #[cfg(test)]
 mod plain_folder_tests;
+#[cfg(test)]
+mod provider_warning_tests;
 mod render;
 mod reorder;
 mod resize;
@@ -5179,6 +5181,7 @@ impl App {
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),
+            provider_commands: dux_core::engine::ProviderCommandProbe::default(),
             agent_prs: std::collections::HashMap::new(),
             pr_prefs: std::collections::HashMap::new(),
             pr_prefs_retry_at: None,
@@ -5793,6 +5796,8 @@ impl App {
         self.engine.poll_agent_signals();
         // Re-ask `gh` when the periodic re-check is due, so a rate limit clears.
         self.engine.poll_gh_probe_schedule();
+        // Look for the providers' commands again when one changed or the interval passed.
+        self.engine.poll_provider_command_schedule();
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());

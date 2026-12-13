@@ -311,15 +311,15 @@ export function ModalDoors({
   )
 }
 
-// A door goes to another place in the app, so it is a link standing alone in
-// its cell: it fills the cell with its words at the left edge.
+// A door leaves the list for another place, but it reads and acts as a button:
+// a quiet one that fills its cell, its icon and words at the left edge.
 function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
   const reason = door.disabledReason ?? null
   return (
     <ExplainedWhenDisabled disabled={reason !== null} hint={reason} className="min-w-0">
       <FamilyButton
-        purpose="link"
-        linkIn="standalone"
+        purpose="quiet"
+        quietIn="list"
         size="lg"
         // A phone gives each door a row of its own, where a long label wraps.
         width={phone ? "rowWrap" : "row"}

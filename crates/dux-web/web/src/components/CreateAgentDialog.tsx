@@ -6,6 +6,7 @@ import {
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { StartsProviderNote } from "@/components/ProviderWarningIcon"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
@@ -28,6 +29,8 @@ import {
   toggleCreateAgentCopyChanges,
   toggleCreateAgentRandomize,
   useDux,
+  type CreateAgentTarget,
+  type DuxState,
 } from "@/lib/store"
 
 export function CreateAgentDialog() {
@@ -46,6 +49,7 @@ export function CreateAgentDialog() {
   const createAgentReviewCopy = useHeldWhileClosed(open, live.createAgentReviewCopy)
   const spine = useHeldWhileClosed(open, live.spine)
   const dialog = createAgentDialogView(createAgentTarget, spine)
+  const launchProvider = launchProviderOf(createAgentTarget, spine)
   const form = createAgentFormView(
     dialog.kind,
     createAgentDraft,
@@ -101,6 +105,7 @@ export function CreateAgentDialog() {
           generating={createAgentNamePending}
           onSubmit={handleSubmit}
         />
+        {launchProvider !== null ? <StartsProviderNote provider={launchProvider} /> : null}
         <AgentOptions
           showCopyChanges={dialog.showCopyChanges}
           randomize={createAgentRandomize}
@@ -118,6 +123,19 @@ export function CreateAgentDialog() {
       <ConfirmRefusal refusal={createAgentRefusal} />
     </Modal>
   )
+}
+
+/** The provider the dialog's agent starts on: its project's default, or a fork's own. */
+function launchProviderOf(
+  target: CreateAgentTarget | null,
+  spine: DuxState["spine"],
+): string | null {
+  if (target === null) return null
+  if (target.kind === "fork") {
+    return spine?.sessions.find((item) => item.id === target.sessionId)?.provider ?? null
+  }
+  if (target.projectId === null) return null
+  return spine?.projects.find((p) => p.id === target.projectId)?.default_provider ?? null
 }
 
 function handleEnter(

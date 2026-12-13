@@ -3,6 +3,7 @@
 import type { DropPasteProfile } from "./fileDrop"
 import { type GithubHosts, normalizeGithubHosts } from "./cloneDirName"
 import type { FlatSortKey } from "./flatList"
+import type { Prose } from "./prose"
 import type { MacroView } from "./types"
 import { type AnswerRead, ReplyError, answerRead, replyErrorAs } from "./jsonRequest"
 import { jsonBodyOr, send } from "./reply"
@@ -10,6 +11,8 @@ import { jsonBodyOr, send } from "./reply"
 // Mirrors the server's snake_case bootstrap JSON; optional fields may be omitted by older servers.
 export interface Bootstrap {
   available_providers: string[]
+  /** The sentence warning that a provider's command is not installed or was not detected, by provider; absent for one that was found. */
+  provider_warnings?: Record<string, Prose>
   /** Per-provider fallback drop-paste profile for panes without a live process; absent resolves to "bare". */
   provider_drop_paste?: Record<string, DropPasteProfile>
   macros: MacroView[]
