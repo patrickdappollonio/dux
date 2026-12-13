@@ -1461,33 +1461,44 @@ pub(super) fn branch_not_duxs_prose(
 pub(super) fn project_env_saved_message(
     changes: &std::collections::BTreeMap<String, Option<String>>,
     project_name: &str,
-) -> String {
+) -> dux_core::status_text::StatusText {
     let set = changes.values().filter(|value| value.is_some()).count();
     let removed = changes.len() - set;
     let what = match (set, removed) {
         (0, 0) => {
-            return format!(
-                "Nothing was changed in project \"{project_name}\"'s environment: no variable \
-                 was edited."
-            );
+            return dux_core::status_text![
+                "Nothing was changed in project ",
+                q(project_name),
+                "'s environment: no variable was edited."
+            ];
         }
-        (set, 0) => format!(
-            "Set {} in project \"{project_name}\".",
-            count_of(set, "environment variable")
-        ),
-        (0, removed) => format!(
-            "Removed {} from project \"{project_name}\".",
-            count_of(removed, "environment variable")
-        ),
-        (set, removed) => format!(
-            "Set {} and removed {removed} in project \"{project_name}\".",
-            count_of(set, "environment variable")
-        ),
+        (set, 0) => dux_core::status_text![
+            format!("Set {} in project ", count_of(set, "environment variable")),
+            q(project_name),
+            "."
+        ],
+        (0, removed) => dux_core::status_text![
+            format!(
+                "Removed {} from project ",
+                count_of(removed, "environment variable")
+            ),
+            q(project_name),
+            "."
+        ],
+        (set, removed) => dux_core::status_text![
+            format!(
+                "Set {} and removed {removed} in project ",
+                count_of(set, "environment variable")
+            ),
+            q(project_name),
+            "."
+        ],
     };
-    format!(
-        "{what} Agents and terminals started from now on get the variables the project sets \
-         now; running ones keep what they started with."
-    )
+    dux_core::status_text![
+        what,
+        " Agents and terminals started from now on get the variables the project sets now; \
+         running ones keep what they started with."
+    ]
 }
 
 /// The worktree-manager checkbox label naming the branch it would delete; `None` means
@@ -33120,6 +33131,19 @@ mod tests {
              now on get the variables the project sets now; running ones keep what they started \
              with."
         );
+        for (set, removed) in [(0, 0), (1, 0), (0, 3), (2, 1)] {
+            let sentence = super::project_env_saved_message(&changes(set, removed), "dux");
+            let names: Vec<_> = sentence
+                .segments()
+                .expect("built from parts")
+                .iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect();
+            assert_eq!(names, ["dux"], "{set} set, {removed} removed: {sentence:?}");
+        }
         assert_eq!(
             super::project_env_saved_message(&changes(0, 3), "dux"),
             "Removed 3 environment variables from project \"dux\". Agents and terminals started \

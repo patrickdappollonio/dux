@@ -798,10 +798,11 @@ impl App {
         // prompt is opened later by the branch-inspection completion handler.
         self.prompt = PromptState::None;
         if project.path_missing {
-            self.set_warning(format!(
-                "Cannot create an agent in project \"{}\": its folder is missing at {}.",
-                project.name, project.path
-            ));
+            self.set_warning(dux_core::status_text![
+                "Cannot create an agent in project ",
+                q(&project.name),
+                format!(": its folder is missing at {}.", project.path)
+            ]);
             return;
         }
         self.dispatch_create_agent_branch_inspection(project);
@@ -1076,9 +1077,13 @@ impl App {
                 WorktreesFinalOutcome::Loaded => dux_core::engine::Final::info(
                     "Choose an available worktree to launch a new agent.",
                 ),
-                WorktreesFinalOutcome::Failed(error) => dux_core::engine::Final::error(format!(
-                    "Failed to load worktrees for project \"{project_name}\": {error}"
-                )),
+                WorktreesFinalOutcome::Failed(error) => {
+                    dux_core::engine::Final::error(dux_core::status_text![
+                        "Failed to load worktrees for project ",
+                        q(&project_name),
+                        format!(": {error}")
+                    ])
+                }
                 WorktreesFinalOutcome::Dismissed => dux_core::engine::Final::clear(),
             });
         let pending = self.engine.begin_status_op(&op);
@@ -1164,10 +1169,10 @@ impl App {
     pub(crate) fn begin_pr_agent_for_project_with(&mut self, project: Project, seed: String) {
         if project.path_missing {
             self.prompt = PromptState::None;
-            self.set_warning(format!(
-                "Cannot create an agent from a PR: path not found for \"{}\"",
-                project.name
-            ));
+            self.set_warning(dux_core::status_text![
+                "Cannot create an agent from a PR: path not found for ",
+                q(&project.name)
+            ]);
             return;
         }
         // Retargeting the modal at a project supersedes any resolution still
@@ -1381,10 +1386,11 @@ impl App {
         self.prompt = PromptState::None;
         // Keyed by an op id that rides through the lookup worker, so its busy is
         // dismissed rather than left to time out; the final comes from elsewhere.
-        let op = dux_core::engine::status_op(format!(
-            "Resolving PR for project \"{}\"...",
-            project.name
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Resolving PR for project ",
+            q(&project.name),
+            "..."
+        ])
         .resolve_in_handler(|o: &PrLookupFinalOutcome| match o {
             PrLookupFinalOutcome::HandedOff | PrLookupFinalOutcome::Failed => {
                 dux_core::engine::Final::clear()
@@ -1649,7 +1655,10 @@ impl App {
     /// Begin the keyed status op a checkout inspection runs under, register it
     /// for the worker's outcome, and return its id. Its final is the inspector's
     /// outcome, cleared on `Done`.
-    fn begin_checkout_inspect_op(&mut self, busy: String) -> String {
+    fn begin_checkout_inspect_op(
+        &mut self,
+        busy: impl Into<dux_core::status_text::StatusText>,
+    ) -> String {
         let op = dux_core::engine::status_op(busy).resolve_in_handler(
             |o: &TuiCheckoutInspectOutcome| match o {
                 TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
@@ -1676,9 +1685,11 @@ impl App {
         let status_op_id = if let Some(id) = carried_op_id {
             id
         } else {
-            self.begin_checkout_inspect_op(format!(
-                "Checking out \"{target_branch}\" in {path} {reason}..."
-            ))
+            self.begin_checkout_inspect_op(dux_core::status_text![
+                "Checking out ",
+                q(&target_branch),
+                format!(" in {path} {reason}...")
+            ])
         };
         let worker_tx = self.engine.worker_tx.clone();
         let guard = self.engine.checkout_move_guard();
@@ -1742,9 +1753,11 @@ impl App {
                             leading_branch,
                             state,
                         ),
-                    Some(Err(e)) => app.set_error(format!(
-                        "Couldn't read the current branch of \"{owned}\": {e}"
-                    )),
+                    Some(Err(e)) => app.set_error(dux_core::status_text![
+                        "Couldn't read the current branch of ",
+                        q(&owned),
+                        format!(": {e}")
+                    ]),
                 }
             },
         );
@@ -1886,10 +1899,11 @@ impl App {
     pub(crate) fn dispatch_create_agent_branch_inspection(&mut self, project: Project) {
         // The keyed busy is dismissed by the op's final; the visible final comes
         // from the continuation handler or the engine's error.
-        let status_op_id = self.begin_checkout_inspect_op(format!(
-            "Checking the current branch for project \"{}\" before creating an agent...",
-            project.name
-        ));
+        let status_op_id = self.begin_checkout_inspect_op(dux_core::status_text![
+            "Checking the current branch for project ",
+            q(&project.name),
+            " before creating an agent..."
+        ]);
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1931,10 +1945,10 @@ impl App {
         return_to: Option<Box<ProjectActionsPrompt>>,
     ) {
         if project.path_missing {
-            self.set_warning(format!(
-                "Cannot check out default branch: path not found for \"{}\"",
-                project.name
-            ));
+            self.set_warning(dux_core::status_text![
+                "Cannot check out default branch: path not found for ",
+                q(&project.name)
+            ]);
             return;
         }
 
@@ -1964,10 +1978,11 @@ impl App {
         }
         // One op spans the whole chain: short-circuit terminals clear it, and the
         // Known case forwards this id through the switch worker.
-        let status_op_id = self.begin_checkout_inspect_op(format!(
-            "Checking the default branch for project \"{}\"...",
-            project.name
-        ));
+        let status_op_id = self.begin_checkout_inspect_op(dux_core::status_text![
+            "Checking the default branch for project ",
+            q(&project.name),
+            "..."
+        ]);
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -2454,10 +2469,11 @@ impl App {
     /// shell and does not run the startup command.
     pub(crate) fn show_project_terminal(&mut self, project: &Project) {
         if project.path_missing {
-            self.set_warning(format!(
-                "Cannot open a project terminal: path not found for \"{}\".",
-                project.name
-            ));
+            self.set_warning(dux_core::status_text![
+                "Cannot open a project terminal: path not found for ",
+                q(&project.name),
+                "."
+            ]);
             return;
         }
         // Shared core creator (see `show_companion_terminal`).
@@ -2484,10 +2500,11 @@ impl App {
         // A project terminal keeps its project above the "no agents" separator,
         // so the sidebar grouping may have changed.
         self.rebuild_left_items();
-        self.set_info(format!(
-            "Launched project terminal at the repo root of \"{}\".",
-            project.name
-        ));
+        self.set_info(dux_core::status_text![
+            "Launched project terminal at the repo root of ",
+            q(&project.name),
+            "."
+        ]);
     }
 
     /// Palette command (`new-standalone-terminal`): spawn a standalone terminal in
@@ -2661,10 +2678,10 @@ impl App {
     pub(crate) fn pull_project(&mut self, project: &Project) -> Result<()> {
         let project = project.clone();
         if project.path_missing {
-            self.set_warning(format!(
-                "Cannot refresh: path not found for \"{}\"",
-                project.name
-            ));
+            self.set_warning(dux_core::status_text![
+                "Cannot refresh: path not found for ",
+                q(&project.name)
+            ]);
             return Ok(());
         }
         logger::info(&format!("refreshing project {}", project.path));
@@ -2675,11 +2692,16 @@ impl App {
                 project_name: project.name.clone(),
                 leading_branch: project.leading_branch.clone(),
             },
-            busy_message: format!("Refreshing project \"{}\" from remote\u{2026}", project.name).into(),
-            already_running_message: format!(
-                "Project refresh already in progress for \"{}\". Wait for the current pull to finish.",
-                project.name,
-            ).into(),
+            busy_message: dux_core::status_text![
+                "Refreshing project ",
+                q(&project.name),
+                " from remote\u{2026}"
+            ],
+            already_running_message: dux_core::status_text![
+                "Project refresh already in progress for ",
+                q(&project.name),
+                ". Wait for the current pull to finish."
+            ],
         })?;
         self.apply_reaction(reaction);
         Ok(())
@@ -2720,11 +2742,12 @@ impl App {
             return;
         };
         let Some(inputs) = self.engine.recreate_working_copy_inputs(&session.id) else {
-            self.set_warning(format!(
-                "There is nothing to recreate for \"{}\": dux only recreates a working copy it \
-                 manages, and only when its directory is gone.",
-                session.display_label()
-            ));
+            self.set_warning(dux_core::status_text![
+                "There is nothing to recreate for ",
+                q(&session.display_label()),
+                ": dux only recreates a working copy it manages, and only when its directory is \
+                 gone."
+            ]);
             return;
         };
         self.prompt = PromptState::ConfirmRecreateWorkingCopy {
@@ -3300,11 +3323,14 @@ impl App {
 
         if selected.is_current {
             self.prompt = PromptState::None;
-            self.set_info(format!(
-                "Agent \"{}\" already uses {}. Pick another provider to swap.",
-                prompt.session_label,
-                selected.provider.as_str(),
-            ));
+            self.set_info(dux_core::status_text![
+                "Agent ",
+                q(&prompt.session_label),
+                format!(
+                    " already uses {}. Pick another provider to swap.",
+                    selected.provider.as_str()
+                )
+            ]);
             return;
         }
 
@@ -3330,27 +3356,33 @@ impl App {
         if outcome.running {
             // Pinned: the swap has happened but the relaunch is owed until the
             // user exits the agent, so it outlasts the warning window.
-            self.set_pinned_warning(format!(
-                "Worktree \"{}\" is set to {}, but the {} agent is still running. Exit it and press {} to relaunch with {}.",
-                prompt.session_label,
-                selected.provider.as_str(),
-                outcome.previous.as_str(),
-                reconnect_key,
-                selected.provider.as_str(),
-            ));
+            self.set_pinned_warning(dux_core::status_text![
+                "Worktree ",
+                q(&prompt.session_label),
+                format!(
+                    " is set to {}, but the {} agent is still running. Exit it and press {} to relaunch with {}.",
+                    selected.provider.as_str(),
+                    outcome.previous.as_str(),
+                    reconnect_key,
+                    selected.provider.as_str(),
+                )
+            ]);
         } else {
             let resume_note = if outcome.resume_available {
                 " dux will resume its prior session on this worktree."
             } else {
                 " This provider hasn't run on this worktree yet, so it'll start a fresh session."
             };
-            self.set_info(format!(
-                "Worktree \"{}\" will use {} next launch. Press {} to start it.{}",
-                prompt.session_label,
-                selected.provider.as_str(),
-                reconnect_key,
-                resume_note,
-            ));
+            self.set_info(dux_core::status_text![
+                "Worktree ",
+                q(&prompt.session_label),
+                format!(
+                    " will use {} next launch. Press {} to start it.{}",
+                    selected.provider.as_str(),
+                    reconnect_key,
+                    resume_note,
+                )
+            ]);
         }
     }
 
@@ -3571,16 +3603,18 @@ impl App {
         self.prompt = PromptState::None;
         if selected.is_current {
             let message = match selected.provider {
-                Some(provider) => format!(
-                    "{} is already the project provider for \"{}\". Pick a different option to change it.",
-                    provider.as_str(),
-                    prompt.project_name,
-                ),
-                None => format!(
-                    "\"{}\" is already inheriting the global default provider ({}).",
-                    prompt.project_name,
-                    prompt.global_default.as_str(),
-                ),
+                Some(provider) => dux_core::status_text![
+                    format!("{} is already the project provider for ", provider.as_str()),
+                    q(&prompt.project_name),
+                    ". Pick a different option to change it."
+                ],
+                None => dux_core::status_text![
+                    q(&prompt.project_name),
+                    format!(
+                        " is already inheriting the global default provider ({}).",
+                        prompt.global_default.as_str(),
+                    )
+                ],
             };
             self.set_info(message);
             return;
@@ -3592,10 +3626,11 @@ impl App {
             .iter()
             .any(|project| project.id == prompt.project_id)
         {
-            self.set_error(format!(
-                "Could not find project \"{}\".",
-                prompt.project_name
-            ));
+            self.set_error(dux_core::status_text![
+                "Could not find project ",
+                q(&prompt.project_name),
+                "."
+            ]);
             return;
         }
 
@@ -3605,30 +3640,45 @@ impl App {
         let global_default = prompt.global_default.clone();
         let provider = selected.provider.clone();
         let success_message = match &provider {
-            Some(provider) => format!(
-                "Project provider for \"{}\" changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
-                project_name,
-                provider.as_str(),
-            ),
-            None => format!(
-                "\"{}\" now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
-                project_name,
-                global_default.as_str(),
-            ),
+            Some(provider) => dux_core::status_text![
+                "Project provider for ",
+                q(&project_name),
+                format!(
+                    " changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
+                    provider.as_str(),
+                )
+            ],
+            None => dux_core::status_text![
+                q(&project_name),
+                format!(
+                    " now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
+                    global_default.as_str(),
+                )
+            ],
         };
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Saving provider preference for project \"{project_name}\"..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Saving provider preference for project ",
+            q(&project_name),
+            "..."
+        ])
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
             PersistFinalOutcome::Saved => dux_core::engine::Final::info(success_message.clone()),
-            PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
-                "Could not save the provider change for project \"{db_fail_name}\": {error}"
-            )),
-            PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
-                "Provider preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
-            )),
+            PersistFinalOutcome::DbFailed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not save the provider change for project ",
+                    q(&db_fail_name),
+                    format!(": {error}")
+                ])
+            }
+            PersistFinalOutcome::ConfigWriteFailed(err) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Provider preference saved to the database for ",
+                    q(&config_fail_name),
+                    format!(", but config.toml could not be updated: {err}")
+                ])
+            }
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let op_id = op.id().to_string();
@@ -3676,21 +3726,34 @@ impl App {
         let success_name = project_name.clone();
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Saving auto-reopen preference for project \"{project_name}\"..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Saving auto-reopen preference for project ",
+            q(&project_name),
+            "..."
+        ])
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
-            PersistFinalOutcome::Saved => dux_core::engine::Final::info(format!(
-                "Startup auto-reopen {} for project \"{}\".",
-                if new_enabled { "enabled" } else { "disabled" },
-                success_name,
-            )),
-            PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
-                "Could not save the auto-reopen change for project \"{db_fail_name}\": {error}"
-            )),
-            PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
-                "Auto-reopen preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
-            )),
+            PersistFinalOutcome::Saved => dux_core::engine::Final::info(dux_core::status_text![
+                format!(
+                    "Startup auto-reopen {} for project ",
+                    if new_enabled { "enabled" } else { "disabled" },
+                ),
+                q(&success_name),
+                "."
+            ]),
+            PersistFinalOutcome::DbFailed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not save the auto-reopen change for project ",
+                    q(&db_fail_name),
+                    format!(": {error}")
+                ])
+            }
+            PersistFinalOutcome::ConfigWriteFailed(err) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Auto-reopen preference saved to the database for ",
+                    q(&config_fail_name),
+                    format!(", but config.toml could not be updated: {err}")
+                ])
+            }
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         self.persist_project_change(
@@ -3808,7 +3871,11 @@ impl App {
             .iter()
             .any(|project| project.id == project_id)
         {
-            self.set_error(format!("Could not find project \"{project_name}\"."));
+            self.set_error(dux_core::status_text![
+                "Could not find project ",
+                q(&project_name),
+                "."
+            ]);
             return Ok(());
         }
         let startup_command = (!command.is_empty()).then_some(command);
@@ -3816,24 +3883,38 @@ impl App {
         let success_name = project_name.clone();
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Saving startup command for project \"{project_name}\"..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Saving startup command for project ",
+            q(&project_name),
+            "..."
+        ])
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
             PersistFinalOutcome::Saved => match &success_command {
-                Some(command) => dux_core::engine::Final::info(format!(
-                    "Startup command for project \"{success_name}\" set to: {command}"
-                )),
-                None => dux_core::engine::Final::info(format!(
-                    "Startup command cleared for project \"{success_name}\"."
-                )),
+                Some(command) => dux_core::engine::Final::info(dux_core::status_text![
+                    "Startup command for project ",
+                    q(&success_name),
+                    format!(" set to: {command}")
+                ]),
+                None => dux_core::engine::Final::info(dux_core::status_text![
+                    "Startup command cleared for project ",
+                    q(&success_name),
+                    "."
+                ]),
             },
-            PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
-                "Could not save the startup command for project \"{db_fail_name}\": {error}"
-            )),
-            PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
-                "Startup command saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
-            )),
+            PersistFinalOutcome::DbFailed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not save the startup command for project ",
+                    q(&db_fail_name),
+                    format!(": {error}")
+                ])
+            }
+            PersistFinalOutcome::ConfigWriteFailed(err) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Startup command saved to the database for ",
+                    q(&config_fail_name),
+                    format!(", but config.toml could not be updated: {err}")
+                ])
+            }
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         self.persist_project_change(
@@ -3968,9 +4049,11 @@ impl App {
                 let env = match crate::config::parse_project_env_lines(&input.text) {
                     Ok(env) => env,
                     Err(err) => {
-                        self.set_error(format!(
-                            "Environment variables for project \"{project_name}\" are invalid: {err:#}"
-                        ));
+                        self.set_error(dux_core::status_text![
+                            "Environment variables for project ",
+                            q(project_name),
+                            format!(" are invalid: {err:#}")
+                        ]);
                         return Ok(());
                     }
                 };
@@ -3991,24 +4074,38 @@ impl App {
             .iter()
             .any(|project| project.id == project_id)
         {
-            self.set_error(format!("Could not find project \"{project_name}\"."));
+            self.set_error(dux_core::status_text![
+                "Could not find project ",
+                q(&project_name),
+                "."
+            ]);
             return Ok(());
         }
         let changes = dux_core::worker::env_changes(&opened, &env);
         let saved_message = super::render::project_env_saved_message(&changes, &project_name);
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Saving environment variables for project \"{project_name}\"..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Saving environment variables for project ",
+            q(&project_name),
+            "..."
+        ])
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
             PersistFinalOutcome::Saved => dux_core::engine::Final::info(saved_message.clone()),
-            PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
-                "Could not save environment variables for project \"{db_fail_name}\": {error}"
-            )),
-            PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
-                "Environment variables saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
-            )),
+            PersistFinalOutcome::DbFailed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not save environment variables for project ",
+                    q(&db_fail_name),
+                    format!(": {error}")
+                ])
+            }
+            PersistFinalOutcome::ConfigWriteFailed(err) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Environment variables saved to the database for ",
+                    q(&config_fail_name),
+                    format!(", but config.toml could not be updated: {err}")
+                ])
+            }
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         self.persist_project_change(
@@ -4045,10 +4142,11 @@ impl App {
             .filter(|command| !command.is_empty())
             .map(str::to_string)
             .ok_or_else(|| {
-                dux_core::status_text::StatusText::plain(format!(
-                    "Project \"{}\" does not have a startup command.",
-                    project.name
-                ))
+                dux_core::status_text![
+                    "Project ",
+                    q(&project.name),
+                    " does not have a startup command."
+                ]
             })?;
         let env = dux_core::engine::resolve_env_or_refuse(
             &self.engine.config.env,
@@ -4077,18 +4175,28 @@ impl App {
         let palette_key = self.bindings.label_for(Action::OpenPalette);
         let success_name = project_name.to_string();
         let failure_name = project_name.to_string();
-        dux_core::engine::status_op(format!(
-            "Rerunning startup command for agent \"{branch}\"..."
-        ))
+        dux_core::engine::status_op(dux_core::status_text![
+            "Rerunning startup command for agent ",
+            q(branch),
+            "..."
+        ])
         .on_success(move |(): &()| {
-            dux_core::engine::Final::info(format!(
-                "Startup command completed for project \"{success_name}\". Press {palette_key} and run read-startup-command-logs to view the latest log.",
-            ))
+            dux_core::engine::Final::info(dux_core::status_text![
+                "Startup command completed for project ",
+                q(&success_name),
+                format!(
+                    ". Press {palette_key} and run read-startup-command-logs to view the latest log."
+                )
+            ])
         })
         .on_failure(move |err: &dux_core::status_text::StatusText| {
-            dux_core::engine::Final::error(format!(
-                "Startup command failed for project \"{failure_name}\": {err}. Run read-startup-command-logs for details.",
-            ))
+            dux_core::engine::Final::error(dux_core::status_text![
+                "Startup command failed for project ",
+                q(&failure_name),
+                ": ",
+                err,
+                ". Run read-startup-command-logs for details."
+            ])
         })
     }
 
@@ -4191,6 +4299,7 @@ impl App {
                 .expect("filtered to agents with a project")
                 .to_string();
             (
+                // quote-ok: the label is a plain string that reaches dux-core's startup-log status through `WorkerEvent::StartupCommandLogsLoaded` and titles the log picker, so its names cannot be chips from here.
                 format!(
                     "agent \"{}\" in project \"{}\"",
                     session.display_label(),
@@ -4213,6 +4322,7 @@ impl App {
 
     /// Load the startup-command logs of every agent in `project`.
     pub(crate) fn open_project_startup_command_logs(&mut self, project: &Project) {
+        // quote-ok: the label is a plain string that reaches dux-core's startup-log status through `WorkerEvent::StartupCommandLogsLoaded` and titles the log picker, so its names cannot be chips from here.
         self.spawn_startup_command_log_load(
             format!("project \"{}\"", project.name),
             crate::startup::StartupCommandLogScope::Project {
@@ -4618,6 +4728,7 @@ impl App {
         }
         let previews = self.theme_previews.take();
         if selected.id == prompt.current {
+            // quote-ok: a theme name, which is not a listed kind of name.
             self.set_info(format!(
                 "Theme \"{}\" is already active. Pick a different one to change it.",
                 selected.display_name,
@@ -4630,6 +4741,7 @@ impl App {
         {
             Some(Ok(theme)) => *theme,
             Some(Err(err)) => {
+                // quote-ok: a theme name, which is not a listed kind of name.
                 self.set_error(format!(
                     "Couldn't load theme \"{}\": {err}",
                     selected.display_name
@@ -4637,6 +4749,7 @@ impl App {
                 return;
             }
             None => {
+                // quote-ok: a theme name, which is not a listed kind of name.
                 self.set_error(format!(
                     "Couldn't load theme \"{}\": the theme picker had not read it. Open the \
                      picker again.",
@@ -4930,16 +5043,24 @@ impl App {
         let project_name = project.name.clone();
         let success_name = project_name.clone();
         let db_fail_name = project_name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Removing project \"{project_name}\" from workspace..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Removing project ",
+            q(&project_name),
+            " from workspace..."
+        ])
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
-            PersistFinalOutcome::Saved => dux_core::engine::Final::info(format!(
-                "Removed project \"{success_name}\" from app"
-            )),
-            PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
-                "Could not remove project \"{db_fail_name}\" from the database: {error}"
-            )),
+            PersistFinalOutcome::Saved => dux_core::engine::Final::info(dux_core::status_text![
+                "Removed project ",
+                q(&success_name),
+                " from app"
+            ]),
+            PersistFinalOutcome::DbFailed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not remove project ",
+                    q(&db_fail_name),
+                    format!(" from the database: {error}")
+                ])
+            }
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Project was removed from the database, but config.toml could not be updated: {err}"
             )),
@@ -5380,10 +5501,11 @@ impl App {
             move |app: &mut App, editors: Option<Vec<editor::DetectedEditor>>| {
                 let Some(editors) = editors else { return };
                 if !app.ui_jobs.is_newest(RequestKind::Editor, request) {
-                    app.set_info(format!(
-                        "Agent \"{session_label}\" was not opened in an editor: a newer editor \
-                         request replaced it."
-                    ));
+                    app.set_info(dux_core::status_text![
+                        "Agent ",
+                        q(&session_label),
+                        " was not opened in an editor: a newer editor request replaced it."
+                    ]);
                     return;
                 }
                 app.open_in_preferred_editor(&directory, &session_label, &editors);
@@ -5415,10 +5537,16 @@ impl App {
         if !configured_default.is_empty()
             && !editor::matches_configured_editor(&selected_editor, &configured_default)
         {
-            self.set_info(format!(
-                "Opened agent \"{session_label}\" in {} via {} (configured default \"{}\" was not found on PATH).",
-                selected_editor.label, selected_editor.command, configured_default
-            ));
+            self.set_info(dux_core::status_text![
+                "Opened agent ",
+                q(session_label),
+                format!(
+                    " in {} via {} (configured default ",
+                    selected_editor.label, selected_editor.command
+                ),
+                q(&configured_default),
+                " was not found on PATH)."
+            ]);
         }
     }
 
@@ -5438,10 +5566,11 @@ impl App {
             move |app: &mut App, editors: Option<Vec<editor::DetectedEditor>>| {
                 let Some(editors) = editors else { return };
                 if !app.ui_jobs.is_newest(RequestKind::Editor, request) {
-                    app.set_info(format!(
-                        "The editor picker for agent \"{session_label}\" was not opened: a newer \
-                         editor request replaced it."
-                    ));
+                    app.set_info(dux_core::status_text![
+                        "The editor picker for agent ",
+                        q(&session_label),
+                        " was not opened: a newer editor request replaced it."
+                    ]);
                     return;
                 }
                 app.open_editor_picker_with(worktree_path, session_label, editors);
@@ -5462,10 +5591,11 @@ impl App {
             return;
         }
         if let Some(blocker) = self.job_dialog_blocker() {
-            self.set_info(format!(
-                "The editor picker for agent \"{session_label}\" was not opened because \
-                 {blocker}. Ask for it again when you are ready."
-            ));
+            self.set_info(dux_core::status_text![
+                "The editor picker for agent ",
+                q(&session_label),
+                format!(" was not opened because {blocker}. Ask for it again when you are ready.")
+            ]);
             return;
         }
 
@@ -5495,10 +5625,11 @@ impl App {
         editor_choice: &editor::DetectedEditor,
     ) -> Result<()> {
         editor::launch_editor(editor_choice, Path::new(worktree_path))?;
-        self.set_info(format!(
-            "Opened agent \"{session_label}\" in {} via {}.",
-            editor_choice.label, editor_choice.command
-        ));
+        self.set_info(dux_core::status_text![
+            "Opened agent ",
+            q(session_label),
+            format!(" in {} via {}.", editor_choice.label, editor_choice.command)
+        ]);
         Ok(())
     }
 
@@ -5626,6 +5757,7 @@ impl App {
             if main_running {
                 let provider_name = session.provider.as_str();
                 let label = Self::title_case_word(provider_name);
+                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
                 let context = format!("on agent \"{agent_name}\" under project \"{project_name}\"");
                 let search_text = format!(
                     "{} {} {} {} {}",
@@ -5655,6 +5787,7 @@ impl App {
                 };
                 let tab_provider = tab.provider.as_str();
                 let tab_label = format!("{} tab", Self::title_case_word(tab_provider));
+                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
                 let tab_context =
                     format!("on agent \"{agent_name}\" under project \"{project_name}\"");
                 let tab_search = format!(
@@ -5695,6 +5828,7 @@ impl App {
                             )
                         },
                     );
+                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
                 format!("on agent \"{session_label}\" under project \"{project_name}\"")
             }
             TerminalOwner::Project(project_id) => {
@@ -5704,6 +5838,7 @@ impl App {
                     .iter()
                     .find(|project| project.id == *project_id)
                     .map_or_else(|| project_id.clone(), |project| project.name.clone());
+                // quote-ok: a list row's dimmed context, drawn by `runtime_context_spans` from this plain string, not a sentence.
                 format!("at the repo root of project \"{project_name}\"")
             }
             // No owner to name, so the kill overlay says where it is instead,
@@ -19458,6 +19593,324 @@ mod tests {
             "the confirm key must pick the highlighted row, not merely end search"
         );
     }
+    /// Resolve the persistence op `start` leaves pending with each outcome it can
+    /// end on, on a fresh app each time, and return the names each sentence
+    /// carries as chips: the busy, then the final.
+    fn persist_sentences_chips(
+        start: impl Fn(&mut App, &Project),
+    ) -> Vec<(&'static str, Vec<String>, Vec<String>)> {
+        [
+            ("saved", PersistFinalOutcome::Saved),
+            (
+                "db failed",
+                PersistFinalOutcome::DbFailed("disk full".into()),
+            ),
+            (
+                "config failed",
+                PersistFinalOutcome::ConfigWriteFailed("read-only".into()),
+            ),
+        ]
+        .into_iter()
+        .map(|(what, outcome)| {
+            let mut app = test_app(default_bindings());
+            let project = app.engine.projects[0].clone();
+            start(&mut app, &project);
+            let busy = crate::app::test_support::status_chip_names(&app, "busy");
+            let ops: Vec<_> = app.pending_persist_ops.drain().collect();
+            let [(_, op)] = <[_; 1]>::try_from(ops).expect("one operation is pending");
+            app.apply_reaction(op.resolve(&outcome).into_reaction());
+            // The removal's config failure names no project, so its final is
+            // a plain sentence with no names to carry.
+            let last = app
+                .status
+                .most_recent_tui_status()
+                .and_then(|(_, _, text)| text.segments().map(chip_names_of))
+                .unwrap_or_default();
+            (what, busy, last)
+        })
+        .collect()
+    }
+
+    fn chip_names_of(segments: &[dux_core::prose::ProseSegment]) -> Vec<String> {
+        segments
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    fn assert_named_as_a_chip(flows: Vec<(&'static str, Vec<String>, Vec<String>)>, name: &str) {
+        for (what, busy, last) in flows {
+            assert_eq!(busy, [name], "{what}: the busy");
+            if !(name == "gone-project" && what == "config failed") {
+                assert_eq!(last, [name], "{what}: the final");
+            }
+        }
+    }
+
+    #[test]
+    fn project_setting_saves_name_the_project_as_a_chip() {
+        let name = test_app(default_bindings()).engine.projects[0].name.clone();
+        assert_named_as_a_chip(
+            persist_sentences_chips(|app, project| {
+                app.toggle_project_auto_reopen_agents_for(project)
+                    .expect("asked for");
+            }),
+            &name,
+        );
+        assert_named_as_a_chip(
+            persist_sentences_chips(|app, project| {
+                let mut prompt =
+                    project_default_provider_prompt(project.id.clone(), project.name.clone());
+                prompt.selected = 1;
+                app.prompt = PromptState::ChangeProjectDefaultProvider(prompt);
+                app.apply_change_project_default_provider_now();
+            }),
+            &name,
+        );
+        for command in ["", "make build"] {
+            assert_named_as_a_chip(
+                persist_sentences_chips(|app, project| {
+                    open_from_actions(app, &project.id, ProjectAction::StartupCommand);
+                    if let PromptState::ConfigureStartupCommand { input, .. } = &mut app.prompt {
+                        input.set_text(command.to_string());
+                    }
+                    app.apply_configure_startup_command().expect("asked for");
+                }),
+                &name,
+            );
+        }
+        assert_named_as_a_chip(
+            persist_sentences_chips(|app, project| {
+                open_from_actions(app, &project.id, ProjectAction::Environment);
+                if let PromptState::ConfigureProjectEnv { input, .. } = &mut app.prompt {
+                    input.set_text("A=1".to_string());
+                }
+                app.apply_configure_project_env().expect("asked for");
+            }),
+            &name,
+        );
+        assert_named_as_a_chip(
+            persist_sentences_chips(|app, _| {
+                add_agentless_project(app, "gone", "gone-project");
+                let project = app.engine.projects.last().cloned().expect("just added");
+                app.run_remove_project(&project).expect("asked for");
+            }),
+            "gone-project",
+        );
+    }
+
+    #[test]
+    fn refusals_about_a_project_whose_folder_is_gone_name_it_as_a_chip() {
+        let cases: [(&str, fn(&mut App, Project)); 5] = [
+            ("Cannot create an agent in project", |app, project| {
+                app.begin_new_agent_for_project(project);
+            }),
+            ("Cannot create an agent from a PR", |app, project| {
+                app.begin_pr_agent_for_project_with(project, String::new());
+            }),
+            ("Cannot check out default branch", |app, project| {
+                app.ask_checkout_project_default_branch(&project, None);
+            }),
+            ("Cannot open a project terminal", |app, project| {
+                app.show_project_terminal(&project);
+            }),
+            ("Cannot refresh", |app, project| {
+                app.pull_project(&project).expect("refused in words");
+            }),
+        ];
+        for (said, act) in cases {
+            let mut app = test_app(default_bindings());
+            app.engine.projects[0].path_missing = true;
+            let project = app.engine.projects[0].clone();
+            act(&mut app, project.clone());
+            assert_eq!(chips_of_status_saying(&app, said), [project.name], "{said}");
+        }
+    }
+
+    #[test]
+    fn a_launched_project_terminal_names_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.show_project_terminal(&project);
+        assert_eq!(
+            chips_of_status_saying(&app, "Launched project terminal"),
+            [project.name.clone()]
+        );
+    }
+
+    #[test]
+    fn checkout_and_resolve_busies_name_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.dispatch_pull_request_lookup(project.clone(), "#1".to_string());
+        assert_eq!(
+            chips_of_status_saying(&app, "Resolving PR for project"),
+            [project.name.clone()]
+        );
+        let mut app = test_app(default_bindings());
+        app.dispatch_create_agent_branch_inspection(project.clone());
+        assert_eq!(
+            chips_of_status_saying(&app, "Checking the current branch for project"),
+            [project.name.clone()]
+        );
+        let mut app = test_app(default_bindings());
+        app.dispatch_checkout_project_default_branch(project.clone());
+        assert_eq!(
+            chips_of_status_saying(&app, "Checking the default branch for project"),
+            [project.name]
+        );
+    }
+
+    #[test]
+    fn provider_choices_name_the_agent_and_the_project_as_chips() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let prompt = || {
+            let mut prompt =
+                project_default_provider_prompt(project.id.clone(), project.name.clone());
+            prompt.selected = 0;
+            prompt
+        };
+        app.prompt = PromptState::ChangeProjectDefaultProvider(prompt());
+        app.apply_change_project_default_provider_now();
+        assert_eq!(
+            chips_of_status_saying(&app, "is already inheriting"),
+            [project.name.clone()]
+        );
+        let mut app = test_app(default_bindings());
+        let mut current = prompt();
+        current.inherits_global_default = false;
+        current.options[0].provider = Some(dux_core::model::ProviderKind::new("claude"));
+        app.prompt = PromptState::ChangeProjectDefaultProvider(current);
+        app.apply_change_project_default_provider_now();
+        assert_eq!(
+            chips_of_status_saying(&app, "is already the project provider for"),
+            [project.name.clone()]
+        );
+        let mut app = test_app(default_bindings());
+        let mut gone = prompt();
+        gone.project_id = "no-such-project".to_string();
+        gone.selected = 1;
+        app.prompt = PromptState::ChangeProjectDefaultProvider(gone);
+        app.apply_change_project_default_provider_now();
+        assert_eq!(
+            chips_of_status_saying(&app, "Could not find project"),
+            [project.name]
+        );
+    }
+
+    #[test]
+    fn an_agent_provider_swap_names_the_worktree_as_a_chip() {
+        let current_prompt = |app: &App, selected: usize| {
+            let mut prompt = agent_provider_prompt();
+            prompt.session_id = app.engine.sessions[0].id.clone();
+            prompt.tab_id = app.engine.sessions[0].slot_tab_id().to_string();
+            prompt.selected = selected;
+            prompt
+        };
+        let mut app = test_app(default_bindings());
+        let prompt = current_prompt(&app, 0);
+        app.prompt = PromptState::ChangeAgentProvider(prompt);
+        app.apply_change_agent_provider();
+        assert_eq!(
+            chips_of_status_saying(&app, "already uses"),
+            ["agent".to_string()]
+        );
+        let mut app = test_app(default_bindings());
+        let prompt = current_prompt(&app, 1);
+        app.prompt = PromptState::ChangeAgentProvider(prompt);
+        app.apply_change_agent_provider();
+        assert_eq!(
+            chips_of_status_saying(&app, "next launch"),
+            ["agent".to_string()]
+        );
+        let mut app = test_app(default_bindings());
+        install_cat_pty(&mut app);
+        let prompt = current_prompt(&app, 1);
+        app.prompt = PromptState::ChangeAgentProvider(prompt);
+        app.apply_change_agent_provider();
+        assert_eq!(
+            chips_of_status_saying(&app, "is still running"),
+            ["agent".to_string()]
+        );
+    }
+
+    #[test]
+    fn editor_statuses_name_the_agent_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let editors = crate::editor::detect_installed_editors();
+        let editor = crate::editor::preferred_editor(&editors, &app.engine.config.editor.default)
+            .expect("the fixture always has a stand-in editor");
+        app.open_worktree_in_editor("/tmp", "the-agent", &editor)
+            .expect("the stand-in launches");
+        assert_eq!(
+            chips_of_status_saying(&app, "Opened agent"),
+            ["the-agent".to_string()]
+        );
+
+        let mut app = test_app(default_bindings());
+        app.prompt = PromptState::Command {
+            input: crate::app::text_input::TextInput::new(),
+            selected: 0,
+        };
+        app.open_editor_picker_with("/tmp".to_string(), "the-agent".to_string(), editors.clone());
+        assert_eq!(
+            chips_of_status_saying(&app, "was not opened because"),
+            ["the-agent".to_string()]
+        );
+
+        let mut app = test_app(default_bindings());
+        app.engine.config.editor.default = "not-installed-anywhere".to_string();
+        app.open_in_preferred_editor("/tmp", "the-agent", &editors);
+        assert_eq!(
+            chips_of_status_saying(&app, "was not found on PATH"),
+            [
+                "the-agent".to_string(),
+                "not-installed-anywhere".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_startup_command_refusal_and_rerun_name_the_project_and_the_agent_as_chips() {
+        let app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let Err(refusal) = app.startup_rerun_inputs(&project.id) else {
+            panic!("the fixture project has no startup command");
+        };
+        assert_eq!(
+            refusal.message(),
+            format!(
+                "Project \"{}\" does not have a startup command.",
+                project.name
+            )
+        );
+        assert_eq!(
+            refusal.segments().map_or(0, <[_]>::len),
+            3,
+            "the project is a chip: {refusal:?}"
+        );
+
+        let op = app.startup_rerun_op("fix-it", &project.name);
+        let busy = op.pending_status();
+        assert!(busy.message.contains("fix-it"), "{busy:?}");
+        let names = |status: dux_core::engine::StatusUpdate| -> Vec<String> {
+            status
+                .segments
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|segment| match segment {
+                    dux_core::prose::ProseSegment::Name { name, .. } => Some(name),
+                    dux_core::prose::ProseSegment::Text(_) => None,
+                })
+                .collect()
+        };
+        assert_eq!(names(busy), ["fix-it".to_string()]);
+    }
+
     fn clipboard_fail(_: &str) -> anyhow::Result<()> {
         Err(anyhow::anyhow!("linux clipboard unavailable"))
     }

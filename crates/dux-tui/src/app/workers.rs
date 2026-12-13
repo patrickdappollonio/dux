@@ -377,6 +377,7 @@ impl App {
     /// a different agent: a detached agent is a fact about the workspace.
     fn apply_unselected_agent_exits(&mut self, pruned: &[PrunedPty], reported: Option<&str>) {
         let key = self.bindings.label_for(Action::ReconnectAgent);
+        // quote-ok: a key label, which is not a listed kind of name.
         let remedy = format!(
             "Select the agent and press \"{key}\" to relaunch it, or run \
              force-reconnect-agent from the palette to start a fresh session."
@@ -398,6 +399,7 @@ impl App {
     fn apply_selected_agent_exit_status(&mut self, pty: &PrunedPty) {
         let key = self.bindings.label_for(Action::ReconnectAgent);
         if self.focused_surface() != SessionSurface::Agent {
+            // quote-ok: a key label, which is not a listed kind of name.
             self.set_info(dux_core::engine::agent_exit_with_companion_notice(
                 pty,
                 &format!("Press \"{key}\" to relaunch the agent."),
@@ -1228,9 +1230,11 @@ impl App {
         if let Some(id) = &status_op_id
             && let Some(op) = self.pending_checkout_inspect_ops.get(id)
         {
-            let progress = op.progress(format!(
-                "Checking out \"{default_branch}\" in {path} for the selected project..."
-            ));
+            let progress = op.progress(dux_core::status_text![
+                "Checking out ",
+                q(&default_branch),
+                format!(" in {path} for the selected project...")
+            ]);
             self.apply_reaction(EventReaction::Status(progress));
         }
         self.dispatch_non_default_branch_checkout(
@@ -1807,8 +1811,8 @@ impl App {
         &mut self,
         change: ProjectChange<'_>,
         status_op_id: Option<&str>,
-        config_error_prefix: &'static str,
-        success_message: String,
+        config_error_prefix: impl Into<dux_core::status_text::StatusText>,
+        success_message: dux_core::status_text::StatusText,
     ) {
         self.rebuild_left_items();
         self.ensure_selectable_left_item();
@@ -1831,23 +1835,30 @@ impl App {
     ) {
         self.rebuild_left_items();
         let success_message = match provider {
-            Some(provider) => format!(
-                "Project provider for \"{}\" changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
-                project_name,
-                provider.as_str(),
-            ),
-            None => format!(
-                "\"{}\" now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
-                project_name,
-                global_default.as_str(),
-            ),
+            Some(provider) => dux_core::status_text![
+                "Project provider for ",
+                q(project_name),
+                format!(
+                    " changed to {}. Future agents in this project will use it; existing agents keep their current provider.",
+                    provider.as_str(),
+                )
+            ],
+            None => dux_core::status_text![
+                q(project_name),
+                format!(
+                    " now inherits the global default provider ({}). Future agents in this project will use it; existing agents keep their current provider.",
+                    global_default.as_str(),
+                )
+            ],
         };
         self.save_runtime_projects_and_finish_status(
             change,
             status_op_id,
-            &format!(
-                "Provider preference saved to the database for \"{project_name}\", but config.toml could not be updated"
-            ),
+            dux_core::status_text![
+                "Provider preference saved to the database for ",
+                q(project_name),
+                ", but config.toml could not be updated"
+            ],
             success_message,
         );
     }
@@ -1863,14 +1874,19 @@ impl App {
         self.save_runtime_projects_and_finish_status(
             change,
             status_op_id,
-            &format!(
-                "Auto-reopen preference saved to the database for \"{project_name}\", but config.toml could not be updated"
-            ),
-            format!(
-                "Startup auto-reopen {} for project \"{}\".",
-                if enabled { "enabled" } else { "disabled" },
-                project_name,
-            ),
+            dux_core::status_text![
+                "Auto-reopen preference saved to the database for ",
+                q(project_name),
+                ", but config.toml could not be updated"
+            ],
+            dux_core::status_text![
+                format!(
+                    "Startup auto-reopen {} for project ",
+                    if enabled { "enabled" } else { "disabled" },
+                ),
+                q(project_name),
+                "."
+            ],
         );
     }
 
@@ -1882,17 +1898,23 @@ impl App {
         status_op_id: Option<&str>,
     ) {
         let success_message = match startup_command {
-            Some(command) => {
-                format!("Startup command for project \"{project_name}\" set to: {command}")
+            Some(command) => dux_core::status_text![
+                "Startup command for project ",
+                q(project_name),
+                format!(" set to: {command}")
+            ],
+            None => {
+                dux_core::status_text!["Startup command cleared for project ", q(project_name), "."]
             }
-            None => format!("Startup command cleared for project \"{project_name}\"."),
         };
         self.save_runtime_projects_and_finish_status(
             change,
             status_op_id,
-            &format!(
-                "Startup command saved to the database for \"{project_name}\", but config.toml could not be updated"
-            ),
+            dux_core::status_text![
+                "Startup command saved to the database for ",
+                q(project_name),
+                ", but config.toml could not be updated"
+            ],
             success_message,
         );
     }
@@ -1908,9 +1930,11 @@ impl App {
         self.save_runtime_projects_and_finish_status(
             change,
             status_op_id,
-            &format!(
-                "Environment variables saved to the database for \"{project_name}\", but config.toml could not be updated"
-            ),
+            dux_core::status_text![
+                "Environment variables saved to the database for ",
+                q(project_name),
+                ", but config.toml could not be updated"
+            ],
             success_message,
         );
     }
@@ -1919,9 +1943,10 @@ impl App {
         &mut self,
         change: ProjectChange<'_>,
         status_op_id: Option<&str>,
-        config_error_prefix: &str,
-        success_message: String,
+        config_error_prefix: impl Into<dux_core::status_text::StatusText>,
+        success_message: dux_core::status_text::StatusText,
     ) {
+        let config_error_prefix = config_error_prefix.into();
         let before = self.engine.config.projects.clone();
         self.update_config_projects_from_runtime();
         match self
@@ -1938,7 +1963,10 @@ impl App {
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),
                 ) {
-                    self.set_error(format!("{config_error_prefix}: {error}"));
+                    self.set_error(dux_core::status_text![
+                        config_error_prefix,
+                        format!(": {error}")
+                    ]);
                 }
             }
             // The save's own busy takes over from the operation's, which ends quietly.
@@ -1971,7 +1999,7 @@ impl App {
                     ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was removed from the database, but config.toml could not be updated",
-                    format!("Removed project \"{project_name}\" from app"),
+                    dux_core::status_text!["Removed project ", q(&project_name), " from app"],
                 );
             }
             ProjectPersistenceView::Deleted { project_name } => {
@@ -1979,7 +2007,11 @@ impl App {
                     ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was deleted from the database, but config.toml could not be updated",
-                    format!("Deleted project \"{project_name}\" and all its agents"),
+                    dux_core::status_text![
+                        "Deleted project ",
+                        q(&project_name),
+                        " and all its agents"
+                    ],
                 );
             }
             ProjectPersistenceView::DefaultProviderUpdated {
@@ -2320,30 +2352,52 @@ impl App {
     }
 }
 
-fn project_persistence_failure_message(action: ProjectPersistenceAction, error: &str) -> String {
+fn project_persistence_failure_message(
+    action: ProjectPersistenceAction,
+    error: &str,
+) -> dux_core::status_text::StatusText {
     match action {
-        ProjectPersistenceAction::Add { project, .. } => format!(
-            "Could not save project \"{}\" to the database: {error}",
-            project.name,
-        ),
-        ProjectPersistenceAction::Remove { project_name, .. } => {
-            format!("Could not remove project \"{project_name}\" from the database: {error}")
-        }
-        ProjectPersistenceAction::Delete { project_name, .. } => format!(
-            "Could not finish deleting project \"{project_name}\" from the database: {error}"
-        ),
+        ProjectPersistenceAction::Add { project, .. } => dux_core::status_text![
+            "Could not save project ",
+            q(&project.name),
+            format!(" to the database: {error}")
+        ],
+        ProjectPersistenceAction::Remove { project_name, .. } => dux_core::status_text![
+            "Could not remove project ",
+            q(&project_name),
+            format!(" from the database: {error}")
+        ],
+        ProjectPersistenceAction::Delete { project_name, .. } => dux_core::status_text![
+            "Could not finish deleting project ",
+            q(&project_name),
+            format!(" from the database: {error}")
+        ],
         ProjectPersistenceAction::UpdateDefaultProvider { project_name, .. } => {
-            format!("Could not save the provider change for project \"{project_name}\": {error}")
+            dux_core::status_text![
+                "Could not save the provider change for project ",
+                q(&project_name),
+                format!(": {error}")
+            ]
         }
         ProjectPersistenceAction::UpdateAutoReopen { project_name, .. } => {
-            format!("Could not save the auto-reopen change for project \"{project_name}\": {error}")
+            dux_core::status_text![
+                "Could not save the auto-reopen change for project ",
+                q(&project_name),
+                format!(": {error}")
+            ]
         }
         ProjectPersistenceAction::UpdateStartupCommand { project_name, .. } => {
-            format!("Could not save the startup command for project \"{project_name}\": {error}")
+            dux_core::status_text![
+                "Could not save the startup command for project ",
+                q(&project_name),
+                format!(": {error}")
+            ]
         }
-        ProjectPersistenceAction::ChangeEnv { project_name, .. } => {
-            format!("Could not save environment variables for project \"{project_name}\": {error}")
-        }
+        ProjectPersistenceAction::ChangeEnv { project_name, .. } => dux_core::status_text![
+            "Could not save environment variables for project ",
+            q(&project_name),
+            format!(": {error}")
+        ],
     }
 }
 
@@ -2409,6 +2463,7 @@ fn pruned_agent_exit_message(
     pty: &PrunedPty,
     reconnect_key: &str,
 ) -> dux_core::status_text::StatusText {
+    // quote-ok: a key label, which is not a listed kind of name.
     let remedy = format!(
         "Press \"{reconnect_key}\" to try again, or run force-reconnect-agent from the palette \
          to start a fresh session; the full output is in the agent's pane."
@@ -2473,6 +2528,7 @@ fn agent_exit_status_message(
     };
 
     if let Some(error) = read_error {
+        // quote-ok: a key label, which is not a listed kind of name.
         return format!(
             "Agent CLI process was killed after a terminal read error, so its exit status is \
              unknown: {error}.{output_clause} Press \"{reconnect_key}\" to relaunch."
@@ -2480,12 +2536,14 @@ fn agent_exit_status_message(
     }
 
     if output_clause.is_empty() {
+        // quote-ok: a key label, which is not a listed kind of name.
         return format!("Agent CLI process has exited. Press \"{reconnect_key}\" to relaunch.");
     }
     let outcome = match exit_success {
         Some(false) => "exited with an error",
         Some(true) | None => "exited",
     };
+    // quote-ok: a key label, which is not a listed kind of name.
     format!("Agent CLI process {outcome}.{output_clause} Press \"{reconnect_key}\" to relaunch.")
 }
 
@@ -2542,6 +2600,7 @@ pub(crate) fn run_create_agent_branch_inspection_job(
     let repo_path = PathBuf::from(&project.path);
     let result = git::current_branch_opt(&repo_path)
         .map_err(|err| {
+            // quote-ok: the error crosses `WorkerEvent::CreateAgentBranchInspected` as a plain string that dux-core shows, so its names cannot be chips from here.
             format!(
                 "Couldn't inspect the current branch for project \"{}\": {err:#}",
                 project.name
@@ -2556,6 +2615,7 @@ pub(crate) fn run_create_agent_branch_inspection_job(
                 .clone()
                 .unwrap_or_else(|| leading_branch_for_project(&repo_path, cur));
             if !git::local_branch_exists(&repo_path, &leading_branch) {
+                // quote-ok: the error crosses `WorkerEvent::CreateAgentBranchInspected` as a plain string that dux-core shows, so its names cannot be chips from here.
                 return Err(format!(
                     "Cannot create agent for \"{}\": leading branch \"{}\" no longer exists locally. Restore that branch or re-add the project.",
                     project.name, leading_branch
@@ -6317,6 +6377,199 @@ mod tests {
         assert_eq!(
             *review_copy,
             dux_core::worker::ReviewCopyConsent::Warned("diverged:pr-head-review".to_string())
+        );
+    }
+
+    /// Every persistence failure sentence names the project as a chip.
+    #[test]
+    fn project_persistence_failures_name_the_project_as_a_chip() {
+        use dux_core::worker::ProjectPersistenceAction as Action;
+        let app = crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        let id = project.id.clone();
+        let name = project.name.clone();
+        let actions = [
+            Action::Add {
+                project,
+                status_message: "added".into(),
+            },
+            Action::Remove {
+                project_id: id.clone(),
+                project_name: name.clone(),
+            },
+            Action::Delete {
+                project_id: id.clone(),
+                project_name: name.clone(),
+            },
+            Action::UpdateDefaultProvider {
+                project_id: id.clone(),
+                project_name: name.clone(),
+                provider: None,
+                global_default: ProviderKind::new("claude"),
+            },
+            Action::UpdateAutoReopen {
+                project_id: id.clone(),
+                project_name: name.clone(),
+                auto_reopen_agents: None,
+            },
+            Action::UpdateStartupCommand {
+                project_id: id.clone(),
+                project_name: name.clone(),
+                startup_command: None,
+            },
+            Action::ChangeEnv {
+                project_id: id,
+                project_name: name.clone(),
+                changes: std::collections::BTreeMap::new(),
+            },
+        ];
+        for action in actions {
+            let sentence = project_persistence_failure_message(action, "disk full");
+            assert_eq!(
+                crate::app::test_support::chips_of(&sentence),
+                [name.clone()],
+                "{sentence:?}"
+            );
+        }
+    }
+
+    /// Each saved project change, and each one whose config write failed, says
+    /// which project it was as a chip.
+    #[test]
+    fn saved_project_changes_name_the_project_as_a_chip() {
+        use dux_core::engine::{ProjectPersistenceOutcome, ProjectPersistenceView as View};
+        use dux_core::worker::ProjectPersistenceAction as Action;
+        let changes: std::collections::BTreeMap<String, Option<String>> =
+            std::iter::once(("A".to_string(), Some("1".to_string()))).collect();
+        let views = [
+            (
+                Action::Remove {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                },
+                View::Removed {
+                    project_name: "first".into(),
+                },
+                "Removed project",
+            ),
+            (
+                Action::Delete {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                },
+                View::Deleted {
+                    project_name: "first".into(),
+                },
+                "Deleted project",
+            ),
+            (
+                Action::UpdateDefaultProvider {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    provider: Some(ProviderKind::new("codex")),
+                    global_default: ProviderKind::new("claude"),
+                },
+                View::DefaultProviderUpdated {
+                    project_name: "first".into(),
+                    provider: Some(ProviderKind::new("codex")),
+                    global_default: ProviderKind::new("claude"),
+                },
+                "Project provider for",
+            ),
+            (
+                Action::UpdateDefaultProvider {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    provider: None,
+                    global_default: ProviderKind::new("claude"),
+                },
+                View::DefaultProviderUpdated {
+                    project_name: "first".into(),
+                    provider: None,
+                    global_default: ProviderKind::new("claude"),
+                },
+                "now inherits the global default provider",
+            ),
+            (
+                Action::UpdateAutoReopen {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    auto_reopen_agents: Some(false),
+                },
+                View::AutoReopenUpdated {
+                    project_name: "first".into(),
+                    auto_reopen_agents: Some(false),
+                },
+                "Startup auto-reopen",
+            ),
+            (
+                Action::UpdateStartupCommand {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    startup_command: Some("make".into()),
+                },
+                View::StartupCommandUpdated {
+                    project_name: "first".into(),
+                    startup_command: Some("make".into()),
+                },
+                "Startup command for project",
+            ),
+            (
+                Action::UpdateStartupCommand {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    startup_command: None,
+                },
+                View::StartupCommandUpdated {
+                    project_name: "first".into(),
+                    startup_command: None,
+                },
+                "Startup command cleared",
+            ),
+            (
+                Action::ChangeEnv {
+                    project_id: "p1".into(),
+                    project_name: "first".into(),
+                    changes: changes.clone(),
+                },
+                View::EnvUpdated {
+                    project_name: "first".into(),
+                    changes: changes.clone(),
+                },
+                "environment variable",
+            ),
+        ];
+        for (action, view, said) in views {
+            let (mut app, _project) = app_with_one_project();
+            app.apply_project_persistence_outcome(ProjectPersistenceOutcome {
+                action,
+                view,
+                status_op_id: None,
+            });
+            assert_eq!(
+                crate::app::test_support::chips_of_status_saying(&app, said),
+                ["first".to_string()],
+                "{said}"
+            );
+        }
+    }
+
+    /// The progress line while the default branch is checked out names the
+    /// branch as a chip.
+    #[test]
+    fn the_default_branch_checkout_progress_names_the_branch_as_a_chip() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op = dux_core::engine::status_op("Inspecting...").resolve_in_handler(
+            |_: &crate::app::TuiCheckoutInspectOutcome| dux_core::engine::Final::clear(),
+        );
+        let id = op.id().to_string();
+        app.pending_checkout_inspect_ops.insert(id.clone(), op);
+        app.apply_dispatch_project_default_branch_checkout(project, "trunk".to_string(), Some(id));
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "for the selected project"),
+            ["trunk".to_string()]
         );
     }
 }
