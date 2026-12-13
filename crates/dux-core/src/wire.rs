@@ -1698,7 +1698,7 @@ pub fn wire_statuses_from_reaction(reaction: &EventReaction) -> Vec<WireStatus> 
 }
 
 /// The keys a reaction dismisses, `Multi` flattened.
-fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
+pub fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
     match reaction {
         EventReaction::ClearStatus(key) => vec![key.clone()],
         EventReaction::Multi(items) => items.iter().flat_map(cleared_keys).collect(),

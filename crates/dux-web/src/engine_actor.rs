@@ -3060,8 +3060,8 @@ impl EngineService {
         }
         // A StatusOp resolved to `Final::Clear`, or a warning withdrawn because
         // what it said is over: dismiss the keyed toast.
-        if let dux_core::engine::EventReaction::ClearStatus(key) = reaction {
-            self.status.withdraw(key.clone());
+        for key in dux_core::wire::cleared_keys(reaction) {
+            self.status.withdraw(key);
         }
 
         // Routed: while the terminal UI drains, a save it asked for is its own to
@@ -8584,6 +8584,193 @@ mod tests {
             Some(Some("notes".to_string())),
             "the cleared key must be broadcast for the StatusCleared frame"
         );
+    }
+
+    /// A clear however deep in a group of reactions withdraws its key from
+    /// browsers, whether the terminal UI drained the reaction or this layer did.
+    #[test]
+    fn a_clear_nested_in_reactions_withdraws_its_key_from_browsers() {
+        for routing in [FollowupRouting::ByOrigin, FollowupRouting::RunEverything] {
+            let (_tmp, paths) = temp_paths();
+            let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+            let (handle, ends) = build_actor_channels(&engine);
+            let mut clears = handle.subscribe_status_clears();
+            let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+            let _ = svc
+                .status
+                .send(WireStatus::keyed("op-look", "busy", "Looking\u{2026}"));
+
+            svc.fanout_reaction(
+                &mut engine,
+                &EventReaction::Multi(vec![
+                    EventReaction::Nothing,
+                    EventReaction::Multi(vec![EventReaction::ClearStatus("op-look".to_string())]),
+                ]),
+                routing,
+            );
+
+            assert!(
+                handle.status_snapshot().is_empty(),
+                "{routing:?}: {:?}",
+                handle.status_snapshot()
+            );
+            assert_eq!(clears.try_recv().ok(), Some(Some("op-look".to_string())));
+        }
+    }
+
+    /// An engine with project `p1` at the root and agent `s2` in a folder of its
+    /// own under it, which a delete looks in for a mount.
+    fn engine_with_an_agent_in_its_own_folder(paths: &DuxPaths) -> Engine {
+        let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        store
+            .upsert_project(&dux_core::config::ProjectConfig {
+                id: "p1".to_string(),
+                path: paths.root.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .unwrap();
+        let worktree = paths.root.join("s2");
+        std::fs::create_dir_all(&worktree).unwrap();
+        store
+            .create_session(&sample_session(
+                "s2",
+                "p1",
+                "s2",
+                worktree.to_string_lossy().as_ref(),
+            ))
+            .unwrap();
+        bootstrap_engine(paths).expect("engine")
+    }
+
+    /// A browser's delete of `s2`, answered by its look for a mount, whose busy
+    /// is raised as the actor raises it: the look's key.
+    fn browser_deletes_s2(engine: &mut Engine, svc: &mut EngineService) -> String {
+        let outcome = engine
+            .apply_wire(WireCommand::DeleteSession {
+                branches: None,
+                session_id: "s2".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                delete_folder: None,
+            })
+            .expect("the delete is applied");
+        let busy = outcome.status.expect("the look's busy");
+        assert!(
+            busy.message
+                .contains("Checking whether another filesystem is mounted"),
+            "{busy:?}"
+        );
+        let key = busy.key.clone().expect("the look is keyed");
+        let _ = svc.status.send(busy);
+        key
+    }
+
+    /// The next worker event within ten seconds that `wanted` picks.
+    fn next_worker_event(
+        engine: &Engine,
+        wanted: impl Fn(&dux_core::worker::WorkerEvent) -> bool,
+    ) -> dux_core::worker::WorkerEvent {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = engine
+                .worker_rx
+                .recv_timeout(left)
+                .expect("the worker event arrives");
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    /// A browser's delete that finds no mount withdraws its look from browsers
+    /// when the terminal UI drains the answer, as it does serving in its
+    /// background.
+    #[test]
+    fn a_look_that_finds_no_mount_is_withdrawn_when_the_terminal_ui_drains_it() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut clears = handle.subscribe_status_clears();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let key = browser_deletes_s2(&mut engine, &mut svc);
+
+        let event = next_worker_event(&engine, |event| {
+            matches!(
+                event,
+                dux_core::worker::WorkerEvent::WorktreeMountsChecked { .. }
+            )
+        });
+        let reaction = engine.process_worker_event(event);
+        svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+
+        assert!(
+            !handle
+                .status_snapshot()
+                .iter()
+                .any(|status| status.key.as_deref() == Some(key.as_str())),
+            "{:?}",
+            handle.status_snapshot()
+        );
+        let mut cleared = Vec::new();
+        while let Ok(k) = clears.try_recv() {
+            cleared.push(k);
+        }
+        assert!(cleared.contains(&Some(key.clone())), "{cleared:?}");
+    }
+
+    /// An agent whose own look is still pending when its project's removal
+    /// settles it has that look withdrawn from browsers too.
+    #[test]
+    fn a_look_the_project_removal_settles_is_withdrawn_from_browsers() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut clears = handle.subscribe_status_clears();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let key = browser_deletes_s2(&mut engine, &mut svc);
+        let started = engine
+            .apply(dux_core::engine::Command::DeleteProject {
+                project_id: "p1".to_string(),
+                project_name: "p1".to_string(),
+            })
+            .expect("the removal starts");
+        svc.fanout_reaction(&mut engine, &started, FollowupRouting::ByOrigin);
+
+        let project_look = next_worker_event(&engine, |event| {
+            matches!(
+                event,
+                dux_core::worker::WorkerEvent::WorktreeMountsChecked {
+                    subject: dux_core::engine::MountCheckSubject::Project(_),
+                    ..
+                }
+            )
+        });
+        let reaction = engine.process_worker_event(project_look);
+        svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+
+        assert!(
+            !engine.delete_is_looking_for_a_mount("s2"),
+            "the project's look did not settle the agent's"
+        );
+        assert!(
+            !handle
+                .status_snapshot()
+                .iter()
+                .any(|status| status.key.as_deref() == Some(key.as_str())),
+            "{:?}",
+            handle.status_snapshot()
+        );
+        let mut cleared = Vec::new();
+        while let Ok(k) = clears.try_recv() {
+            cleared.push(k);
+        }
+        assert!(cleared.contains(&Some(key.clone())), "{cleared:?}");
     }
 
     #[test]

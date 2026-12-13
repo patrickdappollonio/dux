@@ -995,6 +995,59 @@ async fn a_half_done_delete_reports_a_sticky_error_to_the_watching_connection() 
     assert_eq!(resp.status().as_u16(), 204);
 }
 
+/// A delete's look for a mount that finds none is withdrawn from the browser
+/// as soon as it ends, rather than staying up until it times out.
+#[tokio::test]
+async fn a_delete_that_finds_no_mount_withdraws_its_look_at_once() {
+    let (addr, _tmp) = boot_with_extra_sessions(&["s2"]).await;
+    let (mut ws, _id) = connect_events(addr).await;
+
+    let resp = reqwest::Client::new()
+        .delete(format!(
+            "http://{addr}/api/v1/sessions/s2?delete_worktree=true"
+        ))
+        .send()
+        .await
+        .expect("DELETE session");
+    followed(resp).await;
+
+    let look = status_frame_with(
+        &mut ws,
+        &["Checking whether another filesystem is mounted"],
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("the look's busy reaches the connection");
+    let key = look["key"].as_str().expect("the look is keyed").to_string();
+    let cleared = wait_for_frame_text(&mut ws, Duration::from_secs(10), |frame| {
+        frame["event"] == "status_cleared" && frame["key"] == key.as_str()
+    })
+    .await;
+    assert!(
+        cleared.is_some(),
+        "the look {key} was never withdrawn from the browser"
+    );
+}
+
+/// The first frame within `timeout` that `matches`, parsed.
+async fn wait_for_frame_text(
+    ws: &mut ClientWs,
+    timeout: Duration,
+    matches: impl Fn(&serde_json::Value) -> bool,
+) -> Option<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(200), ws.next()).await
+            && let Ok(t) = m.into_text()
+            && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&t)
+            && matches(&frame)
+        {
+            return Some(frame);
+        }
+    }
+    None
+}
+
 /// The server's listing entry for events connection `tab`, or null.
 async fn listed_connection(addr: SocketAddr, tab: &str) -> serde_json::Value {
     let listed: serde_json::Value =
