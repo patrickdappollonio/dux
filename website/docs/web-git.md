@@ -311,9 +311,13 @@ running starts nothing new and says so.
   missing, signed out or unreachable, it is refused with a sentence that says what to fix.
 - It asks even while dux is pausing its background checks for a host after errors or GitHub
   rate limits. If GitHub still refuses, the refresh says so and the pause stands.
-- A merged pull request is final, so a refresh does not ask about it again.
-- A project agent always has it; a standalone agent has it only while a pull request is
-  attached to it.
+- A merged pull request is final, so a refresh does not ask about it again. When there is
+  nothing to ask, the message says dux asked GitHub nothing and why: every pull request the
+  agent has is merged, the working copy's `origin` is not a repository on a host `gh` can
+  ask, or an attached pull request is on a host `gh` has no account for.
+- A project agent has it once dux has found its GitHub repository, or while it has a pull
+  request; a standalone agent has it only while a pull request is attached to it. While a
+  pull request is being attached, it is not offered for that agent.
 
 ### Ordering
 

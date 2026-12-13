@@ -556,8 +556,19 @@ mod tests {
     fn command_palette_refreshes_pull_requests_only_where_an_agent_has_them() {
         let mut app = test_app(default_bindings());
         assert!(
+            !palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
+            "a managed agent whose project has no GitHub repository dux can ask has none"
+        );
+        app.engine.pr_own_repos.insert(
+            "session-1".to_string(),
+            dux_core::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "acme/repo".to_string(),
+            },
+        );
+        assert!(
             palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
-            "a managed agent has pull request features"
+            "a managed agent with a GitHub repository has it"
         );
         app.execute_command("refresh-pull-requests")
             .expect("the command runs");
@@ -601,6 +612,10 @@ mod tests {
         assert!(
             !palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "pull-requests must be hidden while an attach is resolving for this agent"
+        );
+        assert!(
+            !palette_names(&app, "refresh-pull-requests").contains(&"refresh-pull-requests"),
+            "refresh-pull-requests must be hidden while an attach is resolving for this agent"
         );
 
         // Another agent's attach is not this agent's business.

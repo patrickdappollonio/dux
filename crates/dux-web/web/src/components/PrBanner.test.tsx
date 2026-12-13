@@ -221,7 +221,11 @@ describe("PrBanner with several pull requests", () => {
       await act(async () => {
         fireEvent.click(screen.getByLabelText("All pull requests"))
       })
-      fireEvent.click(screen.getByText("Refresh pull request information"))
+      const refresh = screen.getByText("Refresh pull request information")
+      const group = refresh.closest('[data-slot="dropdown-menu-group"]')
+      expect(group?.textContent).toContain("Pull requests…")
+      expect(within(group as HTMLElement).getByText("Pull requests")).toBeTruthy()
+      fireEvent.click(refresh)
       expect(onRefresh).toHaveBeenCalledTimes(1)
     } finally {
       media.restore()

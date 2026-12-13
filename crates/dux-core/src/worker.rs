@@ -1236,7 +1236,8 @@ pub struct PrStatusResult {
     pub(crate) own_repo: Option<crate::git::GitHubRemote>,
 }
 
-/// Why a refresh a person asked for brought back no answer from GitHub.
+/// Why a refresh a person asked for ended without GitHub's answer: the call
+/// failed, or dux had nothing it could ask.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrRefreshFailure {
     /// GitHub refused the call as over its rate limit on `host`.
@@ -1252,6 +1253,18 @@ pub enum PrRefreshFailure {
     },
     /// The check ended before it could ask, for the reason given.
     Stopped(String),
+    /// A managed agent's working copy has no `origin` on a GitHub host dux may
+    /// ask, so there was no repository to look in.
+    NoAskableRemote,
+    /// Every pull request the agent has is merged and was refreshed since, and a
+    /// merged pull request is not asked again.
+    AllMerged,
+    /// An attached pull request lives on `host`, which `gh` has no active account
+    /// for, so dux may not ask it.
+    HostNotAllowed {
+        /// The host the pull request is on.
+        host: String,
+    },
 }
 
 /// Branch-discovery inputs for a managed agent's pull-request sync.

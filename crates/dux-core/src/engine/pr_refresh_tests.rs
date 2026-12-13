@@ -39,8 +39,14 @@ fn engine_with_an_attached_pull_request()
 /// Point `gh` at a stand-in whose `api` call answers that #77 is merged and
 /// titled `title`.
 fn gh_answers_merged(engine: &mut Engine, dir: &std::path::Path, title: &str) {
+    gh_answers_state(engine, dir, "MERGED", title);
+}
+
+/// Point `gh` at a stand-in whose `api` call answers that #77 is in `state`
+/// and titled `title`.
+fn gh_answers_state(engine: &mut Engine, dir: &std::path::Path, state: &str, title: &str) {
     let json = format!(
-        r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":5000,"resetAt":"2026-12-07T00:00:00Z"}},"r0":{{"q0_num":{{"number":77,"state":"MERGED","isDraft":false,"title":"{title}","url":"https://{HOST}/acme/repo/pull/77","headRefName":"feature","mergedAt":"2026-12-06T00:00:00Z","repository":{{"nameWithOwner":"acme/repo"}}}}}}}}}}"#
+        r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":5000,"resetAt":"2026-12-07T00:00:00Z"}},"r0":{{"q0_num":{{"number":77,"state":"{state}","isDraft":false,"title":"{title}","url":"https://{HOST}/acme/repo/pull/77","headRefName":"feature","mergedAt":"2026-12-06T00:00:00Z","repository":{{"nameWithOwner":"acme/repo"}}}}}}}}}}"#
     );
     let body = format!("case \"$1\" in\n  api) printf '%s' '{json}' ;;\n  *) exit 1 ;;\nesac\n");
     engine.gh_probe.program = stand_in_gh(dir, &body).into();
@@ -117,7 +123,12 @@ fn a_refresh_shows_what_github_answered_and_ends_its_busy_under_the_same_key() {
         "the check's guard is released"
     );
 
-    // Nothing changed this time, which the final still confirms.
+    // Open again with the same title: GitHub answers and nothing changed, which
+    // the final still confirms.
+    for row in engine.agent_prs.get_mut("sa1").expect("rows") {
+        row.state = PrState::Open;
+    }
+    gh_answers_state(&mut engine, folder.path(), "OPEN", "Merged since");
     let busy = engine
         .refresh_pull_requests("sa1")
         .expect("a second refresh");
@@ -184,9 +195,42 @@ fn a_standalone_agent_without_pull_requests_has_no_refresh() {
         folder.path().to_string_lossy().as_ref(),
     ));
     assert!(engine.pull_request_refresh_offered("sa1"));
-    assert!(engine.pull_request_refresh_offered("s1"));
     assert!(!engine.pull_request_refresh_offered("sa2"));
     assert!(engine.refresh_pull_requests("sa2").is_err());
+}
+
+#[test]
+fn a_managed_agent_has_a_refresh_only_once_dux_knows_its_github_repository() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    assert!(
+        !engine.pull_request_refresh_offered("s1"),
+        "no repository read for the project yet"
+    );
+    let refused = engine
+        .refresh_pull_requests("s1")
+        .expect_err("nothing to ask about");
+    assert!(
+        refused.to_string().contains("GitHub repository"),
+        "{refused}"
+    );
+
+    engine.pr_own_repos.insert("s1".to_string(), own_repo());
+    assert!(engine.pull_request_refresh_offered("s1"));
+}
+
+#[test]
+fn an_attach_still_resolving_takes_the_refresh_away() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    engine.mark_in_flight(InFlightKey::PrAttach("sa1".to_string()));
+    assert!(!engine.pull_request_refresh_offered("sa1"));
+    let refused = engine
+        .refresh_pull_requests("sa1")
+        .expect_err("an attach is resolving");
+    assert!(refused.to_string().contains("attach"), "{refused}");
+    assert!(
+        !engine.is_in_flight(&InFlightKey::PrCheck("sa1".to_string())),
+        "a refusal starts nothing"
+    );
 }
 
 #[test]
@@ -213,5 +257,225 @@ fn a_refresh_asked_during_a_background_check_waits_for_it_then_runs() {
     assert_eq!(
         engine.shown_pr("sa1").map(|pr| pr.title.as_str()),
         Some("After the wait")
+    );
+}
+
+fn own_repo() -> crate::git::GitHubRemote {
+    crate::git::GitHubRemote {
+        host: HOST.to_string(),
+        owner_repo: "acme/repo".to_string(),
+    }
+}
+
+/// A real repository for the managed agent `s1` to work in, with `origin` set
+/// to `remote` when one is given, and `s1` pointed at it.
+fn give_s1_a_repository(engine: &mut Engine, remote: Option<&str>) -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("repository");
+    let git = |args: &[&str]| {
+        let out = crate::git::test_support::git_command()
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-b", "b1"]);
+    if let Some(remote) = remote {
+        git(&["remote", "add", "origin", remote]);
+    }
+    let session = engine
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == "s1")
+        .expect("s1");
+    if let crate::model::AgentWorkspace::Managed(managed) = &mut session.workspace {
+        managed.worktree_path = repo.path().to_string_lossy().into_owned();
+    }
+    engine.pr_own_repos.insert("s1".to_string(), own_repo());
+    repo
+}
+
+/// Start a refresh of `session_id` and return the final that ends its busy.
+fn refresh_to_the_end(engine: &mut Engine, session_id: &str) -> StatusUpdate {
+    let busy = engine
+        .refresh_pull_requests(session_id)
+        .expect("a refresh starts");
+    let key = busy.key.expect("keyed");
+    ended_under(engine, session_id, &key)
+}
+
+fn ended_under(engine: &mut Engine, session_id: &str, key: &str) -> StatusUpdate {
+    statuses(until_refreshed(engine, session_id))
+        .into_iter()
+        .find(|s| s.key.as_deref() == Some(key))
+        .expect("the final carries the busy's key")
+}
+
+#[test]
+fn a_refresh_with_no_github_remote_to_ask_says_it_asked_nothing() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    let _repo = give_s1_a_repository(&mut engine, None);
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+
+    let done = refresh_to_the_end(&mut engine, "s1");
+    assert_eq!(done.tone, StatusTone::Error, "{}", done.message);
+    assert!(
+        done.message.contains("asked GitHub nothing"),
+        "{}",
+        done.message
+    );
+    assert!(done.message.contains("origin"), "{}", done.message);
+    assert!(!done.message.contains("Refreshed"), "{}", done.message);
+}
+
+#[test]
+fn a_refresh_of_only_merged_pull_requests_says_it_asked_nothing() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    for row in engine.agent_prs.get_mut("sa1").expect("rows") {
+        row.state = PrState::Merged;
+        row.last_refreshed_at = Some(chrono::Utc::now());
+    }
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+
+    let done = refresh_to_the_end(&mut engine, "sa1");
+    assert_eq!(done.tone, StatusTone::Info, "{}", done.message);
+    assert!(
+        done.message.contains("asked GitHub nothing"),
+        "{}",
+        done.message
+    );
+    assert!(done.message.contains("merged"), "{}", done.message);
+    assert!(!done.message.contains("Refreshed"), "{}", done.message);
+}
+
+#[test]
+fn a_refresh_of_a_pull_request_on_a_host_gh_does_not_serve_says_it_asked_nothing() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    engine.set_github_host_policy(GithubHostPolicy::Hosts(
+        std::collections::BTreeSet::default(),
+    ));
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+
+    let done = refresh_to_the_end(&mut engine, "sa1");
+    assert_eq!(done.tone, StatusTone::Error, "{}", done.message);
+    assert!(
+        done.message.contains("asked GitHub nothing"),
+        "{}",
+        done.message
+    );
+    assert!(done.message.contains(HOST), "{}", done.message);
+    assert!(!done.message.contains("Refreshed"), "{}", done.message);
+}
+
+#[test]
+fn a_refresh_that_github_rate_limits_says_to_wait_for_the_limit() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    engine.gh_probe.program = stand_in_gh(
+        folder.path(),
+        "echo 'API rate limit exceeded for user' >&2; exit 1",
+    )
+    .into();
+
+    let done = refresh_to_the_end(&mut engine, "sa1");
+    assert_eq!(done.tone, StatusTone::Error, "{}", done.message);
+    assert!(done.message.contains("rate-limiting"), "{}", done.message);
+    assert!(done.message.contains(HOST), "{}", done.message);
+}
+
+#[test]
+fn a_refresh_that_cannot_start_its_worker_says_the_check_stopped() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    engine.force_worker_spawn_failure = true;
+
+    let done = refresh_to_the_end(&mut engine, "sa1");
+    assert_eq!(done.tone, StatusTone::Error, "{}", done.message);
+    assert!(
+        done.message.contains("could not start a background worker"),
+        "{}",
+        done.message
+    );
+    assert!(
+        !engine.is_in_flight(&InFlightKey::PrCheck("sa1".to_string())),
+        "the check's guard is released"
+    );
+}
+
+#[test]
+fn a_refresh_whose_pull_requests_are_gone_before_it_starts_says_none_are_left() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    engine.mark_in_flight(InFlightKey::PrCheck("sa1".to_string()));
+    let busy = engine.refresh_pull_requests("sa1").expect("waits");
+    let key = busy.key.expect("keyed");
+
+    engine.agent_prs.remove("sa1");
+    engine.clear_in_flight(&InFlightKey::PrCheck("sa1".to_string()));
+    engine.start_waiting_pr_refresh("sa1");
+
+    let done = ended_under(&mut engine, "sa1", &key);
+    assert_eq!(done.tone, StatusTone::Info, "{}", done.message);
+    assert!(
+        done.message.contains("no pull requests left"),
+        "{}",
+        done.message
+    );
+}
+
+#[test]
+fn a_refresh_whose_agent_is_removed_before_it_starts_says_it_stopped() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    engine.mark_in_flight(InFlightKey::PrCheck("sa1".to_string()));
+    let busy = engine.refresh_pull_requests("sa1").expect("waits");
+    let key = busy.key.expect("keyed");
+
+    engine.sessions.retain(|s| s.id != "sa1");
+    engine.clear_in_flight(&InFlightKey::PrCheck("sa1".to_string()));
+    engine.start_waiting_pr_refresh("sa1");
+
+    let done = ended_under(&mut engine, "sa1", &key);
+    assert_eq!(done.tone, StatusTone::Info, "{}", done.message);
+    assert!(done.message.contains("was removed"), "{}", done.message);
+}
+
+#[test]
+fn a_refresh_waiting_for_a_background_check_starts_when_that_check_ends_with_its_answer() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    gh_answers_merged(&mut engine, folder.path(), "After the check");
+    engine.mark_in_flight(InFlightKey::PrCheck("sa1".to_string()));
+    let busy = engine.refresh_pull_requests("sa1").expect("waits");
+    let key = busy.key.expect("keyed");
+
+    let _ = engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
+        crate::worker::PrStatusResult {
+            session_id: "sa1".to_string(),
+            answers: Vec::new(),
+            asked: Vec::new(),
+            own_repo: None,
+        },
+    ]));
+    let done = ended_under(&mut engine, "sa1", &key);
+    assert_eq!(done.tone, StatusTone::Info, "{}", done.message);
+    assert_eq!(
+        engine.shown_pr("sa1").map(|pr| pr.title.as_str()),
+        Some("After the check")
+    );
+}
+
+#[test]
+fn a_refresh_of_a_managed_agent_finds_its_branchs_pull_request() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    let _repo = give_s1_a_repository(&mut engine, Some(&format!("https://{HOST}/acme/repo.git")));
+    let json = format!(
+        r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":5000,"resetAt":"2026-12-07T00:00:00Z"}},"r0":{{"q0_ref":{{"associatedPullRequests":{{"nodes":[{{"number":12,"state":"OPEN","isDraft":false,"title":"Found by branch","createdAt":"2099-01-01T00:00:00Z","updatedAt":"2099-01-01T00:00:00Z","url":"https://{HOST}/acme/repo/pull/12","headRefName":"b1","mergedAt":null,"repository":{{"nameWithOwner":"acme/repo"}},"headRepository":{{"nameWithOwner":"acme/repo"}},"isCrossRepository":false}}]}}}}}}}}}}"#
+    );
+    let body = format!("case \"$1\" in\n  api) printf '%s' '{json}' ;;\n  *) exit 1 ;;\nesac\n");
+    engine.gh_probe.program = stand_in_gh(folder.path(), &body).into();
+    assert!(engine.shown_pr("s1").is_none());
+
+    let done = refresh_to_the_end(&mut engine, "s1");
+    assert_eq!(done.tone, StatusTone::Info, "{}", done.message);
+    assert!(done.message.contains("Refreshed"), "{}", done.message);
+    assert_eq!(
+        engine.shown_pr("s1").map(|pr| pr.title.as_str()),
+        Some("Found by branch")
     );
 }

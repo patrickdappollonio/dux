@@ -2,9 +2,10 @@
 //! of waiting for the background check.
 //!
 //! The refresh is the agent's one-shot check with the debounce left out: it
-//! holds the agent's [`InFlightKey::PrCheck`], so it never runs beside another
-//! check of the same agent. Asked while a background check runs, it waits for
-//! that check to end and then asks GitHub itself.
+//! holds the agent's [`InFlightKey::PrCheck`] while it asks, and waits for any
+//! check that holds that key. The periodic poll and the startup refresh hold no
+//! key, so one of them can run beside a refresh. Asked while a keyed background
+//! check runs, it waits for that check to end and then asks GitHub itself.
 
 use std::time::Instant;
 
@@ -14,9 +15,9 @@ use super::{
     BackgroundSpawn, BackgroundWorkerSpec, Engine, EventReaction, Final, HandlerStatusOp,
     InFlightKey, StatusUpdate, status_op, unknown_session,
 };
-use crate::model::GhStatus;
+use crate::model::{AgentPr, GhStatus, PrState};
 use crate::status_text::StatusText;
-use crate::worker::{PrRefreshFailure, PrStatusResult, WorkerEvent};
+use crate::worker::{PrRefreshFailure, PrStatusResult, PrSyncEntry, WorkerEvent};
 
 /// A refresh a person asked for that has not ended yet.
 #[derive(Debug)]
@@ -89,29 +90,56 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
             ])
         }
         PrRefreshEnd::Failed(PrRefreshFailure::Unanswered { host }) => cannot(crate::status_text![
-            ": gh got no answer from ",
+            ": ",
+            n("gh"),
+            " got no answer from ",
             n(host),
-            ". Check your network and that gh is signed in, then try again."
+            ". Check your network and that ",
+            n("gh"),
+            " is signed in, then try again."
         ]),
-        PrRefreshEnd::Failed(PrRefreshFailure::Stopped(reason)) => {
-            cannot(crate::status_text![format!(
-                ": the check stopped ({reason}). Try again."
-            )])
+        PrRefreshEnd::Failed(PrRefreshFailure::Stopped(reason)) => cannot(crate::status_text![
+            ": the check stopped (",
+            reason.clone(),
+            "). Try again."
+        ]),
+        PrRefreshEnd::Failed(PrRefreshFailure::NoAskableRemote) => cannot(crate::status_text![
+            ": its working copy has no ",
+            n("origin"),
+            " on a GitHub host that dux can ask, so dux asked GitHub nothing. Point ",
+            n("origin"),
+            " at a repository on a host that gh is signed in to, then try again."
+        ]),
+        PrRefreshEnd::Failed(PrRefreshFailure::AllMerged) => Final::info(crate::status_text![
+            "Every pull request of ",
+            q(agent),
+            " is merged and a merged pull request does not change, so dux asked GitHub nothing."
+        ]),
+        PrRefreshEnd::Failed(PrRefreshFailure::HostNotAllowed { host }) => {
+            cannot(crate::status_text![
+                ": gh has no active account on ",
+                n(host),
+                ", where its pull request is, so dux asked GitHub nothing. Run ",
+                n("gh auth login"),
+                " for that host, re-check GitHub, then try again."
+            ])
         }
     }
 }
 
 impl Engine {
-    /// Whether `session_id` has pull request features to refresh: every managed
-    /// agent does, and a standalone agent only while a pull request is attached.
+    /// Whether `session_id` has pull requests to refresh and nothing in the way:
+    /// an agent that has some, or a managed agent whose GitHub repository a check
+    /// has read, and no attach resolving for it.
     pub fn pull_request_refresh_offered(&self, session_id: &str) -> bool {
-        self.session_by_id(session_id).is_some_and(|session| {
-            session.supports_branch_git()
-                || self
-                    .agent_prs
-                    .get(session_id)
-                    .is_some_and(|rows| !rows.is_empty())
-        })
+        !self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string()))
+            && self.session_by_id(session_id).is_some_and(|session| {
+                (session.supports_branch_git() && self.pr_own_repos.contains_key(session_id))
+                    || self
+                        .agent_prs
+                        .get(session_id)
+                        .is_some_and(|rows| !rows.is_empty())
+            })
     }
 
     /// Ask GitHub about one agent's pull requests now. Answers with the keyed
@@ -120,20 +148,34 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses an unknown agent, one with nothing to refresh, one whose working
-    /// copy is missing, and any agent while the GitHub integration is off or
-    /// `gh` cannot be used.
+    /// Refuses an unknown agent, one with a pull request attach resolving, one
+    /// with nothing to refresh, one whose working copy is missing, and any agent
+    /// while the GitHub integration is off or `gh` cannot be used.
     pub fn refresh_pull_requests(&mut self, session_id: &str) -> anyhow::Result<StatusUpdate> {
         let Some(session) = self.session_by_id(session_id) else {
             return Err(unknown_session(session_id));
         };
         let agent = session.display_label();
+        if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
+            return Err(super::pr_attach_in_flight(&agent));
+        }
         if !self.pull_request_refresh_offered(session_id) {
-            return Err(refusal(crate::status_text![
-                q(agent),
-                " is a standalone agent with no pull request attached, so there is nothing to \
-                 refresh; attach one first."
-            ]));
+            return Err(refusal(if session.supports_branch_git() {
+                crate::status_text![
+                    "dux has not found a GitHub repository for ",
+                    q(agent),
+                    ", so there is nothing to refresh. Point ",
+                    n("origin"),
+                    " at a repository on a host that gh is signed in to, wait for the next \
+                     check, then try again."
+                ]
+            } else {
+                crate::status_text![
+                    q(agent),
+                    " is a standalone agent with no pull request attached, so there is \
+                     nothing to refresh; attach one first."
+                ]
+            }));
         }
         if let Some(reason) = self.github_refusal_for_refresh(&agent) {
             return Err(refusal(reason));
@@ -180,25 +222,33 @@ impl Engine {
                 "The GitHub integration is turned off, so dux cannot ",
                 REFRESHING,
                 q(agent),
-                ". Turn it on (ui.github_integration), then try again."
+                ". Turn on ",
+                n("ui.github_integration"),
+                ", then try again."
             ]);
         }
         match self.gh_status {
             GhStatus::Available => None,
             GhStatus::Unknown => Some(crate::status_text![
-                "dux is still checking whether gh works, so it cannot ",
+                "dux is still checking whether ",
+                n("gh"),
+                " works, so it cannot ",
                 REFRESHING,
                 q(agent),
                 " yet; try again in a moment."
             ]),
             GhStatus::NotInstalled => Some(crate::status_text![
-                "gh is not installed or not on PATH, so dux cannot ",
+                n("gh"),
+                " is not installed or not on PATH, so dux cannot ",
                 REFRESHING,
                 q(agent),
-                ". Install gh, re-check GitHub, then try again."
+                ". Install ",
+                n("gh"),
+                ", re-check GitHub, then try again."
             ]),
             GhStatus::NotAuthenticated => Some(crate::status_text![
-                "gh is not signed in to GitHub, so dux cannot ",
+                n("gh"),
+                " is not signed in to GitHub, so dux cannot ",
                 REFRESHING,
                 q(agent),
                 ". Run ",
@@ -206,7 +256,8 @@ impl Engine {
                 ", re-check GitHub, then try again."
             ]),
             GhStatus::Unreachable => Some(crate::status_text![
-                "gh could not be reached when dux last asked, so dux cannot ",
+                n("gh"),
+                " could not be reached when dux last asked, so dux cannot ",
                 REFRESHING,
                 q(agent),
                 ". Re-check GitHub once it works again, then try again."
@@ -214,8 +265,8 @@ impl Engine {
         }
     }
 
-    /// Start the refresh asked for `session_id` if it is waiting and no other
-    /// check of the agent is running.
+    /// Start the refresh asked for `session_id` if it is waiting and no check
+    /// holding the agent's [`InFlightKey::PrCheck`] is running.
     pub(crate) fn start_waiting_pr_refresh(&mut self, session_id: &str) {
         let waiting = self
             .pending_pr_refreshes
@@ -274,7 +325,10 @@ impl Engine {
                         } else {
                             PrRefreshFailure::Unanswered { host }
                         }
-                    });
+                    })
+                    // A call is signalled per host it reached, so no signal means
+                    // the plan held no question.
+                    .or_else(|| signals.is_empty().then(|| nothing_to_ask(&entry)));
                 let _ = tx.send(WorkerEvent::PullRequestsRefreshed {
                     session_id: job_sid,
                     result: Some(result),
@@ -350,6 +404,23 @@ impl Engine {
             ended,
         });
         EventReaction::Multi(vec![settled, status.into_reaction()])
+    }
+}
+
+/// Why a check for `entry` planned no question. A managed agent always asks
+/// about its branch in an askable repository, so it has none; an agent with
+/// only attached pull requests asks about each that is not final, on a host
+/// `gh` serves.
+fn nothing_to_ask(entry: &PrSyncEntry) -> PrRefreshFailure {
+    if entry.discovery.is_some() {
+        return PrRefreshFailure::NoAskableRemote;
+    }
+    let settled = |row: &AgentPr| row.state == PrState::Merged && row.last_refreshed_at.is_some();
+    match entry.known.iter().find(|row| !settled(row)) {
+        None => PrRefreshFailure::AllMerged,
+        Some(row) => PrRefreshFailure::HostNotAllowed {
+            host: row.host.clone(),
+        },
     }
 }
 

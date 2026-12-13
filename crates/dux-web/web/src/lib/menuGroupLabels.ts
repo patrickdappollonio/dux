@@ -10,6 +10,7 @@ export const MENU_GROUP_LABELS = {
   terminal: "Terminal",
   theater: "Theater",
   app: "App",
+  pullRequests: "Pull requests",
 } as const
 
 export function tabsGroupLabel(workspace: AgentWorkspaceWire): string {

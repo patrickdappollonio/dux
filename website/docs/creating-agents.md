@@ -654,8 +654,11 @@ right away:
 
 - bringing the agent to the foreground (an inactive agent whose pull requests are all finished is skipped),
 - creating the agent,
-- renaming its branch, and
-- the agent exiting.
+- renaming its branch,
+- the agent exiting, and
+- asking for it: **Refresh pull request information** in the banner's `⋯` in the browser,
+  or the `refresh-pull-requests` palette command in the terminal UI, asks GitHub about the
+  selected agent's pull requests on the spot.
 
 A background poll notices the rest, a push included, along with changes made on GitHub
 itself:
@@ -707,7 +710,8 @@ when:
 Anything else is left alone, and you can attach the pull request by hand.
 
 If your GitHub API quota runs low, or GitHub starts erroring, dux pauses PR checks until
-it recovers and tells you: a status line in the terminal UI, a toast in the browser.
+it recovers and tells you: a status line in the terminal UI, a toast in the browser. A
+refresh you ask for yourself still asks during a pause; if GitHub refuses, it says so.
 
 #### The PR banner
 
@@ -732,6 +736,10 @@ a time, the first in its order, with a count of how many it has.
 - **All of them:** the `pull-requests` palette command in the terminal UI, and **Pull
   requests…** in the agent's ⋯ menu in the browser, list every one with ways to attach, hide,
   detach and reorder them.
+- **Refresh them:** **Refresh pull request information** in that same browser menu, and the
+  `refresh-pull-requests` palette command in the terminal UI, ask GitHub about the agent's
+  pull requests right now; see [Refreshing pull
+  requests](/docs/web-git#refreshing-pull-requests).
 - **Which side:** `pr_banner_position` under `[ui]` is `"top"` or `"bottom"`, and the
   default is `"top"`. Anything else falls back to the default.
 

@@ -7,6 +7,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
 import { formatRegularCount } from "@/lib/formatRegularCount"
+import { MENU_GROUP_LABELS } from "@/lib/menuGroupLabels"
 import { prIconClass, prName, prOrigin, prStateLabel } from "@/lib/pr"
 import { cn } from "@/lib/utils"
 import type { PrView } from "@/lib/types"
@@ -38,18 +39,21 @@ export function PrListMenuItems({
         ))}
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={onManage}>
-        <GitPullRequest />
-        Pull requests…
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={finished.onToggle}>
-        {finished.hidden ? <Eye /> : <EyeOff />}
-        {finished.hidden ? "Show finished pull requests" : "Hide finished pull requests"}
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={onRefresh}>
-        <RefreshCw />
-        Refresh pull request information
-      </DropdownMenuItem>
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>{MENU_GROUP_LABELS.pullRequests}</DropdownMenuLabel>
+        <DropdownMenuItem onClick={onManage}>
+          <GitPullRequest />
+          Pull requests…
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={finished.onToggle}>
+          {finished.hidden ? <Eye /> : <EyeOff />}
+          {finished.hidden ? "Show finished pull requests" : "Hide finished pull requests"}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onRefresh}>
+          <RefreshCw />
+          Refresh pull request information
+        </DropdownMenuItem>
+      </DropdownMenuGroup>
     </>
   )
 }

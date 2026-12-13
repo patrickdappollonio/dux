@@ -58,6 +58,11 @@ fn stand_in(root: &Path) -> std::path::PathBuf {
 /// Boot a server with one standalone agent `sa1` that has pull request #77
 /// attached, open, with the GitHub integration on.
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    boot_with(PrState::Open).await
+}
+
+/// [`boot`] with the attached pull request in `state`, already refreshed once.
+async fn boot_with(state: PrState) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let paths = paths_in(&root);
@@ -88,7 +93,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
         let mut row = AgentPr::found(
             &PrInfo {
                 number: 77,
-                state: PrState::Open,
+                state,
                 title: "Attached".to_string(),
                 url: format!("https://{HOST}/acme/repo/pull/77"),
                 host: HOST.to_string(),
@@ -99,6 +104,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
         );
         row.found = false;
         row.attached = true;
+        row.last_refreshed_at = Some(now);
         store
             .replace_agent_prs("sa1", &[row], &PrPrefs::default())
             .expect("save the attached pull request");
@@ -217,6 +223,26 @@ async fn a_refresh_shows_a_just_merged_pull_request_and_says_so() {
         Some(("merged".to_string(), "Shipped".to_string())),
         "the workspace shows what GitHub answered without a reload"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_of_only_merged_pull_requests_says_it_asked_github_nothing() {
+    let (addr, _tmp) = boot_with(PrState::Merged).await;
+    let mut ws = connect_events(addr).await;
+
+    let resp = refresh(addr, "sa1").await;
+    assert!(resp.status().is_success(), "{}", resp.status());
+
+    let busy = status_frame(&mut ws, |v| v["tone"] == "busy")
+        .await
+        .expect("the refresh shows a busy");
+    let key = busy["key"].as_str().expect("the busy is keyed").to_string();
+    let done = status_frame(&mut ws, |v| v["key"] == key.as_str() && v["tone"] != "busy")
+        .await
+        .expect("the refresh ends under the busy's key");
+    let message = done["message"].as_str().expect("a message");
+    assert!(message.contains("asked GitHub nothing"), "{done}");
+    assert!(!message.contains("Refreshed"), "{done}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
