@@ -8844,6 +8844,59 @@ mod tests {
         );
     }
 
+    /// A browser's delete request that arrives while the terminal UI's own look
+    /// is pending is answered as already in progress and leaves the delete the
+    /// terminal UI's to carry on.
+    #[test]
+    fn a_second_delete_while_the_terminal_ui_looks_leaves_the_delete_with_it() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut statuses = handle.subscribe_status();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        engine
+            .apply(dux_core::engine::Command::BeginDeleteSession {
+                session_id: "s2".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                branches: None,
+                delete_folder: None,
+            })
+            .expect("the delete is applied");
+        let second = engine
+            .apply_wire(WireCommand::DeleteSession {
+                branches: None,
+                session_id: "s2".to_string(),
+                delete_worktree: true,
+                delete_branch: None,
+                delete_folder: None,
+            })
+            .expect("the second delete is answered");
+        assert!(
+            second.status.is_some_and(|status| status.tone != "busy"),
+            "the second delete is not answered as already in progress"
+        );
+
+        let event = next_worker_event(&engine, |event| {
+            matches!(
+                event,
+                dux_core::worker::WorkerEvent::WorktreeMountsChecked { .. }
+            )
+        });
+        let reaction = engine.process_worker_event(event);
+        svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+
+        let mut seen = Vec::new();
+        while let Ok(status) = statuses.try_recv() {
+            seen.push(status);
+        }
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(
+            engine.sessions.iter().any(|session| session.id == "s2"),
+            "this layer carried the terminal UI's delete on"
+        );
+    }
+
     /// An agent whose own look is still pending when its project's removal
     /// settles it has that look withdrawn from browsers too.
     #[test]

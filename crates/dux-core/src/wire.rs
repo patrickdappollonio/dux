@@ -2437,7 +2437,9 @@ impl Engine {
         let core = self.wire_to_command(pending)?;
         self.declined = None;
         let reaction = self.apply(core)?;
-        if let EventReaction::BeginDeleteSessionView(view) = &reaction {
+        if let EventReaction::BeginDeleteSessionView(view) = &reaction
+            && matches!(view.outcome, BeginDeleteSessionOutcome::Checking { .. })
+        {
             self.note_look_asked_by_browser(&view.session_id);
         }
         let declined = self.declined.take();
