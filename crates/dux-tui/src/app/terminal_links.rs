@@ -183,8 +183,10 @@ mod tests {
     use super::*;
 
     use crate::app::test_support::*;
-    use crate::app::{InputTarget, PromptState, TextInput};
-    use crossterm::event::{KeyCode, KeyEvent};
+    use crate::app::{
+        FocusPane, InputTarget, PromptState, TermGridPos, TerminalSelection, TextInput,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
     use tempfile::tempdir;
 
     /// A plain click on a linked cell is dux's: the address opens on the
@@ -665,6 +667,154 @@ mod tests {
         assert!(
             app.engine.pty_input.is_empty(),
             "neither half of the host's answer may reach the child"
+        );
+    }
+    /// THE HATCH. Ctrl+click on a linked cell gives the click to a
+    /// mouse-tracking app and opens nothing, and the child sees a PLAIN press:
+    /// the modifier is how the user reached the app, not something the app
+    /// asked about.
+    #[test]
+    fn windowed_ctrl_click_on_a_linked_cell_forwards_a_plain_press_and_opens_nothing() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 30,
+            row: 5,
+            modifiers: KeyModifiers::CONTROL,
+        });
+
+        let rendered = wait_for_forwarded_echo(&app, "[<0;10;5M");
+        assert!(
+            !rendered.contains("[<16;"),
+            "the hatch must not leak its own modifier bit to the child; got {rendered:?}"
+        );
+        nothing_opened(&rx);
+        assert!(app.pending_link_click.is_none());
+    }
+
+    /// With no app tracking the mouse the hatch chord has nothing to hand the
+    /// click to, so it keeps its plain meaning and opens, exactly as the web's
+    /// `linkActivateAction` refuses the open only while tracking is on.
+    #[test]
+    fn ctrl_click_still_opens_when_no_child_is_tracking_the_mouse() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+
+        let ctrl = |kind| MouseEvent {
+            kind,
+            column: 30,
+            row: 5,
+            modifiers: KeyModifiers::CONTROL,
+        };
+        app.handle_mouse(ctrl(MouseEventKind::Down(MouseButton::Left)));
+        app.handle_mouse(ctrl(MouseEventKind::Up(MouseButton::Left)));
+
+        assert_eq!(opened_url(&rx), "https://example.com/pr/1");
+    }
+
+    /// The hatch on a scrolled-back pane forwards nothing (the scroll
+    /// vocabulary owns the pane), and it must not fall back to focusing the
+    /// pane either: two of them in a row would then read as a double click and
+    /// maximize the surface, which the fullscreen path never did.
+    #[test]
+    fn a_hatch_click_while_scrolled_back_does_nothing_at_all() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+        app.scroll_mode
+            .insert(app.engine.sessions[0].slot_tab_id().to_string());
+        app.focus = FocusPane::Left;
+
+        let ctrl = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 30,
+            row: 5,
+            modifiers: KeyModifiers::CONTROL,
+        };
+        app.handle_mouse(ctrl);
+        app.handle_mouse(ctrl);
+
+        assert_eq!(app.center_mouse_forward, None);
+        assert_eq!(
+            app.focus,
+            FocusPane::Left,
+            "a refused hatch press does not fall back to focusing the pane"
+        );
+        assert!(
+            app.last_mouse_click.is_none(),
+            "and it records no click, so a second one cannot pair with it"
+        );
+        assert_eq!(
+            app.fullscreen_overlay,
+            FullscreenOverlay::None,
+            "a refused hatch press is not half of a double click"
+        );
+        nothing_opened(&rx);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let rendered = forwarded_echo(&app);
+        assert!(
+            !rendered.contains("[<"),
+            "and nothing reaches the child either; got {rendered:?}"
+        );
+    }
+
+    /// Shift is the selection modifier here and the host terminal's own link
+    /// modifier while dux holds the mouse, so dux neither opens nor forwards.
+    #[test]
+    fn windowed_shift_click_on_a_linked_cell_opens_nothing_and_forwards_nothing() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+
+        let shift = |kind| MouseEvent {
+            kind,
+            column: 30,
+            row: 5,
+            modifiers: KeyModifiers::SHIFT,
+        };
+        app.handle_mouse(shift(MouseEventKind::Down(MouseButton::Left)));
+        app.handle_mouse(shift(MouseEventKind::Up(MouseButton::Left)));
+
+        nothing_opened(&rx);
+        assert_eq!(app.center_mouse_forward, None);
+        let rendered = forwarded_echo(&app);
+        assert!(
+            !rendered.contains("[<"),
+            "a Shift press stays dux's selection story; got {rendered:?}"
+        );
+    }
+
+    /// Opening a link is not a selection gesture: a highlight the user already
+    /// completed is left exactly as it was.
+    #[test]
+    fn opening_a_link_leaves_a_completed_selection_alone() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+        app.terminal_selection = Some(TerminalSelection {
+            anchor: TermGridPos { row: 0, col: 0 },
+            end: TermGridPos { row: 0, col: 4 },
+            dragging: false,
+            origin: app.snapshot_selection_origin(),
+            part: crate::app::CenterPart::Main,
+        });
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 5));
+        assert_eq!(opened_url(&rx), "https://example.com/pr/1");
+
+        assert!(
+            app.terminal_selection.is_some(),
+            "opening a link must not clear what the user had selected"
         );
     }
 }
