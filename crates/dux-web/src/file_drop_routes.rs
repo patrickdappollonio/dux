@@ -2756,27 +2756,32 @@ mod tests {
         );
     }
 
+    /// The clock starts when the drain reads its first byte, not when the request is sent:
+    /// the pane lookup before it is answered by the engine's own thread, and while the
+    /// paused clock waits on that thread it jumps to the next timer.
     #[tokio::test(start_paused = true)]
     async fn draining_a_refused_drop_stops_when_the_time_limit_expires() {
         let (_tmp, _wt, app) = router_with_limits(1024, 4);
         let (_hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
-        let stream =
-            futures_util::stream::unfold((false, Some(hold_rx)), |(sent, rx)| async move {
-                if sent {
+        let (draining_tx, draining_rx) = tokio::sync::oneshot::channel::<()>();
+        let stream = futures_util::stream::unfold(
+            (Some(draining_tx), Some(hold_rx)),
+            |(draining, rx)| async move {
+                if let Some(draining) = draining {
+                    let _ = draining.send(());
+                    Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
+                        (None, rx),
+                    ))
+                } else {
                     if let Some(rx) = rx {
                         let _ = rx.await;
                     }
                     None
-                } else {
-                    Some((
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
-                        (true, rx),
-                    ))
                 }
-            });
-        let started = tokio::time::Instant::now();
-        let resp = tokio::time::timeout(
-            PERMIT_WAIT + std::time::Duration::from_secs(5),
+            },
+        );
+        let request = tokio::spawn(
             app.oneshot(
                 Request::builder()
                     .method("POST")
@@ -2784,10 +2789,16 @@ mod tests {
                     .body(axum::body::Body::from_stream(stream))
                     .unwrap(),
             ),
-        )
-        .await
-        .expect("draining a stalled refused drop must stop at PERMIT_WAIT")
-        .unwrap();
+        );
+        draining_rx
+            .await
+            .expect("the refused drop must begin draining its body");
+        let started = tokio::time::Instant::now();
+        let resp = tokio::time::timeout(PERMIT_WAIT + std::time::Duration::from_secs(5), request)
+            .await
+            .expect("draining a stalled refused drop must stop at PERMIT_WAIT")
+            .unwrap()
+            .unwrap();
         let waited = started.elapsed();
 
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
