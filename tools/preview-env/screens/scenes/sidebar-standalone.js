@@ -4,6 +4,7 @@
 const {
   agents,
   clearToasts,
+  DESKTOP,
   expectNoCover,
   expectPanePainted,
   expectRows,
@@ -48,6 +49,6 @@ module.exports = {
     await expectVisibleText(page, "git repository", {
       what: "the changes panel's word about a plain folder",
     })
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }

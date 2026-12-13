@@ -2,6 +2,7 @@
 // worktree: the header names the terminal, and the tree is the repo root it was
 // spawned in.
 const {
+  DESKTOP,
   clearToasts,
   expectVisible,
   expectVisibleText,
@@ -33,6 +34,6 @@ module.exports = {
     await expectVisibleText(page, "README.md", { what: "the opened file" })
     await expectVisibleText(page, "src", { what: "the repository's own tree" })
     await expectVisible(page, ".monaco-editor", "the editor")
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }

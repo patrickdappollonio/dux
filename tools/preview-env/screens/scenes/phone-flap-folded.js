@@ -3,31 +3,21 @@
 // terminal's first lines read. The header keeps Back, the agent's identity, the
 // PR chip and the button that brings the flap back.
 const {
-  agents,
+  PHONE,
   clearToasts,
-  dockTerminals,
   expectNoCover,
   expectPanePainted,
   expectVisible,
   expectVisibleText,
-  goto,
-  showAgent,
+  openPhoneAgent,
   sleep,
-  takeOver,
 } = require("../lib.js")
 
 module.exports = {
   file: "phone-flap-folded.png",
   viewport: "phone",
   async shoot(page, { after }) {
-    const by = await agents()
-    const id = by["fix-login-redirect"].id
-    after(await dockTerminals(id, 1))
-    await goto(page, `#/agent/${id}`)
-    await takeOver(page)
-    await sleep(1000)
-    await showAgent(page)
-    await sleep(1500)
+    await openPhoneAgent(page, after)
     await clearToasts(page)
     await page.evaluate(() => {
       const fold = document.querySelector('[aria-label="Hide actions"]')
@@ -41,6 +31,6 @@ module.exports = {
     await expectPanePainted(page)
     await expectVisible(page, '[aria-label="Show actions"]', "the header button that shows the flap again")
     await expectVisibleText(page, "fix-login-redirect", { what: "the agent the header names" })
-    return { x: 0, y: 0, width: 390, height: 844 }
+    return { x: 0, y: 0, ...PHONE }
   },
 }

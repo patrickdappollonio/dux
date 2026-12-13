@@ -66,6 +66,11 @@ async function createAgent(body, timeoutMs = 90000) {
 // scene picked for an agent is whatever was set when its process was spawned.
 const setFixture = (name) => api("PUT", "/api/v1/global-env", { env: { DUX_FAKE_FIXTURE: name } })
 
+// The preview volume keeps the config it was first seeded with, which may still
+// say the old side; a fresh install has the banner on top.
+const pinBannerTop = () =>
+  api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
+
 // Every agent by its display title, which is the name the seed gave it.
 async function agents() {
   const list = await get("/api/v1/sessions")
@@ -357,6 +362,17 @@ async function clearToasts(page) {
     document.head.appendChild(style)
   })
   await sleep(200)
+}
+
+async function openPhoneAgent(page, after) {
+  const by = await agents()
+  const id = by["fix-login-redirect"].id
+  after(await dockTerminals(id, 1))
+  await goto(page, `#/agent/${id}`)
+  await takeOver(page)
+  await sleep(1000)
+  await showAgent(page)
+  await sleep(1500)
 }
 
 // --- Geometry --------------------------------------------------------------
@@ -1108,9 +1124,11 @@ module.exports = {
   openLauncherEntry,
   openLauncherMenu,
   openNewAgent,
+  openPhoneAgent,
   containerSh,
   stage,
   DESKTOP,
+  PHONE,
   agents,
   api,
   boxOf,
@@ -1144,6 +1162,7 @@ module.exports = {
   measureInk,
   refusal,
   open,
+  pinBannerTop,
   project,
   recordedGuardCount,
   setCaptureClip,
