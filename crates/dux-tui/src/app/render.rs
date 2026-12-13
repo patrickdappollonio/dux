@@ -16218,7 +16218,7 @@ fn bare_repositories_kept_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     /// Whether a test's row drag has moved far enough to become a drag.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25906,7 +25906,7 @@ mod tests {
 
     /// The words inside the topmost modal's border ring, joined across the rows
     /// the prose wraps to, so a test can look for a sentence it says.
-    fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
+    pub(crate) fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
         let modal = app.overlay_layout.frame.get().expect("modal");
         (modal.y + 1..modal.bottom().saturating_sub(1))
             .flat_map(|y| {

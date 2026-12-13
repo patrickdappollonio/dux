@@ -1240,10 +1240,11 @@ mod tests {
         assert!(text.contains("New standalone agent"), "{text}");
         assert!(text.contains("[x] Use randomized pet name"), "{text}");
         assert!(text.contains("agents/talk-to-me"), "{text}");
-        // The sentence wraps inside the dialog, and where depends on how long
-        // the scratch folder's path is, so its two ends are read apart.
-        assert!(text.contains("dux creates"), "{text}");
-        assert!(text.contains("the folder."), "{text}");
+        // The dialog wraps the sentence where the scratch folder's path length
+        // decides, so it is read as the modal's words across line breaks.
+        let drawn = buffer(&mut app, 120, 40);
+        let words = crate::app::render::tests::modal_words(&app, &drawn);
+        assert!(words.contains("dux creates the folder."), "{words}");
         assert!(text.contains("Use an existing folder or project"), "{text}");
         let planned = app
             .planned_standalone_agent_create()
