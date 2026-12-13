@@ -44,6 +44,8 @@ enum PrRefreshEnd {
     Unchanged,
     /// The agent had nothing left to ask about when the check started.
     NothingLeft,
+    /// The agent's working copy went missing while the refresh waited.
+    WorkingCopyMissing,
     /// The agent was removed before the answer came back.
     Removed,
     /// GitHub's answer is missing.
@@ -77,6 +79,10 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
             q(agent),
             " has no pull requests left to refresh."
         ]),
+        PrRefreshEnd::WorkingCopyMissing => cannot(crate::status_text![
+            ": its working copy is missing, so dux cannot tell which pull requests are its. \
+             Recreate the working copy, then try again."
+        ]),
         PrRefreshEnd::Removed => Final::info(crate::status_text![
             "Stopped refreshing pull requests: agent ",
             q(agent),
@@ -108,7 +114,9 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
             n("origin"),
             " on a GitHub host that dux can ask, so dux asked GitHub nothing. Point ",
             n("origin"),
-            " at a repository on a host that gh is signed in to, then try again."
+            " at a repository on a host that ",
+            n("gh"),
+            " is signed in to, then try again."
         ]),
         PrRefreshEnd::Failed(PrRefreshFailure::AllMerged) => Final::info(crate::status_text![
             "Every pull request of ",
@@ -117,11 +125,13 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
         ]),
         PrRefreshEnd::Failed(PrRefreshFailure::HostNotAllowed { host }) => {
             cannot(crate::status_text![
-                ": gh has no active account on ",
+                ": dux could not ask GitHub about its pull request on ",
                 n(host),
-                ", where its pull request is, so dux asked GitHub nothing. Run ",
+                ", so dux asked GitHub nothing. If ",
+                n("gh"),
+                " has no account on that host, run ",
                 n("gh auth login"),
-                " for that host, re-check GitHub, then try again."
+                " for it; then re-check GitHub and try again."
             ])
         }
     }
@@ -159,6 +169,9 @@ impl Engine {
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             return Err(super::pr_attach_in_flight(&agent));
         }
+        if let Some(reason) = self.github_refusal_for_refresh(&agent) {
+            return Err(refusal(reason));
+        }
         if !self.pull_request_refresh_offered(session_id) {
             return Err(refusal(if session.supports_branch_git() {
                 crate::status_text![
@@ -166,8 +179,9 @@ impl Engine {
                     q(agent),
                     ", so there is nothing to refresh. Point ",
                     n("origin"),
-                    " at a repository on a host that gh is signed in to, wait for the next \
-                     check, then try again."
+                    " at a repository on a host that ",
+                    n("gh"),
+                    " is signed in to, wait for the next check, then try again."
                 ]
             } else {
                 crate::status_text![
@@ -176,9 +190,6 @@ impl Engine {
                      nothing to refresh; attach one first."
                 ]
             }));
-        }
-        if let Some(reason) = self.github_refusal_for_refresh(&agent) {
-            return Err(refusal(reason));
         }
         if self.working_copy_missing(session_id) {
             return Err(refusal(crate::status_text![
@@ -280,7 +291,8 @@ impl Engine {
             .session_by_id(session_id)
             .and_then(|session| self.pr_sync_entry(session, minted.as_deref()));
         let Some(entry) = entry else {
-            // Gone, or nothing left to ask about: the handler says which.
+            // Gone, working copy missing, or nothing left to ask about: the
+            // handler says which.
             self.send_pr_refresh_end(session_id, None);
             return;
         };
@@ -326,8 +338,9 @@ impl Engine {
                             PrRefreshFailure::Unanswered { host }
                         }
                     })
-                    // A call is signalled per host it reached, so no signal means
-                    // the plan held no question.
+                    // The backoff snapshot is empty, so no host is skipped for
+                    // backoff; a call is signalled per host it reached, and no
+                    // signal means the plan held no question.
                     .or_else(|| signals.is_empty().then(|| nothing_to_ask(&entry)));
                 let _ = tx.send(WorkerEvent::PullRequestsRefreshed {
                     session_id: job_sid,
@@ -392,6 +405,8 @@ impl Engine {
             PrRefreshEnd::Removed
         } else if let Some(failure) = failure {
             PrRefreshEnd::Failed(failure)
+        } else if !ran && self.working_copy_missing(session_id) {
+            PrRefreshEnd::WorkingCopyMissing
         } else if !ran {
             PrRefreshEnd::NothingLeft
         } else if applied.changed {

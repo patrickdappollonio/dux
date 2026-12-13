@@ -6801,8 +6801,9 @@ impl App {
         }
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
-            // Not gated on GitHub: with the integration off or `gh` unusable the
-            // engine refuses with a sentence that says how to fix it.
+            // Not gated on `gh`: an unusable `gh` keeps the agent's pull requests, so the
+            // command stays and the engine refuses with a sentence that says how to fix it.
+            // Turning the integration off clears them, which hides the command.
             Action::RefreshPullRequests => self
                 .selected_session()
                 .is_some_and(|s| self.engine.pull_request_refresh_offered(&s.id)),

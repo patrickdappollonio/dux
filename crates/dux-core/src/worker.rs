@@ -1259,8 +1259,9 @@ pub enum PrRefreshFailure {
     /// Every pull request the agent has is merged and was refreshed since, and a
     /// merged pull request is not asked again.
     AllMerged,
-    /// An attached pull request lives on `host`, which `gh` has no active account
-    /// for, so dux may not ask it.
+    /// An attached pull request lives on `host`, which dux did not ask: `gh` has
+    /// no active account for it, the older `gh` serves only hosts named like
+    /// github.com, or the row's repository name is malformed.
     HostNotAllowed {
         /// The host the pull request is on.
         host: String,

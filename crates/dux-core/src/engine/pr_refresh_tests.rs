@@ -479,3 +479,129 @@ fn a_refresh_of_a_managed_agent_finds_its_branchs_pull_request() {
         Some("Found by branch")
     );
 }
+
+/// Every text segment of `done` that has `gh` standing as a bare word.
+fn bare_gh(segments: Option<&[crate::prose::ProseSegment]>) -> Vec<String> {
+    segments
+        .expect("the sentence carries its segments")
+        .iter()
+        .filter_map(|segment| match segment {
+            crate::prose::ProseSegment::Text(text) => Some(text.clone()),
+            crate::prose::ProseSegment::Name { .. } => None,
+        })
+        .filter(|text| {
+            text.split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "gh")
+        })
+        .collect()
+}
+
+#[test]
+fn the_refresh_endings_that_name_gh_show_it_as_a_chip() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    let _repo = give_s1_a_repository(&mut engine, None);
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+    let no_remote = refresh_to_the_end(&mut engine, "s1");
+    assert_eq!(bare_gh(no_remote.segments.as_deref()), Vec::<String>::new());
+
+    engine.set_github_host_policy(GithubHostPolicy::Hosts(
+        std::collections::BTreeSet::default(),
+    ));
+    let not_served = refresh_to_the_end(&mut engine, "sa1");
+    assert!(not_served.message.contains(HOST), "{}", not_served.message);
+    assert_eq!(
+        bare_gh(not_served.segments.as_deref()),
+        Vec::<String>::new()
+    );
+
+    engine.pr_own_repos.clear();
+    let refused = engine
+        .refresh_pull_requests("s1")
+        .expect_err("no repository to ask about");
+    let refused = crate::status_text::StatusText::from_error(&refused);
+    assert!(
+        refused.message().contains("origin"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(bare_gh(refused.segments()), Vec::<String>::new());
+}
+
+#[test]
+fn a_managed_agent_is_told_why_github_cannot_be_asked_before_it_is_told_it_has_no_repository() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    // Turning the integration off empties what the refresh offer reads.
+    engine.github_integration_enabled = false;
+    engine.clear_agent_prs();
+    engine.pr_own_repos.clear();
+    let off = engine.refresh_pull_requests("s1").expect_err("off refuses");
+    assert!(off.to_string().contains("ui.github_integration"), "{off}");
+
+    engine.github_integration_enabled = true;
+    for (status, says) in [
+        (GhStatus::Unknown, "still checking"),
+        (GhStatus::NotInstalled, "not installed"),
+        (GhStatus::NotAuthenticated, "not signed in"),
+        (GhStatus::Unreachable, "could not be reached"),
+    ] {
+        engine.gh_status = status;
+        let refused = engine
+            .refresh_pull_requests("s1")
+            .expect_err("an unusable gh refuses")
+            .to_string();
+        assert!(refused.contains(says), "{status:?}: {refused}");
+        assert!(!refused.contains("GitHub repository"), "{refused}");
+    }
+
+    engine.gh_status = GhStatus::Available;
+    let refused = engine
+        .refresh_pull_requests("s1")
+        .expect_err("no repository")
+        .to_string();
+    assert!(refused.contains("GitHub repository"), "{refused}");
+}
+
+#[test]
+fn a_refresh_whose_working_copy_goes_missing_while_it_waits_says_the_working_copy_is_missing() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    let _repo = give_s1_a_repository(&mut engine, None);
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+    engine.mark_in_flight(InFlightKey::PrCheck("s1".to_string()));
+    let busy = engine.refresh_pull_requests("s1").expect("waits");
+    let key = busy.key.expect("keyed");
+
+    engine
+        .folder_repo_statuses
+        .insert("s1".to_string(), crate::git::FolderRepoStatus::Missing);
+    engine.clear_in_flight(&InFlightKey::PrCheck("s1".to_string()));
+    engine.start_waiting_pr_refresh("s1");
+
+    let done = ended_under(&mut engine, "s1", &key);
+    assert!(
+        done.message.contains("working copy") && done.message.contains("missing"),
+        "{}",
+        done.message
+    );
+    assert!(
+        !done.message.contains("no pull requests left"),
+        "{}",
+        done.message
+    );
+}
+
+#[test]
+fn the_host_not_served_ending_does_not_claim_gh_has_no_account() {
+    let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
+    engine.set_github_host_policy(GithubHostPolicy::Hosts(
+        std::collections::BTreeSet::default(),
+    ));
+    engine.gh_probe.program = stand_in_gh(folder.path(), "exit 1").into();
+
+    let done = refresh_to_the_end(&mut engine, "sa1");
+    assert!(done.message.contains(HOST), "{}", done.message);
+    assert!(
+        !done.message.contains("no active account"),
+        "it does not know why the host was skipped: {}",
+        done.message
+    );
+}
