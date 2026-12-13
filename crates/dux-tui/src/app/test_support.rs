@@ -3083,6 +3083,44 @@ pub(crate) fn status_chip_names(app: &App, context: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names a sentence carries as chips, in reading order; panics when it was
+/// flattened into a plain string.
+pub(crate) fn chips_of(text: &dux_core::status_text::StatusText) -> Vec<String> {
+    text.segments()
+        .unwrap_or_else(|| panic!("{:?} was built from a flattened string", text.message()))
+        .iter()
+        .filter_map(|segment| match segment {
+            dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+            dux_core::prose::ProseSegment::Text(_) => None,
+        })
+        .collect()
+}
+
+/// The names the status saying `fragment` carries as chips, found among every
+/// status the line holds (the queue shows only its front), panicking when none
+/// says it or when the one that does was flattened into a plain string.
+pub(crate) fn chips_of_status_saying(app: &App, fragment: &str) -> Vec<String> {
+    let held = app.status.snapshot();
+    let status = held
+        .iter()
+        .find(|status| status.message.contains(fragment))
+        .unwrap_or_else(|| {
+            let said: Vec<&str> = held.iter().map(|status| status.message.as_str()).collect();
+            panic!("no status says {fragment:?}: {said:?}")
+        });
+    let segments = status
+        .segments
+        .as_deref()
+        .unwrap_or_else(|| panic!("{:?} was built from a flattened string", status.message));
+    segments
+        .iter()
+        .filter_map(|segment| match segment {
+            dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+            dux_core::prose::ProseSegment::Text(_) => None,
+        })
+        .collect()
+}
+
 pub(crate) fn install_browser_overlay(app: &mut App, items: usize) {
     app.overlay_layout.active = OverlayMouseLayout::BrowseProjects {
         input: Some(Rect::new(15, 4, 70, 1)),

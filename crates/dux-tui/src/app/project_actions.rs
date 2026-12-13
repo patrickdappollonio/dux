@@ -221,12 +221,14 @@ impl App {
                     other => other.label().to_string(),
                 };
                 let unavailable = (action.needs_folder() && project.path_missing).then(|| {
-                    format!(
-                        "{} is unavailable: the folder of project \"{}\" is missing at {}.",
-                        action.chooser_title(),
-                        project.name,
-                        project.path
-                    )
+                    dux_core::status_text![
+                        format!(
+                            "{} is unavailable: the folder of project ",
+                            action.chooser_title()
+                        ),
+                        q(&project.name),
+                        format!(" is missing at {}.", project.path)
+                    ]
                 });
                 ProjectActionRow {
                     action,
@@ -564,19 +566,25 @@ impl App {
         }));
 
         let failed_name = project.name.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Fetching origin and listing the branches of project \"{}\"...",
-            project.name
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Fetching origin and listing the branches of project ",
+            q(&project.name),
+            "..."
+        ])
         .resolve_in_handler(move |outcome: &BranchListingOutcome| match outcome {
             // The list on screen is the answer.
             BranchListingOutcome::Loaded | BranchListingOutcome::Dismissed => {
                 dux_core::engine::Final::clear()
             }
-            BranchListingOutcome::Failed(error) => dux_core::engine::Final::error(format!(
-                "Could not list the branches of project \"{failed_name}\": {error}. Close the \
-                 list and open Change base branch again to retry."
-            )),
+            BranchListingOutcome::Failed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Could not list the branches of project ",
+                    q(&failed_name),
+                    format!(
+                        ": {error}. Close the list and open Change base branch again to retry."
+                    )
+                ])
+            }
         });
         let pending = self.engine.begin_status_op(&op);
         let (tx, rx) = mpsc::channel();
@@ -1536,5 +1544,54 @@ mod tests {
             panic!("the chooser must stay open");
         };
         assert_eq!(list.filter.cursor, 2, "the click must land the caret");
+    }
+
+    /// An action that needs the project's folder says why it cannot run, and
+    /// the base-branch listing names the project, each as a chip.
+    #[test]
+    fn project_action_statuses_name_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let mut project = app.engine.projects[0].clone();
+        project.path_missing = true;
+        app.engine.projects[0].path_missing = true;
+        let rows = app.project_action_rows(&ProjectActionsTarget::Project {
+            id: project.id.clone(),
+        });
+        let row = rows
+            .iter()
+            .find(|row| row.unavailable.is_some())
+            .expect("an action that needs the folder is unavailable");
+        let reason = row.unavailable.as_ref().expect("filtered above");
+        let names: Vec<_> = reason
+            .segments()
+            .expect("the reason is built from parts")
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, [project.name.clone()]);
+
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.open_change_base_branch(&project, None);
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "Fetching origin"),
+            [project.name.clone()]
+        );
+        let op = app
+            .pending_branch_listing
+            .take()
+            .expect("a listing runs")
+            .op;
+        app.apply_reaction(
+            op.resolve(&BranchListingOutcome::Failed("no route".to_string()))
+                .into_reaction(),
+        );
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "Could not list the branches"),
+            [project.name]
+        );
     }
 }

@@ -60,9 +60,13 @@ impl App {
                  removed here; delete that agent first. Deleting a standalone agent leaves its \
                  directory in place, so remove that one yourself.",
             ),
-            WorktreesFinalOutcome::Failed(error) => dux_core::engine::Final::error(format!(
-                "Failed to list worktrees for project \"{project_name}\": {error}"
-            )),
+            WorktreesFinalOutcome::Failed(error) => {
+                dux_core::engine::Final::error(dux_core::status_text![
+                    "Failed to list worktrees for project ",
+                    q(&project_name),
+                    format!(": {error}")
+                ])
+            }
             WorktreesFinalOutcome::Dismissed => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
@@ -2718,5 +2722,27 @@ mod tests {
             ),
             other => panic!("no confirmation may open from a held row, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_failed_worktree_listing_names_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.begin_manage_worktrees_for_project(project.clone(), None);
+        let op_id = app
+            .pending_worktree_ops
+            .keys()
+            .next()
+            .cloned()
+            .expect("the listing op is registered");
+        let op = app.pending_worktree_ops.remove(&op_id).expect("registered");
+        app.apply_reaction(
+            op.resolve(&WorktreesFinalOutcome::Failed("no git".to_string()))
+                .into_reaction(),
+        );
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "Failed to list worktrees"),
+            [project.name]
+        );
     }
 }

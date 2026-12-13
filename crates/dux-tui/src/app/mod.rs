@@ -2326,7 +2326,7 @@ pub(crate) enum ProjectActionsTarget {
 pub(crate) struct ProjectActionRow {
     pub(crate) action: ProjectAction,
     pub(crate) label: String,
-    pub(crate) unavailable: Option<String>,
+    pub(crate) unavailable: Option<dux_core::status_text::StatusText>,
 }
 
 /// `manage-projects`' second step: one project's actions, derived from the live

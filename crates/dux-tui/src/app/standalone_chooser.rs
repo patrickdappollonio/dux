@@ -171,12 +171,14 @@ impl App {
         }
         self.engine.spawn_browser_entries(&new_dir);
         let add = self.bindings.label_for(Action::AddCurrentDir);
-        self.set_info(format!(
-            "The folder browser is now in project \"{}\"'s folder. {add} runs a standalone agent \
-             there: it uses the folder only, not the project's environment variables or startup \
-             command.",
-            entry.name
-        ));
+        self.set_info(dux_core::status_text![
+            "The folder browser is now in project ",
+            q(&entry.name),
+            format!(
+                "'s folder. {add} runs a standalone agent there: it uses the folder only, not the \
+                 project's environment variables or startup command."
+            )
+        ]);
     }
 
     /// A click on the project chooser's `index`th visible row gives the
@@ -1920,6 +1922,35 @@ mod tests {
         assert!(
             !app.engine.is_in_flight(&InFlightKey::CreateAgent),
             "picking the folder must not have created anything yet"
+        );
+    }
+
+    /// Entering a project's folder from the picker names the project as a chip.
+    #[test]
+    fn entering_a_projects_folder_names_the_project_as_a_chip() {
+        let mut app = test_app(default_bindings());
+        app.open_standalone_agent_browser();
+        if let PromptState::BrowseProjects {
+            project_chooser, ..
+        } = &mut app.prompt
+        {
+            project_chooser.entries = vec![crate::app::ProjectChooserEntry {
+                id: "project-1".to_string(),
+                name: "demo".to_string(),
+                path: "/tmp/demo".to_string(),
+                shown_folder: "/tmp/demo".to_string(),
+                agent_count: 0,
+                path_missing: false,
+                base_branch: None,
+                orphaned: false,
+                shortcut: None,
+            }];
+            project_chooser.focused = true;
+        }
+        app.pick_standalone_chooser_entry();
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "The folder browser is now in"),
+            ["demo".to_string()]
         );
     }
 }

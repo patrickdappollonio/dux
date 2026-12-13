@@ -689,10 +689,11 @@ impl App {
         // One check at a time per browser: a second confirm while one is out
         // would race it to the add.
         if self.browser_add.checking.is_some() {
-            self.set_info(format!(
-                "dux is still checking a folder for this browser; \"{shown}\" was not checked. \
-                 Confirm it again once the check ends."
-            ));
+            self.set_info(dux_core::status_text![
+                "dux is still checking a folder for this browser; ",
+                q(&shown),
+                " was not checked. Confirm it again once the check ends."
+            ]);
             return;
         }
         let instance = self.browser_add.instance;
@@ -1851,5 +1852,20 @@ mod tests {
             panic!("expected the browser to stay open on a directory");
         };
         assert_eq!(*current_dir, target);
+    }
+
+    /// A confirm that arrives while another folder is still being checked names
+    /// the folder it did not check as a chip.
+    #[test]
+    fn a_folder_not_checked_yet_is_named_as_a_chip() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.open_project_browser();
+        app.browser_add.checking = Some(1);
+        app.add_project_from_browser_path("  /work/repo ");
+        assert_eq!(
+            crate::app::test_support::chips_of_status_saying(&app, "was not checked"),
+            ["/work/repo".to_string()]
+        );
     }
 }
