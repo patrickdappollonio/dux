@@ -1171,18 +1171,21 @@ fn pull_origin_branch(
     started_by: StartedBy,
 ) -> Result<()> {
     let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)?;
-    fast_forward_checkout(repo_path, &incoming, guard)
+    fast_forward_checkout(repo_path, &incoming, guard).map_err(FastForwardStop::into_error)
 }
 
 /// Fetches `branch` from `origin` and answers the commit it fetched, read from this
 /// checkout's own `FETCH_HEAD`; see [`pull_origin_branch`] for why the refspec is full.
+/// The fetch names `refs/remotes/origin/<branch>` as its destination, so the commit is
+/// recorded as origin's even when the remote's configured fetch refspec leaves the
+/// branch out; dux's own unpushed-work counts read that ref.
 fn fetch_branch_from_origin(
     repo_path: &Path,
     branch: &str,
     timeout: Option<std::time::Duration>,
     started_by: StartedBy,
 ) -> Result<String> {
-    let refspec = format!("refs/heads/{branch}");
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let output = network_git(
         repo_path,
         &["fetch", "origin", "--", &refspec],
@@ -1202,16 +1205,24 @@ fn fast_forward_checkout(
     repo_path: &Path,
     incoming: &str,
     guard: &crate::checkout_move::CheckoutMoveGuard,
-) -> Result<()> {
+) -> std::result::Result<(), FastForwardStop> {
     // Only a fast-forward moves the tree: an up-to-date or diverged checkout
     // is left where it is (git says which below), so there is nothing to ask.
-    let head = crate::checkout_move::commit_id(repo_path, "HEAD")?;
+    let head =
+        crate::checkout_move::commit_id(repo_path, "HEAD").map_err(FastForwardStop::Failed)?;
     let moves = match &head {
         None => true,
-        Some(head) => head != incoming && is_ancestor(repo_path, head, incoming)?,
+        Some(head) => {
+            head != incoming
+                && is_ancestor(repo_path, head, incoming).map_err(FastForwardStop::Failed)?
+        }
     };
     let _clearance = if moves {
-        Some(guard.clear(repo_path, incoming, "pull")?)
+        Some(
+            guard
+                .clear(repo_path, incoming, "pull")
+                .map_err(FastForwardStop::Refused)?,
+        )
     } else {
         None
     };
@@ -1221,15 +1232,32 @@ fn fast_forward_checkout(
     let lock = IndexLockWait::before_change(repo_path);
     let output = tree_move(repo_path, TreeMove::Merge)
         .args(["--ff-only", "--no-edit", incoming])
-        .output()?;
+        .output()
+        .map_err(|error| FastForwardStop::Failed(error.into()))?;
     if !output.status.success() {
-        return Err(lock.explain(
+        return Err(FastForwardStop::Failed(lock.explain(
             git_failure("git merge --ff-only", repo_path, &output),
             &output,
             Some(repo_path),
-        ));
+        )));
     }
     Ok(())
+}
+
+/// Why [`fast_forward_checkout`] did not move the checkout.
+enum FastForwardStop {
+    /// dux declined the move and said why in a sentence of its own.
+    Refused(anyhow::Error),
+    /// Git or a check on the way failed; the text is git's.
+    Failed(anyhow::Error),
+}
+
+impl FastForwardStop {
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Self::Refused(error) | Self::Failed(error) => error,
+        }
+    }
 }
 
 /// How a local leading branch and origin's copy of it have each moved on from the
@@ -1259,7 +1287,9 @@ pub(crate) enum PulledBase {
 pub(crate) enum PullFailure {
     /// origin could not be asked, or the fetch failed.
     Fetch(anyhow::Error),
-    /// The fetch worked and the fast-forward did not.
+    /// dux declined to move the checkout, and the error is its own sentence saying why.
+    Refused(anyhow::Error),
+    /// The fetch worked and the fast-forward did not; the error carries git's own text.
     FastForward(anyhow::Error),
 }
 
@@ -1280,7 +1310,16 @@ pub(crate) fn pull_for_new_agent(
     {
         return Ok(PulledBase::Diverged(divergence));
     }
-    fast_forward_checkout(repo_path, &incoming, guard).map_err(PullFailure::FastForward)?;
+    fast_forward_checkout(repo_path, &incoming, guard).map_err(|stop| match stop {
+        // dux's own refusals are one sentence; a check that failed on git's output
+        // can carry several lines, which belong in the log and not in a status.
+        FastForwardStop::Refused(error) if !error.to_string().contains('\n') => {
+            PullFailure::Refused(error)
+        }
+        FastForwardStop::Refused(error) | FastForwardStop::Failed(error) => {
+            PullFailure::FastForward(error)
+        }
+    })?;
     Ok(PulledBase::Local)
 }
 
@@ -14111,6 +14150,209 @@ mod tests {
         )
         .unwrap();
         assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    /// A repository whose `main` and origin's `main` have each moved on from the commit
+    /// they share, one commit here and two there. Answers the bare origin, which the
+    /// caller keeps alive, then the local and origin tips.
+    fn diverged_from_origin(repo: &Path) -> (tempfile::TempDir, String, String) {
+        let remote = tempfile::tempdir().unwrap();
+        run_git(remote.path(), &["init", "--bare", "-b", "main"]);
+        run_git(
+            repo,
+            &["remote", "add", "origin", remote.path().to_str().unwrap()],
+        );
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        let shared = head_commit(repo).unwrap();
+        run_git(repo, &["commit", "--allow-empty", "-m", "origin one"]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "origin two"]);
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        let origin_tip = head_commit(repo).unwrap();
+        run_git(repo, &["reset", "--hard", "--quiet", &shared]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "local one"]);
+        let local_tip = head_commit(repo).unwrap();
+        (remote, local_tip, origin_tip)
+    }
+
+    fn pull_for_new_agent_in(repo: &Path) -> std::result::Result<PulledBase, PullFailure> {
+        pull_for_new_agent(
+            repo,
+            "main",
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+        )
+    }
+
+    #[test]
+    fn commits_not_in_counts_what_only_one_side_has() {
+        let repo = init_test_repo();
+        let (_remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        assert_eq!(
+            commits_not_in(repo.path(), &local_tip, &origin_tip).unwrap(),
+            1
+        );
+        assert_eq!(
+            commits_not_in(repo.path(), &origin_tip, &local_tip).unwrap(),
+            2
+        );
+        assert_eq!(
+            commits_not_in(repo.path(), &local_tip, &local_tip).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn divergence_from_answers_only_for_a_branch_neither_side_contains() {
+        let repo = init_test_repo();
+        let shared = head_commit(repo.path()).unwrap();
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+        // One side holds the other: a fast-forward or no move settles it.
+        assert_eq!(divergence_from(repo.path(), "main", &shared).unwrap(), None);
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &shared]);
+        assert_eq!(divergence_from(repo.path(), "main", &ahead).unwrap(), None);
+
+        let repo = init_test_repo();
+        let (_remote, _local_tip, origin_tip) = diverged_from_origin(repo.path());
+        assert_eq!(
+            divergence_from(repo.path(), "main", &origin_tip).unwrap(),
+            Some(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_agent_pull_leaves_a_diverged_checkout_where_it_is() {
+        let repo = init_test_repo();
+        let (_remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        std::fs::write(repo.path().join("mine.txt"), "uncommitted\n").unwrap();
+
+        let pulled = pull_for_new_agent_in(repo.path()).unwrap();
+
+        assert_eq!(
+            pulled,
+            PulledBase::Diverged(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), local_tip);
+        assert!(repo.path().join("mine.txt").exists());
+    }
+
+    #[test]
+    fn a_new_agent_pull_fast_forwards_a_branch_only_origin_moved() {
+        let repo = init_test_repo();
+        let behind = head_commit(repo.path()).unwrap();
+        bare_origin(repo.path());
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &behind]);
+
+        assert_eq!(
+            pull_for_new_agent_in(repo.path()).unwrap(),
+            PulledBase::Local
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    #[test]
+    fn a_new_agent_pull_keeps_a_branch_that_is_ahead_of_origin() {
+        let repo = init_test_repo();
+        bare_origin(repo.path());
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+
+        assert_eq!(
+            pull_for_new_agent_in(repo.path()).unwrap(),
+            PulledBase::Local
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    #[test]
+    fn a_new_agent_pull_names_an_unreachable_origin_as_a_failed_fetch() {
+        let repo = init_test_repo();
+        run_git(
+            repo.path(),
+            &["remote", "add", "origin", "/nonexistent/dux-test-origin"],
+        );
+        assert!(matches!(
+            pull_for_new_agent_in(repo.path()),
+            Err(PullFailure::Fetch(_))
+        ));
+    }
+
+    #[test]
+    fn a_new_agent_pull_names_a_blocked_fast_forward_as_a_failed_move() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("shared.txt"), "base\n").unwrap();
+        run_git(repo.path(), &["add", "shared.txt"]);
+        run_git(repo.path(), &["commit", "-m", "base"]);
+        let behind = head_commit(repo.path()).unwrap();
+        bare_origin(repo.path());
+        std::fs::write(repo.path().join("shared.txt"), "origin's\n").unwrap();
+        run_git(repo.path(), &["commit", "-am", "origin edits shared"]);
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &behind]);
+        std::fs::write(repo.path().join("shared.txt"), "mine, uncommitted\n").unwrap();
+
+        let result = pull_for_new_agent_in(repo.path());
+
+        assert!(
+            matches!(result, Err(PullFailure::FastForward(_))),
+            "{result:?}"
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), behind);
+    }
+
+    /// An origin that fetches only some branches never updates `refs/remotes/origin/main`
+    /// on its own; the pull records what it fetched there so the commits are known as
+    /// origin's, whatever the remote's fetch refspec says.
+    #[test]
+    fn a_new_agent_pull_records_origins_commit_when_the_remote_fetches_other_branches() {
+        let repo = init_test_repo();
+        let (_remote, _local_tip, origin_tip) = diverged_from_origin(repo.path());
+        run_git(
+            repo.path(),
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/other:refs/remotes/origin/other",
+            ],
+        );
+        run_git(
+            repo.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+
+        pull_for_new_agent_in(repo.path()).unwrap();
+
+        assert_eq!(
+            run_git_capture(
+                repo.path(),
+                &["rev-parse", "refs/remotes/origin/main"],
+                "read origin's branch"
+            )
+            .unwrap(),
+            origin_tip
+        );
     }
 
     #[test]

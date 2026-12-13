@@ -1932,6 +1932,11 @@ async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest(
         git(&other, &["commit", "-q", "-m", "origin"]);
         git(&other, &["push", "-q", "origin", "main"]);
         engine.config.defaults.pull_before_creating_agent_by_default = true;
+        assert!(
+            engine.config.defaults.copy_uncommitted_changes_by_default,
+            "the journey runs on the copy default"
+        );
+        std::fs::write(root.join("mine.txt"), "uncommitted\n").expect("write file");
     })
     .await;
 
@@ -1945,12 +1950,14 @@ async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest(
 
     assert_eq!(record["state"], "succeeded", "{record}");
     let message = record["message"].as_str().unwrap();
-    assert!(
-        message.contains("has 1 commit that origin lacks and origin has 1 commit that")
-            && message.contains("started from origin's latest"),
-        "the record says where the agent started: {message}"
+    assert_eq!(
+        message,
+        "Created claude agent \"from-origin\" in project \"p1-name\". The new worktree is ready in a fresh session. \
+         \"main\" has 1 commit that origin lacks and origin has 1 commit that \"main\" lacks, so the agent started from origin's latest and \"main\" was left as it is. \
+         To bring the project's checkout in line with origin, open a terminal on the project and merge or rebase it. \
+         Uncommitted changes were not copied: the agent started from origin's latest commit of \"main\", which is not the commit the project checkout is on. \
+         They are still in the project checkout."
     );
-    assert!(!message.contains("hint:"), "no raw git advice: {message}");
     let listing = dux_core::test_git::fixture_git()
         .args(["worktree", "list", "--porcelain"])
         .current_dir(tmp.path())
@@ -1972,6 +1979,11 @@ async fn rest_create_session_from_a_diverged_project_starts_from_origins_latest(
     assert!(
         !tmp.path().join("origin.txt").exists(),
         "the project checkout did not move"
+    );
+    assert!(
+        tmp.path().join("mine.txt").exists()
+            && !std::path::Path::new(&folder).join("mine.txt").exists(),
+        "the uncommitted file stayed in the project"
     );
 }
 

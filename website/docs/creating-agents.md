@@ -259,7 +259,9 @@ dux refused because it would have deleted a folder it knows about (see [Switchin
 When your local leading branch and `origin`'s copy of it have each moved on, so neither
 can fast-forward to the other, dux does not touch the project's checkout or its branch.
 The new agent starts from the latest commit it just fetched from `origin`, and the status
-message says how many commits each side has that the other lacks. Bring the checkout in
+message says how many commits each side has that the other lacks. Uncommitted changes in
+the checkout are not copied then, because the agent starts on a different commit than the
+checkout is on; they stay in the checkout, and the status message says so. Bring the checkout in
 line yourself, from a terminal on the project, whenever you like. When `origin` cannot be
 reached, the agent starts from the local branch and the status message says the fetch
 failed; the details are in `dux.log`.

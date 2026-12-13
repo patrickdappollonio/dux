@@ -189,8 +189,9 @@ pub struct Defaults {
     pub standalone_agents_directory: Option<String>,
     /// Whether the new-agent name prompt starts with a random two-word pet name.
     pub enable_randomized_pet_name_by_default: bool,
-    /// Whether dux fast-forward pulls a project's source checkout before creating an agent
-    /// worktree.
+    /// Whether dux fetches the leading branch from `origin` before creating an agent, and
+    /// fast-forwards the project's checkout to it. When the branch and origin's copy have each
+    /// moved on, the checkout is left alone and the new agent starts from origin's commit.
     #[serde(default = "default_true")]
     pub pull_before_creating_agent_by_default: bool,
     /// Whether creating an agent copies the project checkout's uncommitted and untracked changes

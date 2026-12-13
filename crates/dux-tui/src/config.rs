@@ -467,9 +467,12 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "pull_before_creating_agent_by_default",
             comment: Some(CommentSource::Static(
-                "# When true, dux safely fast-forward pulls the project source checkout\n\
-                 # before creating a fresh project agent worktree.\n\
-                 # This uses `git pull --ff-only`; it will not create merge commits or rebase.\n\
+                "# When true, dux fetches the leading branch from origin before creating a fresh\n\
+                 # project agent worktree, and fast-forwards the project source checkout to it;\n\
+                 # it never creates merge commits or rebases.\n\
+                 # When the branch and origin's copy have each moved on, the checkout and the\n\
+                 # branch are left as they are, the new agent starts from origin's latest commit,\n\
+                 # and the status says so. Uncommitted changes are then not copied into the agent.\n\
                  # Set to false to keep fresh agent creation from contacting the remote.",
             )),
             value_fn: |c| FieldValue::Bool(c.defaults.pull_before_creating_agent_by_default),

@@ -25,6 +25,9 @@ enum HeadMismatch {
     /// Skip the copy and append a visible note to the create status (fresh
     /// agents: the project checkout simply is not on that branch's commit).
     SkipWithNote { branch: String },
+    /// The agent started from origin's commit of `branch`, which the project checkout is
+    /// not on: skip the copy and say so only when there was something to copy.
+    StartedFromOrigin { branch: String },
     /// Fail the creation (forks: equal HEADs hold by construction, so a
     /// mismatch means the source moved mid-create).
     Fail,
@@ -1197,14 +1200,15 @@ impl CreatePlanContext<'_> {
         });
     }
 
-    /// Pulls the leading branch before a create; answers the commit the agent starts
-    /// from when that is not the local branch, which is origin's when both moved on.
+    /// Pulls the leading branch before a create; answers the divergence when both the
+    /// local branch and origin's copy moved on, which the caller turns into where the
+    /// agent starts only when the agent is made from the leading branch.
     fn try_pre_create_pull(
         &mut self,
         project: &crate::model::Project,
         repo_path: &Path,
         leading_branch: &str,
-    ) -> Option<String> {
+    ) -> Option<git::Divergence> {
         self.send_progress(crate::status_text![
             "Pulling latest changes for project ",
             q(project.name),
@@ -1252,15 +1256,7 @@ impl CreatePlanContext<'_> {
                     git::StartedBy::User,
                 ) {
                     Ok(git::PulledBase::Local) => {}
-                    Ok(git::PulledBase::Diverged(divergence)) => {
-                        logger::info(&format!(
-                            "pre-create pull for {}: {leading_branch} and origin diverged, so the agent starts at origin's {}",
-                            project.path, divergence.origin_tip
-                        ));
-                        self.creation_notes
-                            .push(diverged_start_notice(leading_branch, &divergence));
-                        return Some(divergence.origin_tip);
-                    }
+                    Ok(git::PulledBase::Diverged(divergence)) => return Some(divergence),
                     Err(git::PullFailure::Fetch(err)) => {
                         logger::error(&format!(
                             "pre-create fetch failed for {}: {err:#}",
@@ -1272,18 +1268,28 @@ impl CreatePlanContext<'_> {
                             " from origin, so the agent starts from the local branch as it is. Check that origin can be reached and that you are signed in to it, then pull the project yourself; the details are in dux.log."
                         ]);
                     }
-                    Err(git::PullFailure::FastForward(err)) => {
+                    Err(git::PullFailure::Refused(err)) => {
                         logger::error(&format!(
-                            "pre-create pull failed for {}: {err}",
+                            "pre-create pull refused for {}: {err:#}",
                             project.path
                         ));
                         self.creation_notes.push(crate::status_text![
                             "Warning: could not pull ",
                             q(leading_branch),
                             format!(
-                                " from origin: {}. The agent starts from the local branch state.",
-                                err
+                                " from origin: {err}. The agent starts from the local branch state."
                             )
+                        ]);
+                    }
+                    Err(git::PullFailure::FastForward(err)) => {
+                        logger::error(&format!(
+                            "pre-create pull failed for {}: {err:#}",
+                            project.path
+                        ));
+                        self.creation_notes.push(crate::status_text![
+                            "Warning: could not bring ",
+                            q(leading_branch),
+                            " up to date with origin, so the agent starts from the local branch as it is. Look at the details in dux.log, fix what git reports (for example a local file that the update would overwrite), then pull the project yourself from a terminal on it."
                         ]);
                     }
                 }
@@ -1303,6 +1309,23 @@ impl CreatePlanContext<'_> {
             }
         }
         None
+    }
+
+    /// Says the agent starts from origin's commit of `leading_branch`, which only a new
+    /// branch does (an attach checks out the branch it names); answers that commit.
+    fn note_start_from_origin(
+        &mut self,
+        project: &crate::model::Project,
+        leading_branch: &str,
+        divergence: git::Divergence,
+    ) -> String {
+        logger::info(&format!(
+            "pre-create pull for {}: {leading_branch} and origin diverged, so the agent starts at origin's {}",
+            project.path, divergence.origin_tip
+        ));
+        self.creation_notes
+            .push(diverged_start_notice(leading_branch, &divergence));
+        divergence.origin_tip
     }
 
     fn create_new_project_worktree(
@@ -1435,7 +1458,7 @@ impl CreatePlanContext<'_> {
         if self.refuse_occupied_folder(&project.name, &resolved_name) {
             return None;
         }
-        let pulled_start = if pull == PreCreatePull::PullFirst {
+        let diverged = if pull == PreCreatePull::PullFirst {
             self.try_pre_create_pull(&project, &repo_path, &leading_branch)
         } else {
             None
@@ -1444,6 +1467,9 @@ impl CreatePlanContext<'_> {
             return None;
         }
         let attach_existing = branch == BranchAttach::AttachExisting;
+        let pulled_start = diverged
+            .filter(|_| !attach_existing)
+            .map(|divergence| self.note_start_from_origin(&project, &leading_branch, divergence));
         if !attach_existing
             && self.refuse_unbranchable_project(&project, &repo_path, &leading_branch)
         {
@@ -1484,13 +1510,11 @@ impl CreatePlanContext<'_> {
         let pending_copy = (uncommitted == UncommittedCopy::CopyIntoAgent).then(|| PendingCopy {
             source: repo_path,
             source_desc: crate::status_text!["project ", q(project.name)],
-            on_head_mismatch: HeadMismatch::SkipWithNote {
-                branch: if attach_existing {
-                    resolved_name
-                } else {
-                    leading_branch.clone()
-                },
-            },
+            on_head_mismatch: head_mismatch_rule(
+                attach_existing.then_some(resolved_name),
+                &leading_branch,
+                pulled_start.as_deref(),
+            ),
         });
         Some(ManagedCreatePlan {
             resolved_provider,
@@ -2716,6 +2740,31 @@ fn handle_copy_mismatch(
             ).into() } else { crate::status_text!["Uncommitted changes were not copied: the project checkout is not on ", q(branch), "'s commit."] });
             true
         }
+        HeadMismatch::StartedFromOrigin { branch } => {
+            match (check_error, git::uncommitted_file_count(&copy.source)) {
+                (Some(error), _) => creation_notes.push(format!(
+                    "Uncommitted changes were not copied: could not verify the checkout's commit: {error}."
+                ).into()),
+                (None, Ok(0)) => {}
+                (None, Ok(_)) => creation_notes.push(crate::status_text![
+                    "Uncommitted changes were not copied: the agent started from origin's latest commit of ",
+                    q(branch),
+                    ", which is not the commit the project checkout is on. They are still in the project checkout."
+                ]),
+                (None, Err(error)) => {
+                    logger::warn(&format!(
+                        "could not tell whether {} has uncommitted changes: {error:#}",
+                        copy.source.display()
+                    ));
+                    creation_notes.push(crate::status_text![
+                        "Any uncommitted changes were not copied: the agent started from origin's latest commit of ",
+                        q(branch),
+                        ", which is not the commit the project checkout is on. They are still in the project checkout."
+                    ]);
+                }
+            }
+            true
+        }
         HeadMismatch::Fail => {
             if check_error.is_none() {
                 logger::error(&format!(
@@ -3655,6 +3704,25 @@ struct CreateStatus {
     notes: Option<crate::status_text::StatusText>,
     /// The surfaces it is quiet on.
     quiet: crate::statusline::QuietSurfaces,
+}
+
+/// What the uncommitted-changes copy does when the checkout and the new worktree are on
+/// different commits: `attached` is the existing branch an attach checks out, and
+/// `origin_start` the origin commit a new agent started from, if it did.
+fn head_mismatch_rule(
+    attached: Option<String>,
+    leading_branch: &str,
+    origin_start: Option<&str>,
+) -> HeadMismatch {
+    match attached {
+        Some(branch) => HeadMismatch::SkipWithNote { branch },
+        None if origin_start.is_some() => HeadMismatch::StartedFromOrigin {
+            branch: leading_branch.to_string(),
+        },
+        None => HeadMismatch::SkipWithNote {
+            branch: leading_branch.to_string(),
+        },
+    }
 }
 
 /// The notice for an agent started from origin's latest because the local branch and
@@ -7722,6 +7790,196 @@ mod tests {
             !status.contains("origin lacks") && !status.contains("Warning"),
             "{status}"
         );
+    }
+
+    /// Puts `main` and origin's `main` on different commits, one here and two there; the
+    /// caller keeps the bare origin alive.
+    fn diverge_from_origin(repo: &Path) -> tempfile::TempDir {
+        let bare = tempfile::tempdir().unwrap();
+        git_in(bare.path(), &["init", "--bare", "-b", "main"]);
+        git_in(
+            repo,
+            &["remote", "add", "origin", bare.path().to_str().unwrap()],
+        );
+        git_in(repo, &["push", "origin", "main"]);
+        let shared = git_stdout(repo, &["rev-parse", "HEAD"]);
+        git_in(repo, &["commit", "--allow-empty", "-m", "origin one"]);
+        git_in(repo, &["commit", "--allow-empty", "-m", "origin two"]);
+        git_in(repo, &["push", "origin", "main"]);
+        git_in(repo, &["reset", "--hard", "--quiet", &shared]);
+        git_in(repo, &["commit", "--allow-empty", "-m", "local one"]);
+        bare
+    }
+
+    /// The whole status of a diverged create with the copy on and a change in the project:
+    /// where the agent started, and that the change stayed in the project.
+    #[test]
+    fn a_diverged_start_says_the_uncommitted_changes_stayed_in_the_project() {
+        let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+        std::fs::write(repo.path().join("mine.txt"), "uncommitted\n").unwrap();
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::CopyIntoAgent,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert!(!worktree.join("mine.txt").exists());
+        assert!(repo.path().join("mine.txt").exists());
+        let status = run.status_message.unwrap();
+        assert!(
+            !status.contains("is not on"),
+            "the checkout is on its own branch's commit: {status}"
+        );
+        assert!(
+            status.contains(
+                "Uncommitted changes were not copied: the agent started from origin's latest commit of \"main\", which is not the commit the project checkout is on. They are still in the project checkout."
+            ),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn a_diverged_start_with_nothing_uncommitted_says_nothing_of_copying() {
+        let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::CopyIntoAgent,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let status = run.status_message.unwrap();
+        assert!(
+            status.contains("started from origin's latest") && !status.contains("copied"),
+            "{status}"
+        );
+    }
+
+    /// An attach starts at the existing branch, so a diverged leading branch is not
+    /// where the agent started and the notice is not said.
+    #[test]
+    fn attaching_to_a_branch_never_claims_a_start_from_origins_latest() {
+        let repo = init_test_repo();
+        create_branch(repo.path(), "already-here");
+        let _bare = diverge_from_origin(repo.path());
+
+        let run = drive_create_job_run(
+            repo.path(),
+            CreateAgentRequest::NewProject {
+                project: test_project(repo.path()),
+                custom_name: Some("already-here".to_string()),
+                use_existing_branch: true,
+                pull_before_create: true,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            },
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let status = run.status_message.unwrap();
+        assert!(
+            status.starts_with("Attached to ")
+                && !status.contains("origin's latest")
+                && !status.contains("origin lacks"),
+            "{status}"
+        );
+    }
+
+    /// The pull's fast-forward is blocked by an uncommitted edit: the create goes on from the
+    /// local branch and says so in a sentence, with git's own lines left to dux.log.
+    #[test]
+    fn a_blocked_fast_forward_before_a_create_says_it_in_a_sentence() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("shared.txt"), "base\n").unwrap();
+        git_in(repo.path(), &["add", "shared.txt"]);
+        git_in(repo.path(), &["commit", "-m", "base"]);
+        let bare = tempfile::tempdir().unwrap();
+        git_in(bare.path(), &["init", "--bare", "-b", "main"]);
+        git_in(
+            repo.path(),
+            &["remote", "add", "origin", bare.path().to_str().unwrap()],
+        );
+        git_in(repo.path(), &["push", "origin", "main"]);
+        let behind = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
+        std::fs::write(repo.path().join("shared.txt"), "origin's\n").unwrap();
+        git_in(repo.path(), &["commit", "-am", "origin edits shared"]);
+        git_in(repo.path(), &["push", "origin", "main"]);
+        git_in(repo.path(), &["reset", "--hard", "--quiet", &behind]);
+        std::fs::write(repo.path().join("shared.txt"), "mine\n").unwrap();
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::LeaveInProject,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert_eq!(git_stdout(&worktree, &["rev-parse", "HEAD"]), behind);
+        let status = run.status_message.unwrap();
+        assert!(
+            status.contains(
+                "Warning: could not bring \"main\" up to date with origin, so the agent starts from the local branch as it is."
+            ),
+            "{status}"
+        );
+        assert!(
+            !status.contains('\n')
+                && !status.contains("overwritten")
+                && !status.contains("Aborting")
+                && !status.contains("error:"),
+            "git's own text stays in dux.log: {status}"
+        );
+    }
+
+    /// An origin that fetches only some branches gives the same unpushed answer as a default
+    /// one: the commits the agent starts from are origin's, so none are its to push.
+    #[test]
+    fn a_diverged_start_counts_no_unpushed_work_when_origin_fetches_only_other_branches() {
+        let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+        git_in(
+            repo.path(),
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/other:refs/remotes/origin/other",
+            ],
+        );
+        git_in(
+            repo.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::LeaveInProject,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        let branch = git_stdout(&worktree, &["symbolic-ref", "--short", "HEAD"]);
+        let unpushed = crate::git::unpushed_commit_count(repo.path(), &[branch.as_str()]).unwrap();
+        assert_eq!(unpushed.count, 0);
     }
 
     #[test]
