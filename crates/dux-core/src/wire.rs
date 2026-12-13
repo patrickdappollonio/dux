@@ -4914,6 +4914,26 @@ impl Engine {
         }
     }
 
+    /// Start the delete `view` carries on, delivering its statuses to the scope of the
+    /// request that asked, which is not the scope in force while worker events drain.
+    fn carry_on_delete_as_asked(
+        &mut self,
+        view: &crate::engine::BeginDeleteSessionView,
+    ) -> Vec<WireStatus> {
+        let origin = std::mem::replace(&mut self.current_origin, view.scope.clone());
+        let statuses = match &view.outcome {
+            BeginDeleteSessionOutcome::AsyncStarted { busy_message } => {
+                self.start_async_delete(&view.session_id, busy_message)
+            }
+            BeginDeleteSessionOutcome::Inline { removal } => {
+                self.finish_delete_and_status(&view.session_id, removal.clone())
+            }
+            _ => vec![],
+        };
+        self.current_origin = origin;
+        statuses
+    }
+
     fn drive_one_delete_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
         match reaction {
             EventReaction::BeginDeleteSessionView(view) => {
@@ -4935,12 +4955,9 @@ impl Engine {
                     BeginDeleteSessionOutcome::Checking { busy } => {
                         vec![WireStatus::from_update(busy)]
                     }
-                    BeginDeleteSessionOutcome::AsyncStarted { busy_message } => {
-                        self.start_async_delete(&view.session_id, busy_message)
-                    }
-                    BeginDeleteSessionOutcome::Inline { removal } => {
-                        let removal = removal.clone();
-                        self.finish_delete_and_status(&view.session_id, removal)
+                    BeginDeleteSessionOutcome::AsyncStarted { .. }
+                    | BeginDeleteSessionOutcome::Inline { .. } => {
+                        self.carry_on_delete_as_asked(view)
                     }
                 }
             }
@@ -15926,6 +15943,7 @@ mod tests {
                         .into(),
                 },
                 asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);
@@ -15979,6 +15997,7 @@ mod tests {
                         .into(),
                 },
                 asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);
@@ -16042,6 +16061,7 @@ mod tests {
                         .into(),
                 },
                 asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
             },
         ));
         let busy_key = engine.drive_delete_followup(&begin)[0]
@@ -16089,6 +16109,7 @@ mod tests {
                         .into(),
                 },
                 asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
             },
         ));
         let _ = engine.drive_delete_followup(&begin);
@@ -16126,6 +16147,7 @@ mod tests {
                         .into(),
                 },
                 asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
             },
         ));
         let busy = engine.drive_delete_followup(&begin);

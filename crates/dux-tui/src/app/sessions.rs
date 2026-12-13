@@ -10088,6 +10088,7 @@ mod tests {
                     busy_message: "Removing worktree\u{2026}".to_string().into(),
                 },
                 asked_by: dux_core::engine::DeleteAskedBy::OtherSurface,
+                scope: dux_core::statusline::StatusScope::All,
             }),
         ));
         let key = app

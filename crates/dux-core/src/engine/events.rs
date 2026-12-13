@@ -1877,6 +1877,8 @@ pub struct BeginDeleteSessionView {
     pub outcome: BeginDeleteSessionOutcome,
     /// Who asked for the delete, which decides who carries it on.
     pub asked_by: DeleteAskedBy,
+    /// Whom the delete's statuses reach: the scope of the request that asked.
+    pub scope: crate::statusline::StatusScope,
 }
 
 /// Who asked for an agent's delete.

@@ -680,6 +680,7 @@ impl Engine {
                         session_id,
                         outcome,
                         asked_by: crate::engine::DeleteAskedBy::OtherSurface,
+                        scope: self.current_origin.clone(),
                     },
                 )))
             }

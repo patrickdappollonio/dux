@@ -1512,6 +1512,7 @@ impl App {
             session_id,
             outcome,
             asked_by: _,
+            scope: _,
         } = view;
         match outcome {
             BeginDeleteSessionOutcome::AlreadyInFlight => {

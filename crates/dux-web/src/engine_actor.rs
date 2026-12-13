@@ -8795,6 +8795,55 @@ mod tests {
         assert_eq!(delete[1].key.as_deref(), Some(delete_key.as_str()));
     }
 
+    /// A browser's delete that passes its look tells only the browser that asked,
+    /// as its look did: the delete starts while worker events are drained, when
+    /// no request is running.
+    #[test]
+    fn a_looked_delete_tells_only_the_browser_that_asked() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = engine_with_an_agent_in_its_own_folder(&paths);
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut statuses = handle.subscribe_status();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let asker = StatusScope::Connection("browser-1".to_string());
+        engine.current_origin = asker.clone();
+        let look = browser_deletes_s2(&mut engine, &mut svc);
+        engine.current_origin = StatusScope::All;
+
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        while !seen.iter().any(|status: &WireStatus| {
+            status.tone != "busy" && status.key.as_deref() != Some(look.as_str())
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "the delete never ended: {seen:?}"
+            );
+            if let Ok(event) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                let reaction = engine.process_worker_event(event);
+                svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
+            }
+            for removal in engine.reap_terminating_ptys().removals {
+                let _ = engine.dispatch_deferred_worktree_removal(removal);
+            }
+            while let Ok(status) = statuses.try_recv() {
+                seen.push(status);
+            }
+        }
+
+        let delete: Vec<_> = seen
+            .iter()
+            .filter(|status| status.key.as_deref() != Some(look.as_str()))
+            .collect();
+        assert_eq!(delete.len(), 2, "{delete:?}");
+        for status in delete {
+            assert_eq!(status.scope, asker, "{status:?}");
+        }
+    }
+
     /// A delete the terminal UI asked for is the terminal UI's to carry on when
     /// its look passes: this layer, handed the answer first, starts no delete
     /// of its own and tells browsers nothing, and leaves the agent for the

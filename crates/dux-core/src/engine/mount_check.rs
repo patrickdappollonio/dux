@@ -191,6 +191,7 @@ impl Engine {
         };
         self.closing_sessions.remove(session_id);
         let look_key = pending.op.id().to_string();
+        let scope = pending.op.scope().clone();
         let look = refusal.map_or(Ok(()), Err);
         let settled = pending.op.resolve(&look).into_reaction();
         if look.is_err() {
@@ -211,6 +212,7 @@ impl Engine {
                 session_id: session_id.to_string(),
                 outcome,
                 asked_by: pending.asked_by,
+                scope,
             })),
         ])
     }
