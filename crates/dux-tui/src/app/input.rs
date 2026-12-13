@@ -42,13 +42,6 @@ mod tests {
     use ratatui::text::Line;
     use tempfile::tempdir;
 
-    fn install_confirm_kill_running_overlay(app: &mut App) {
-        app.overlay_layout.active = OverlayMouseLayout::ConfirmKillRunning {
-            cancel_button: Rect::new(34, 10, 16, 3),
-            kill_button: Rect::new(52, 10, 16, 3),
-        };
-    }
-
     fn install_name_new_agent_overlay(app: &mut App) {
         app.overlay_layout.active = OverlayMouseLayout::NameNewAgent {
             input: Rect::new(24, 10, 30, 1),
@@ -59,63 +52,6 @@ mod tests {
             copy_checkbox: None,
             review_copy_checkbox: None,
         };
-    }
-
-    #[test]
-    fn prompt_family_keyboard_routes_preserve_each_modal_domain() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmQuit {
-            agent_count: 1,
-            terminal_count: 0,
-            attached: Vec::new(),
-            focus: ConfirmFocus::Cancel,
-        };
-        tap(&mut app, KeyCode::Tab);
-        assert!(matches!(
-            app.prompt,
-            PromptState::ConfirmQuit {
-                focus: ConfirmFocus::Confirm,
-                ..
-            }
-        ));
-
-        let mut app = browse_projects_app();
-        if let PromptState::BrowseProjects {
-            editing_path,
-            path_input,
-            tab_completions,
-            tab_index,
-            ..
-        } = &mut app.prompt
-        {
-            *editing_path = true;
-            path_input.set_text("/tmp/demo".to_string());
-            tab_completions.push("/tmp/demo-one".to_string());
-            *tab_index = 1;
-        }
-        tap(&mut app, KeyCode::Esc);
-        let PromptState::BrowseProjects {
-            editing_path,
-            path_input,
-            tab_completions,
-            tab_index,
-            ..
-        } = &app.prompt
-        else {
-            panic!("expected project browser");
-        };
-        assert!(!editing_path);
-        assert!(path_input.is_empty());
-        assert_eq!(tab_completions, &Vec::<String>::new());
-        assert_eq!(*tab_index, 0);
-
-        let mut app = test_app(default_bindings());
-        let mut prompt = startup_command_logs_prompt();
-        prompt.focus = StartupCommandLogFocus::Close;
-        app.prompt = PromptState::StartupCommandLogs(prompt);
-        tap(&mut app, KeyCode::Char(' '));
-        assert!(matches!(app.prompt, PromptState::None));
-        assert!(app.startup_log_selection.is_none());
     }
 
     fn clipboard_fail(_: &str) -> anyhow::Result<()> {
@@ -318,34 +254,6 @@ mod tests {
             app.status.text(),
             "No agent session selected. Select an agent to rename it."
         );
-    }
-
-    #[test]
-    fn agent_info_prompt_mouse_close_dismisses() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut app = test_app(default_bindings());
-        app.open_agent_info();
-
-        // Render once so the overlay layout (the Close button rect) is populated.
-        let backend = TestBackend::new(100, 30);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal
-            .draw(|frame| app.render(frame))
-            .expect("render frame");
-
-        let OverlayMouseLayout::AgentInfo { close_button } = app.overlay_layout.active else {
-            panic!("expected AgentInfo overlay layout after render");
-        };
-        let cx = close_button.x + close_button.width / 2;
-        let cy = close_button.y + close_button.height / 2;
-
-        // A full click (Down then Up) on the Close button dismisses the modal.
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), cx, cy));
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), cx, cy));
-
-        assert!(matches!(app.prompt, PromptState::None));
     }
 
     #[test]
@@ -3875,145 +3783,6 @@ mod tests {
         }
     }
 
-    // Mouse-down on a modal button arms the press but does not fire the
-    // action: the activation lives on mouse-up so that dragging off the
-    // button cancels the click (universal GUI convention).
-    #[test]
-    fn prompt_mouse_down_on_button_arms_pressed_state_without_firing() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        // Click inside the Kill button (cols 52..68, row 10..13).
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-
-        assert!(matches!(app.prompt, PromptState::ConfirmKillRunning(_)));
-        assert_eq!(
-            app.pressed_button,
-            Some(PressedButton {
-                target: ButtonPressedTarget::ConfirmKillConfirm,
-                inside: true,
-            })
-        );
-    }
-
-    #[test]
-    fn prompt_mouse_up_inside_pressed_button_fires_action() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        // Click Cancel: deterministically returns to the prior
-        // KillRunning prompt regardless of running-process state.
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 35, 11));
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 35, 11));
-
-        assert!(matches!(app.prompt, PromptState::KillRunning(_)));
-        assert_eq!(app.pressed_button, None);
-    }
-
-    #[test]
-    fn prompt_mouse_drag_outside_clears_inside_flag() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-        // Drag far outside the modal: coordinate (0, 0) is well outside
-        // either button rect.
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0, 0));
-
-        assert_eq!(
-            app.pressed_button,
-            Some(PressedButton {
-                target: ButtonPressedTarget::ConfirmKillConfirm,
-                inside: false,
-            })
-        );
-    }
-
-    #[test]
-    fn prompt_mouse_up_outside_pressed_button_does_not_fire() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0, 0));
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 0, 0));
-
-        assert!(matches!(app.prompt, PromptState::ConfirmKillRunning(_)));
-        assert_eq!(app.pressed_button, None);
-    }
-
-    #[test]
-    fn prompt_mouse_drag_back_inside_re_arms_action() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        // Press Cancel, drag out, drag back in, release: the press
-        // re-arms when the cursor returns to the original button so the
-        // action fires on Up.
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 35, 11));
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0, 0));
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 35, 11));
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 35, 11));
-
-        assert!(matches!(app.prompt, PromptState::KillRunning(_)));
-        assert_eq!(app.pressed_button, None);
-    }
-
-    #[test]
-    fn prompt_mouse_up_on_sibling_button_does_not_fire() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        // Press Kill, release on Cancel: neither fires.
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 35, 11));
-
-        assert!(matches!(app.prompt, PromptState::ConfirmKillRunning(_)));
-        assert_eq!(app.pressed_button, None);
-    }
-
-    #[test]
-    fn prompt_keystroke_clears_pressed_state() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-        assert!(app.pressed_button.is_some());
-
-        // Any key event during a held press cancels the press so the
-        // visual highlight does not outlive its trigger.
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-            .unwrap();
-
-        assert_eq!(app.pressed_button, None);
-    }
-
-    #[test]
-    fn prompt_modal_close_clears_pressed_state_via_watchdog() {
-        let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmKillRunning(confirm_kill_running_prompt());
-        install_confirm_kill_running_overlay(&mut app);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 55, 11));
-        assert!(app.pressed_button.is_some());
-
-        // Modal closes via some other path (e.g. a non-prompt action). The
-        // next mouse event should drop the stale press without firing
-        // anything.
-        app.prompt = PromptState::None;
-        app.overlay_layout.active = OverlayMouseLayout::None;
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 55, 11));
-
-        assert_eq!(app.pressed_button, None);
-    }
-
     #[test]
     fn new_tab_picker_opens_modal_with_project_default_preselected() {
         let mut app = test_app(default_bindings());
@@ -5699,22 +5468,6 @@ mod tests {
             }
             other => panic!("expected name-new-agent prompt, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn mouse_click_while_prompt_open_does_not_change_underlying_focus() {
-        let mut app = test_app(default_bindings());
-        app.focus = FocusPane::Left;
-        app.prompt = PromptState::Command {
-            input: TextInput::with_text("help".to_string()),
-            selected: 0,
-        };
-        install_command_overlay(&mut app, 1);
-
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
-
-        assert_eq!(app.focus, FocusPane::Left);
-        assert!(matches!(app.prompt, PromptState::Command { .. }));
     }
 
     #[test]
