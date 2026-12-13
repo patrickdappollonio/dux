@@ -868,12 +868,16 @@ pub(crate) fn serve_hint(identity: &TailscaleIdentity, port: u16) -> Option<Stri
     } else {
         ""
     };
-    // backtick-ok: printed to the serve's console and the log only, never a
-    // status (`say_serve_hint_once`).
-    Some(format!(
-        "Tip: `tailscale serve --bg {port}` would also put dux at https://{name} with a real \
-         certificate, for every device on your tailnet. dux never runs it for you.{certificates}"
-    ))
+    Some(
+        dux_core::prose::Prose::new()
+            .text("Tip: ")
+            .quoted(format!("tailscale serve --bg {port}"))
+            .text(format!(
+                " would also put dux at https://{name} with a real certificate, for every \
+                 device on your tailnet. dux never runs it for you.{certificates}"
+            ))
+            .plain(),
+    )
 }
 
 /// The sentences one identity change is worth: a Funnel warning on the first look,
@@ -2115,7 +2119,8 @@ mod tests {
     #[test]
     fn the_serve_hint_names_the_command_and_only_when_it_would_help() {
         let hint = serve_hint(&identity("box.tail.ts.net", &[]), 3890).expect("no route yet");
-        assert!(hint.contains("tailscale serve --bg 3890"), "{hint}");
+        assert!(hint.contains("\"tailscale serve --bg 3890\""), "{hint}");
+        assert!(!hint.contains('`'), "{hint}");
         assert!(hint.contains("https://box.tail.ts.net"), "{hint}");
         assert_eq!(
             serve_hint(
