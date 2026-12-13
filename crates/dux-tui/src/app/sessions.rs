@@ -1925,7 +1925,7 @@ impl App {
                 ));
                 let _ = tx_panic.send(WorkerEvent::CreateAgentBranchInspected {
                     project: project_panic,
-                    result: Err(format!("Worker panicked: {reason}")),
+                    result: Err(format!("Worker panicked: {reason}").into()),
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -8508,7 +8508,7 @@ mod tests {
             .worker_tx
             .send(WorkerEvent::CreateAgentBranchInspected {
                 project,
-                result: Err("inspection blew up".to_string()),
+                result: Err("inspection blew up".into()),
                 status_op_id: Some(id.clone()),
             })
             .unwrap();

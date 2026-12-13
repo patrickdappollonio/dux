@@ -4973,7 +4973,7 @@ impl Engine {
     fn process_create_agent_branch_inspected(
         &mut self,
         project: Project,
-        result: Result<CreateAgentBranchInspection, String>,
+        result: Result<CreateAgentBranchInspection, StatusText>,
     ) -> EventReaction {
         match result {
             Ok(inspection) => {

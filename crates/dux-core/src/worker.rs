@@ -964,7 +964,7 @@ pub enum WorkerEvent {
         /// The project inspected.
         project: Project,
         /// What its checkout is on, or why it could not be read.
-        result: Result<CreateAgentBranchInspection, String>,
+        result: Result<CreateAgentBranchInspection, crate::status_text::StatusText>,
         /// Correlation id for a TUI `HandlerStatusOp` whose keyed busy is dismissed
         /// on completion; `None` for callers that don't drive one. TUI-only flow.
         status_op_id: Option<String>,

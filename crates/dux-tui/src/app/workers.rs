@@ -2601,11 +2601,12 @@ pub(crate) fn run_create_agent_branch_inspection_job(
     let repo_path = PathBuf::from(&project.path);
     let result = git::current_branch_opt(&repo_path)
         .map_err(|err| {
-            // quote-ok: the error crosses `WorkerEvent::CreateAgentBranchInspected` as a plain string that dux-core shows, so its names cannot be chips from here.
-            format!(
-                "Couldn't inspect the current branch for project \"{}\": {err:#}",
-                project.name
-            )
+            dux_core::status_text![
+                "Couldn't inspect the current branch for project ",
+                q(project.name),
+                ": ",
+                dux_core::status_text::StatusText::from_error_chain(&err),
+            ]
         })
         .and_then(|maybe_branch| {
             // On a detached HEAD, `maybe_branch` is None; pass None so
@@ -2616,11 +2617,13 @@ pub(crate) fn run_create_agent_branch_inspection_job(
                 .clone()
                 .unwrap_or_else(|| leading_branch_for_project(&repo_path, cur));
             if !git::local_branch_exists(&repo_path, &leading_branch) {
-                // quote-ok: the error crosses `WorkerEvent::CreateAgentBranchInspected` as a plain string that dux-core shows, so its names cannot be chips from here.
-                return Err(format!(
-                    "Cannot create agent for \"{}\": leading branch \"{}\" no longer exists locally. Restore that branch or re-add the project.",
-                    project.name, leading_branch
-                ));
+                return Err(dux_core::status_text![
+                    "Cannot create agent for ",
+                    q(project.name),
+                    ": leading branch ",
+                    q(leading_branch),
+                    " no longer exists locally. Restore that branch or re-add the project.",
+                ]);
             }
             Ok(CreateAgentBranchInspection {
                 current_branch: maybe_branch.unwrap_or_default(),
@@ -2692,6 +2695,68 @@ mod tests {
     use dux_core::worker::AgentLaunchRequest;
     use dux_core::worker::ResolvedPullRequest;
     use std::collections::BTreeMap;
+
+    fn inspected_project(path: &Path, leading_branch: Option<&str>) -> Project {
+        Project {
+            id: "p1".to_string(),
+            name: "shop".to_string(),
+            path: path.to_string_lossy().into_owned(),
+            explicit_default_provider: None,
+            default_provider: ProviderKind::from_str("claude"),
+            leading_branch: leading_branch.map(str::to_string),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::default(),
+            current_branch: String::new(),
+            branch_status: ProjectBranchStatus::Unknown,
+            path_missing: false,
+            created_at: None,
+        }
+    }
+
+    fn inspection_error(project: Project) -> dux_core::status_text::StatusText {
+        let (tx, rx) = mpsc::channel();
+        run_create_agent_branch_inspection_job(project, &tx, None);
+        match rx.recv().expect("the job reports") {
+            WorkerEvent::CreateAgentBranchInspected {
+                result: Err(error), ..
+            } => error,
+            other => panic!("expected a failed inspection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_branch_that_cannot_be_inspected_names_the_project_as_a_chip() {
+        let dir = tempdir().expect("tempdir");
+        let error = inspection_error(inspected_project(&dir.path().join("missing"), None));
+
+        assert!(
+            error
+                .message()
+                .starts_with("Couldn't inspect the current branch for project \"shop\": "),
+            "{:?}",
+            error.message()
+        );
+        assert_eq!(chips_of(&error), ["shop"]);
+    }
+
+    #[test]
+    fn a_vanished_leading_branch_names_the_project_and_the_branch_as_chips() {
+        let dir = tempdir().expect("tempdir");
+        dux_core::test_git::fixture_git()
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git init");
+        let error = inspection_error(inspected_project(dir.path(), Some("gone")));
+
+        assert_eq!(
+            error.message(),
+            "Cannot create agent for \"shop\": leading branch \"gone\" no longer exists locally. \
+             Restore that branch or re-add the project."
+        );
+        assert_eq!(chips_of(&error), ["shop", "gone"]);
+    }
 
     /// An agent detaching is a fact about the workspace: a browser is
     /// always told, so this surface must speak for an unselected agent too.
