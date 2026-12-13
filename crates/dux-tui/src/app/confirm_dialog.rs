@@ -4689,6 +4689,12 @@ mod tests {
         );
     }
 
+    // ══════════════════════════════════════════════════════════════════════
+    // Every two-button confirmation reports its focus with the shared
+    // `ConfirmFocus` type: a `bool` cannot say which control has focus, and
+    // `false` at a call site reads as a checkbox that is off.
+    // ══════════════════════════════════════════════════════════════════════
+
     /// The two-button confirmations, each named by the way the app opens it.
     /// Every entry drives a real construction site; none writes a `focus:`
     /// literal.
