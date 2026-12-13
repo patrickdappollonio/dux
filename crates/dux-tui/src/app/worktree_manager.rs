@@ -837,11 +837,16 @@ mod tests {
     use crate::app::test_support::{
         default_bindings, install_pick_editor_overlay, mouse, test_app,
     };
-    use crate::app::{PickProjectWorktreePrompt, ProjectWorktreeEntry, removable_worktree_indices};
+    use crate::app::{
+        OverlayMouseLayout, PickProjectWorktreePrompt, ProjectWorktreeEntry,
+        removable_worktree_indices,
+    };
     use crate::editor::{DetectedEditor, EditorKind};
+    use crate::numeric::usize_to_u16_wrapping;
     use crossterm::event::{MouseButton, MouseEventKind};
     use dux_core::worktree_manager::ManagedWorktree;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
     use std::path::PathBuf;
 
     /// The manager as a screen of text, with `entries` listed.
@@ -2625,6 +2630,93 @@ mod tests {
                 other => panic!("expected ExistingManagedWorktree request, got {other:?}"),
             },
             other => panic!("expected NameNewAgent prompt, got {other:?}"),
+        }
+    }
+    #[test]
+    fn disabled_project_worktree_entries_cannot_be_selected_or_confirmed() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![ProjectWorktreeEntry {
+                path: PathBuf::from("/tmp/has-agent"),
+                branch_name: "main".to_string(),
+                branch: Some("main".to_string()),
+                is_managed_by_dux: true,
+                existing_session_id: Some("session-1".to_string()),
+                is_project_checkout: false,
+            }],
+            loading: false,
+            selected: None,
+            error: None,
+        });
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(
+            app.prompt,
+            PromptState::PickProjectWorktree(PickProjectWorktreePrompt { selected: None, .. })
+        ));
+    }
+
+    /// A double-click is a click plus a confirm, and the click half already
+    /// refuses a row an agent holds. The confirm half has to refuse it too:
+    /// otherwise the second click opens a destructive confirmation for
+    /// whatever was selected BEFORE, which is a different worktree entirely
+    /// and one the user never pointed at.
+    #[test]
+    fn mouse_double_click_on_a_held_worktree_row_confirms_nothing() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let entry = |name: &str, agent: Option<&str>| dux_core::worktree_manager::ManagedWorktree {
+            path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
+            label: name.to_string(),
+            branch: Some(name.to_string()),
+            dirty: dux_core::worktree_manager::DirtyState::Clean,
+            attached_session_id: agent.map(str::to_string),
+            being_removed: false,
+            busy: None,
+        };
+        let entries = vec![entry("free", None), entry("held", Some("session-1"))];
+        let rows = crate::app::manage_worktree_visual_rows(
+            &entries,
+            &[],
+            crate::app::Listing::Loaded,
+            None,
+        );
+        let held_row = rows
+            .iter()
+            .position(|r| matches!(r, crate::app::ManageWorktreeVisualRow::Entry(1)))
+            .expect("a held worktree is listed, not hidden");
+        app.prompt = PromptState::ManageWorktrees(crate::app::ManageWorktreesPrompt {
+            return_to: None,
+            project,
+            entries,
+            leftovers: Vec::new(),
+            loading: false,
+            selected: Some(crate::app::ManagerSelection::Worktree(0)),
+            error: None,
+        });
+        app.overlay_layout.active = OverlayMouseLayout::ManageWorktrees {
+            list: Rect::new(10, 5, 60, 12),
+            items: rows.len(),
+            offset: 0,
+        };
+
+        let y = 5 + usize_to_u16_wrapping(held_row);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, y));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, y));
+
+        match &app.prompt {
+            PromptState::ManageWorktrees(prompt) => assert_eq!(
+                prompt.selected,
+                Some(crate::app::ManagerSelection::Worktree(0)),
+                "the free row stays selected and nothing was confirmed"
+            ),
+            other => panic!("no confirmation may open from a held row, got {other:?}"),
         }
     }
 }
