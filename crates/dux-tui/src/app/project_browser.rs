@@ -833,7 +833,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::test_support::*;
-    use crate::app::{ConfigReloadFailedFocus, LeftItem};
+    use crate::app::{ConfigReloadFailedFocus, ConfirmAnswer, LeftItem};
     use crate::model::ProjectBranchStatus;
     use crossterm::event::{KeyModifiers, MouseButton};
     use dux_core::engine::InFlightKey;
@@ -1526,5 +1526,330 @@ mod tests {
             candidates.contains(&format!("{}/", target.display())),
             "the real folder beside it must still be offered, got {candidates:?}"
         );
+    }
+    /// A second confirm while the first check is out starts no second check:
+    /// it says so, and the one answer opens one dialog.
+    #[test]
+    fn a_second_confirm_while_a_browser_check_is_out_is_refused() {
+        let mut app = test_app(default_bindings());
+        let outside = tempdir().expect("outside tempdir");
+        app.prompt = browser_typing(&app, outside.path());
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.browser_add.next, 1, "one check was started");
+        crate::app::test_support::finish_ui_jobs(&mut app);
+        assert!(matches!(app.prompt, PromptState::ConfirmInitRepo { .. }));
+        assert!(
+            app.status.text().contains("still checking"),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    #[test]
+    fn project_browser_plain_folder_opens_init_repo_prompt() {
+        // The flow this feature exists to open: a plain (non-repo) folder gets
+        // the adopt-a-folder prompt, not a dead-end failure modal. Confirming
+        // marks the shared in-flight gate; cancelling restores the browser.
+        let mut app = test_app(default_bindings());
+        let root = PathBuf::from(&app.engine.projects[0].path);
+        let outside = tempdir().expect("outside tempdir");
+        let typed = outside.path().join("plain");
+        std::fs::create_dir_all(&typed).expect("typed dir");
+        std::fs::create_dir_all(typed.join("node_modules")).expect("candidate dir");
+        let browser = PromptState::BrowseProjects {
+            purpose: crate::app::BrowsePurpose::AddProject,
+            current_dir: root,
+            entries: Vec::new(),
+            loading: false,
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            editing_path: true,
+            path_input: TextInput::with_text(typed.to_string_lossy().to_string()),
+            tab_completions: Vec::new(),
+            tab_index: 0,
+            project_chooser: crate::app::StandaloneProjectChooser::default(),
+        };
+        app.prompt = browser.clone();
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        // The folder is probed on a worker: the browser is still up, with a
+        // busy, when the key returns.
+        assert!(matches!(app.prompt, PromptState::BrowseProjects { .. }));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
+        crate::app::test_support::finish_ui_jobs(&mut app);
+
+        let canonical = typed
+            .canonicalize()
+            .expect("canonical")
+            .to_string_lossy()
+            .to_string();
+        match &app.prompt {
+            PromptState::ConfirmInitRepo {
+                path, candidates, ..
+            } => {
+                assert_eq!(path, &canonical);
+                assert_eq!(candidates, &vec!["node_modules".to_string()]);
+            }
+            other => panic!("expected the init-repo prompt, got {other:?}"),
+        }
+
+        // Cancel restores the browser at the same location with the typed path
+        // intact, not rebuilt at the start directory.
+        app.resolve_confirm_init_repo(ConfirmAnswer::Cancel);
+        match &app.prompt {
+            PromptState::BrowseProjects {
+                editing_path,
+                path_input,
+                ..
+            } => {
+                assert!(*editing_path, "cancel must keep the path editor open");
+                assert_eq!(
+                    path_input.text,
+                    typed.to_string_lossy(),
+                    "cancel must keep the typed path"
+                );
+            }
+            other => panic!("cancel must restore the browser, got {other:?}"),
+        }
+
+        // Re-open and confirm: the shared in-flight gate is marked.
+        app.prompt = PromptState::ConfirmInitRepo {
+            path: canonical.clone(),
+            name: String::new(),
+            candidates: vec!["node_modules".to_string()],
+            focus: ConfirmFocus::Confirm,
+            return_prompt: Box::new(PromptState::None),
+        };
+        app.resolve_confirm_init_repo(ConfirmAnswer::Confirm);
+        assert!(
+            !app.engine
+                .mark_in_flight(dux_core::engine::InFlightKey::InitialCommit(canonical)),
+            "confirm must mark InFlightKey::InitialCommit"
+        );
+    }
+
+    #[test]
+    fn project_browser_exit_path_editor_binding_returns_to_browse_mode() {
+        let mut app = test_app(default_bindings());
+        let root = PathBuf::from(&app.engine.projects[0].path);
+        app.prompt = PromptState::BrowseProjects {
+            purpose: crate::app::BrowsePurpose::AddProject,
+            current_dir: root,
+            entries: Vec::new(),
+            loading: false,
+            selected: 0,
+            filter: TextInput::new(),
+            searching: false,
+            editing_path: true,
+            path_input: TextInput::with_text("/tmp/demo".to_string()),
+            tab_completions: vec!["/tmp/demo/".to_string()],
+            tab_index: 0,
+            project_chooser: crate::app::StandaloneProjectChooser::default(),
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        match &app.prompt {
+            PromptState::BrowseProjects {
+                editing_path,
+                path_input,
+                tab_completions,
+                ..
+            } => {
+                assert!(!*editing_path);
+                assert!(path_input.is_empty());
+                assert_eq!(tab_completions, &Vec::<String>::new());
+            }
+            other => panic!("expected browser prompt, got {other:?}"),
+        }
+    }
+
+    /// A typed path is the same choice as a navigated one: in a browser opened
+    /// to run a standalone agent it asks for the agent's name, and never adds
+    /// the folder as a project (whose validator would refuse a plain folder
+    /// anyway, which is the ordinary case here).
+    #[test]
+    fn typing_a_path_for_a_standalone_agent_asks_for_a_name() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+
+        app.open_standalone_agent_browser();
+        type_path_and_confirm(&mut app, folder.path());
+
+        match &app.prompt {
+            PromptState::NameStandaloneAgent { folder: picked, .. } => {
+                assert_eq!(
+                    *picked,
+                    crate::app::StandaloneFolder::Picked(
+                        folder.path().to_string_lossy().to_string()
+                    )
+                );
+            }
+            other => panic!("expected the standalone name prompt, got {other:?}"),
+        }
+    }
+
+    /// The sibling half: a typed path in a browser opened to ADD A PROJECT
+    /// still goes to the add-project flow, which offers to initialize a plain
+    /// folder rather than running an agent in it.
+    #[test]
+    fn typing_a_path_for_a_project_still_adds_a_project() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+
+        app.open_project_browser();
+        type_path_and_confirm(&mut app, folder.path());
+
+        assert!(
+            matches!(app.prompt, PromptState::ConfirmInitRepo { .. }),
+            "expected the add-project flow's adopt-a-folder prompt, got {:?}",
+            app.prompt
+        );
+    }
+
+    fn browse_state(app: &App) -> (bool, String, usize, usize) {
+        let PromptState::BrowseProjects {
+            entries,
+            filter,
+            searching,
+            selected,
+            ..
+        } = &app.prompt
+        else {
+            panic!("expected the project browser, got {:?}", app.prompt);
+        };
+        let needle = filter.text.to_lowercase();
+        let visible = entries
+            .iter()
+            .filter(|entry| needle.is_empty() || entry.label.to_lowercase().contains(&needle))
+            .count();
+        (*searching, filter.text.clone(), *selected, visible)
+    }
+
+    #[test]
+    fn browse_projects_search_moves_and_escapes_in_one_press() {
+        let mut app = browse_projects_app();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        let (searching, filter, _, visible) = browse_state(&app);
+        assert!(searching && filter == "beta");
+        assert_eq!(visible, 2);
+
+        tap(&mut app, KeyCode::Down);
+        let (_, _, selected, _) = browse_state(&app);
+        assert_eq!(selected, 1, "Down must move through the filtered results");
+
+        tap(&mut app, KeyCode::Esc);
+        let (searching, filter, _, visible) = browse_state(&app);
+        assert!(!searching && filter.is_empty());
+        assert_eq!(visible, 3);
+
+        tap(&mut app, KeyCode::Esc);
+        assert!(matches!(app.prompt, PromptState::None));
+    }
+
+    #[test]
+    fn browse_projects_confirm_opens_the_highlighted_entry_while_searching() {
+        let mut app = browse_projects_app();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        tap(&mut app, KeyCode::Down);
+        let PromptState::BrowseProjects { entries, .. } = &app.prompt else {
+            panic!("expected the browser");
+        };
+        let target = entries[2].path.clone();
+        tap(&mut app, KeyCode::Enter);
+        let PromptState::BrowseProjects { current_dir, .. } = &app.prompt else {
+            panic!("expected the browser to stay open on a directory");
+        };
+        assert_eq!(
+            *current_dir, target,
+            "the confirm key must open the highlighted entry, not merely end search"
+        );
+    }
+
+    /// While the browser's search row is up, its footer names what each key
+    /// really does there: the open key opens the highlighted entry (it does not
+    /// merely end the search) and the close key clears the search. Each named
+    /// key is then pressed, rebound, and does what the footer said.
+    #[test]
+    fn browse_projects_search_footer_names_what_its_keys_do() {
+        let ctrl_alt = |n: u8| {
+            crokey::KeyCombination::new(KeyCode::F(n), KeyModifiers::CONTROL | KeyModifiers::ALT)
+        };
+        let bindings = || {
+            crate::keybindings::RuntimeBindings::new(|action| match action {
+                Action::OpenEntry => vec![ctrl_alt(6)],
+                Action::CloseOverlay => vec![ctrl_alt(7)],
+                Action::Confirm => vec![ctrl_alt(8)],
+                _ => crate::keybindings::BINDING_DEFS
+                    .iter()
+                    .find(|d| d.action == action)
+                    .map_or_default(|d| d.default_keys.to_vec()),
+            })
+        };
+        let press = |app: &mut App, n: u8| {
+            app.handle_key(KeyEvent::new(
+                KeyCode::F(n),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ))
+            .expect("handle key");
+        };
+        let screen = |app: &mut App| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50))
+                .expect("terminal");
+            terminal.draw(|frame| app.render(frame)).expect("render");
+            let buf = terminal.backend().buffer().clone();
+            buf.content()
+                .iter()
+                .map(|cell| cell.symbol().to_string())
+                .collect::<Vec<_>>()
+                .chunks(160)
+                .map(<[std::string::String]>::concat)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let mut app = browse_projects_app();
+        app.bindings = bindings();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        let shown = screen(&mut app);
+        let open = app.bindings.label_for(Action::OpenEntry);
+        let close = app.bindings.label_for(Action::CloseOverlay);
+        let confirm = app.bindings.label_for(Action::Confirm);
+        assert!(shown.contains(&format!("<{open}> open")), "{shown}");
+        assert!(shown.contains(&format!("<{close}> clear")), "{shown}");
+        assert!(
+            !shown.contains(&format!("<{confirm}>")),
+            "the confirm key does nothing in the browser's search row:\n{shown}"
+        );
+
+        // The close key clears the search and leaves the browser open.
+        press(&mut app, 7);
+        let (searching, filter, _, _) = browse_state(&app);
+        assert!(!searching && filter.is_empty());
+
+        // The open key opens the highlighted entry.
+        let mut app = browse_projects_app();
+        app.bindings = bindings();
+        begin_search(&mut app);
+        type_text(&mut app, "beta");
+        let PromptState::BrowseProjects { entries, .. } = &app.prompt else {
+            panic!("expected the browser");
+        };
+        let target = entries[1].path.clone();
+        press(&mut app, 6);
+        let PromptState::BrowseProjects { current_dir, .. } = &app.prompt else {
+            panic!("expected the browser to stay open on a directory");
+        };
+        assert_eq!(*current_dir, target);
     }
 }
