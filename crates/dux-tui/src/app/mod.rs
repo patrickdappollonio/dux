@@ -9777,6 +9777,9 @@ fn install_terminal_restore_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::*;
+    use crate::model::{PrInfo, PrState};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
     use std::collections::BTreeMap;
 
     #[test]
@@ -12970,6 +12973,397 @@ leading_branch = "main"
              must not perform that reset"
         );
         signal_hook::low_level::unregister(dormant_id);
+    }
+    #[test]
+    fn open_agent_info_with_selection_opens_prompt() {
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        let shown =
+            |number, title| crate::app::test_support::found_pr("o/r", number, PrState::Open, title);
+        let mut hidden = shown(9, "Hidden away");
+        hidden.hidden = true;
+        app.engine.agent_prs.insert(
+            "session-1".to_string(),
+            vec![shown(12, "First shown"), shown(11, "Second shown"), hidden],
+        );
+
+        app.open_agent_info();
+
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("{:?}", app.prompt);
+        };
+        let text: Vec<&str> = info.lines.iter().map(|(l, _)| l.as_str()).collect();
+        assert!(text.iter().any(|l| l.ends_with("First shown")), "{text:?}");
+        assert!(text.iter().any(|l| l.ends_with("Second shown")), "{text:?}");
+        assert!(!text.iter().any(|l| l.contains("Hidden away")), "{text:?}");
+        // Opening the read-only modal drops any interactive/fullscreen surface.
+        assert_eq!(app.input_target, InputTarget::None);
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+    }
+
+    #[test]
+    fn open_agent_info_without_selection_sets_error() {
+        let mut app = test_app(default_bindings());
+        // Point selection at the project header row (index 0), not a session.
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+
+        app.open_agent_info();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(app.status.text().contains("No agent session selected"));
+    }
+
+    /// A rename with nothing selected says what to do next, in the words the
+    /// agent info refusal uses.
+    #[test]
+    fn open_rename_session_without_selection_says_what_to_select() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        assert!(app.selected_session().is_none());
+
+        app.open_rename_session();
+
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            app.status.text(),
+            "No agent session selected. Select an agent to rename it."
+        );
+    }
+
+    /// The dialog knows the open pull request on the agent's branch from the
+    /// sync dux already runs, and folds in the background answer about a
+    /// pushed copy only for the agent it asked about.
+    #[test]
+    fn the_rename_dialog_learns_the_open_pull_request_and_the_pushed_answer() {
+        let mut app = test_app(default_bindings());
+        let branch = app.engine.sessions[0].branch_name().map(str::to_string);
+        app.engine.agent_prs.insert(
+            "session-1".to_string(),
+            vec![crate::model::AgentPr::found(
+                &dux_core::model::PrInfo {
+                    number: 42,
+                    state: dux_core::model::PrState::Open,
+                    title: "Login".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "o/r".to_string(),
+                    url: "https://github.com/o/r/pull/42".to_string(),
+                    head_branch: branch,
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            )],
+        );
+        app.engine.pr_own_repos.insert(
+            "session-1".to_string(),
+            dux_core::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "o/r".to_string(),
+            },
+        );
+        app.open_rename_session();
+        assert!(matches!(
+            app.prompt,
+            PromptState::RenameSession {
+                open_pr: Some(42),
+                ..
+            }
+        ));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_pushed_rx = Some(rx);
+        tx.send(("someone-else".to_string(), true)).unwrap();
+        app.drain_rename_pushed_probe();
+        assert!(matches!(
+            app.prompt,
+            PromptState::RenameSession { pushed: false, .. }
+        ));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_pushed_rx = Some(rx);
+        tx.send(("session-1".to_string(), true)).unwrap();
+        app.drain_rename_pushed_probe();
+        assert!(matches!(
+            app.prompt,
+            PromptState::RenameSession { pushed: true, .. }
+        ));
+        assert!(app.rename_pushed_rx.is_none(), "one answer, then done");
+    }
+
+    #[test]
+    fn open_rename_session_refuses_when_rename_in_flight() {
+        let mut app = test_app(default_bindings());
+        let sid = app.engine.sessions[0].id.clone();
+        app.engine
+            .mark_in_flight(dux_core::engine::InFlightKey::BranchRename(sid));
+
+        app.open_rename_session();
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "no rename prompt should open while one is in flight"
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(app.status.text().contains("already in progress"));
+    }
+
+    #[test]
+    fn apply_rename_session_refuses_when_rename_in_flight() {
+        let mut app = test_app(default_bindings());
+        let sid = app.engine.sessions[0].id.clone();
+        let original_title = app.engine.sessions[0].title.clone();
+        app.engine
+            .mark_in_flight(dux_core::engine::InFlightKey::BranchRename(sid.clone()));
+
+        app.apply_rename_session(
+            &sid,
+            "brand-new-name",
+            dux_core::engine::BranchRename::AlsoTheBranch,
+        );
+
+        assert_eq!(
+            app.engine.sessions[0].title, original_title,
+            "title must not change while a rename is in flight"
+        );
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+        assert!(app.status.text().contains("already in progress"));
+        assert!(
+            !app.engine.rename_expected.contains_key(&sid),
+            "no second worker's expected-branch stash should be recorded"
+        );
+    }
+
+    /// The `refresh-changes` palette command has to be listed by the palette and
+    /// has to leave the status line on a FINAL state. A `Busy` that nothing
+    /// replaces would sit there as a spinner forever.
+    #[test]
+    fn refresh_changes_command_is_listed_and_resolves_its_busy() {
+        let mut app = test_app(default_bindings());
+        assert!(
+            app.filtered_palette_commands("refresh-changes")
+                .iter()
+                .any(|b| b.action == dux_core::action::Action::RefreshChanges),
+            "the palette must offer refresh-changes"
+        );
+
+        app.execute_command("refresh-changes")
+            .expect("refresh changes");
+        // The read runs on a worker, so the final lands on a later drain.
+        drain_until(&mut app, "busy status to settle", |app| {
+            app.status.tone() != crate::statusline::StatusTone::Busy
+        });
+
+        assert_ne!(
+            app.status.tone(),
+            crate::statusline::StatusTone::Busy,
+            "the busy must be replaced by a final, got: {}",
+            app.status.message()
+        );
+        assert!(
+            app.status
+                .snapshot()
+                .iter()
+                .all(|s| s.tone != crate::statusline::StatusTone::Busy.as_wire()),
+            "no keyed busy may be left open"
+        );
+        assert!(
+            app.status.message().contains("Changed files"),
+            "the final must say what happened, got: {}",
+            app.status.message()
+        );
+    }
+
+    // -- The pending-press lifecycle --
+
+    /// The host lost focus between press and release, so the release is
+    /// somebody else's window's. Driven through the real crossterm event the
+    /// run loop hands over, not through the retirement helper.
+    #[test]
+    fn a_host_focus_loss_retires_a_pending_press() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
+        assert!(app.pending_link_click.is_some());
+
+        app.handle_terminal_event(ratatui::crossterm::event::Event::FocusLost);
+
+        assert!(app.pending_link_click.is_none());
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 5));
+        nothing_opened(&rx);
+    }
+
+    /// The host window resized under the press: the grid reflowed and the cell
+    /// the press was aimed at moved with it.
+    #[test]
+    fn a_host_resize_retires_a_pending_press() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1000h");
+        let rx = recording_opener(&mut app);
+        install_linked_cell(&mut app, 4, 9, "P", "https://example.com/pr/1");
+
+        // One completed click first, so the repeat-open guard is armed and the
+        // resize has both records to clear.
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 5));
+        assert_eq!(opened_url(&rx), "https://example.com/pr/1");
+        assert!(
+            app.last_link_open.is_some(),
+            "test setup: the guard is armed"
+        );
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 5));
+        assert!(app.pending_link_click.is_some());
+
+        app.handle_terminal_event(ratatui::crossterm::event::Event::Resize(120, 40));
+
+        assert!(app.pending_link_click.is_none());
+        assert!(
+            app.last_link_open.is_none(),
+            "the repeat-open guard names a cell, which the reflow moved too"
+        );
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 30, 5));
+        nothing_opened(&rx);
+    }
+
+    #[test]
+    fn availability_filters_the_loose_matches_too() {
+        // `open pr` is nobody's phrase, so every hit is a loose one and the
+        // gated command is among them.
+        let app = test_app(default_bindings());
+        assert_eq!(
+            palette_names(&app, "open pr"),
+            vec!["add-project", "new-terminal-for-project"],
+            "without a pull request, open-current-pr is not offered at all"
+        );
+
+        let mut app = test_app(default_bindings());
+        app.engine.agent_prs.insert(
+            "session-1".to_string(),
+            vec![crate::model::AgentPr::found(
+                &PrInfo {
+                    number: 42,
+                    state: PrState::Merged,
+                    title: "Demo PR".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "owner/repo".to_string(),
+                    url: "https://github.com/owner/repo/pull/42".to_string(),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            )],
+        );
+        assert_eq!(
+            palette_names(&app, "open pr"),
+            vec!["open-current-pr", "add-project", "new-terminal-for-project"],
+            "with one, it leads the loose matches"
+        );
+    }
+
+    #[test]
+    fn the_terminal_move_commands_are_hidden_while_no_terminal_runs() {
+        const MOVES: [&str; 4] = [
+            "move-terminal-up",
+            "move-terminal-down",
+            "move-terminal-top",
+            "move-terminal-bottom",
+        ];
+        let moves_offered = |app: &App| -> Vec<&'static str> {
+            palette_names(app, "move-terminal")
+                .into_iter()
+                .filter(|name| MOVES.contains(name))
+                .collect()
+        };
+
+        let mut app = test_app(default_bindings());
+        assert_eq!(moves_offered(&app), Vec::<&str>::new());
+
+        add_terminal(
+            &mut app,
+            "term-1",
+            dux_core::model::TerminalOwner::Standalone,
+        );
+        assert_eq!(moves_offered(&app), MOVES);
+    }
+
+    #[test]
+    fn any_row_animating_tracks_a_streaming_session() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions.clear();
+        app.engine
+            .sessions
+            .push(filter_test_session("s1", "b1", "p1", Utc::now()));
+        // Idle: nothing is animating, so the loop can stay on the lazy cadence.
+        assert!(!app.any_row_animating());
+        // Fresh PTY activity on the session-slot tab marks it streaming (working),
+        // which drives the spinner and the working cue, so the loop must animate.
+        app.engine
+            .pty_activity
+            .insert("s1-slot".to_string(), std::time::Instant::now());
+        assert!(app.any_row_animating());
+    }
+
+    #[test]
+    fn any_row_animating_tracks_a_running_terminal_even_while_quiet() {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions.clear();
+        assert!(!app.any_row_animating());
+        // A terminal whose foreground is owned by an app is Running (its spinner
+        // and state word animate) even with no output streaming, so the loop
+        // must animate for it too, not only for PTY-streaming rows.
+        add_shell_terminal(&mut app, Some("vim"));
+        assert!(app.any_row_animating());
+    }
+
+    #[test]
+    fn close_top_overlay_closes_terminal_overlay() {
+        let mut app = test_app(default_bindings());
+
+        app.show_companion_terminal();
+        app.fullscreen_overlay = FullscreenOverlay::Terminal;
+
+        let closed = app.close_top_overlay();
+        assert!(closed);
+        assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+        assert_eq!(
+            app.focus,
+            FocusPane::Center,
+            "closing the overlay keeps focus on the terminal's part"
+        );
+        assert_eq!(app.engine.companion_terminals.len(), 1);
+    }
+
+    #[test]
+    fn header_running_terminal_count() {
+        let mut app = test_app(default_bindings());
+
+        assert_eq!(app.running_companion_terminal_count(), 0);
+
+        let session_id = app.engine.sessions[0].id.clone();
+        let worktree = std::path::Path::new(
+            app.engine.sessions[0]
+                .managed_worktree()
+                .expect("managed test session"),
+        );
+        let (command, args) = ("/bin/sh", vec!["-c".to_string(), "sleep 2".to_string()]);
+        let client = PtyClient::spawn(command, &args, worktree, 24, 80, 1_000).expect("spawn");
+        app.engine.companion_terminals.insert(
+            "term-1".to_string(),
+            crate::app::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Session(session_id),
+                label: "test".to_string(),
+                foreground_cmd: None,
+                client,
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+
+        assert_eq!(app.running_companion_terminal_count(), 1);
     }
 }
 
