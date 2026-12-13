@@ -107,7 +107,8 @@ export function CreateAgentDialog() {
           showCopyChanges={dialog.showCopyChanges}
           randomize={createAgentRandomize}
           copyChanges={createAgentCopyChanges}
-          copyWarning={createAgentCopyWarning}
+          // An attach starts at the branch it names, never from origin.
+          copyWarning={live.existingBranchTarget ? null : createAgentCopyWarning}
           held={held}
         />
       </fieldset>

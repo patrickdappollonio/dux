@@ -1218,11 +1218,13 @@ fn fast_forward_checkout(
         }
     };
     let _clearance = if moves {
-        Some(
-            guard
-                .clear(repo_path, incoming, "pull")
-                .map_err(FastForwardStop::Refused)?,
-        )
+        Some(guard.clear(repo_path, incoming, "pull").map_err(|error| {
+            if error.is::<crate::checkout_move::Refusal>() {
+                FastForwardStop::Refused(error)
+            } else {
+                FastForwardStop::Failed(error)
+            }
+        })?)
     } else {
         None
     };
@@ -1246,7 +1248,7 @@ fn fast_forward_checkout(
 
 /// Why [`fast_forward_checkout`] did not move the checkout.
 enum FastForwardStop {
-    /// dux declined the move and said why in a sentence of its own.
+    /// dux declined the move: a [`crate::checkout_move::Refusal`].
     Refused(anyhow::Error),
     /// Git or a check on the way failed; the text is git's.
     Failed(anyhow::Error),
@@ -1287,7 +1289,7 @@ pub(crate) enum PulledBase {
 pub(crate) enum PullFailure {
     /// origin could not be asked, or the fetch failed.
     Fetch(anyhow::Error),
-    /// dux declined to move the checkout, and the error is its own sentence saying why.
+    /// dux declined to move the checkout; the error says why, for the log.
     Refused(anyhow::Error),
     /// The fetch worked and the fast-forward did not; the error carries git's own text.
     FastForward(anyhow::Error),
@@ -1311,14 +1313,8 @@ pub(crate) fn pull_for_new_agent(
         return Ok(PulledBase::Diverged(divergence));
     }
     fast_forward_checkout(repo_path, &incoming, guard).map_err(|stop| match stop {
-        // dux's own refusals are one sentence; a check that failed on git's output
-        // can carry several lines, which belong in the log and not in a status.
-        FastForwardStop::Refused(error) if !error.to_string().contains('\n') => {
-            PullFailure::Refused(error)
-        }
-        FastForwardStop::Refused(error) | FastForwardStop::Failed(error) => {
-            PullFailure::FastForward(error)
-        }
+        FastForwardStop::Refused(error) => PullFailure::Refused(error),
+        FastForwardStop::Failed(error) => PullFailure::FastForward(error),
     })?;
     Ok(PulledBase::Local)
 }
@@ -3786,7 +3782,7 @@ fn apply_uncommitted_copies(
             }
             Err(err) => return Err(err.into()),
         };
-        if !metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+        if !copy_carries(metadata.file_type()) {
             summary
                 .skipped_paths
                 .push(relative.to_string_lossy().to_string());
@@ -4609,6 +4605,36 @@ fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) 
 /// within [`UNCOMMITTED_COUNT_TIMEOUT`].
 pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
     uncommitted_file_count_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+/// Whether copying `source`'s uncommitted changes into a worktree would carry anything:
+/// a changed or new file or link, or a deletion. A change the copy skips, such as one
+/// inside a submodule, does not count.
+///
+/// # Errors
+///
+/// Fails when [`uncommitted_file_count`] does, or the changes cannot be read.
+pub fn uncommitted_changes_to_copy(source: &Path) -> Result<bool> {
+    // The bounded count answers a clean checkout, and a wedged one, without the
+    // unbounded read below.
+    if uncommitted_file_count(source)? == 0 {
+        return Ok(false);
+    }
+    let plan = classify_uncommitted_records(&uncommitted_status(source)?)?;
+    Ok(!plan.deletions.is_empty()
+        || plan.copies.iter().any(
+            |relative| match fs::symlink_metadata(source.join(relative)) {
+                Ok(metadata) => copy_carries(metadata.file_type()),
+                // Gone from the source: the copy removes it from the new worktree.
+                Err(_) => true,
+            },
+        ))
+}
+
+/// Whether the copy carries a path of this type: a file or a link; anything else, a
+/// submodule's folder or a special file, is skipped.
+fn copy_carries(file_type: fs::FileType) -> bool {
+    file_type.is_file() || file_type.is_symlink()
 }
 
 /// How long one worktree's uncommitted-file count or dirtiness check waits for
@@ -8235,6 +8261,45 @@ pub(crate) mod test_support {
             remote.as_os_str(),
         ]);
         remote
+    }
+
+    /// Adds a committed submodule `sub` to the repository at `repo`, then leaves an
+    /// untracked file inside it, so `git status` lists `sub` as modified and the
+    /// uncommitted-changes copy has nothing of it to carry.
+    pub(crate) fn add_dirty_submodule(repo: &std::path::Path) {
+        // Inside `.git`, so the repository's own status never lists it.
+        let source = repo.join(".git").join("sub-source");
+        run(&[
+            "init".as_ref(),
+            "-q".as_ref(),
+            "-b".as_ref(),
+            "main".as_ref(),
+            source.as_os_str(),
+        ]);
+        let in_source = |args: &[&str]| {
+            let mut all: Vec<&std::ffi::OsStr> = vec!["-C".as_ref(), source.as_os_str()];
+            all.extend(args.iter().map(std::ffi::OsStr::new));
+            run(&all);
+        };
+        in_source(&["config", "user.name", "test"]);
+        in_source(&["config", "user.email", "t@t"]);
+        in_source(&["commit", "-q", "--allow-empty", "-m", "sub init"]);
+        let in_repo = |args: &[&str]| {
+            let mut all: Vec<&std::ffi::OsStr> = vec!["-C".as_ref(), repo.as_os_str()];
+            all.extend(args.iter().map(std::ffi::OsStr::new));
+            run(&all);
+        };
+        in_repo(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ]);
+        in_repo(&["commit", "-q", "-m", "add a submodule"]);
+        std::fs::write(repo.join("sub").join("scratch.txt"), "untracked\n").unwrap();
     }
 
     /// A bare repository at `dir/empty.git` with no commits at all.
@@ -12716,6 +12781,36 @@ mod tests {
         git(&["config", "diff.renames", "false"]);
         git(&["config", "status.showUntrackedFiles", "no"]);
         assert_eq!(uncommitted_file_count(&wt).unwrap(), 3);
+    }
+
+    /// The copy carries files and deletions; a submodule's own changes are not its to carry,
+    /// though they make the checkout dirty.
+    #[test]
+    fn the_copy_carries_a_change_only_when_a_file_or_a_deletion_is_in_it() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("kept"), "x").unwrap();
+        run_git(repo.path(), &["add", "kept"]);
+        run_git(repo.path(), &["commit", "-m", "kept"]);
+        assert!(!uncommitted_changes_to_copy(repo.path()).unwrap());
+
+        test_support::add_dirty_submodule(repo.path());
+        assert_eq!(uncommitted_file_count(repo.path()).unwrap(), 1);
+        assert!(
+            !uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a dirty submodule is the only change, and the copy skips it"
+        );
+
+        std::fs::remove_file(repo.path().join("kept")).unwrap();
+        assert!(
+            uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a deleted file is carried"
+        );
+        std::fs::write(repo.path().join("kept"), "x").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "x").unwrap();
+        assert!(
+            uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a new file is carried"
+        );
     }
 
     /// A worktree folder that is gone holds nothing a delete could lose.

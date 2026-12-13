@@ -197,8 +197,9 @@ pub struct Defaults {
     #[serde(default = "default_true")]
     pub pull_before_creating_agent_by_default: bool,
     /// Whether the create dialog's box that copies the project checkout's uncommitted and
-    /// untracked changes into the new worktree starts ticked, and whether a create that does not
-    /// say (the command line, a REST call without the flag) copies them. Off when unset.
+    /// untracked changes into the new worktree starts ticked, and whether a REST create without
+    /// the flag copies them. The command line copies only when its own flag is passed, whatever
+    /// this says. Off when unset.
     #[serde(default)]
     pub copy_uncommitted_changes_by_default: bool,
 }

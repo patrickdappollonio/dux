@@ -77,8 +77,8 @@ async fn new_agent_outlook(
     let Some(project) = spine.projects.into_iter().find(|p| p.id == id) else {
         return unknown_project();
     };
-    let pull_before_create = match state.engine.bootstrap().await {
-        Ok(bootstrap) => bootstrap.pull_before_creating_agent_by_default,
+    let pull_before_create = match state.engine.pull_before_create().await {
+        Ok(pull) => pull,
         Err(unanswered) => return unanswered.into_response(),
     };
     if project.path_missing {

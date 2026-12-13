@@ -118,11 +118,11 @@ impl CheckoutMoveGuard {
                 .registry
                 .wait_for_spawns(checkout, crate::process_sessions::SPAWN_WAIT)
         {
-            return Err(anyhow!(
+            return Err(anyhow::Error::new(Refusal(format!(
                 "dux did not {what}: something dux is starting in {} has not finished starting; \
                  try again in a moment",
                 crate::home_path::shorten_home(checkout)
-            ));
+            ))));
         }
         for (location, claim) in locations.iter().zip(&claims) {
             // Symlinks are judged at their own path only; removing a link spares its target.
@@ -287,6 +287,19 @@ impl CheckoutMoveGuard {
     }
 }
 
+/// dux declined to move the checkout because of what lives where git would write. The text
+/// is for the log and the command line; a status says it in a sentence of its own.
+#[derive(Debug)]
+pub(crate) struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> anyhow::Error {
     let relative = location
         .path
@@ -313,11 +326,11 @@ fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> an
              empty"
         ),
     };
-    anyhow!(
+    anyhow::Error::new(Refusal(format!(
         "dux did not {what}: the commit it would check out {change}, and {reason}. Nothing in {} \
          changed",
         crate::home_path::shorten_home(checkout)
-    )
+    )))
 }
 
 // `gitlink` is true for submodules (mode 160000), where git keeps a real directory.

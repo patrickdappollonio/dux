@@ -61,9 +61,6 @@ pub struct BootstrapView {
     /// Mirrors `defaults.copy_uncommitted_changes_by_default`, seeding the create
     /// dialog's "Copy uncommitted changes" checkbox.
     pub copy_uncommitted_changes_by_default: bool,
-    /// Mirrors `defaults.pull_before_creating_agent_by_default`: whether a create
-    /// from the dialog fetches the leading branch first.
-    pub pull_before_creating_agent_by_default: bool,
     /// Whether the new-agent-from-PR flow is available: GitHub integration on and
     /// `gh` installed and authenticated.
     pub gh_available: bool,
@@ -1714,7 +1711,6 @@ impl Engine {
             dux_version: crate::display_version().to_string(),
             randomize_agent_names_by_default: defaults.enable_randomized_pet_name_by_default,
             copy_uncommitted_changes_by_default: defaults.copy_uncommitted_changes_by_default,
-            pull_before_creating_agent_by_default: defaults.pull_before_creating_agent_by_default,
             gh_available: self.pr_agent_command_available(),
             github_integration: self.config.ui.github_integration,
             github_hosts: self.clone_github_hosts(),

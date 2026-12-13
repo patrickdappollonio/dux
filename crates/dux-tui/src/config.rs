@@ -486,7 +486,8 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # untracked changes into the new worktree, when the checkout and the new\n\
                  # worktree are on the same commit. Files matched by .gitignore never travel.\n\
                  # This sets whether the new-agent prompt's per-agent checkbox starts ticked,\n\
-                 # and what a create from the command line or the API does when it does not say.\n\
+                 # and what an API create that does not say does. The command line copies only\n\
+                 # when its own --copy-uncommitted flag is passed, whatever this says.\n\
                  # Forks always copy regardless of this setting. Default: false.",
             )),
             value_fn: |c| FieldValue::Bool(c.defaults.copy_uncommitted_changes_by_default),

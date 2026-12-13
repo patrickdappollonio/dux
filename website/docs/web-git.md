@@ -190,8 +190,9 @@ The right end of the strip holds its controls, which are not part of the link:
 On a phone the terminal screen's top bar carries a chip, such as **#123 +2**: the pull
 request the banner shows, and how many more the agent has. A tap on the chip opens the
 same list as a sheet, even when the agent has only one pull request: tap its first row to
-open that pull request, or use **Pull requests…**, **Hide finished pull requests** and
-**Refresh pull request information** under it.
+open that pull request, or use **Pull requests…**, **Hide finished pull requests**
+(**Show finished pull requests** while that is on) and **Refresh pull request
+information** under it.
 
 In the sidebar, an agent with more than one pull request wears a count beside the
 pull-request icon, colored by the one its banner shows first. Clicking the badge opens that

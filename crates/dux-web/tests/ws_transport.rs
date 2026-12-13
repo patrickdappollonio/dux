@@ -847,13 +847,20 @@ async fn a_new_connection_is_told_about_work_in_flight_and_about_the_outcome_it_
 /// command result.
 #[tokio::test]
 async fn a_final_is_replayable_continuously_from_the_moment_it_is_broadcast() {
-    let (addr, _tmp) = boot_for_create_agent().await;
+    let (addr, tmp) = boot_for_create_agent().await;
+    // A create that attaches to an existing branch is nowhere on the screen, so the
+    // browser is sent its final; a plain create leaves that to the new row.
+    let made = dux_core::test_git::fixture_git()
+        .args(["branch", "replay"])
+        .current_dir(tmp.path())
+        .status()
+        .expect("spawn git")
+        .success();
+    assert!(made, "creating the branch to attach to failed");
     let (mut ws_a, _id_a) = connect_events(addr).await;
 
     // No `X-Connection-Id`, so the create's statuses are `All`-scoped and every
-    // connection is entitled to them. The copy notes the paths of dux's own state in
-    // this folder it leaves behind, which makes the web hear the final of a create it
-    // would otherwise leave to the new row.
+    // connection is entitled to them.
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/sessions"))
@@ -861,7 +868,7 @@ async fn a_final_is_replayable_continuously_from_the_moment_it_is_broadcast() {
             "kind": "new",
             "project_id": "p1",
             "name": "replay",
-            "copy_uncommitted_changes": true,
+            "use_existing_branch": true,
         }))
         .send()
         .await
@@ -1749,18 +1756,11 @@ async fn rest_create_session_answers_its_record_and_scopes_status() {
     );
 
     // Followed as an operation, the create answers its id at once, and the
-    // record ends on the create's own final and names the agent it made.
-    // The copy notes the paths of dux's own state in this folder it leaves behind, which
-    // makes the web hear the final of a create it would otherwise leave to the new row.
+    // record ends on the create's own sentence and names the agent it made.
     let resp = client
         .post(format!("http://{addr}/api/v1/sessions?operation=1"))
         .header("x-connection-id", &id_a)
-        .json(&serde_json::json!({
-            "kind": "new",
-            "project_id": "p1",
-            "name": "followed",
-            "copy_uncommitted_changes": true,
-        }))
+        .json(&serde_json::json!({"kind":"new","project_id":"p1","name":"followed"}))
         .send()
         .await
         .expect("POST create");
@@ -1776,15 +1776,20 @@ async fn rest_create_session_answers_its_record_and_scopes_status() {
         .await,
         "the record names an agent the workspace lists"
     );
-    let key = format!("\"key\":\"{op}\"");
-    let final_frame = status_frame_with(
-        &mut ws_a,
-        &[&key, "\"tone\":\"info\""],
-        Duration::from_secs(8),
-    )
-    .await
-    .expect("the create's final reaches the posting connection");
-    assert_eq!(record["message"], final_frame["message"]);
+    assert_eq!(
+        record["message"],
+        "Created claude agent \"followed\" in project \"p1-name\". The new worktree is ready in a fresh session."
+    );
+    // The new row says it, so the browser is sent no final: the create's busy is
+    // taken down under the record's id instead.
+    assert!(
+        wait_for_frame_text(&mut ws_a, Duration::from_secs(8), |frame| {
+            frame["event"] == "status_cleared" && frame["key"] == op.as_str()
+        })
+        .await
+        .is_some(),
+        "the posting connection's busy for the create is taken down"
+    );
 
     // A change sent by a client with no connection of its own, as the
     // command line is, raises its status for everybody watching.
@@ -1809,10 +1814,10 @@ async fn rest_create_session_answers_its_record_and_scopes_status() {
 }
 
 /// A create still running answers `202` with its record at once, a retry under
-/// the same `Idempotency-Key` answers that same record while it runs, and the
-/// create's FINAL arrives on the events socket under the record's id. The tone
-/// is pinned on the same frame so the busy emitted during dispatch cannot
-/// satisfy the assertion.
+/// the same `Idempotency-Key` answers that same record while it runs, and when it
+/// ends its busy is taken down on the events socket under the record's id and the
+/// record ends succeeded. The clearing frame is pinned to that id so the busy
+/// emitted during dispatch cannot satisfy the assertion.
 ///
 /// The create is an ordinary, valid one parked on a FIFO its startup command
 /// reads, which runs before the session is announced, so it is provably still
@@ -1841,13 +1846,10 @@ async fn rest_create_session_running_answers_its_record_and_a_retry_the_same_one
     // so a socket opened afterwards could miss the operation entirely.
     let (mut ws, conn_id) = connect_events(addr).await;
 
-    // The copy notes the paths of dux's own state in this folder it leaves behind, which
-    // makes the web hear the final of a create it would otherwise leave to the new row.
     let body = serde_json::json!({
         "kind": "new",
         "project_id": "p1",
         "name": "deferred",
-        "copy_uncommitted_changes": true,
     });
     let started = std::time::Instant::now();
     let op_id = running_create(addr, &conn_id, "/api/v1/sessions", Some("gated-1"), &body).await;
@@ -1864,14 +1866,15 @@ async fn rest_create_session_running_answers_its_record_and_a_retry_the_same_one
 
     release_gate(gate_path).await;
     assert!(
-        saw_status_with(
-            &mut ws,
-            &[&format!("\"key\":\"{op_id}\""), "\"tone\":\"info\""],
-            Duration::from_secs(8),
-        )
-        .await,
-        "the create's final must arrive under the id the 202 handed out"
+        wait_for_frame_text(&mut ws, Duration::from_secs(8), |frame| {
+            frame["event"] == "status_cleared" && frame["key"] == op_id.as_str()
+        })
+        .await
+        .is_some(),
+        "the create's busy must be taken down under the id the 202 handed out"
     );
+    let record = operation_outcome(addr, &op_id).await;
+    assert_eq!(record["state"], "succeeded", "{record}");
 }
 
 /// A create whose worker FAILS is answered at once with its record, and that
@@ -2075,7 +2078,7 @@ async fn rest_create_session_that_copies_from_a_diverged_project_starts_from_the
     assert_eq!(
         record["message"].as_str().unwrap(),
         "Created claude agent \"with-changes\" in project \"p1-name\". The new worktree is ready in a fresh session. \
-         The agent started from the local \"main\" because the project checkout's uncommitted changes were copied into it, and as \"main\" has 1 commit that origin lacks and origin has 1 commit that \"main\" lacks, the agent is behind origin. \
+         The agent started from the local \"main\" so that the project checkout's uncommitted changes could be copied into it, and as \"main\" has 1 commit that origin lacks and origin has 1 commit that \"main\" lacks, the agent is behind origin. \
          To bring in origin's commits, open a terminal on the agent and merge or rebase its branch."
     );
     let folder = agent_folder(tmp.path(), "with-changes");
@@ -2084,6 +2087,36 @@ async fn rest_create_session_that_copies_from_a_diverged_project_starts_from_the
     assert_eq!(
         std::fs::read_to_string(folder.join("mine.txt")).unwrap(),
         "uncommitted\n"
+    );
+}
+
+/// A create that does not pull starts from the local branch anyway, so the dialog has no
+/// warning to give however far the branch and origin have moved apart.
+#[tokio::test]
+async fn the_new_agent_outlook_has_no_warning_when_creates_do_not_pull() {
+    let origin = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (origin_path, other_path) = (origin.path().to_path_buf(), other.path().to_path_buf());
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, root| {
+        diverge_project(engine, root, &origin_path, &other_path);
+        engine.config.defaults.pull_before_creating_agent_by_default = false;
+    })
+    .await;
+
+    let outlook: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/api/v1/projects/p1/new-agent-outlook"
+        ))
+        .send()
+        .await
+        .expect("GET outlook")
+        .json()
+        .await
+        .expect("outlook body");
+    assert_eq!(
+        outlook,
+        serde_json::json!({"copy_changes_warning": null}),
+        "{outlook}"
     );
 }
 

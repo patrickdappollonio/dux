@@ -1272,11 +1272,11 @@ impl CreatePlanContext<'_> {
                             project.path
                         ));
                         self.creation_notes.push(crate::status_text![
-                            "Warning: could not pull ",
+                            "Warning: dux did not pull ",
                             q(leading_branch),
-                            format!(
-                                " from origin: {err}. The agent starts from the local branch state."
-                            )
+                            " from origin, because the update would remove or replace a path in ",
+                            n(crate::home_path::shorten_home(repo_path)),
+                            " that a running agent, a terminal or a nested worktree occupies, so the agent starts from the local branch as it is. Stop or move what runs there, then pull the project yourself; the path in the way is in dux.log."
                         ]);
                     }
                     Err(git::PullFailure::FastForward(err)) => {
@@ -1321,9 +1321,9 @@ impl CreatePlanContext<'_> {
         uncommitted: UncommittedCopy,
     ) -> Option<String> {
         if uncommitted == UncommittedCopy::CopyIntoAgent {
-            match git::uncommitted_file_count(Path::new(&project.path)) {
-                Ok(0) => {}
-                Ok(_) => {
+            match git::uncommitted_changes_to_copy(Path::new(&project.path)) {
+                Ok(false) => {}
+                Ok(true) => {
                     logger::info(&format!(
                         "pre-create pull for {}: {leading_branch} and origin diverged, and the agent starts from {leading_branch} so the uncommitted changes can be copied",
                         project.path
@@ -3727,22 +3727,28 @@ fn project_copy(
     })
 }
 
+/// `1 commit` or `N commits`.
+fn commit_count(count: u32) -> String {
+    if count == 1 {
+        "1 commit".to_string()
+    } else {
+        format!("{count} commits")
+    }
+}
+
 /// The notice for an agent started from origin's latest because the local branch and
 /// origin each hold commits the other lacks.
 fn diverged_start_notice(
     branch: &str,
     divergence: &git::Divergence,
 ) -> crate::status_text::StatusText {
-    let commits = |count: u32| if count == 1 { " commit" } else { " commits" };
     crate::status_text![
         q(branch),
-        " has ",
-        n(divergence.local_only),
-        commits(divergence.local_only),
-        " that origin lacks and origin has ",
-        n(divergence.origin_only),
-        commits(divergence.origin_only),
-        " that ",
+        format!(
+            " has {} that origin lacks and origin has {} that ",
+            commit_count(divergence.local_only),
+            commit_count(divergence.origin_only)
+        ),
         q(branch),
         " lacks, so the agent started from origin's latest and ",
         q(branch),
@@ -3753,19 +3759,12 @@ fn diverged_start_notice(
 /// `"<branch>" has N commits that origin lacks and origin has M commits that "<branch>"
 /// lacks`, the counts as words and the branch as a chip.
 fn divergence_counts(branch: &str, divergence: &git::Divergence) -> Prose {
-    let commits = |count: u32| {
-        if count == 1 {
-            "1 commit".to_string()
-        } else {
-            format!("{count} commits")
-        }
-    };
     Prose::new()
         .quoted(branch)
         .text(format!(
             " has {} that origin lacks and origin has {} that ",
-            commits(divergence.local_only),
-            commits(divergence.origin_only)
+            commit_count(divergence.local_only),
+            commit_count(divergence.origin_only)
         ))
         .quoted(branch)
         .text(" lacks")
@@ -3780,7 +3779,7 @@ fn local_start_for_copy_notice(
     Prose::new()
         .text("The agent started from the local ")
         .quoted(branch)
-        .text(" because the project checkout's uncommitted changes were copied into it, and as ")
+        .text(" so that the project checkout's uncommitted changes could be copied into it, and as ")
         .then(divergence_counts(branch, divergence))
         .text(", the agent is behind origin. To bring in origin's commits, open a terminal on the agent and merge or rebase its branch.")
         .into()
@@ -3803,9 +3802,9 @@ pub fn copy_start_warning(repo_path: &Path, leading_branch: &str) -> Option<Pros
             return None;
         }
     };
-    match git::uncommitted_file_count(repo_path) {
-        Ok(0) => None,
-        Ok(_) => Some(
+    match git::uncommitted_changes_to_copy(repo_path) {
+        Ok(false) => None,
+        Ok(true) => Some(
             Prose::new()
                 .text("The agent will start from the local ")
                 .quoted(leading_branch)
@@ -7915,7 +7914,7 @@ mod tests {
         let status = run.status_message.unwrap();
         assert!(
             status.contains(
-                "The agent started from the local \"main\" because the project checkout's uncommitted changes were copied into it, and as \"main\" has 1 commit that origin lacks and origin has 2 commits that \"main\" lacks, the agent is behind origin."
+                "The agent started from the local \"main\" so that the project checkout's uncommitted changes could be copied into it, and as \"main\" has 1 commit that origin lacks and origin has 2 commits that \"main\" lacks, the agent is behind origin."
             ),
             "{status}"
         );
@@ -7930,6 +7929,36 @@ mod tests {
     #[test]
     fn a_diverged_start_with_nothing_uncommitted_says_nothing_of_copying() {
         let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+
+        let run = drive_create_job_run(
+            repo.path(),
+            new_project_request(
+                repo.path(),
+                PreCreatePull::PullFirst,
+                UncommittedCopy::CopyIntoAgent,
+            ),
+        );
+
+        assert!(run.failure.is_none(), "{:?}", run.failure);
+        let worktree = PathBuf::from(run.session.unwrap().directory());
+        assert_eq!(
+            git_stdout(&worktree, &["rev-parse", "HEAD"]),
+            git_stdout(repo.path(), &["rev-parse", "refs/remotes/origin/main"])
+        );
+        let status = run.status_message.unwrap();
+        assert!(
+            status.contains("started from origin's latest") && !status.contains("copied"),
+            "{status}"
+        );
+    }
+
+    /// A change the copy never carries, a dirty submodule, does not hold the agent on the
+    /// local branch, and the create does not claim a copy.
+    #[test]
+    fn a_diverged_start_with_only_a_dirty_submodule_starts_from_origin() {
+        let repo = init_test_repo();
+        crate::git::test_support::add_dirty_submodule(repo.path());
         let _bare = diverge_from_origin(repo.path());
 
         let run = drive_create_job_run(
@@ -8141,6 +8170,29 @@ mod tests {
         );
     }
 
+    /// Only the branch is a chip; the counts are plain words.
+    #[test]
+    fn the_diverged_notice_draws_only_the_branch_as_a_chip() {
+        let notice = diverged_start_notice(
+            "main",
+            &git::Divergence {
+                origin_tip: "0".repeat(40),
+                local_only: 3,
+                origin_only: 12,
+            },
+        );
+        let chips: Vec<&str> = notice
+            .segments()
+            .expect("the notice is built from segments")
+            .iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(chips, ["main", "main", "main"]);
+    }
+
     /// The pull before a create refuses to let git delete another project's repository
     /// standing where the incoming commit tracks a file; the create still goes ahead and says so.
     #[test]
@@ -8230,11 +8282,17 @@ mod tests {
             "the agent starts from the old HEAD"
         );
         let status = run.status_message.unwrap();
+        let checkout = crate::home_path::shorten_home(repo.path());
+        let sentence = format!(
+            "Warning: dux did not pull \"main\" from origin, because the update would remove or replace a path in {checkout} that a running agent, a terminal or a nested worktree occupies, so the agent starts from the local branch as it is. Stop or move what runs there, then pull the project yourself; the path in the way is in dux.log."
+        );
         assert!(
-            status.contains("could not pull")
-                && status.contains("project \"other\"")
-                && status.contains("starts from the local branch state"),
-            "the create says the pull was refused, why, and where it started: {status}"
+            status.contains(&sentence),
+            "the create says in one sentence that the pull was refused and what to do: {status}"
+        );
+        assert!(
+            !status.contains("dux did not pull: ") && !status.contains("Nothing in"),
+            "dux's refusal text is not pasted into the status: {status}"
         );
     }
 

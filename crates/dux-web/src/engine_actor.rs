@@ -448,6 +448,9 @@ pub(crate) enum EngineRequest {
     /// The directory the add-project picker opens at, from `defaults.start_directory`
     /// in the live config; the listing runs off-thread in the browse handler.
     BrowseStartDir(oneshot::Sender<String>),
+    /// Whether a create from the dialog fetches the leading branch first, from
+    /// `defaults.pull_before_creating_agent_by_default` in the live config.
+    PullBeforeCreate(oneshot::Sender<bool>),
     /// What the New standalone agent picker's project shortcuts are built from: the
     /// projects and every agent's directory.
     StandaloneShortcutInputs(oneshot::Sender<dux_core::standalone_shortcuts::ShortcutInputs>),
@@ -2353,6 +2356,12 @@ impl EngineHandle {
         self.question(EngineRequest::EditorDefault(tx), rx).await
     }
 
+    /// Whether a create from the dialog fetches the leading branch first.
+    pub(crate) async fn pull_before_create(&self) -> Result<bool, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(EngineRequest::PullBeforeCreate(tx), rx).await
+    }
+
     /// The directory the add-project picker should open at.
     pub(crate) async fn browse_start_dir(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
@@ -2749,6 +2758,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::ProjectStartupLogContext(..)
         | EngineRequest::EditorDefault(..)
         | EngineRequest::BrowseStartDir(..)
+        | EngineRequest::PullBeforeCreate(..)
         | EngineRequest::StandaloneShortcutInputs(..)
 
         // Attach to an already-running PTY, or push bytes at one: neither adds,
@@ -4591,6 +4601,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::NextChangesRev(..)
         | EngineRequest::EditorDefault(..)
         | EngineRequest::BrowseStartDir(..)
+        | EngineRequest::PullBeforeCreate(..)
         | EngineRequest::StandaloneShortcutInputs(..)
         | EngineRequest::RefreshChangedFiles(..)
         | EngineRequest::ProjectWorktreeInputs(..)
@@ -5336,6 +5347,10 @@ fn handle_request(
         }
         EngineRequest::EditorDefault(reply) => answer(reply, engine.config.editor.default.clone()),
         EngineRequest::BrowseStartDir(reply) => answer(reply, browse_start_dir(engine)),
+        EngineRequest::PullBeforeCreate(reply) => answer(
+            reply,
+            engine.config.defaults.pull_before_creating_agent_by_default,
+        ),
         EngineRequest::StandaloneShortcutInputs(reply) => {
             answer(reply, engine.standalone_shortcut_inputs());
         }
@@ -11808,6 +11823,11 @@ mod tests {
             (
                 "BrowseStartDir",
                 EngineRequest::BrowseStartDir(dead_reply()),
+                false,
+            ),
+            (
+                "PullBeforeCreate",
+                EngineRequest::PullBeforeCreate(dead_reply()),
                 false,
             ),
             (

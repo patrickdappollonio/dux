@@ -119,6 +119,29 @@ describe("CreateAgentDialog", () => {
     expect(screen.queryByText(/The agent will start from the local/)).toBeNull()
   })
 
+  it("does not warn of a start from the local branch once the create attaches to an existing branch", async () => {
+    const warning = [
+      "The agent will start from the local ",
+      { name: "main", quoted: true },
+      ", behind origin.",
+    ]
+    seed(
+      { kind: "new", projectId: "p1" },
+      {
+        createAgentCopyChanges: true,
+        createAgentCopyWarning: warning,
+        existingBranchTarget: {
+          projectId: "p1",
+          name: "feature",
+          copyChanges: true,
+          location: "local",
+        },
+      } as Partial<DuxState>,
+    )
+    render(<CreateAgentDialog />)
+    expect(screen.queryByText(/The agent will start from the local/)).toBeNull()
+  })
+
   it("requires a branch name when forking", async () => {
     seed({ kind: "fork", sessionId: "s1" })
     render(<CreateAgentDialog />)
