@@ -576,7 +576,7 @@ pub(super) mod tests {
     fn the_startup_log_modal_is_a_picker() {
         let logs = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "demo".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),
@@ -929,7 +929,7 @@ pub(super) mod tests {
                 "StartupCommandLogs",
                 PromptState::StartupCommandLogs(StartupCommandLogPrompt {
                     return_to: None,
-                    scope_label: "my cool project".to_string(),
+                    scope_label: dux_core::prose::Prose::new().text("my cool project"),
                     entries: Vec::new(),
                     selected: 0,
                     filter: TextInput::new(),

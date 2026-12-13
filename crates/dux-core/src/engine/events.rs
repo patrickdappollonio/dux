@@ -368,7 +368,7 @@ pub enum EventReaction {
     /// load's keyed status and opens nothing.
     StartupLogsArrived {
         /// Whose startup command runs were listed.
-        scope_label: String,
+        scope_label: crate::prose::Prose,
         /// The runs, newest first, with the newest one's contents.
         listing: StartupCommandLogListing,
     },
@@ -5876,9 +5876,12 @@ impl Engine {
                     scope_label,
                     listing,
                 },
-                Err(err) => EventReaction::Status(StatusUpdate::error(format!(
-                    "Could not read startup command logs for {scope_label}: {err}"
-                ))),
+                Err(err) => EventReaction::Status(StatusUpdate::error(crate::status_text![
+                    "Could not read startup command logs for ",
+                    scope_label,
+                    ": ",
+                    err,
+                ])),
             },
             WorkerEvent::StartupCommandLogContentLoaded { path, result } => {
                 EventReaction::StartupLogContentArrived { path, result }
@@ -8501,6 +8504,39 @@ mod tests {
                 .iter()
                 .any(|r| matches!(r, EventReaction::Status(_)))
         );
+    }
+
+    #[test]
+    fn a_failed_startup_log_read_names_the_agent_and_the_project_as_chips() {
+        let (mut engine, _tmp) = test_engine();
+        let scope_label = crate::prose::Prose::new()
+            .text("agent ")
+            .name("feat/login")
+            .text(" in project ")
+            .name("shop");
+
+        let reaction = engine.process_worker_event(WorkerEvent::StartupCommandLogsLoaded {
+            scope_label,
+            result: Err("disk gone".to_string()),
+        });
+
+        let EventReaction::Status(update) = reaction else {
+            panic!("a failed read is a status");
+        };
+        assert_eq!(
+            update.message,
+            "Could not read startup command logs for agent feat/login in project shop: disk gone"
+        );
+        let names: Vec<_> = update
+            .segments
+            .expect("built from parts")
+            .into_iter()
+            .filter_map(|segment| match segment {
+                ProseSegment::Name { name, .. } => Some(name),
+                ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, ["feat/login", "shop"]);
     }
 
     #[test]

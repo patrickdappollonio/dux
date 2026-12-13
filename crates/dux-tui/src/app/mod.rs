@@ -1954,7 +1954,7 @@ impl StartupCommandLogFocus {
 
 #[derive(Clone, Debug)]
 pub(crate) struct StartupCommandLogPrompt {
-    pub(crate) scope_label: String,
+    pub(crate) scope_label: dux_core::prose::Prose,
     pub(crate) entries: Vec<crate::startup::StartupCommandLogEntry>,
     pub(crate) selected: usize,
     pub(crate) filter: TextInput,
@@ -1976,7 +1976,7 @@ pub(crate) struct StartupCommandLogPrompt {
 
 #[derive(Clone, Debug)]
 pub(crate) struct StartupLogViewer {
-    pub(crate) scope_label: String,
+    pub(crate) scope_label: dux_core::prose::Prose,
     pub(crate) path: Option<PathBuf>,
     pub(crate) display_name: String,
     pub(crate) content: String,

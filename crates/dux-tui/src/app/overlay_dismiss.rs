@@ -1324,7 +1324,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "demo".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),

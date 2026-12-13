@@ -370,7 +370,7 @@ fn every_surface(bindings: fn() -> RuntimeBindings, width: u16, height: u16) -> 
         let mut app = fresh();
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project demo".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: (0..200)

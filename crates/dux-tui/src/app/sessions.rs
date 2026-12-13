@@ -4297,12 +4297,11 @@ impl App {
                 .expect("filtered to agents with a project")
                 .to_string();
             (
-                // quote-ok: the label is a plain string that reaches dux-core's startup-log status through `WorkerEvent::StartupCommandLogsLoaded` and titles the log picker, so its names cannot be chips from here.
-                format!(
-                    "agent \"{}\" in project \"{}\"",
-                    session.display_label(),
-                    project_name
-                ),
+                Prose::new()
+                    .text("agent ")
+                    .name(session.display_label())
+                    .text(" in project ")
+                    .name(project_name),
                 crate::startup::StartupCommandLogScope::Agent {
                     project_id,
                     session_id: session.id,
@@ -4320,9 +4319,8 @@ impl App {
 
     /// Load the startup-command logs of every agent in `project`.
     pub(crate) fn open_project_startup_command_logs(&mut self, project: &Project) {
-        // quote-ok: the label is a plain string that reaches dux-core's startup-log status through `WorkerEvent::StartupCommandLogsLoaded` and titles the log picker, so its names cannot be chips from here.
         self.spawn_startup_command_log_load(
-            format!("project \"{}\"", project.name),
+            Prose::new().text("project ").name(&project.name),
             crate::startup::StartupCommandLogScope::Project {
                 project_id: project.id.clone(),
             },
@@ -4500,7 +4498,7 @@ impl App {
 
     fn spawn_startup_command_log_load(
         &mut self,
-        scope_label: String,
+        scope_label: Prose,
         scope: crate::startup::StartupCommandLogScope,
     ) {
         let paths = self.engine.paths.clone();
@@ -4509,30 +4507,41 @@ impl App {
         // separate event and the domain event only opens the overlay.
         let success_label = scope_label.clone();
         let failure_label = scope_label.clone();
-        let op = dux_core::engine::status_op(format!(
-            "Opening startup command logs for {scope_label}..."
-        ))
+        let op = dux_core::engine::status_op(dux_core::status_text![
+            "Opening startup command logs for ",
+            scope_label.clone(),
+            "...",
+        ])
         // A scope that never ran its startup command is a success with nothing to
         // show, not an "Opened" line over a surface that never opened.
         .on_success(move |listing: &crate::startup::StartupCommandLogListing| {
             if listing.entries.is_empty() {
-                dux_core::engine::Final::info(format!(
-                    "No startup command logs recorded for {success_label} yet."
-                ))
+                dux_core::engine::Final::info(dux_core::status_text![
+                    "No startup command logs recorded for ",
+                    success_label.clone(),
+                    " yet.",
+                ])
             } else {
                 // Quiet on the terminal UI: a full view opens and lists the runs
                 // itself, which is the big and unmistakable change.
-                dux_core::engine::Final::info(format!(
-                    "Opened {} startup command log run(s) for {success_label}.",
-                    listing.entries.len()
-                ))
+                dux_core::engine::Final::info(dux_core::status_text![
+                    format!(
+                        "Opened {} startup command log run(s) for ",
+                        listing.entries.len()
+                    ),
+                    success_label.clone(),
+                    ".",
+                ])
                 .quiet_on(dux_core::statusline::QuietSurfaces::TUI)
             }
         })
         .on_failure(move |err: &String| {
-            dux_core::engine::Final::error(format!(
-                "Could not read startup command logs for {failure_label}: {err}"
-            ))
+            dux_core::engine::Final::error(dux_core::status_text![
+                "Could not read startup command logs for ",
+                failure_label.clone(),
+                ": ",
+                err,
+            ])
         });
         let pending = self.engine.begin_status_op(&op);
         let panic_final = status_op_panic_final(
@@ -14551,7 +14560,7 @@ mod tests {
         assert_back_on_the_action_list(&app, "the list while the logs are read");
         // The logs land the way the reader's worker delivers them.
         app.apply_reaction(dux_core::engine::EventReaction::StartupLogsArrived {
-            scope_label: "project \"repo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("repo"),
             listing: crate::startup::StartupCommandLogListing {
                 entries: vec![crate::startup::StartupCommandLogEntry {
                     path: PathBuf::from("/nonexistent/run.log"),
@@ -18981,7 +18990,7 @@ mod tests {
     fn the_open_actions_still_resolve_the_viewers_path_when_no_picker_is_open() {
         let mut app = test_app(default_bindings());
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: Some(PathBuf::from("/tmp/viewer.log")),
             display_name: "viewer.log".to_string(),
             content: String::new(),
@@ -19049,6 +19058,15 @@ mod tests {
             app.status.message().contains("No startup command"),
             "the empty case is reported, not silent: {:?}",
             app.status.message()
+        );
+        let session = app.selected_session().expect("selected agent").clone();
+        assert_eq!(
+            crate::app::test_support::status_chip_names(&app, "the empty case"),
+            [
+                session.display_label(),
+                app.engine.project_name_for_session(&session)
+            ],
+            "the agent and the project are chips"
         );
     }
 

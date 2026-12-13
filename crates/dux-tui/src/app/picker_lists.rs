@@ -696,7 +696,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
             let logs = |labels: &[String]| {
                 PromptState::StartupCommandLogs(StartupCommandLogPrompt {
                     return_to: None,
-                    scope_label: "project".to_string(),
+                    scope_label: dux_core::prose::Prose::new().text("project"),
                     entries: labels
                         .iter()
                         .map(|label| crate::startup::StartupCommandLogEntry {

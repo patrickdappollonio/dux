@@ -1579,7 +1579,7 @@ impl App {
 
     fn apply_startup_logs_arrived(
         &mut self,
-        scope_label: String,
+        scope_label: dux_core::prose::Prose,
         listing: dux_core::startup::StartupCommandLogListing,
     ) {
         self.input_target = InputTarget::None;

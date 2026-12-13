@@ -756,7 +756,7 @@ fn the_startup_log_picker_draws_and_wraps_wide_glyphs_by_their_width() {
     let content = WIDE_LOG.repeat(4);
     app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
         return_to: None,
-        scope_label: "demo".to_string(),
+        scope_label: dux_core::prose::Prose::new().text("demo"),
         entries: Vec::new(),
         selected: 0,
         filter: TextInput::new(),
@@ -783,7 +783,7 @@ fn the_startup_log_viewer_draws_and_wraps_wide_glyphs_by_their_width() {
     let mut app = test_app(default_bindings());
     let content = WIDE_LOG.repeat(4);
     app.startup_log_viewer = Some(StartupLogViewer {
-        scope_label: "demo".to_string(),
+        scope_label: dux_core::prose::Prose::new().text("demo"),
         path: None,
         display_name: "run".to_string(),
         content: content.clone(),

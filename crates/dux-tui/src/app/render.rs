@@ -12333,9 +12333,11 @@ impl App {
         self.clear_overlay_area(frame, area);
         let bottom_spans = self.startup_logs_footer(area.width.saturating_sub(2));
 
-        let title = format!("Startup Command Logs - {}", prompt.scope_label);
+        let title = dux_core::prose::Prose::new()
+            .text("Startup Command Logs - ")
+            .then(prompt.scope_label.clone());
         let block = self
-            .themed_overlay_block(&title)
+            .themed_overlay_block_prose(&title)
             .title_bottom(bottom_spans)
             .border_style(Style::default().fg(self.theme.overlay_border));
         let inner = block.inner(area);
@@ -14619,16 +14621,24 @@ impl App {
         let area = centered_rect(96, 94, frame.area());
         self.paint_modal_surface(frame, area, self.theme.app_bg);
 
+        let title_style = self.theme.title_style(FocusState::Focused);
         let title = self.startup_log_viewer.as_ref().map_or_else(
-            || " Startup command log ".to_string(),
+            || Line::from(Span::styled(" Startup command log ", title_style)),
             |viewer| {
-                format!(
-                    " Startup command log · {} · {} ",
-                    viewer.scope_label, viewer.display_name
-                )
+                let mut spans = vec![Span::styled(" Startup command log · ", title_style)];
+                spans.extend(super::components::name_chip::prose_spans(
+                    &viewer.scope_label,
+                    title_style,
+                    &self.theme,
+                ));
+                spans.push(Span::styled(
+                    format!(" · {} ", viewer.display_name),
+                    title_style,
+                ));
+                Line::from(spans)
             },
         );
-        let outer_block = self.themed_block(&title, FocusState::Focused);
+        let outer_block = self.themed_block_line(title, FocusState::Focused);
         let inner = outer_block.inner(area);
         outer_block.render(area, frame.buffer_mut());
         if inner.height < 2 || inner.width < 4 {
@@ -28037,7 +28047,7 @@ mod tests {
             .join("\n");
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project my-proj".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project my-proj"),
             path: None,
             display_name: "startup.log".to_string(),
             content,
@@ -28231,7 +28241,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: "one\ntwo\nthree".to_string(),
@@ -28271,7 +28281,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "my-proj".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("my-proj"),
             entries: vec![dux_core::startup::StartupCommandLogEntry {
                 path: std::path::PathBuf::from("/tmp/startup.log"),
                 display_name: "startup.log".to_string(),
@@ -28343,7 +28353,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: content.clone(),
@@ -28415,7 +28425,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.fullscreen_overlay = FullscreenOverlay::StartupLog;
         app.startup_log_viewer = Some(StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: content.to_string(),
@@ -28479,7 +28489,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "my-proj".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("my-proj"),
             entries: vec![dux_core::startup::StartupCommandLogEntry {
                 path: std::path::PathBuf::from("/tmp/startup.log"),
                 display_name: "startup.log".to_string(),
@@ -28792,7 +28802,7 @@ mod tests {
             .join("\n");
         app.prompt = PromptState::StartupCommandLogs(crate::app::StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "my-proj".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("my-proj"),
             entries: vec![dux_core::startup::StartupCommandLogEntry {
                 path: std::path::PathBuf::from("/tmp/startup.log"),
                 display_name: "startup.log".to_string(),
@@ -29510,7 +29520,7 @@ mod tests {
         let log_prompt = |searching: bool| {
             PromptState::StartupCommandLogs(StartupCommandLogPrompt {
                 return_to: None,
-                scope_label: "demo".to_string(),
+                scope_label: dux_core::prose::Prose::new().text("demo"),
                 entries: Vec::new(),
                 selected: 0,
                 // A non-empty filter keeps the box on screen while NOT

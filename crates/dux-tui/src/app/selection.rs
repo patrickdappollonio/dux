@@ -892,7 +892,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.clipboard = Clipboard::from_fn(record);
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: "first line\nsecond line".to_string(),
@@ -1004,7 +1004,7 @@ mod tests {
         app.clipboard = Clipboard::from_fn(record);
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),
@@ -1072,7 +1072,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.clipboard = Clipboard::from_fn(record);
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: (0..40)
@@ -1183,7 +1183,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.clipboard = Clipboard::from_fn(record);
         app.startup_log_viewer = Some(crate::app::StartupLogViewer {
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             path: None,
             display_name: "startup.log".to_string(),
             content: long_startup_log("log line"),
@@ -1223,7 +1223,7 @@ mod tests {
         app.clipboard = Clipboard::from_fn(record);
         app.prompt = PromptState::StartupCommandLogs(StartupCommandLogPrompt {
             return_to: None,
-            scope_label: "project \"demo\"".to_string(),
+            scope_label: dux_core::prose::Prose::new().text("project ").name("demo"),
             entries: Vec::new(),
             selected: 0,
             filter: TextInput::new(),

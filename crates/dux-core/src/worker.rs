@@ -1021,7 +1021,7 @@ pub enum WorkerEvent {
     /// (newest first) plus the newest run's contents, which the picker shows.
     StartupCommandLogsLoaded {
         /// Whose startup command runs were listed.
-        scope_label: String,
+        scope_label: crate::prose::Prose,
         /// The listing, or why it could not be read.
         result: Result<crate::startup::StartupCommandLogListing, String>,
     },

@@ -1427,7 +1427,7 @@ pub(crate) fn install_resource_monitor_overlay(app: &mut App, items: usize) {
 pub(crate) fn startup_command_logs_prompt() -> StartupCommandLogPrompt {
     StartupCommandLogPrompt {
         return_to: None,
-        scope_label: "demo".to_string(),
+        scope_label: dux_core::prose::Prose::new().text("demo"),
         entries: vec![
             crate::startup::StartupCommandLogEntry {
                 path: PathBuf::from("/tmp/startup-command.log"),
