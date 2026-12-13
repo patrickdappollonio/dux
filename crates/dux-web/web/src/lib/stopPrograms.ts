@@ -10,6 +10,10 @@ export interface NamedProgram {
   /** A decimal string: the value outgrows a JavaScript number. Sent back as is. */
   start_time: string
   command: string
+  /** The session it runs in: its leader's pid. */
+  session: number
+  /** When that session's leader started, written as `start_time` is. Sent back as is. */
+  session_start: string
   under?: ProseSegment[]
 }
 
@@ -36,11 +40,16 @@ function isSegment(value: unknown): value is ProseSegment {
 
 function isProgram(value: unknown): value is NamedProgram {
   if (typeof value !== "object" || value === null) return false
-  const { pid, start_time, command, under } = value as Record<string, unknown>
+  const { pid, start_time, command, session, session_start, under } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof pid === "number" &&
     typeof start_time === "string" &&
     typeof command === "string" &&
+    typeof session === "number" &&
+    typeof session_start === "string" &&
     (under === undefined || (Array.isArray(under) && under.every(isSegment)))
   )
 }
@@ -68,4 +77,10 @@ export function readStopProgramsAsk(ask: unknown): StopProgramsAsk | null {
     target: { project_id, folder, delete_branch, programs },
     question,
   }
+}
+
+/** The cleared-status key every browser hears when the question about the
+ * programs in `folder` is settled (mirrors `dux_core::folder_programs::settled_key`). */
+export function stopProgramsSettledKey(folder: string): string {
+  return `stop-programs-settled:${folder}`
 }

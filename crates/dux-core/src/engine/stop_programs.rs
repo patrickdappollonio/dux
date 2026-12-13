@@ -52,6 +52,7 @@ impl Engine {
             Some(RemovalAdmission::Admitted(ticket)) => ticket,
         };
         let grace = crate::config::stop_programs_grace(self.config.stop_programs_wait_seconds);
+        let registry = self.process_registry.clone();
         let stopped_names: Vec<String> = target
             .programs
             .iter()
@@ -66,7 +67,7 @@ impl Engine {
                 failed_final(&failure_folder, failure)
             });
         let reaction = self.spawn_status_op(op, move || {
-            crate::folder_programs::stop_named(&target, grace)
+            crate::folder_programs::stop_named(&target, grace, &registry)
                 .map_err(StopAndRemoveFailure::Stop)?;
             ticket.run().map_err(StopAndRemoveFailure::Removal)
         });
@@ -79,9 +80,44 @@ impl Engine {
     }
 
     /// The person chose to keep the worktree: nothing is stopped or deleted,
-    /// and the answer says so.
-    pub fn keep_worktree_with_programs(&self, folder: &str) -> StatusUpdate {
-        StatusUpdate::info(crate::folder_programs::kept(folder))
+    /// every surface closes the question, and a keyed busy ends on a final
+    /// that says the worktree was kept, or that it is already gone.
+    pub fn keep_worktree_with_programs(&mut self, folder: &str) -> StatusUpdate {
+        self.settle_stop_programs(folder);
+        let shown = crate::home_path::shorten_home(Path::new(folder));
+        let kept_folder = folder.to_string();
+        let gone_shown = shown.clone();
+        let op = status_op(crate::status_text![
+            "Keeping the worktree at ",
+            n(shown),
+            "\u{2026}"
+        ])
+        .on_success(move |(): &()| Final::info(crate::folder_programs::kept(&kept_folder)))
+        .on_failure(move |(): &()| {
+            Final::info(crate::status_text![
+                "The worktree at ",
+                n(gone_shown),
+                " is already gone, so there was nothing to keep, and no program was stopped."
+            ])
+        });
+        let folder = PathBuf::from(folder);
+        match self.spawn_status_op(op, move || if folder.exists() { Ok(()) } else { Err(()) }) {
+            EventReaction::Status(update) => update,
+            other => {
+                crate::logger::warn(&format!("keeping a worktree answered {other:?}"));
+                StatusUpdate::error("dux could not start keeping the worktree.")
+            }
+        }
+    }
+
+    /// Tell every surface the question about the programs in `folder` is
+    /// settled, so none keeps asking it.
+    pub(crate) fn settle_stop_programs(&self, folder: &str) {
+        let _ = self
+            .worker_tx
+            .send(crate::worker::WorkerEvent::StopProgramsSettled {
+                folder: folder.to_string(),
+            });
     }
 }
 

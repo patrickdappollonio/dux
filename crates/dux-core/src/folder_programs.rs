@@ -21,6 +21,9 @@ pub struct FolderProgram {
     pub start_time: u64,
     /// The process's name.
     pub command: String,
+    /// The session dux started it in, which ties it to the agent tab or
+    /// terminal it runs under.
+    pub session: crate::process_sessions::ProcessSession,
     /// What dux started it under ("agent `x`", "project terminal `y`").
     pub under: Option<Prose>,
 }
@@ -36,9 +39,32 @@ pub struct NamedProgram {
     pub start_time: u64,
     /// The process's name.
     pub command: String,
+    /// The session it runs in: its leader's pid.
+    pub session: u32,
+    /// When the session's leader started, as `start_time` is written.
+    #[serde(with = "start_time_text")]
+    pub session_start: u64,
     /// What dux started it under, in parts; absent when dux does not know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<Vec<ProseSegment>>,
+}
+
+impl NamedProgram {
+    /// The session this names, in the boot the machine is in now.
+    pub(crate) fn process_session(&self) -> crate::process_sessions::ProcessSession {
+        crate::process_sessions::ProcessSession {
+            sid: self.session,
+            started_at: self.session_start,
+            boot: crate::process_sessions::current_boot(),
+        }
+    }
+
+    /// Whether `found` is the process this names, in the session it names.
+    fn is(&self, found: &FolderProgram) -> bool {
+        self.pid == found.pid
+            && self.start_time == found.start_time
+            && self.process_session() == found.session
+    }
 }
 
 impl From<&FolderProgram> for NamedProgram {
@@ -47,6 +73,8 @@ impl From<&FolderProgram> for NamedProgram {
             pid: program.pid,
             start_time: program.start_time,
             command: program.command.clone(),
+            session: program.session.sid,
+            session_start: program.session.started_at,
             under: program.under.clone().map(Prose::into_segments),
         }
     }
@@ -144,6 +172,13 @@ pub fn question(target: StopProgramsTarget) -> StatusText {
     })))
 }
 
+/// What every browser hears, as a cleared status key, when the question
+/// about the programs in `folder` is settled; `lib/stopPrograms.ts` builds
+/// the same key.
+pub fn settled_key(folder: &str) -> String {
+    format!("stop-programs-settled:{folder}")
+}
+
 /// The question in `text`, when it carries one.
 pub fn asked(text: &StatusText) -> Option<&StopProgramsAsk> {
     match text.ask() {
@@ -184,6 +219,9 @@ pub fn stopping(target: &StopProgramsTarget) -> StatusText {
 pub enum StopFailure {
     /// The process list could not be read, so nothing was signalled.
     Unreadable(String),
+    /// dux could not tell what stands in the folder now, for the reason given,
+    /// so nothing was signalled.
+    Unsure(Prose),
     /// These were still running after SIGTERM, the wait and SIGKILL, or could
     /// not be signalled at all.
     Survived(Vec<NamedProgram>),
@@ -201,6 +239,14 @@ pub fn stop_failed(folder: &str, failure: &StopFailure) -> StatusText {
                  nothing was stopped or deleted. Try again in a moment."
             )
         ],
+        StopFailure::Unsure(reason) => {
+            let mut text = crate::status_text!["Kept the worktree at ", n(shown), ": "];
+            text.push(StatusText::from(crate::engine::strip_trailing_period(
+                reason,
+            )));
+            text.push(", so nothing was stopped or deleted.");
+            text
+        }
         StopFailure::Survived(left) => {
             let mut text = crate::status_text!["Kept the worktree at ", n(shown), ": "];
             for (index, program) in left.iter().enumerate() {
@@ -228,57 +274,64 @@ pub fn stop_failed(folder: &str, failure: &StopFailure) -> StatusText {
     }
 }
 
-/// Stop exactly the programs `target` names, each only while it is the same
-/// process (pid and start time) and still stands in the folder or cannot be
-/// read: SIGTERM, up to `grace`, then SIGKILL. Blocking: worker threads only.
+/// Stop the programs `target` names that dux finds standing in the folder
+/// now, each only while it is the same process (pid and start time) in the
+/// same session: SIGTERM, up to `grace`, then SIGKILL. A named program dux
+/// does not find there is left alone. Blocking: worker threads only.
 ///
 /// # Errors
 ///
-/// Fails when the process list cannot be read, or when a named program is
-/// still running at the end.
-pub fn stop_named(target: &StopProgramsTarget, grace: Duration) -> Result<(), StopFailure> {
+/// Fails when the process list cannot be read, when dux cannot tell what
+/// stands in the folder, or when a program it signalled is still running at
+/// the end.
+pub fn stop_named(
+    target: &StopProgramsTarget,
+    grace: Duration,
+    registry: &crate::process_sessions::AgentProcessRegistry,
+) -> Result<(), StopFailure> {
+    let folder = Path::new(&target.folder);
     stop_named_with(
         target,
         grace,
+        &|| match registry.cwd_occupancy(folder, &[]) {
+            None => Ok(Vec::new()),
+            Some(crate::process_sessions::CwdOccupancy::Programs(programs)) => Ok(programs),
+            Some(crate::process_sessions::CwdOccupancy::Unsure(reason)) => {
+                Err(StopFailure::Unsure(reason))
+            }
+        },
         &crate::process_sessions::read_process_table_strict,
-        &crate::file_drop::process_cwds,
     )
 }
 
 pub(crate) fn stop_named_with(
     target: &StopProgramsTarget,
     grace: Duration,
+    find: &dyn Fn() -> Result<Vec<FolderProgram>, StopFailure>,
     read_table: &dyn Fn() -> Result<Vec<ProcRow>, String>,
-    cwds: &dyn Fn(&[u32]) -> crate::file_drop::CwdReport,
 ) -> Result<(), StopFailure> {
-    let table = read_table().map_err(StopFailure::Unreadable)?;
-    let named: Vec<ProcRow> = table
+    let found = find()?;
+    let named: Vec<&FolderProgram> = found
+        .iter()
+        .filter(|program| target.programs.iter().any(|named| named.is(program)))
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<ProcRow> = read_table()
+        .map_err(StopFailure::Unreadable)?
         .into_iter()
         .filter(|row| {
             !row.exited
-                && target
-                    .programs
+                && named
                     .iter()
                     .any(|program| program.pid == row.pid && program.start_time == row.start_time)
         })
         .collect();
-    let pids: Vec<u32> = named.iter().map(|row| row.pid).collect();
-    let report = cwds(&pids);
-    let folder = Path::new(&target.folder);
-    // One that has left the folder since it was named is no longer in the way.
-    let in_the_way: Vec<ProcRow> = named
-        .into_iter()
-        .filter(|row| {
-            report
-                .found
-                .get(&row.pid)
-                .is_none_or(|cwd| crate::worktree_ops::folder_contains(folder, cwd))
-        })
-        .collect();
-    if in_the_way.is_empty() {
+    if rows.is_empty() {
         return Ok(());
     }
-    let left = crate::process_sessions::end_exactly_with(&in_the_way, grace, read_table)
+    let left = crate::process_sessions::terminate_exactly_with(&rows, grace, read_table)
         .map_err(StopFailure::Unreadable)?;
     if left.is_empty() {
         return Ok(());

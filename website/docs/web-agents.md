@@ -624,13 +624,19 @@ When it cannot finish cleanly:
   terminal whose shell you `cd`'d into the worktree, or a helper another agent's CLI started
   there (OpenCode's shared background service does this), is never ended without asking.
   The agent is deleted, the worktree stays for now, and dux asks: it names each program,
-  its process id, and the agent or terminal it runs under. **Stop and delete** asks exactly
-  those programs to exit, waits up to `stop_programs_wait_seconds` in your `config.toml`
-  (5 seconds by default, `0` to force them at once), force-stops any still running, and
-  then removes the worktree, with its branch when your delete asked for that. The button
-  spins until it is done. **Keep the worktree** stops nothing and leaves it for the
-  worktree manager. A program that survives even the forced stop keeps the worktree, and
-  dux names it so you can stop it yourself.
+  its process id, and the agent or terminal it runs under; a shell you `cd`'d there and
+  the program it is running are named as two. **Stop and delete** looks again at what
+  stands in the worktree and asks only the named programs it still finds there to exit
+  (SIGTERM), waits up to `stop_programs_wait_seconds` in your `config.toml` (5 seconds by
+  default, `0` to force them at once), force-stops (SIGKILL) any still running, and then
+  removes the worktree, with its branch when your delete asked for that. The button spins
+  until it is done. When another device is driving the agent or terminal a named program
+  runs under, or was until its connection dropped a moment ago, the stop is refused and
+  names that device: take the row over first. **Keep the worktree** stops nothing and
+  leaves it for the worktree manager, and says so when the worktree has already gone.
+  Answering on one screen, or removing the worktree from the manager, closes the
+  question on every other screen. A program that survives even the forced stop keeps the
+  worktree, and dux names it so you can stop it yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that
   folder can still write while git deletes it. git then removes the worktree from the
   repository but cannot delete the folder. See below.

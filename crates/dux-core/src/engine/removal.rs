@@ -985,6 +985,10 @@ impl Engine {
             };
             return Some(RemovalAdmission::Refused(outcome));
         }
+        // A question about the programs in this worktree is settled by its
+        // removal: any surface still asking it closes, and the removal asks
+        // again if they are still there.
+        self.settle_stop_programs(&requested.to_string_lossy());
         Some(RemovalAdmission::Admitted(Box::new(AdmittedRemoval {
             ops: self.removal_coordination.ops.clone(),
             project,

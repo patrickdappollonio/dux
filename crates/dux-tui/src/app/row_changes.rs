@@ -262,6 +262,17 @@ impl App {
         }))
     }
 
+    /// Stop the programs a kept worktree's question named and delete it. The
+    /// engine judges the row each program runs under, and who is attached to
+    /// it, as this surface's request.
+    pub(crate) fn row_stop_programs_and_delete_worktree(
+        &mut self,
+        target: dux_core::folder_programs::StopProgramsTarget,
+    ) -> Result<WireCommandOutcome> {
+        self.engine
+            .apply_wire(WireCommand::StopProgramsAndDeleteWorktree { target })
+    }
+
     /// Close every tab of terminal row `row_id`; who is attached is asked by the
     /// engine, not the card.
     pub(crate) fn row_close_terminal_row(&mut self, row_id: &str) -> Result<EventReaction> {

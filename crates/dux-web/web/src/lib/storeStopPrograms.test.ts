@@ -75,7 +75,15 @@ const ask = {
     project_id: "p1",
     folder: "/w/agent",
     delete_branch: true,
-    programs: [{ pid: 12, start_time: "9007199254740993", command: "npm exec" }],
+    programs: [
+      {
+        pid: 12,
+        start_time: "9007199254740993",
+        command: "npm exec",
+        session: 10,
+        session_start: "9007199254740991",
+      },
+    ],
   },
   question,
 }
@@ -101,8 +109,16 @@ describe("the question about programs in a kept worktree", () => {
       body: {
         folder: "/w/agent",
         delete_branch: true,
-        // The start time goes back exactly as dux sent it.
-        programs: [{ pid: 12, start_time: "9007199254740993", command: "npm exec" }],
+        // The start times go back exactly as dux sent them.
+        programs: [
+          {
+            pid: 12,
+            start_time: "9007199254740993",
+            command: "npm exec",
+            session: 10,
+            session_start: "9007199254740991",
+          },
+        ],
       },
     })
     expect(mod.getSnapshot().stopProgramsBusy).toBe(true)
@@ -114,6 +130,20 @@ describe("the question about programs in a kept worktree", () => {
     // The final may land before the reply naming its key; either order closes it.
     await vi.waitFor(() => expect(mod.getSnapshot().stopProgramsAsk).toBeNull())
     expect(mod.getSnapshot().stopProgramsBusy).toBe(false)
+  })
+
+  it("closes when another surface settles it, unless this page waits for its own stop", async () => {
+    const mod = await loadStore()
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/other" })
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/agent" })
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
+
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.stopProgramsAndDeleteWorktree()
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/agent" })
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
   })
 
   it("keeping closes it and asks dux to say the worktree was kept", async () => {

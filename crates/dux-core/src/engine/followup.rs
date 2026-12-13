@@ -187,6 +187,8 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             | EventReaction::Nothing
             | EventReaction::Status(_)
             | EventReaction::ClearStatus(_)
+            // Each surface closes its own dialog.
+            | EventReaction::StopProgramsSettled { .. }
             // View refreshes touch only the surface that runs them.
             | EventReaction::RebuildLeftItems
             | EventReaction::ReloadChangedFiles

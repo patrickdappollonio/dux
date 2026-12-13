@@ -720,6 +720,86 @@ async fn a_program_in_a_worktree_is_asked_about_and_stopping_it_removes_the_work
     }
 }
 
+type ClientWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A browser's events socket, once the server said it is connected.
+async fn connect_events(addr: SocketAddr) -> ClientWs {
+    use futures_util::StreamExt;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .expect("open the events socket");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(m))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await
+            && let Ok(t) = m.into_text()
+            && t.contains("\"event\":\"connected\"")
+        {
+            return ws;
+        }
+    }
+    panic!("never received the connected frame");
+}
+
+/// The first frame `pick` accepts within the window, parsed.
+async fn frame(
+    ws: &mut ClientWs,
+    pick: impl Fn(&serde_json::Value) -> bool,
+) -> Option<serde_json::Value> {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(m))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+            && let Ok(t) = m.into_text()
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+            && pick(&v)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Keeping a worktree that is already gone says so rather than claiming it
+/// was kept, and every other browser hears the question is settled, so the
+/// dialog it may still show closes.
+#[tokio::test]
+async fn keeping_a_gone_worktree_tells_the_truth_and_settles_the_question_everywhere() {
+    let f = boot().await;
+    let mut other = connect_events(f.addr).await;
+    let gone = f.tmp.path().join("gone-worktree");
+    let folder = gone.to_string_lossy().into_owned();
+    let answered = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/keep",
+            f.addr
+        ))
+        .json(&serde_json::json!({ "folder": folder }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(answered.status().as_u16(), 200);
+
+    let settled = format!("stop-programs-settled:{folder}");
+    assert!(
+        frame(&mut other, |v| v["event"] == "status_cleared"
+            && v["key"] == settled.as_str())
+        .await
+        .is_some(),
+        "the other browser never heard the question settled"
+    );
+    let said = frame(&mut other, |v| {
+        v["event"] == "status" && v["tone"] != "busy"
+    })
+    .await
+    .expect("the keep's final");
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.contains("is already gone"), "{said}");
+    assert!(!message.starts_with("Kept"), "{said}");
+}
+
 #[tokio::test]
 async fn worktree_counts_reports_every_project() {
     let f = boot().await;

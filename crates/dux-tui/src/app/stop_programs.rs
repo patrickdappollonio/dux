@@ -33,6 +33,18 @@ impl App {
         }));
     }
 
+    /// The question about `folder` was settled somewhere, or its worktree is
+    /// being removed: the dialog asking it closes, unless it is waiting for
+    /// the stop it started itself.
+    pub(super) fn stop_programs_settled(&mut self, folder: &str) {
+        if let PromptState::StopPrograms(prompt) = &self.prompt
+            && prompt.stopping.is_none()
+            && prompt.ask.target.folder == folder
+        {
+            self.prompt = PromptState::None;
+        }
+    }
+
     /// The final of the stop this dialog started has landed: the dialog's wait
     /// is over, and the status line says how it ended.
     pub(super) fn stop_programs_ended(&mut self, key: &str) {
@@ -88,12 +100,21 @@ impl App {
             }
             ConfirmAnswer::Confirm => {
                 let target = prompt.ask.target.clone();
-                match self.engine.stop_programs_and_delete_worktree(target) {
-                    Ok(busy) => {
-                        if let PromptState::StopPrograms(prompt) = &mut self.prompt {
-                            prompt.stopping.clone_from(&busy.key);
+                match self.row_stop_programs_and_delete_worktree(target) {
+                    Ok(outcome) => {
+                        let busy = outcome.status.map(dux_core::wire::WireStatus::into_update);
+                        match busy.as_ref().and_then(|busy| busy.key.clone()) {
+                            Some(key) => {
+                                if let PromptState::StopPrograms(prompt) = &mut self.prompt {
+                                    prompt.stopping = Some(key);
+                                }
+                            }
+                            // Nothing to wait for: the status says how it went.
+                            None => self.prompt = PromptState::None,
                         }
-                        self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+                        if let Some(busy) = busy {
+                            self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+                        }
                     }
                     Err(refused) => {
                         self.prompt = PromptState::None;
@@ -175,6 +196,8 @@ mod tests {
                     pid: 0,
                     start_time: 1,
                     command: "helper".to_string(),
+                    session: 0,
+                    session_start: 1,
                     under: None,
                 }],
             },
@@ -182,10 +205,10 @@ mod tests {
         }
     }
 
-    /// The question opens with Keep focused, and keeping closes it with a
-    /// status that says the worktree was kept.
+    /// The question opens with Keep focused; keeping closes it, and the final
+    /// tells the truth about a worktree that is already gone.
     #[test]
-    fn keeping_closes_the_question_and_says_the_worktree_was_kept() {
+    fn keeping_closes_the_question_and_says_what_became_of_the_worktree() {
         let mut app = test_app(default_bindings());
         app.ask_stop_programs(ask());
         let PromptState::StopPrograms(prompt) = &app.prompt else {
@@ -194,12 +217,56 @@ mod tests {
         assert_eq!(prompt.focus, ConfirmFocus::Cancel);
         app.resolve_stop_programs(ConfirmAnswer::Cancel);
         assert!(matches!(app.prompt, PromptState::None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !app.status.text().contains("already gone") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.status.text()
+            );
+            if !app.drain_one_worker_event() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
         assert!(
             app.status
                 .text()
-                .starts_with("Kept the worktree at /w/agent"),
+                .starts_with("The worktree at /w/agent is already gone"),
             "{}",
             app.status.text()
+        );
+    }
+
+    /// The question settled on another surface, or its worktree being
+    /// removed, closes the dialog here; a dialog waiting for the stop it
+    /// started itself stays until that stop's final.
+    #[test]
+    fn a_question_settled_elsewhere_closes_the_dialog() {
+        let mut app = test_app(default_bindings());
+        app.ask_stop_programs(ask());
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
+            folder: "/w/other".to_string(),
+        });
+        assert!(
+            matches!(app.prompt, PromptState::StopPrograms(_)),
+            "another worktree"
+        );
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
+            folder: "/w/agent".to_string(),
+        });
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.prompt = PromptState::StopPrograms(Box::new(StopProgramsPrompt {
+            ask: ask(),
+            focus: ConfirmFocus::Confirm,
+            stopping: Some("op-1".to_string()),
+        }));
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
+            folder: "/w/agent".to_string(),
+        });
+        assert!(
+            matches!(app.prompt, PromptState::StopPrograms(_)),
+            "its own stop settled it"
         );
     }
 

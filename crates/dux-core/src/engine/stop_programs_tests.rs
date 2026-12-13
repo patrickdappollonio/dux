@@ -15,10 +15,15 @@ fn cwd_of(pid: u32) -> Option<PathBuf> {
 /// A project terminal whose shell `cd`s into `dir` and stays: a program dux
 /// started under something other than the agent being deleted.
 fn terminal_standing_in(engine: &mut Engine, dir: &Path) -> (String, u32) {
+    terminal_running_in(engine, dir, "exec sleep 60")
+}
+
+/// A project terminal whose shell `cd`s into `dir` and then runs `then`.
+fn terminal_running_in(engine: &mut Engine, dir: &Path, then: &str) -> (String, u32) {
     engine.config.terminal.command = "sh".to_string();
     engine.config.terminal.args = vec![
         "-c".to_string(),
-        format!("cd '{}' && exec sleep 60", dir.display()),
+        format!("cd '{}' && {then}", dir.display()),
     ];
     let (terminal_id, _) = engine
         .create_project_terminal("p1", 24, 80)
@@ -188,22 +193,35 @@ fn the_worktree_manager_asks_about_programs_in_a_kept_worktree() {
     assert!(worktree.exists());
 }
 
+/// A program the question named, as dux found it standing in the folder.
+fn found(pid: u32, start_time: u64, command: &str) -> crate::folder_programs::FolderProgram {
+    crate::folder_programs::FolderProgram {
+        pid,
+        start_time,
+        command: command.to_string(),
+        session: crate::process_sessions::ProcessSession::started_now(pid),
+        under: None,
+    }
+}
+
+fn target_naming(
+    programs: &[&crate::folder_programs::FolderProgram],
+) -> crate::folder_programs::StopProgramsTarget {
+    crate::folder_programs::StopProgramsTarget {
+        project_id: "p1".to_string(),
+        folder: "/w/agent".to_string(),
+        delete_branch: false,
+        programs: programs.iter().map(|program| (*program).into()).collect(),
+    }
+}
+
 /// A named program still running after SIGKILL (or one dux cannot signal)
 /// keeps the worktree, and the final names it and says what to do.
 #[test]
 fn a_program_that_survives_the_forced_stop_keeps_the_worktree_and_is_named() {
-    let target = crate::folder_programs::StopProgramsTarget {
-        project_id: "p1".to_string(),
-        folder: "/w/agent".to_string(),
-        delete_branch: false,
-        programs: vec![crate::folder_programs::NamedProgram {
-            // No signal reaches pid 0 through the stop, so the row stays.
-            pid: 0,
-            start_time: 7,
-            command: "stuck-helper".to_string(),
-            under: None,
-        }],
-    };
+    // No signal reaches pid 0 through the stop, so the row stays.
+    let stuck = found(0, 7, "stuck-helper");
+    let target = target_naming(&[&stuck]);
     let row = crate::process_sessions::ProcRow {
         pid: 0,
         ppid: None,
@@ -215,8 +233,8 @@ fn a_program_that_survives_the_forced_stop_keeps_the_worktree_and_is_named() {
     let failure = crate::folder_programs::stop_named_with(
         &target,
         Duration::ZERO,
+        &|| Ok(vec![stuck.clone()]),
         &|| Ok(vec![row.clone()]),
-        &|_| crate::file_drop::CwdReport::default(),
     )
     .expect_err("it never stops");
     let crate::folder_programs::StopFailure::Survived(left) = &failure else {
@@ -233,35 +251,362 @@ fn a_program_that_survives_the_forced_stop_keeps_the_worktree_and_is_named() {
     );
 }
 
-/// Only the programs the question named are stopped: a process with the same
-/// name, or the same pid and another start time, is left alone.
+/// Only what dux itself finds standing in the folder at the moment of
+/// stopping is signalled, and only when the request named it: a program the
+/// request names that dux does not find there, or finds in another session
+/// than the one named, keeps running.
 #[test]
-fn only_the_named_process_is_signalled() {
-    let target = crate::folder_programs::StopProgramsTarget {
-        project_id: "p1".to_string(),
-        folder: "/w/agent".to_string(),
-        delete_branch: false,
-        programs: vec![crate::folder_programs::NamedProgram {
-            pid: 0,
-            start_time: 7,
-            command: "helper".to_string(),
-            under: None,
-        }],
+fn a_named_program_the_server_does_not_find_there_is_not_signalled() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("spawn a program");
+    let pid = child.id();
+    let table = crate::process_sessions::read_process_table_strict().expect("the table");
+    let row = table
+        .iter()
+        .find(|row| row.pid == pid)
+        .expect("listed")
+        .clone();
+    let named = found(pid, row.start_time, "sleep");
+    let target = target_naming(&[&named]);
+    let in_another_session = crate::folder_programs::FolderProgram {
+        session: crate::process_sessions::ProcessSession::started_now(1),
+        ..named.clone()
     };
-    // pid 0 again, but a later process reusing it: not the one named.
-    let reused = crate::process_sessions::ProcRow {
-        pid: 0,
-        ppid: None,
-        sid: Some(0),
-        start_time: 8,
-        name: "helper".to_string(),
-        exited: false,
-    };
+    for (what, there) in [
+        ("not found in the folder", Vec::new()),
+        ("found in another session", vec![in_another_session]),
+    ] {
+        crate::folder_programs::stop_named_with(
+            &target,
+            Duration::ZERO,
+            &|| Ok(there.clone()),
+            &crate::process_sessions::read_process_table_strict,
+        )
+        .expect("nothing named stands there");
+        assert!(
+            matches!(child.try_wait(), Ok(None)),
+            "{what}: the program was signalled"
+        );
+    }
     crate::folder_programs::stop_named_with(
         &target,
-        Duration::ZERO,
-        &|| Ok(vec![reused.clone()]),
-        &|_| crate::file_drop::CwdReport::default(),
+        Duration::from_secs(5),
+        &|| Ok(vec![named.clone()]),
+        &crate::process_sessions::read_process_table_strict,
     )
-    .expect("nothing named is running, so nothing is in the way");
+    .expect("found and named, so stopped");
+    let ended = child.wait().expect("reaped");
+    assert!(!ended.success(), "it ended by a signal");
+}
+
+/// What dux finds standing in `folder` now, as a question would name it.
+fn named_in(engine: &Engine, folder: &Path) -> Vec<crate::folder_programs::NamedProgram> {
+    match engine.process_registry.cwd_occupancy(folder, &[]) {
+        Some(crate::process_sessions::CwdOccupancy::Programs(programs)) => {
+            programs.iter().map(Into::into).collect()
+        }
+        other => panic!("programs stand there, got {other:?}"),
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    crate::process_sessions::read_process_table_strict()
+        .expect("the table")
+        .iter()
+        .any(|row| row.pid == pid && !row.exited)
+}
+
+/// A worktree no agent holds any more, with a project terminal standing in it.
+fn kept_worktree_with_a_terminal(
+    then: &str,
+) -> (
+    Engine,
+    crate::test_scratch::ScratchDir,
+    PathBuf,
+    String,
+    u32,
+) {
+    let (mut engine, tmp) = test_engine();
+    engine.config.stop_programs_wait_seconds = 1;
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let worktree = agent_worktree(&mut engine, tmp.path(), &repo, "agent");
+    engine.sessions.clear();
+    let (terminal_id, pid) = terminal_running_in(&mut engine, &worktree, then);
+    (engine, tmp, worktree, terminal_id, pid)
+}
+
+/// A shell `cd`'d into the worktree that runs a program there stands in it
+/// twice: the question names both, and the one answer stops both and
+/// finishes the delete.
+#[test]
+fn a_shell_and_its_child_in_the_worktree_are_both_named_and_both_stopped() {
+    let (mut engine, _tmp, worktree, terminal_id, shell) =
+        kept_worktree_with_a_terminal("sleep 60; exit 0");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let programs = loop {
+        let programs = named_in(&engine, &worktree);
+        if programs.len() == 2 {
+            break programs;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell and its child: {programs:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let commands: Vec<&str> = programs.iter().map(|p| p.command.as_str()).collect();
+    assert!(
+        commands.contains(&"sh") && commands.contains(&"sleep"),
+        "{commands:?}"
+    );
+    let child = programs
+        .iter()
+        .find(|program| program.command == "sleep")
+        .expect("the child")
+        .pid;
+    let question = crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+        project_id: "p1".to_string(),
+        folder: worktree.to_string_lossy().into_owned(),
+        delete_branch: false,
+        programs,
+    });
+    assert!(
+        question
+            .message()
+            .contains("have it as their current folder"),
+        "{question}"
+    );
+    let ask = crate::folder_programs::asked(&question)
+        .expect("asks")
+        .clone();
+
+    let outcome = engine
+        .apply_wire(crate::wire::WireCommand::StopProgramsAndDeleteWorktree { target: ask.target })
+        .expect("admitted");
+    let key = outcome
+        .status
+        .and_then(|status| status.key)
+        .expect("a busy");
+    let ended = final_text(final_of(&mut engine, &key));
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
+    assert!(ended.starts_with("Stopped "), "{ended}");
+    assert!(!worktree.exists(), "the delete finished: {ended}");
+    assert!(!alive(shell) && !alive(child), "both were stopped");
+}
+
+/// Stopping programs that run under a terminal another device drives is
+/// refused, naming that device, and nothing is signalled; going ahead over
+/// everybody stops them.
+#[test]
+fn stopping_a_program_in_a_row_another_device_drives_is_refused_unless_forced() {
+    let (mut engine, _tmp, worktree, terminal_id, pid) =
+        kept_worktree_with_a_terminal("exec sleep 60");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while named_in_or_none(&engine, &worktree).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let target = crate::folder_programs::StopProgramsTarget {
+        project_id: "p1".to_string(),
+        folder: worktree.to_string_lossy().into_owned(),
+        delete_branch: false,
+        programs: named_in(&engine, &worktree),
+    };
+    let owners = std::sync::Arc::new(crate::pty_owners::PtySizeOwners::default());
+    engine
+        .attachments
+        .use_owners(std::sync::Arc::clone(&owners));
+    owners.join_row(&terminal_id, engine.pty_row(&terminal_id));
+    let driver = crate::pty_owners::PageId::parse(&"a".repeat(32)).expect("a page");
+    let seat = owners.take_seat(Some(&driver), &terminal_id);
+    owners.may_write(
+        &terminal_id,
+        seat.id(),
+        Some("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
+        || {},
+    );
+    let other = crate::pty_owners::PageId::parse(&"b".repeat(32)).expect("a page");
+
+    engine.dispatch_policy = Some(crate::attachments::Policy {
+        asker: crate::attachments::Asker::Pages(vec![other.clone()]),
+        ..crate::attachments::Policy::default()
+    });
+    let refused = engine
+        .apply_wire(crate::wire::WireCommand::StopProgramsAndDeleteWorktree {
+            target: target.clone(),
+        })
+        .expect_err("another device drives the terminal")
+        .to_string();
+    assert!(refused.contains("Firefox on Linux"), "{refused}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(pid), "nothing was signalled");
+    assert!(worktree.exists());
+
+    engine.dispatch_policy = Some(crate::attachments::Policy {
+        asker: crate::attachments::Asker::Pages(vec![other]),
+        force: true,
+        ..crate::attachments::Policy::default()
+    });
+    let outcome = engine
+        .apply_wire(crate::wire::WireCommand::StopProgramsAndDeleteWorktree { target })
+        .expect("forced");
+    engine.dispatch_policy = None;
+    let key = outcome
+        .status
+        .and_then(|status| status.key)
+        .expect("a busy");
+    let ended = final_text(final_of(&mut engine, &key));
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
+    assert!(!alive(pid), "forced, the program was stopped: {ended}");
+    assert!(!worktree.exists(), "{ended}");
+}
+
+fn named_in_or_none(engine: &Engine, folder: &Path) -> Option<()> {
+    match engine.process_registry.cwd_occupancy(folder, &[]) {
+        Some(crate::process_sessions::CwdOccupancy::Programs(_)) => Some(()),
+        _ => None,
+    }
+}
+
+/// A stop asked from one browser tells only that browser how it goes.
+#[test]
+fn a_stop_asked_from_a_browser_reports_to_that_browser() {
+    let (mut engine, _tmp, worktree, terminal_id, _pid) =
+        kept_worktree_with_a_terminal("exec sleep 60");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while named_in_or_none(&engine, &worktree).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let target = crate::folder_programs::StopProgramsTarget {
+        project_id: "p1".to_string(),
+        folder: worktree.to_string_lossy().into_owned(),
+        delete_branch: false,
+        programs: named_in(&engine, &worktree),
+    };
+    let browser = crate::statusline::StatusScope::Connection("c1".to_string());
+    engine.current_origin = browser.clone();
+    let outcome = engine
+        .apply_wire(crate::wire::WireCommand::StopProgramsAndDeleteWorktree { target })
+        .expect("admitted");
+    engine.current_origin = crate::statusline::StatusScope::All;
+    let busy = outcome.status.expect("a busy");
+    assert_eq!(busy.scope, browser);
+    let key = busy.key.expect("keyed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let resolved = loop {
+        assert!(std::time::Instant::now() < deadline, "the op never ended");
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let crate::worker::WorkerEvent::StatusOpCompleted { resolved } = &event
+            && resolved.key == key
+        {
+            break resolved.clone();
+        }
+        engine.process_worker_event(event);
+    };
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
+    assert_eq!(resolved.scope, browser);
+}
+
+/// Keeping a worktree settles its question on every surface, and when the
+/// worktree has gone meanwhile the answer says so instead of claiming to
+/// have kept it.
+#[test]
+fn keeping_settles_the_question_and_tells_the_truth_about_a_gone_worktree() {
+    let (mut engine, tmp) = test_engine();
+    let gone = tmp.path().join("gone-worktree");
+    let folder = gone.to_string_lossy().into_owned();
+    let busy = engine.keep_worktree_with_programs(&folder);
+    let key = busy.key.expect("keyed");
+    let mut settled = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let ended = loop {
+        assert!(std::time::Instant::now() < deadline, "the keep never ended");
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let crate::worker::WorkerEvent::StatusOpCompleted { resolved } = &event
+            && resolved.key == key
+        {
+            break final_text(resolved.outcome.clone());
+        }
+        if let crate::engine::EventReaction::StopProgramsSettled { folder: of } =
+            engine.process_worker_event(event)
+        {
+            settled |= of == folder;
+        }
+    };
+    assert!(settled, "every surface hears the question is settled");
+    assert!(ended.contains("is already gone"), "{ended}");
+    assert!(!ended.starts_with("Kept"), "{ended}");
+}
+
+/// A device that lost its connection while it drove the terminal a named
+/// program runs under is in the way of stopping it, as it is of closing that
+/// terminal; going ahead over everybody gets past it.
+#[test]
+fn a_device_that_dropped_while_driving_the_programs_terminal_is_in_the_way() {
+    let (mut engine, _tmp, worktree, terminal_id, _pid) =
+        kept_worktree_with_a_terminal("exec sleep 60");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while named_in_or_none(&engine, &worktree).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let command = crate::wire::WireCommand::StopProgramsAndDeleteWorktree {
+        target: crate::folder_programs::StopProgramsTarget {
+            project_id: "p1".to_string(),
+            folder: worktree.to_string_lossy().into_owned(),
+            delete_branch: false,
+            programs: named_in(&engine, &worktree),
+        },
+    };
+    engine.attachments.register(
+        "e1",
+        crate::attachments::ConnectionFacts {
+            surface: crate::attachments::Surface::Browser,
+            device: None,
+            address: Some("192.168.1.5".parse().unwrap()),
+            verified: false,
+            events: true,
+            browser: None,
+        },
+        None,
+    );
+    engine.attachments.lose_a_driver(
+        "e1",
+        crate::attachments::Target {
+            kind: crate::attachments::TargetKind::Terminal,
+            id: terminal_id.clone(),
+            agent: None,
+        },
+        std::time::Instant::now(),
+        Duration::from_secs(300),
+    );
+
+    let refused = engine.guard_wire(&command).expect_err("in the way");
+    assert!(refused.to_string().contains("192.168.1.5"), "{refused}");
+    engine.dispatch_policy = Some(crate::attachments::Policy {
+        force: true,
+        ..crate::attachments::Policy::default()
+    });
+    let held = engine.guard_wire(&command).expect("forced");
+    engine.dispatch_policy = None;
+    drop(held);
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
 }

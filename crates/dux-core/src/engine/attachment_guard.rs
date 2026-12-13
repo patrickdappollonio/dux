@@ -312,9 +312,43 @@ impl Engine {
             } => {
                 return self.reserve_nonempty(self.recreate_restart_scope(session_id));
             }
+            WireCommand::StopProgramsAndDeleteWorktree { target } => {
+                let (judged, ended) = self.stopped_programs_scopes(&target.programs);
+                if judged.is_empty() {
+                    return Ok(None);
+                }
+                return self.reserve_destruction_judging(&judged, ended).map(Some);
+            }
             _ => return Ok(None),
         };
         self.reserve_destruction(scope).map(Some)
+    }
+
+    /// What stopping `programs` is judged against, the whole row each runs
+    /// under, and what it ends: the tab or terminal whose own process (its
+    /// session's leader) is among them.
+    pub(crate) fn stopped_programs_scopes(
+        &self,
+        programs: &[crate::folder_programs::NamedProgram],
+    ) -> (Scope, Scope) {
+        let mut judged = Scope::default();
+        let mut ended = Scope::default();
+        for program in programs {
+            let Some((pty, row)) = self.process_session_row(&program.process_session()) else {
+                continue;
+            };
+            judged.extend(match &row {
+                crate::pty_owners::RowKey::Agent(session_id) => self.agent_scope(session_id),
+                crate::pty_owners::RowKey::Terminal(row_id) => self.terminal_row_scope(row_id),
+            });
+            if let Some(pty) = pty {
+                judged.ptys.insert(pty.clone());
+                if program.pid == program.session {
+                    ended.ptys.insert(pty);
+                }
+            }
+        }
+        (judged, ended)
     }
 
     /// What a recreate asked to restart its tabs would stop: the running tabs

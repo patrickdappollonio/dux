@@ -52,8 +52,9 @@ fn leader_unreaped(session: &ProcessSession) -> bool {
 enum CwdVerdict<'a> {
     /// Nothing of it stands in the folder.
     Clear,
-    /// This process stands in the folder, its own working directory read.
-    Inside(&'a ProcRow),
+    /// These processes stand in the folder, each with its own working
+    /// directory read, in the order they were listed.
+    Inside(Vec<&'a ProcRow>),
     /// Where this process stands could not be read and it may be in the folder:
     /// the nearest readable process above it, or else its session, is there.
     Unknown(&'a ProcRow),
@@ -105,10 +106,11 @@ fn judge_cwds<'a>(
 ) -> CwdVerdict<'a> {
     let by_pid: HashMap<u32, &ProcRow> = table.iter().map(|row| (row.pid, row)).collect();
     let mut unknown: Option<&'a ProcRow> = None;
+    let mut found_inside: Vec<&'a ProcRow> = Vec::new();
     for row in running {
         if let Some(cwd) = report.found.get(&row.pid) {
             if inside(cwd) {
-                return CwdVerdict::Inside(row);
+                found_inside.push(row);
             }
             continue;
         }
@@ -140,6 +142,9 @@ fn judge_cwds<'a>(
             unknown = Some(row);
         }
     }
+    if !found_inside.is_empty() {
+        return CwdVerdict::Inside(found_inside);
+    }
     unknown.map_or(CwdVerdict::Clear, CwdVerdict::Unknown)
 }
 
@@ -153,6 +158,34 @@ pub fn end_exactly_with(
     rows: &[ProcRow],
     grace: Duration,
     read_table: &dyn Fn() -> Result<Vec<ProcRow>, String>,
+) -> Result<Vec<ProcRow>, String> {
+    end_exactly_signalling(
+        rows,
+        grace,
+        read_table,
+        &[rustix::process::Signal::TERM, rustix::process::Signal::HUP],
+    )
+}
+
+/// [`end_exactly_with`] sending SIGTERM alone before the grace, and SIGKILL
+/// after it: what a person who asked for programs to stop agreed to.
+///
+/// # Errors
+///
+/// Fails when `read_table` fails.
+pub(crate) fn terminate_exactly_with(
+    rows: &[ProcRow],
+    grace: Duration,
+    read_table: &dyn Fn() -> Result<Vec<ProcRow>, String>,
+) -> Result<Vec<ProcRow>, String> {
+    end_exactly_signalling(rows, grace, read_table, &[rustix::process::Signal::TERM])
+}
+
+fn end_exactly_signalling(
+    rows: &[ProcRow],
+    grace: Duration,
+    read_table: &dyn Fn() -> Result<Vec<ProcRow>, String>,
+    first: &[rustix::process::Signal],
 ) -> Result<Vec<ProcRow>, String> {
     let wanted: HashSet<ProcessIdentity> = rows.iter().map(ProcRow::identity).collect();
     let alive = || -> Result<Vec<ProcRow>, String> {
@@ -169,8 +202,9 @@ pub fn end_exactly_with(
     };
     let start = Instant::now();
     for row in alive()? {
-        signal(row.pid, rustix::process::Signal::TERM);
-        signal(row.pid, rustix::process::Signal::HUP);
+        for &sent in first {
+            signal(row.pid, sent);
+        }
     }
     let mut killed = false;
     loop {
@@ -1483,6 +1517,16 @@ impl AgentProcessRegistry {
         self.enforce_caps();
     }
 
+    /// The key `session` was registered under: the agent dux started it for,
+    /// or [`UNOWNED_PTYS`].
+    pub(crate) fn owner_of(&self, session: &ProcessSession) -> Option<String> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|(_, list)| list.iter().any(|(known, _)| known == session))
+            .map(|(owner, _)| owner.clone())
+    }
+
     /// Remember what to call `session`'s processes in a sentence.
     pub fn label(&self, session: ProcessSession, label: impl Into<crate::prose::Prose>) {
         self.lock().labels.insert(session, label.into());
@@ -1668,12 +1712,17 @@ impl AgentProcessRegistry {
             let report = crate::file_drop::process_cwds(&pids);
             match judge_cwds(touches, &running, &table, &report, &started_in) {
                 CwdVerdict::Clear => {}
-                CwdVerdict::Inside(row) => programs.push(crate::folder_programs::FolderProgram {
-                    pid: row.pid,
-                    start_time: row.start_time,
-                    command: row.name.clone(),
-                    under: label,
-                }),
+                CwdVerdict::Inside(rows) => {
+                    programs.extend(rows.into_iter().map(|row| {
+                        crate::folder_programs::FolderProgram {
+                            pid: row.pid,
+                            start_time: row.start_time,
+                            command: row.name.clone(),
+                            session,
+                            under: label.clone(),
+                        }
+                    }));
+                }
                 CwdVerdict::Unknown(row) => {
                     let who =
                         label.unwrap_or_else(|| crate::prose::Prose::from("a process dux started"));
@@ -2787,7 +2836,7 @@ mod tests {
                 &report,
                 std::path::Path::new("/repo")
             ),
-            CwdVerdict::Inside(&running[0])
+            CwdVerdict::Inside(vec![&running[0]])
         );
     }
 
@@ -3407,6 +3456,44 @@ mod tests {
             name: "x".to_string(),
             exited: false,
         }
+    }
+
+    /// Stopping a program a person named sends it SIGTERM and nothing else
+    /// while it is willing to exit: a program that would treat SIGHUP as
+    /// something else never sees one.
+    #[test]
+    fn terminating_exactly_sends_sigterm_alone() {
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let hung_up = scratch.path().join("hung-up");
+        let ready = scratch.path().join("ready");
+        let script = format!(
+            "trap 'touch \"{hup}\"' HUP; trap 'exit 0' TERM; touch \"{ready}\"; \
+             while :; do sleep 0.05; done",
+            hup = hung_up.display(),
+            ready = ready.display(),
+        );
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .spawn()
+            .expect("spawn the program");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "the program never set its traps");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid = child.id();
+        let row = read_process_table_strict()
+            .expect("the table")
+            .into_iter()
+            .find(|row| row.pid == pid)
+            .expect("the program is listed");
+
+        let left =
+            terminate_exactly_with(&[row], Duration::from_secs(5), &read_process_table_strict)
+                .expect("stopped");
+        let _ = child.wait();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!hung_up.exists(), "the program was sent SIGHUP");
     }
 
     #[test]

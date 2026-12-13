@@ -820,9 +820,10 @@ A worktree a program dux started elsewhere is still working in (a terminal you `
 there, a helper another agent's CLI left behind) is not deleted on the spot. On both
 surfaces, deleting it from the manager, or deleting its agent with the worktree, asks
 instead: the question names each program and what it runs under, and offers **Stop and
-delete** or **Keep**. Stopping asks exactly those programs to exit, waits up to
-`stop_programs_wait_seconds` (5 seconds by default), force-stops what is left and removes
-the worktree; the full rules are in
+delete** or **Keep**. Stopping asks the named programs dux still finds there to exit, waits
+up to `stop_programs_wait_seconds` (5 seconds by default), force-stops what is left and
+removes the worktree. It is refused while another device drives the agent or terminal a
+program runs under; the full rules are in
 [What a delete with the worktree waits for](/docs/web-agents#what-a-delete-with-the-worktree-waits-for).
 
 > [!IMPORTANT]

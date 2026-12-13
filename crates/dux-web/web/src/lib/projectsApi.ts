@@ -215,7 +215,7 @@ export const projectsApi = {
       delete_branch: deleteBranch,
       programs,
     }),
-  // 200 once kept; the status that says so rides the status stream.
+  // 200 once the keep is under way; its busy and its final, which says what became of the worktree, ride the status stream.
   keepWorktree: (id: string, folder: string) =>
     request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { folder }),
   // 200 when removed; non-2xx with x-dux-done when partly made, else a structured refusal or failure.

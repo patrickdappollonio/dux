@@ -52,6 +52,9 @@ pub enum RowChange {
     /// Whole-set provider save: every agent whose provider, tabs, or resume
     /// history (on rename) names a non-built-in provider deleted or renamed here.
     SaveProviders(Vec<(String, Option<String>, bool)>),
+    /// Ending programs dux started, by the process session each runs in: the
+    /// row of the agent or terminal each runs under.
+    Programs(Vec<crate::process_sessions::ProcessSession>),
     /// No driven row: a read, a new row, the list's order, config.
     NoRow,
 }
@@ -197,10 +200,6 @@ impl DrivenFolders {
 
 /// What `command` would change; the exhaustive match makes a new command fail to
 /// build until it is answered here.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per group of WireCommand variants, exhaustive with no wildcard so a new command is answered here"
-)]
 pub fn row_change(command: &WireCommand) -> RowChange {
     match command {
         // Git writes in the agent's working copy.
@@ -236,6 +235,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
             session_id,
             restart_tabs: true,
         } => RowChange::StartAgent(session_id.clone()),
+        // Ends the programs it names, each in the agent or terminal it runs under.
+        WireCommand::StopProgramsAndDeleteWorktree { target } => programs_row_change(target),
         WireCommand::DeleteTerminal { terminal_id } => RowChange::Pty(terminal_id.clone()),
         WireCommand::DeleteTerminalRow { row_id }
         | WireCommand::ReorderTerminalRowTabs { row_id, .. } => {
@@ -244,11 +245,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         WireCommand::ReorderTerminals { terminal_ids } => {
             RowChange::TerminalOrder(terminal_ids.clone())
         }
-        // Placing a project or standalone row, like `PlaceTerminalInList`, changes
-        // no row; only an agent's own terminals changing places does.
-        WireCommand::ApplySidebarOrder { order } => {
-            RowChange::SidebarOrder(Box::new(order.clone()))
-        }
+        WireCommand::ApplySidebarOrder { order } => sidebar_row_change(order),
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
             RowChange::Project(project_id.clone())
@@ -288,9 +285,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ReorderPullRequests { .. }
         // Asks GitHub and writes only what it answers, as the background check does.
         | WireCommand::RefreshPullRequests { .. }
-        // A worktree no agent holds any more: the manager's removal, after the
-        // programs a question named are stopped.
-        | WireCommand::StopProgramsAndDeleteWorktree { .. }
+        // Keeps a worktree no agent holds, and stops nothing.
         | WireCommand::KeepWorktreeWithPrograms { .. }
         // Where rows sit in the list.
         | WireCommand::ReorderAgents { .. }
@@ -323,6 +318,24 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::SetSettings(_) => RowChange::NoRow,
         WireCommand::SaveProviders { providers, .. } => provider_save_row_change(providers),
     }
+}
+
+/// A whole sidebar order changes the rows of agents whose own terminals move.
+/// Placing a project or standalone row, like `PlaceTerminalInList`, changes no
+/// row.
+fn sidebar_row_change(order: &crate::wire::SidebarOrder) -> RowChange {
+    RowChange::SidebarOrder(Box::new(order.clone()))
+}
+
+/// The row each program `target` names runs under, by its process session.
+fn programs_row_change(target: &crate::folder_programs::StopProgramsTarget) -> RowChange {
+    RowChange::Programs(
+        target
+            .programs
+            .iter()
+            .map(crate::folder_programs::NamedProgram::process_session)
+            .collect(),
+    )
 }
 
 fn provider_save_row_change(providers: &[crate::wire::WireProviderEntry]) -> RowChange {
@@ -509,6 +522,7 @@ impl Engine {
                     .collect()
             }
             RowChange::SaveProviders(entries) => self.agents_changed_by_provider_save(entries),
+            RowChange::Programs(sessions) => self.rows_running(sessions),
             RowChange::NoRow => Vec::new(),
         }
     }
@@ -551,6 +565,57 @@ impl Engine {
             })
             .map(|session| self.also_agent(&session.id))
             .collect()
+    }
+
+    /// The row each of `sessions` runs under, once each, reached "also" by the
+    /// label a sentence names it with.
+    fn rows_running(
+        &self,
+        sessions: &[crate::process_sessions::ProcessSession],
+    ) -> Vec<(RowKey, Reach)> {
+        let mut rows: Vec<(RowKey, Reach)> = Vec::new();
+        for session in sessions {
+            let Some((_, row)) = self.process_session_row(session) else {
+                continue;
+            };
+            if !rows.iter().any(|(seen, _)| seen == &row) {
+                let reach = Reach::Also(match &row {
+                    RowKey::Agent(session_id) => self.agent_label(session_id),
+                    RowKey::Terminal(row_id) => self.terminal_row_name(row_id),
+                });
+                rows.push((row, reach));
+            }
+        }
+        rows
+    }
+
+    /// The tab or terminal whose process `session` is, when dux still has it,
+    /// and the row it runs under: that PTY's row, else the agent dux started
+    /// the session for. `None` for a session that belongs to no row any more.
+    pub(crate) fn process_session_row(
+        &self,
+        session: &crate::process_sessions::ProcessSession,
+    ) -> Option<(Option<String>, RowKey)> {
+        let is_it = |client: &crate::pty::PtyClient| client.process_session() == Some(*session);
+        let pty = self
+            .providers
+            .iter()
+            .find(|(_, client)| is_it(client))
+            .map(|(tab, _)| tab.as_str().to_string())
+            .or_else(|| {
+                self.companion_terminals
+                    .iter()
+                    .find(|(_, terminal)| is_it(&terminal.client))
+                    .map(|(id, _)| id.clone())
+            });
+        if let Some(pty) = pty {
+            let row = self.pty_row(&pty);
+            return Some((Some(pty), row));
+        }
+        self.process_registry
+            .owner_of(session)
+            .filter(|owner| self.session_by_id(owner).is_some())
+            .map(|owner| (None, RowKey::Agent(owner)))
     }
 
     /// The agents a start of `session_id` would stop, the ones

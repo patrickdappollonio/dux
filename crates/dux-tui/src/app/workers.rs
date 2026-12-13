@@ -723,6 +723,9 @@ impl App {
                 // entry with no replacement message.
                 self.status.clear(&key, None);
             }
+            EventReaction::StopProgramsSettled { folder } => {
+                self.stop_programs_settled(&folder);
+            }
 
             EventReaction::Multi(reactions) => {
                 // The same verdict source for every leaf: re-deriving it here

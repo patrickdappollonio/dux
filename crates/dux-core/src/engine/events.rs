@@ -182,6 +182,13 @@ pub enum EventReaction {
     /// Dismiss a keyed status with no replacement message: the TUI removes the
     /// keyed entry and the web emits a `StatusCleared` frame for the key.
     ClearStatus(String),
+    /// The question about the programs in this worktree is settled: answered
+    /// on some surface, or the worktree is being removed. Every surface closes
+    /// it, unless it is the one waiting for its own answer to finish.
+    StopProgramsSettled {
+        /// The worktree, as the question names it.
+        folder: String,
+    },
     /// Perform multiple reactions in order.
     Multi(Vec<EventReaction>),
 
@@ -5801,6 +5808,9 @@ impl Engine {
                 self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
+            WorkerEvent::StopProgramsSettled { folder } => {
+                EventReaction::StopProgramsSettled { folder }
+            }
             WorkerEvent::ConfigSaveStalled { key } => self.stall_late_config_save(&key),
             WorkerEvent::ConfigSaveEnded { key, result } => {
                 self.finish_late_config_save(&key, &result)
@@ -7283,6 +7293,7 @@ mod tests {
             EventReaction::Nothing => "Nothing",
             EventReaction::Status(_) => "Status",
             EventReaction::ClearStatus(_) => "ClearStatus",
+            EventReaction::StopProgramsSettled { .. } => "StopProgramsSettled",
             EventReaction::TailscaleModeApplied { .. } => "TailscaleModeApplied",
             EventReaction::GhAvailabilityChanged { .. } => "GhAvailabilityChanged",
             EventReaction::GithubFactsChanged => "GithubFactsChanged",

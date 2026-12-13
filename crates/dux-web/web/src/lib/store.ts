@@ -30,7 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { type StopProgramsAsk, readStopProgramsAsk } from "./stopPrograms"
+import { type StopProgramsAsk, readStopProgramsAsk, stopProgramsSettledKey } from "./stopPrograms"
 import {
   AttachedReplyError,
   RecordFailedError,
@@ -1235,6 +1235,7 @@ function routeEvent(event: EventsServerMessage): void {
       return
     case "status_cleared":
       dismissNotification(event.key ?? ANON_TOAST_ID)
+      if (event.key) stopProgramsSettled(event.key)
       return
     case "config.changed":
       loadBootstrap()
@@ -7405,6 +7406,14 @@ export function closeStopPrograms(): void {
   stopProgramsKey = null
   stopProgramsEndedEarly.clear()
   setState({ stopProgramsAsk: null, stopProgramsBusy: false })
+}
+
+/** The question was settled on some surface, or its worktree is being
+ * removed: close it here, unless this page is waiting for its own stop. */
+function stopProgramsSettled(key: string): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null || state.stopProgramsBusy) return
+  if (key === stopProgramsSettledKey(ask.target.folder)) closeStopPrograms()
 }
 
 function stopProgramsEnded(key: string): void {

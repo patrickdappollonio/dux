@@ -1332,7 +1332,7 @@ impl WireStatus {
 
     /// The engine status this carries, for a deferred command whose own
     /// reaction says nothing and whose keyed final is what the surfaces show.
-    pub(crate) fn into_update(self) -> StatusUpdate {
+    pub fn into_update(self) -> StatusUpdate {
         StatusUpdate {
             tone: crate::statusline::StatusTone::from_wire(&self.tone),
             message: self.message,
@@ -1721,6 +1721,15 @@ pub fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
     match reaction {
         EventReaction::ClearStatus(key) => vec![key.clone()],
         EventReaction::Multi(items) => items.iter().flat_map(cleared_keys).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Every worktree whose question about the programs in it `reaction` settles.
+pub fn settled_stop_programs(reaction: &EventReaction) -> Vec<&str> {
+    match reaction {
+        EventReaction::StopProgramsSettled { folder } => vec![folder.as_str()],
+        EventReaction::Multi(items) => items.iter().flat_map(settled_stop_programs).collect(),
         _ => Vec::new(),
     }
 }
@@ -2376,14 +2385,15 @@ impl Engine {
         // The changes this dispatches to an engine method directly; the ones
         // it turns into a `Command` are guarded in `Engine::apply`.
         let reservation = self.guard_wire(&command)?;
-        // A recreate stops the tabs it restarts only once its checkout lands, under the same
-        // key its busy runs on, so what it reserved stays reserved until that key's final.
+        // A recreate stops the tabs it restarts only once its checkout lands, and a stop of
+        // named programs ends them on a worker, each under the key its busy runs on, so what
+        // it reserved stays reserved until that key's final.
         let holds_until_final = matches!(
             command,
             WireCommand::RecreateWorkingCopy {
                 restart_tabs: true,
                 ..
-            }
+            } | WireCommand::StopProgramsAndDeleteWorktree { .. }
         );
         let set = match &command {
             WireCommand::UpdateMacros { .. }
@@ -16151,6 +16161,63 @@ mod tests {
         assert!(
             engine.pending_delete_reports_web.is_empty(),
             "the snapshot must be consumed on the failure path too"
+        );
+    }
+
+    /// A delete whose worktree is kept for programs standing in it deleted the
+    /// agent, so the browser hears that and the question, with the question's
+    /// answers still attached: a warning that waits, not a failure.
+    #[test]
+    fn a_delete_kept_for_programs_says_the_agent_went_and_carries_the_question() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        let begin = EventReaction::BeginDeleteSessionView(Box::new(
+            crate::engine::BeginDeleteSessionView {
+                session_id: "s1".to_string(),
+                outcome: BeginDeleteSessionOutcome::AsyncStarted {
+                    busy_message: "Removing worktree for agent \"feat\"\u{2026}"
+                        .to_string()
+                        .into(),
+                },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
+            },
+        ));
+        let _ = engine.drive_delete_followup(&begin);
+        let question =
+            crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+                project_id: "p1".to_string(),
+                folder: "/w/feat".to_string(),
+                delete_branch: false,
+                programs: vec![crate::folder_programs::NamedProgram {
+                    pid: 12,
+                    start_time: 7,
+                    command: "helper".to_string(),
+                    session: 12,
+                    session_start: 7,
+                    under: None,
+                }],
+            });
+
+        let statuses = engine.drive_delete_followup(&EventReaction::WorktreeRemoveFailed {
+            session_id: "s1".to_string(),
+            message: question.clone(),
+        });
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].tone, "warning");
+        assert!(statuses[0].sticky);
+        assert_eq!(
+            statuses[0].message,
+            format!("Deleted claude agent \"s1-title\". {}", question.message())
+        );
+        assert!(
+            matches!(
+                statuses[0].ask,
+                Some(crate::status_text::StatusAsk::StopPrograms(_))
+            ),
+            "the browser opens the question from it: {:?}",
+            statuses[0].ask
         );
     }
 

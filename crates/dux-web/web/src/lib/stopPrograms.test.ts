@@ -6,7 +6,16 @@ const target = {
   project_id: "p1",
   folder: "/w/agent",
   delete_branch: false,
-  programs: [{ pid: 12, start_time: "77", command: "npm exec", under: ["agent ", { name: "a", quoted: true }] }],
+  programs: [
+    {
+      pid: 12,
+      start_time: "77",
+      command: "npm exec",
+      session: 10,
+      session_start: "70",
+      under: ["agent ", { name: "a", quoted: true }],
+    },
+  ],
 }
 
 describe("readStopProgramsAsk", () => {
@@ -20,7 +29,10 @@ describe("readStopProgramsAsk", () => {
     expect(
       readStopProgramsAsk({
         kind: "stop_programs",
-        target: { ...target, programs: [{ pid: 12, start_time: 77, command: "x" }] },
+        target: {
+          ...target,
+          programs: [{ pid: 12, start_time: 77, command: "x", session: 10, session_start: "70" }],
+        },
         question: [],
       }),
     ).toBeNull()
