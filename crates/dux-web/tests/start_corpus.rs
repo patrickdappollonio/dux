@@ -11,7 +11,7 @@ use paths::paths_in;
 fn dux_server_starts_exactly_as_the_start_corpus_says() {
     let mut wrong = Vec::new();
     for case in dux_core::start_check_fixtures::start_corpus() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path();
         let paths = paths_in(root);
         std::fs::write(&paths.config_path, &case.text).expect("seed");

@@ -1803,7 +1803,7 @@ mod tests {
         let fx = fixture();
         let clone = fx.folder.join("vendor/lib");
         std::fs::create_dir_all(&clone).unwrap();
-        git(&clone, &["init"]);
+        git(&clone, &["init", "-b", "main"]);
         let outcome = delete(&fx, &[]);
         assert!(
             matches!(outcome, LeftoverRemovalOutcome::HoldsCheckout { .. }),

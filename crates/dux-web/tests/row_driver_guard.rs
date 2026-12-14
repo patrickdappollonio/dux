@@ -59,7 +59,7 @@ async fn boot_with_terminal(
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(root.join("f.txt"), "one\n").expect("write the file");
@@ -2064,6 +2064,16 @@ fn writes_through_other_roots(
     ]
 }
 
+/// A path removed when this drops, so a test's symlink goes whether the test
+/// passes or fails.
+struct RemovedOnDrop(std::path::PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// A write is judged by where it lands: through a project terminal's editor,
 /// the folder browser or the project's own git, it is refused when it lands in
 /// the working copy of an agent another device drives, and goes through for
@@ -2091,9 +2101,9 @@ async fn a_write_through_another_root_is_judged_by_where_it_lands() {
     wait_until_driving(addr, &driver.events, 1).await;
 
     let folder = tmp.path().to_string_lossy().into_owned();
-    let linked = tmp.path().with_extension("link");
-    std::os::unix::fs::symlink(tmp.path(), &linked).expect("link to the working copy");
-    let through_link = linked.to_string_lossy().into_owned();
+    let linked = RemovedOnDrop(tmp.path().with_extension("link"));
+    std::os::unix::fs::symlink(tmp.path(), &linked.0).expect("link to the working copy");
+    let through_link = linked.0.to_string_lossy().into_owned();
     let requests = writes_through_other_roots(&files, &of_project, &folder, &through_link);
     for (what, path, body) in &requests {
         let body = (!body.is_null()).then_some(body);
@@ -2127,7 +2137,7 @@ async fn a_write_through_another_root_is_judged_by_where_it_lands() {
         "the driver through the project terminal: {body}"
     );
     // A folder outside every driven working copy is nobody's.
-    let elsewhere = tempfile::tempdir().expect("a folder of its own");
+    let elsewhere = dux_core::test_scratch::ScratchDir::new();
     let (status, body) = send(
         addr,
         &Method::POST,
@@ -2695,7 +2705,7 @@ async fn git_discard_refuses_targets_landing_in_a_driven_nested_agent() {
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(wt.join("f.txt"), "one\n").unwrap();

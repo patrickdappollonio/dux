@@ -2432,7 +2432,11 @@ mod tests {
         /// Boots a real router with session "s1" pointed at a fresh worktree
         /// directory containing `hello.txt`. Returns the temp root (kept alive
         /// for the test), the worktree path, and the router.
-        fn router_with_session() -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+        fn router_with_session() -> (
+            dux_core::test_scratch::ScratchDir,
+            std::path::PathBuf,
+            axum::Router,
+        ) {
             router_with_session_through(|handle| handle)
         }
 
@@ -2441,8 +2445,12 @@ mod tests {
         fn router_with_session_params(
             wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
             params: crate::server::RouterParams,
-        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
-            let tmp = tempfile::tempdir().unwrap();
+        ) -> (
+            dux_core::test_scratch::ScratchDir,
+            std::path::PathBuf,
+            axum::Router,
+        ) {
+            let tmp = dux_core::test_scratch::ScratchDir::new();
             let root = tmp.path().to_path_buf();
             let wt = root.join("wt");
             std::fs::create_dir_all(&wt).unwrap();
@@ -2477,13 +2485,21 @@ mod tests {
         /// [`router_with_session`] with the engine handle passed through `wrap`.
         fn router_with_session_through(
             wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
-        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+        ) -> (
+            dux_core::test_scratch::ScratchDir,
+            std::path::PathBuf,
+            axum::Router,
+        ) {
             router_with_session_params(wrap, crate::server::RouterParams::plain_http())
         }
 
         fn router_with_editors(
             editors: std::sync::Arc<std::sync::Mutex<Vec<dux_core::editor::DetectedEditor>>>,
-        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+        ) -> (
+            dux_core::test_scratch::ScratchDir,
+            std::path::PathBuf,
+            axum::Router,
+        ) {
             router_with_session_params(
                 |handle| handle,
                 crate::server::RouterParams::plain_http()
@@ -2589,7 +2605,7 @@ mod tests {
         }
 
         fn router_with_session_and_ops() -> (
-            tempfile::TempDir,
+            dux_core::test_scratch::ScratchDir,
             std::path::PathBuf,
             axum::Router,
             dux_core::worktree_ops::WorktreeOps,
@@ -4044,13 +4060,13 @@ mod tests {
 
         fn init_git_worktree(wt: &std::path::Path) {
             for args in [
-                ["init", "-q"].as_slice(),
+                ["init", "-q", "-b", "main"].as_slice(),
                 ["config", "user.name", "test"].as_slice(),
                 ["config", "user.email", "test@example.com"].as_slice(),
                 ["add", "hello.txt"].as_slice(),
                 ["commit", "-q", "-m", "initial"].as_slice(),
             ] {
-                let status = std::process::Command::new("git")
+                let status = dux_core::test_git::fixture_git()
                     .args(args)
                     .current_dir(wt)
                     .status()
@@ -4496,7 +4512,7 @@ mod tests {
         #[tokio::test]
         async fn escaping_unresolvable_read_and_returning_info_answer_invalid() {
             let (_tmp, wt, app) = router_with_session();
-            let outside = tempfile::tempdir().unwrap();
+            let outside = dux_core::test_scratch::ScratchDir::new();
             std::os::unix::fs::symlink(
                 outside.path().join("loop-b"),
                 outside.path().join("loop-a"),

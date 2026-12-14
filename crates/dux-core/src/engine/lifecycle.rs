@@ -6722,7 +6722,7 @@ mod tests {
 
     fn init_repo_at(path: &std::path::Path) {
         let out = crate::git::test_support::git_command()
-            .args(["init"])
+            .args(["init", "-b", "main"])
             .current_dir(path)
             .output()
             .expect("git init");

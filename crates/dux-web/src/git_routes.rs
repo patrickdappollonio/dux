@@ -1346,7 +1346,7 @@ mod tests {
         // never show up as untracked changes.
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        run_git(&wt, &["init", "-q"]);
+        run_git(&wt, &["init", "-q", "-b", "main"]);
         run_git(&wt, &["config", "user.email", "t@example.com"]);
         run_git(&wt, &["config", "user.name", "t"]);
         std::fs::write(wt.join("f.txt"), "line1\n").unwrap();
@@ -1383,7 +1383,7 @@ mod tests {
             // which git would happily answer for from the parent.
             let parent = root.join("parent");
             std::fs::create_dir_all(parent.join("inside/node_modules")).unwrap();
-            run_git(&parent, &["init", "-q"]);
+            run_git(&parent, &["init", "-q", "-b", "main"]);
             std::fs::write(parent.join("inside/node_modules/a.js"), "a\n").unwrap();
             store
                 .create_session(&standalone_session(
@@ -2340,7 +2340,7 @@ mod tests {
         let worktree = tmp.path().join("wt");
         std::fs::create_dir_all(worktree.join("scratch")).unwrap();
         std::fs::write(worktree.join("scratch/a.js"), "a\n").unwrap();
-        run_git(&worktree.join("scratch"), &["init", "-q"]);
+        run_git(&worktree.join("scratch"), &["init", "-q", "-b", "main"]);
 
         for (body, expected) in [
             (
@@ -2390,7 +2390,7 @@ mod tests {
         let worktree = tmp.path().join("wt");
         std::fs::create_dir_all(worktree.join("only/lib")).unwrap();
         std::fs::write(worktree.join("only/lib/own.txt"), "own\n").unwrap();
-        run_git(&worktree.join("only/lib"), &["init", "-q"]);
+        run_git(&worktree.join("only/lib"), &["init", "-q", "-b", "main"]);
 
         let resp = app
             .clone()
@@ -2432,7 +2432,7 @@ mod tests {
         let worktree = tmp.path().join("wt");
         std::fs::create_dir_all(worktree.join("only/lib")).unwrap();
         std::fs::write(worktree.join("only/lib/own.txt"), "own\n").unwrap();
-        run_git(&worktree.join("only/lib"), &["init", "-q"]);
+        run_git(&worktree.join("only/lib"), &["init", "-q", "-b", "main"]);
         std::fs::write(worktree.join("plain.txt"), "plain\n").unwrap();
 
         let resp = app
@@ -2873,7 +2873,7 @@ mod tests {
         std::fs::remove_file(worktree.join("f.txt")).unwrap();
         let nested = worktree.join("f.txt");
         std::fs::create_dir_all(&nested).unwrap();
-        run_git(&nested, &["init", "-q"]);
+        run_git(&nested, &["init", "-q", "-b", "main"]);
         std::fs::write(nested.join("own.txt"), "own\n").unwrap();
         run_git(&nested, &["add", "own.txt"]);
         run_git(
@@ -2962,7 +2962,7 @@ mod tests {
         let worktree = tmp.path().join("wt");
         std::fs::create_dir_all(worktree.join("vendor/lib")).unwrap();
         std::fs::write(worktree.join("vendor/x.js"), "x\n").unwrap();
-        run_git(&worktree.join("vendor/lib"), &["init", "-q"]);
+        run_git(&worktree.join("vendor/lib"), &["init", "-q", "-b", "main"]);
         std::fs::write(worktree.join("vendor/lib/own.txt"), "own\n").unwrap();
         run_git(&worktree.join("vendor/lib"), &["add", "own.txt"]);
         run_git(
@@ -3363,7 +3363,7 @@ mod tests {
         let root = tmp.path().to_path_buf();
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        run_git(&wt, &["init", "-q"]);
+        run_git(&wt, &["init", "-q", "-b", "main"]);
         run_git(&wt, &["config", "user.email", "t@example.com"]);
         run_git(&wt, &["config", "user.name", "t"]);
         std::fs::write(wt.join("f.txt"), "line1\n").unwrap();
@@ -3723,7 +3723,7 @@ mod tests {
 
         std::fs::create_dir_all(worktree.join("only/lib")).unwrap();
         std::fs::write(worktree.join("only/lib/own.txt"), "own\n").unwrap();
-        run_git(&worktree.join("only/lib"), &["init", "-q"]);
+        run_git(&worktree.join("only/lib"), &["init", "-q", "-b", "main"]);
         let (status, headers, body) = post_answer(
             &app,
             "/api/v1/sessions/s1/git/stage-files",

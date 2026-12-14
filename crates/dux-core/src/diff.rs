@@ -909,7 +909,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?} failed");
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "t"]);
         std::fs::write(dir.path().join("a.txt"), "hello\n").expect("write file");

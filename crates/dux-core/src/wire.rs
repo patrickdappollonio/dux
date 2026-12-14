@@ -7670,7 +7670,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?} failed");
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "t"]);
         std::fs::write(dir.path().join("a.txt"), "hello\n").expect("write file");
@@ -13029,7 +13029,7 @@ mod tests {
         let checkout = root.join("checkout");
         std::fs::create_dir(&checkout).unwrap();
         for args in [
-            vec!["init", "-q"],
+            vec!["init", "-q", "-b", "main"],
             vec![
                 "remote",
                 "add",
@@ -17113,7 +17113,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?} failed in {}", cwd.display());
         };
-        run(&repo, &["init", "-q"]);
+        run(&repo, &["init", "-q", "-b", "main"]);
         run(&repo, &["config", "user.email", "t@example.com"]);
         run(&repo, &["config", "user.name", "t"]);
         std::fs::write(repo.join("a.txt"), "hello\n").expect("write");

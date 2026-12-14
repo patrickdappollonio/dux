@@ -3912,7 +3912,7 @@ mod tests {
     fn ssh_origin_repo(url: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for args in [
-            vec!["init", "--quiet"],
+            vec!["init", "--quiet", "-b", "main"],
             vec!["remote", "add", "origin", url],
         ] {
             let out = crate::git::test_support::git_command()

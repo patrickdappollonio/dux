@@ -3402,7 +3402,7 @@ mod tests {
     /// writes its console nowhere at all.
     #[tokio::test]
     async fn a_leg_that_goes_away_reaches_the_surfaces_as_well_as_the_console() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
@@ -3465,7 +3465,7 @@ mod tests {
     /// pinned the flap's news open for as long as the flapping lasted.
     #[tokio::test]
     async fn a_flapping_leg_is_one_sentence_and_one_answer_when_it_settles() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
@@ -3546,7 +3546,7 @@ mod tests {
     /// only a warning on the surfaces says why the tailnet cannot reach dux.
     #[tokio::test]
     async fn a_bind_that_fails_warns_the_surfaces_and_not_only_the_console() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
@@ -4474,7 +4474,7 @@ mod tests {
     /// `[server] log_path` names.
     #[test]
     fn dux_servers_console_also_writes_the_server_log() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         let mut config = dux_core::config::Config::default();
         config.server.log_path = "logs/web.log".to_string();
         let (console, access_log) =
@@ -4492,7 +4492,7 @@ mod tests {
     /// A log dux cannot open costs the file, not the serve.
     #[test]
     fn a_server_log_that_cannot_be_opened_does_not_stop_the_serve() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "a file where the log's folder should be").unwrap();
         let mut config = dux_core::config::Config::default();

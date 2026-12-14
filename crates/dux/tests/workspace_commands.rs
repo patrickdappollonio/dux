@@ -10,7 +10,6 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use support::{Run, dux, serve};
@@ -20,10 +19,7 @@ fn home(name: &str) -> PathBuf {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    // A fixture commit must not start background maintenance: since git 2.54
-    // it prunes worktrees and can delete one dux is creating right after.
-    let out = Command::new("git")
-        .args(["-c", "maintenance.auto=false"])
+    let out = dux_core::test_git::fixture_git()
         .args(args)
         .current_dir(dir)
         .output()

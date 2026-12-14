@@ -450,7 +450,7 @@ mod tests {
 
     /// The no-path browse of an engine whose `defaults.start_directory` is `start`.
     async fn browse_with_start_directory(start: &str) -> serde_json::Value {
-        let cfg_root = tempfile::tempdir().unwrap();
+        let cfg_root = dux_core::test_scratch::ScratchDir::new();
         // Minimal config: only set the one key under test; everything else defaults.
         std::fs::write(
             cfg_root.path().join("config.toml"),
@@ -537,7 +537,7 @@ mod tests {
             created_at: None,
         };
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let folders = tempfile::tempdir().unwrap();
+        let folders = dux_core::test_scratch::ScratchDir::new();
         let here = folders.path().join("here");
         std::fs::create_dir(&here).unwrap();
         let gone = folders.path().join("gone");
@@ -973,7 +973,7 @@ mod tests {
     async fn mkdir_with_a_mismatched_origin_is_403() {
         // Catches cross-site directory creation: the new POST must sit inside
         // the layered `rest_mutation_origin_check`.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         let parent = dir.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let handle = crate::test_support::test_engine_handle(tmp.path());

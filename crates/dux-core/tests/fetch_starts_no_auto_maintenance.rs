@@ -5,10 +5,9 @@
 //! git the process starts inherits.
 
 use std::path::Path;
-use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = dux_core::test_git::fixture_git()
         .arg("-C")
         .arg(dir)
         .args(args)

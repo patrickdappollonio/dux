@@ -2845,7 +2845,7 @@ mod tests {
     fn a_vanished_leading_branch_names_the_project_and_the_branch_as_chips() {
         let dir = tempdir().expect("tempdir");
         dux_core::test_git::fixture_git()
-            .args(["init", "-q"])
+            .args(["init", "-q", "-b", "main"])
             .current_dir(dir.path())
             .output()
             .expect("git init");

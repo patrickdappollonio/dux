@@ -730,7 +730,11 @@ mod tests {
     fn router_with_limits(
         max_bytes: usize,
         max_concurrency: u32,
-    ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+    ) -> (
+        dux_core::test_scratch::ScratchDir,
+        std::path::PathBuf,
+        axum::Router,
+    ) {
         router_with(max_bytes, max_concurrency, None)
     }
 
@@ -738,7 +742,11 @@ mod tests {
     /// engine boots from, so a test can prove the setting reaches the drop.
     fn router_with_upload_directory(
         directory: &str,
-    ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+    ) -> (
+        dux_core::test_scratch::ScratchDir,
+        std::path::PathBuf,
+        axum::Router,
+    ) {
         router_with(1024 * 1024, 4, Some(directory))
     }
 
@@ -746,8 +754,12 @@ mod tests {
         max_bytes: usize,
         max_concurrency: u32,
         upload_directory: Option<&str>,
-    ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
-        let tmp = tempfile::tempdir().unwrap();
+    ) -> (
+        dux_core::test_scratch::ScratchDir,
+        std::path::PathBuf,
+        axum::Router,
+    ) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
@@ -790,7 +802,11 @@ mod tests {
         (tmp, wt, app)
     }
 
-    fn router() -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+    fn router() -> (
+        dux_core::test_scratch::ScratchDir,
+        std::path::PathBuf,
+        axum::Router,
+    ) {
         router_with_limits(1024 * 1024, 4)
     }
 
@@ -820,7 +836,7 @@ mod tests {
     /// test can read the two refresh observers (the changed-files cache's
     /// invalidation generation and the engine handle's refresh tally).
     struct DropWorld {
-        _tmp: tempfile::TempDir,
+        _tmp: dux_core::test_scratch::ScratchDir,
         _join: std::thread::JoinHandle<()>,
         root: std::path::PathBuf,
         wt: std::path::PathBuf,
@@ -895,7 +911,7 @@ mod tests {
     }
 
     async fn drop_world() -> DropWorld {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
@@ -1718,7 +1734,7 @@ mod tests {
         // `cd` somewhere else, then drop a file on it. The file has to land where
         // the user actually IS. Asserting only that it lands in the worktree
         // would pass with the stored spawn directory, which is the bug.
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let wt = root.join("wt");
         let elsewhere = wt.join("deep").join("nested");

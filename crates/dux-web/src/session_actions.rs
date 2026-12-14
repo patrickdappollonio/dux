@@ -2078,8 +2078,6 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    use tempfile::TempDir;
-
     use crate::test_support::router_no_auth;
 
     /// A request refused at a later field says what it had changed by then,
@@ -2494,7 +2492,7 @@ mod tests {
     /// With the engine not answering, the look answers as the recreate route does.
     #[tokio::test]
     async fn the_look_answers_engine_unavailable_when_the_engine_is_gone() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let handle = crate::test_support::test_engine_handle(tmp.path());
         let router = crate::server::router(handle.clone());
         handle.shutdown().await;
@@ -3408,8 +3406,8 @@ mod tests {
     /// in config.toml so the bootstrap reconciliation adopts it into the engine.
     fn engine_with_project_and_branch(
         existing_branch: &str,
-    ) -> (TempDir, dux_core::engine::Engine) {
-        let tmp = tempfile::tempdir().unwrap();
+    ) -> (dux_core::test_scratch::ScratchDir, dux_core::engine::Engine) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "-b", "main"]);
@@ -3432,10 +3430,44 @@ mod tests {
         (tmp, engine)
     }
 
-    fn router_with_project_and_branch(existing_branch: &str) -> (TempDir, axum::Router, String) {
+    fn router_with_project_and_branch(
+        existing_branch: &str,
+    ) -> (dux_core::test_scratch::ScratchDir, axum::Router, String) {
         let (tmp, engine) = engine_with_project_and_branch(existing_branch);
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle), "p1".to_string())
+    }
+
+    /// Waits until the create `response` answered has finished its work, so no
+    /// worker writes into the test's scratch folder after the folder is gone.
+    /// A create answered `202 Accepted` is still running; the operation record
+    /// it names settles when the worker's result is taken.
+    async fn wait_for_create_to_finish(app: &axum::Router, response: axum::response::Response) {
+        if response.status() != StatusCode::ACCEPTED {
+            return;
+        }
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let accepted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let id = accepted["id"]
+            .as_str()
+            .expect("the accepted create's operation");
+        for _ in 0..10 {
+            let record = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/operations/{id}?wait_seconds=2"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let record = to_bytes(record.into_body(), usize::MAX).await.unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+            if record["state"] != "running" {
+                return;
+            }
+        }
+        panic!("the create {id} was still running after 20 seconds");
     }
 
     async fn post_create(app: &axum::Router, body: serde_json::Value) -> axum::response::Response {
@@ -3568,7 +3600,7 @@ mod tests {
     /// refused, not answered as something to wait for.
     #[tokio::test]
     async fn a_create_in_a_folder_being_removed_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let folder = tmp.path().join("going");
@@ -3607,7 +3639,7 @@ mod tests {
     /// that delete, named by its record, not unknown.
     #[tokio::test]
     async fn an_agent_a_running_delete_took_off_the_list_is_in_the_way() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
@@ -3657,7 +3689,7 @@ mod tests {
     /// refused for good.
     #[tokio::test]
     async fn a_create_in_a_folder_a_destructive_edit_holds_is_in_the_way() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let folder = tmp.path().join("held");
@@ -4021,13 +4053,14 @@ mod tests {
             StatusCode::CONFLICT,
             "a fresh name must not hit the existing-branch refusal"
         );
+        wait_for_create_to_finish(&app, resp).await;
     }
 
     /// Boot a router whose engine has ONE session seeded straight into the
     /// SQLite store before bootstrap (the same seam the engine-actor tests
     /// use), so the pull-request routes can be exercised against a session
     /// that exists without creating a worktree or spawning a provider.
-    fn router_with_seeded_session(id: &str) -> (TempDir, axum::Router) {
+    fn router_with_seeded_session(id: &str) -> (dux_core::test_scratch::ScratchDir, axum::Router) {
         router_with_seeded_session_prepared(id, |_, _| {})
     }
 
@@ -4038,7 +4071,7 @@ mod tests {
     fn router_with_seeded_session_prepared(
         id: &str,
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
-    ) -> (TempDir, axum::Router) {
+    ) -> (dux_core::test_scratch::ScratchDir, axum::Router) {
         let (tmp, handle) = seeded_session_handle(id, prepare);
         (tmp, crate::server::router(handle))
     }
@@ -4047,8 +4080,11 @@ mod tests {
     fn seeded_session_handle(
         id: &str,
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
-    ) -> (TempDir, crate::engine_actor::EngineHandle) {
-        let tmp = tempfile::tempdir().unwrap();
+    ) -> (
+        dux_core::test_scratch::ScratchDir,
+        crate::engine_actor::EngineHandle,
+    ) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -4291,8 +4327,10 @@ mod tests {
     /// worker then resolves the project's remote (none: not even a git repo),
     /// refuses the bare number BEFORE any `gh pr view`, and reports through
     /// the keyed op, so the happy HTTP path is testable with zero gh calls.
-    fn router_with_seeded_session_and_gh(id: &str) -> (TempDir, axum::Router) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn router_with_seeded_session_and_gh(
+        id: &str,
+    ) -> (dux_core::test_scratch::ScratchDir, axum::Router) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let project_dir = tmp.path().join("plain-project");
@@ -4465,8 +4503,11 @@ mod tests {
         (status, reason, body)
     }
 
-    fn router_with_standalone_session(id: &str, title: &str) -> (tempfile::TempDir, axum::Router) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn router_with_standalone_session(
+        id: &str,
+        title: &str,
+    ) -> (dux_core::test_scratch::ScratchDir, axum::Router) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let folder = tmp.path().join(title);
@@ -5176,6 +5217,7 @@ mod tests {
             StatusCode::CONFLICT,
             "a confirmed attach must pass the preflight"
         );
+        wait_for_create_to_finish(&app, resp).await;
     }
 
     async fn send_json_read(

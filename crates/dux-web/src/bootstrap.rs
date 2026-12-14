@@ -333,8 +333,8 @@ mod tests {
     use super::*;
     use dux_core::config::ProjectConfig;
 
-    fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    fn temp_paths() -> (dux_core::test_scratch::ScratchDir, DuxPaths) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");

@@ -417,12 +417,15 @@ mod tests {
     use super::*;
     use clap::CommandFactory as _;
 
-    fn scratch(test: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("dux-cli-reference-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("make a scratch folder");
-        dir.join("page.md")
+    /// A fresh folder, removed when the returned guard drops, and the path of
+    /// a page inside it.
+    fn scratch(test: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("dux-cli-reference-{test}-"))
+            .tempdir()
+            .expect("make a scratch folder");
+        let page = dir.path().join("page.md");
+        (dir, page)
     }
 
     #[test]
@@ -452,7 +455,7 @@ mod tests {
     /// called a stale page.
     #[test]
     fn an_unreadable_page_says_it_could_not_be_read_and_why() {
-        let path = scratch("unreadable");
+        let (_dir, path) = scratch("unreadable");
         std::fs::create_dir_all(&path).expect("a directory where the page should be");
         let message = reconcile(&path, "fresh", OnMismatch::Fail, Runner::Local)
             .expect_err("a directory is not a page");
@@ -472,7 +475,7 @@ mod tests {
 
     #[test]
     fn regenerating_writes_the_page_except_on_ci() {
-        let path = scratch("regenerate");
+        let (_dir, path) = scratch("regenerate");
         std::fs::write(&path, "stale").expect("write");
         assert!(
             reconcile(&path, "fresh", OnMismatch::Fail, Runner::Local)

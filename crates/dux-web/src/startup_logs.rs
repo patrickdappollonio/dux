@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn collect_logs_lists_newest_first_and_preloads_selected() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         let newest = seed_two_logs(&paths);
 
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn collect_logs_empty_returns_no_entries_and_no_selection() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         let reply = collect_logs(&paths, agent_scope("s1")).expect("collect");
         assert!(reply.entries.is_empty());
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn read_named_log_returns_requested_file() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_two_logs(&paths);
 
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn read_named_log_empty_name_returns_newest() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         let newest = seed_two_logs(&paths);
         let reply = read_named_log(&paths, agent_scope("s1"), "")
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn read_named_log_rejects_unknown_or_traversal_name() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_two_logs(&paths);
         // A name not among the listed files (including a traversal attempt) yields
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn collect_logs_project_scope_spans_every_session_newest_first() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_run(
             &paths,
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn collect_logs_project_scope_empty_returns_no_entries_and_no_selection() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         let reply = collect_logs(&paths, project_scope()).expect("collect");
         assert!(reply.entries.is_empty());
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn read_named_log_project_scope_finds_a_run_in_any_session() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_run(
             &paths,
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn read_named_log_project_scope_rejects_unknown_or_traversal_name() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_run(
             &paths,
@@ -493,7 +493,7 @@ mod tests {
     /// because the listing is newest-first and the search takes the first hit.
     #[test]
     fn read_named_log_project_scope_duplicate_name_resolves_to_the_newest() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         seed_run(
             &paths,
@@ -752,7 +752,7 @@ mod tests {
     /// a path-annotated `anyhow` context in `dux_core::startup`.
     #[test]
     fn a_failed_read_reports_the_cause_without_the_server_path() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = test_paths(tmp.path());
         let dir = dux_core::startup::agent_log_dir(&paths, "p1", "s1");
         std::fs::create_dir_all(dir.join("20260101T000000Z-feat.log")).unwrap();
