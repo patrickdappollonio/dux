@@ -4183,6 +4183,10 @@ mod tests {
         let harness = ResetHarness::new();
         let orphan = harness.paths.worktrees_root.join("orphan");
         fs::create_dir_all(&orphan).expect("orphan worktree");
+        // The refusal names the folder as the filesystem resolves it, which
+        // differs from the spelling the harness built when the temporary folder
+        // sits behind a symbolic link (macOS).
+        let orphan = orphan.canonicalize().expect("resolved orphan");
         // Something nobody recorded works in the folder: the reset refuses and
         // names it, even with no database to say what dux started.
         let mut stranger = std::process::Command::new("sleep")

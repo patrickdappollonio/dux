@@ -4556,7 +4556,12 @@ mod tests {
             .expect("selected session")
             .directory()
             .to_string();
-        let short_wt = dux_core::home_path::shorten_home(std::path::Path::new(&worktree));
+        // The refusal names the folder as the filesystem resolves it, which
+        // differs from the spelling the test built when the temporary folder
+        // sits behind a symbolic link (macOS).
+        let short_wt = dux_core::home_path::shorten_home(
+            &std::fs::canonicalize(&worktree).expect("worktree folder"),
+        );
 
         // 1. Structured refusal from row_discard_file (worktree held by a removal claim)
         // shows the folder as a chip without adding "Discard failed: ".

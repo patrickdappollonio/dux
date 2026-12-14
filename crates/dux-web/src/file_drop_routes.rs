@@ -1897,7 +1897,10 @@ mod tests {
             let body: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
             assert_eq!(
                 std::path::PathBuf::from(body["path"].as_str().unwrap()),
-                wt.join("notes.md")
+                // The reply names the folder as the filesystem resolves it,
+                // which differs from the spelling the test built when the
+                // temporary folder sits behind a symbolic link (macOS).
+                wt.canonicalize().unwrap().join("notes.md")
             );
             assert!(!wt.join(".dux").exists());
         }
