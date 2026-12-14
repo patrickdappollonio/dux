@@ -1216,16 +1216,24 @@ mod tests {
                 .client
                 .write_bytes(b"x\n")
                 .expect("type into the terminal");
+            // The terminal's echo and cat's own copy of the line arrive
+            // separately; waiting for both keeps a late half from counting as
+            // activity in the next terminal's turn.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
             let before = app.engine.pty_activity.get(id).copied();
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                app.engine.poll_pty_activity();
-                if app.engine.pty_activity.get(id).copied() != before {
-                    break;
-                }
+            while app.engine.companion_terminals[id]
+                .client
+                .visible_text_excerpt(24)
+                .lines()
+                .filter(|line| *line == "x")
+                .count()
+                < 2
+            {
                 assert!(std::time::Instant::now() < deadline, "{id} never echoed");
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            app.engine.poll_pty_activity();
+            assert_ne!(app.engine.pty_activity.get(id).copied(), before);
         };
         produce_output(&mut app, &first);
         app.rebuild_left_items();
