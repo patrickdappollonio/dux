@@ -1830,6 +1830,17 @@ mod tests {
     mod editor_tree_drop {
         use super::*;
 
+        /// The worktree as the drop reports it: the engine hands the session's
+        /// folder to the drop unchanged, and the drop reads it back through
+        /// `/proc/self/fd` on Linux, so resolved there and as built elsewhere.
+        fn reported_as(folder: &std::path::Path) -> std::path::PathBuf {
+            #[cfg(target_os = "linux")]
+            let reported = folder.canonicalize().unwrap();
+            #[cfg(not(target_os = "linux"))]
+            let reported = folder.to_path_buf();
+            reported
+        }
+
         /// A drop naming a tree directory. `dir` is what separates the two
         /// intents on the wire; everything else is the same upload route.
         fn tree_drop(pty: &str, filename: &str, dir: &str) -> Request<axum::body::Body> {
@@ -1897,10 +1908,7 @@ mod tests {
             let body: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
             assert_eq!(
                 std::path::PathBuf::from(body["path"].as_str().unwrap()),
-                // The reply names the folder as the filesystem resolves it,
-                // which differs from the spelling the test built when the
-                // temporary folder sits behind a symbolic link (macOS).
-                wt.canonicalize().unwrap().join("notes.md")
+                reported_as(&wt).join("notes.md")
             );
             assert!(!wt.join(".dux").exists());
         }
