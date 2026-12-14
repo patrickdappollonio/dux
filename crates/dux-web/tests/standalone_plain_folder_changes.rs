@@ -1482,6 +1482,9 @@ async fn plain_folder_routes_answer_400_invalid_for_malformed_queries_and_bodies
     }
 }
 
+// Linux only: APFS, the macOS file system, refuses a name that is not UTF-8
+// (EILSEQ), so this fixture cannot be built on a Mac.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
     use std::ffi::OsString;
@@ -1574,6 +1577,9 @@ async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
     assert_answer_sentence(&body, "refused", Some(&lossy_file));
 }
 
+// Linux only, for the reason `non_utf8_entries_are_listed_and_unexecutable_actions_are_refused`
+// gives.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn colliding_non_utf8_names_are_listed_distinctly_and_refused_on_actions() {
     use std::ffi::OsString;
