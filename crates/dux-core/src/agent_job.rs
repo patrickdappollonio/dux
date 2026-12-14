@@ -1220,7 +1220,9 @@ impl CreatePlanContext<'_> {
             self.creation_notes.push(crate::status_text![
                 "Warning: could not switch the project checkout to ",
                 q(leading_branch),
-                format!(": {}. The agent starts from the local branch state.", err)
+                ": ",
+                git::failure_reason(&err),
+                " The agent starts from the local branch state."
             ]);
             return None;
         }
@@ -1296,12 +1298,15 @@ impl CreatePlanContext<'_> {
             )),
             Err(err) => {
                 logger::error(&format!(
-                    "pre-create origin check failed for {}: {err}",
+                    "pre-create origin check failed for {}: {err:#}",
                     project.path
                 ));
-                self.creation_notes.push(format!(
-                    "Warning: could not check for an origin remote: {err}. The agent starts from the local branch state."
-                ).into());
+                self.creation_notes.push(
+                    "Warning: dux could not run git to check whether the project has an origin \
+                     remote, so nothing was pulled and the agent starts from the local branch \
+                     state. dux.log has the details."
+                        .into(),
+                );
             }
         }
         None
@@ -1399,7 +1404,7 @@ impl CreatePlanContext<'_> {
                     format!("Failed to {} for project ", action),
                     q(project.name),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ]);
                 None
             }
@@ -2064,7 +2069,7 @@ impl CreatePlanContext<'_> {
                     " from ",
                     n(owner_repo),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ]);
                 return None;
             }
@@ -2139,7 +2144,7 @@ impl CreatePlanContext<'_> {
                     " from ",
                     n(owner_repo),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ],
             });
             return false;
@@ -2188,7 +2193,7 @@ impl CreatePlanContext<'_> {
                         " in project ",
                         q(project_name),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ],
                 });
                 None
@@ -2437,7 +2442,7 @@ impl CreatePlanContext<'_> {
                         "Failed to inspect the source worktree for agent ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2465,7 +2470,7 @@ impl CreatePlanContext<'_> {
                         "Failed to create a forked worktree from agent ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2609,7 +2614,7 @@ impl CreatePlanContext<'_> {
                         "Failed to inspect external worktree ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2639,7 +2644,7 @@ impl CreatePlanContext<'_> {
                         "Failed to create a managed worktree from external worktree ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2759,9 +2764,10 @@ fn handle_copy_mismatch(
 ) -> bool {
     match copy.on_head_mismatch {
         HeadMismatch::SkipWithNote { branch } => {
-            creation_notes.push(if let Some(error) = check_error { format!(
-                "Uncommitted changes were not copied: could not verify the checkout's commit: {error}."
-            ).into() } else { crate::status_text!["Uncommitted changes were not copied: the project checkout is not on ", q(branch), "'s commit."] });
+            creation_notes.push(if let Some(error) = check_error { crate::status_text![
+                "Uncommitted changes were not copied: dux could not verify the checkout's commit: ",
+                git::failure_reason(&error)
+            ] } else { crate::status_text!["Uncommitted changes were not copied: the project checkout is not on ", q(branch), "'s commit."] });
             true
         }
         HeadMismatch::Fail => {
@@ -2777,10 +2783,8 @@ fn handle_copy_mismatch(
                 crate::status_text![
                     "Failed to copy uncommitted changes from ",
                     &copy.source_desc,
-                    format!(
-                        ": could not verify the source worktree's commit: {}.",
-                        error
-                    )
+                    ": could not verify the source worktree's commit: ",
+                    git::failure_reason(&error)
                 ]
             } else {
                 crate::status_text![

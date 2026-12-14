@@ -328,7 +328,7 @@ pub enum Command {
 pub const COMMIT_EMPTY_MESSAGE: &str = "Enter a commit message first.";
 
 /// The commit's refusal when nothing is staged.
-pub const COMMIT_NOTHING_STAGED: &str = "No staged changes to commit.";
+pub const COMMIT_NOTHING_STAGED: &str = "Nothing is staged, so there is nothing to commit. Stage the changes you want in the commit, then commit again.";
 
 impl Engine {
     /// One discard of a changes-pane row, on a worker. `untracked` is the
@@ -374,7 +374,9 @@ impl Engine {
             })
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-                GitOpError::Plain(sentence) => crate::engine::Final::error(sentence.clone()),
+                GitOpError::Plain(error) => {
+                    crate::engine::Final::error(crate::git::failure_reason(error))
+                }
             });
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
@@ -427,7 +429,7 @@ impl Engine {
         .on_failure(|error: &GitOpError| match error {
             GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
             GitOpError::Plain(error) => {
-                crate::engine::Final::error(format!("Discard failed: {error}"))
+                crate::engine::Final::error(crate::git::failure_status("Discard failed", error))
             }
         });
         self.spawn_changes_op(&worktree_path.clone(), op, move || {
@@ -1410,21 +1412,23 @@ impl Engine {
             .on_success(move |(): &()| crate::engine::Final::info(success_message.clone()))
             // Commit failures leave the index and typed message intact, so
             // recovery stays inside the UI.
-            .on_failure(|error: &String| crate::engine::Final::error(error.clone()));
+            .on_failure(|error: &crate::status_text::StatusText| {
+                crate::engine::Final::error(error.clone())
+            });
         self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             match crate::git::commit_preflight(&worktree_path, &message) {
                 crate::git::CommitPreflight::EmptyMessage => {
-                    return Err(COMMIT_EMPTY_MESSAGE.to_string());
+                    return Err(COMMIT_EMPTY_MESSAGE.into());
                 }
                 crate::git::CommitPreflight::NothingStaged => {
-                    return Err(COMMIT_NOTHING_STAGED.to_string());
+                    return Err(COMMIT_NOTHING_STAGED.into());
                 }
                 crate::git::CommitPreflight::Ready => {}
             }
             crate::git::commit(&worktree_path, &message)
                 .map(|_| ())
-                .map_err(|e| format!("Commit failed: {e}"))
+                .map_err(|e| crate::git::failure_status("Commit failed", &e))
         })
     }
 
@@ -1436,8 +1440,8 @@ impl Engine {
                     "Pushed to remote successfully. Your changes are now available to collaborators.",
                 )
             })
-            .on_failure(|e: &String| {
-                crate::engine::Final::error(format!("Push to remote failed: {e}"))
+            .on_failure(|error: &crate::status_text::StatusText| {
+                crate::engine::Final::error(error.clone())
             });
         // The push holds its worktree until git is done with it, so a removal
         // that begins meanwhile waits, and one already begun takes no push.
@@ -1459,7 +1463,7 @@ impl Engine {
             let _hold = hold;
             crate::git::push(&wt, timeout, crate::git::StartedBy::User)
                 .map(|_| ())
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| crate::git::failure_status("Push to remote failed", &e))
         })
     }
 
@@ -1864,15 +1868,7 @@ impl Engine {
             PullTarget::Project { project_name, .. } => {
                 project_refresh_status_op(busy_message, project_name)
             }
-            PullTarget::Session => crate::engine::status_op(busy_message)
-                .on_success(|_: &PullOutcome| {
-                    crate::engine::Final::info(
-                        "Pulled latest changes from remote successfully. Local branch is up to date.",
-                    )
-                })
-                .on_failure(|error: &String| {
-                    crate::engine::Final::error(format!("Pull from remote failed: {error}"))
-                }),
+            PullTarget::Session => session_pull_status_op(busy_message),
         };
         let pending = op.pending_status();
         let panic_key = op.key().to_string();
@@ -1911,10 +1907,10 @@ impl Engine {
                     .map(|()| PullOutcome::Pulled {
                         current_branch: None,
                         default_warning: None,
-                    })
-                    .map_err(|error| format!("{error:#}")),
+                    }),
                 };
                 let status = op.resolve(&result).with_scope(origin.clone());
+                let result = result.map_err(|error| format!("{error:#}"));
                 let _ = tx.send(WorkerEvent::PullCompleted {
                     repo_path: repo_key,
                     target,
@@ -2705,11 +2701,12 @@ fn reorder_in_place<T>(items: &mut Vec<T>, position: impl Fn(&T) -> Option<usize
 }
 
 /// Failure of a git changes-pane worker: structured prose from a typed refusal
-/// (kept as segments so surfaces draw names as chips), or plain text.
+/// (kept as segments so surfaces draw names as chips), or any other error, which
+/// [`crate::git::failure_reason`] words.
 #[derive(Debug)]
 enum GitOpError {
     Prose(crate::prose::Prose),
-    Plain(String),
+    Plain(anyhow::Error),
 }
 
 fn classify_discard_tracking(
@@ -2737,7 +2734,7 @@ impl From<anyhow::Error> for GitOpError {
         } else if let Some(segments) = crate::answer::reason_of(&err).segments {
             Self::Prose(crate::prose::Prose::from_segments(segments))
         } else {
-            Self::Plain(format!("{err:#}"))
+            Self::Plain(err)
         }
     }
 }
@@ -2751,12 +2748,31 @@ fn git_change_failed(
     let path = path.to_string();
     move |error: &GitOpError| match error {
         GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
-        GitOpError::Plain(error) => crate::engine::Final::error(crate::status_text![
-            format!("Could not {verb} "),
-            q(path.clone()),
-            format!(": {}.", error.trim().trim_end_matches('.'))
-        ]),
+        GitOpError::Plain(error) => crate::engine::Final::error(crate::git::failure_status(
+            crate::prose::Prose::new()
+                .text(format!("Could not {verb} "))
+                .quoted(path.clone()),
+            error,
+        )),
     }
+}
+
+/// The status op for a `PullTarget::Session` pull.
+fn session_pull_status_op(
+    busy_message: crate::status_text::StatusText,
+) -> crate::engine::StatusOp<crate::worker::PullOutcome, anyhow::Error> {
+    crate::engine::status_op(busy_message)
+        .on_success(|_: &crate::worker::PullOutcome| {
+            crate::engine::Final::info(
+                "Pulled latest changes from remote successfully. Local branch is up to date.",
+            )
+        })
+        .on_failure(|error: &anyhow::Error| {
+            crate::engine::Final::error(crate::git::failure_status(
+                "Pull from remote failed",
+                error,
+            ))
+        })
 }
 
 /// The tri-state status op for a `PullTarget::Project` refresh. A failure is a
@@ -2764,7 +2780,7 @@ fn git_change_failed(
 fn project_refresh_status_op(
     busy_message: crate::status_text::StatusText,
     project_name: &str,
-) -> crate::engine::StatusOp<crate::worker::PullOutcome, String> {
+) -> crate::engine::StatusOp<crate::worker::PullOutcome, anyhow::Error> {
     let pn_ok = project_name.to_string();
     let pn_err = project_name.to_string();
     crate::engine::status_op(busy_message)
@@ -2784,15 +2800,15 @@ fn project_refresh_status_op(
                 ])
             }
         })
-        .on_failure(move |e: &String| {
-            crate::engine::Final::warning(crate::status_text![
-                "Could not refresh ",
-                q(pn_err),
-                format!(
-                    " from origin: {}. Continuing from the local branch state.",
-                    e
-                )
-            ])
+        .on_failure(move |error: &anyhow::Error| {
+            crate::engine::Final::warning(
+                crate::prose::Prose::new()
+                    .text("Could not refresh ")
+                    .quoted(pn_err.clone())
+                    .text(" from origin: ")
+                    .then(crate::git::failure_reason(error))
+                    .text(" Continuing from the local branch state."),
+            )
         })
 }
 
@@ -2804,19 +2820,16 @@ fn run_project_refresh(
     leading_branch: Option<String>,
     guard: &crate::checkout_move::CheckoutMoveGuard,
     timeout: Option<std::time::Duration>,
-) -> Result<crate::worker::PullOutcome, String> {
+) -> anyhow::Result<crate::worker::PullOutcome> {
     use crate::worker::PullOutcome;
     let leading_branch = match leading_branch {
         Some(branch) => branch,
-        None => crate::git::current_branch_opt(repo_path)
-            .map(|opt_branch| {
-                crate::project_browser::leading_branch_for_project(repo_path, opt_branch.as_deref())
-            })
-            .map_err(|e| format!("{e:#}"))?,
+        None => crate::git::current_branch_opt(repo_path).map(|opt_branch| {
+            crate::project_browser::leading_branch_for_project(repo_path, opt_branch.as_deref())
+        })?,
     };
-    crate::git::switch_branch_if_needed(repo_path, &leading_branch, guard)
-        .map_err(|e| format!("{e:#}"))?;
-    if !crate::git::has_origin_remote(repo_path).map_err(|e| format!("{e:#}"))? {
+    crate::git::switch_branch_if_needed(repo_path, &leading_branch, guard)?;
+    if !crate::git::has_origin_remote(repo_path)? {
         // Nothing to pull, and that is fine; still re-read the current branch
         // so the sidebar stays fresh.
         let current_branch = crate::git::current_branch(repo_path).ok();
@@ -2831,8 +2844,7 @@ fn run_project_refresh(
         guard,
         timeout,
         crate::git::StartedBy::User,
-    )
-    .map_err(|e| format!("{e:#}"))?;
+    )?;
     let current_branch = crate::git::current_branch(repo_path).ok();
     Ok(PullOutcome::Pulled {
         default_warning: default_warning_for(repo_path, current_branch.as_deref()),

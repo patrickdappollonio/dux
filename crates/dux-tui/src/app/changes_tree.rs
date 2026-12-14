@@ -5009,7 +5009,9 @@ mod tests {
 
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
-            app.status.text().contains("No staged changes to commit"),
+            app.status
+                .text()
+                .contains("Nothing is staged, so there is nothing to commit."),
             "the live status check must refuse the commit despite the stale cache, got: {}",
             app.status.text(),
         );

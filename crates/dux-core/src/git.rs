@@ -20,6 +20,8 @@ use crate::worker::BranchWarningKind;
 #[cfg(test)]
 pub(crate) mod askpass_fixtures;
 mod clone;
+#[cfg(test)]
+mod failure_status_tests;
 mod folding;
 pub(crate) mod listing_child;
 pub use clone::{CloneError, CloneProcesses, StartedBy, clone_repository};
@@ -162,7 +164,7 @@ pub fn current_branch(repo_path: &Path) -> Result<String> {
         return Err(anyhow!(
             "git symbolic-ref failed for {}: {}",
             repo_path.display(),
-            String::from_utf8_lossy(&output.stderr)
+            stderr_said("git symbolic-ref", &output.stderr)
         ));
     }
     Ok(branch_name_from_head_ref(&output.stdout))
@@ -188,7 +190,7 @@ pub fn current_branch_opt(repo_path: &Path) -> Result<Option<String>> {
     Err(anyhow!(
         "git symbolic-ref failed for {}: {}",
         repo_path.display(),
-        String::from_utf8_lossy(&output.stderr)
+        stderr_said("git symbolic-ref", &output.stderr)
     ))
 }
 
@@ -237,7 +239,7 @@ pub(crate) fn remote_default_branch_checked(repo_path: &Path) -> Result<Option<S
     if !output.status.success() {
         return Err(anyhow!(
             "git symbolic-ref failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git symbolic-ref", &output.stderr)
         ));
     }
     Ok(stdout_without_line_ends(&output.stdout)
@@ -613,7 +615,7 @@ pub fn init_repo(path: &Path) -> Result<()> {
         return Err(anyhow!(
             "git init failed in {}: {}",
             path.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            stderr_said("git init", &out.stderr)
         ));
     }
     Ok(())
@@ -663,7 +665,7 @@ pub fn repo_commit_state_checked(path: &Path) -> Result<CommitState> {
         Some(1) => Ok(CommitState::Unborn),
         _ => Err(anyhow!(
             "git rev-parse failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            stderr_said("git rev-parse", &out.stderr)
         )),
     }
 }
@@ -729,7 +731,7 @@ fn commit_tree(
         .output()
         .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(stderr_said("git commit-tree", &out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -808,7 +810,7 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
             return Err(anyhow!(
                 "failed to inspect the index of {}: {}",
                 path.display(),
-                String::from_utf8_lossy(&staged.stderr).trim()
+                stderr_said("git diff --cached", &staged.stderr)
             ));
         }
     }
@@ -877,7 +879,7 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
         return Err(anyhow!(
             "couldn't create the initial commit in {}: {}",
             path.display(),
-            String::from_utf8_lossy(&update.stderr).trim()
+            stderr_said("git update-ref", &update.stderr)
         ));
     }
     // Return the branch that actually landed, not a name resolved before the
@@ -928,10 +930,10 @@ fn run_git_capture(
         .output()
         .with_context(|| named(failed_to(&what, path)))?;
     if !out.status.success() {
-        return Err(named_error(failed_to(&what, path).text(format!(
-            ": {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))));
+        let said = stderr_said(&format!("git {}", args.join(" ")), &out.stderr);
+        return Err(named_error(
+            failed_to(&what, path).text(format!(": {said}")),
+        ));
     }
     Ok(stdout_without_line_ends(&out.stdout))
 }
@@ -957,7 +959,7 @@ pub fn list_worktrees(repo_path: &Path) -> Result<Vec<GitWorktree>> {
         return Err(anyhow!(
             "git worktree list failed for {}: {}",
             repo_path.display(),
-            String::from_utf8_lossy(&output.stderr)
+            stderr_said("git worktree list", &output.stderr)
         ));
     }
     Ok(parse_worktree_list_porcelain_z(&output.stdout))
@@ -1128,11 +1130,14 @@ fn network_git(
         label,
     ) {
         crate::bounded_command::CommandOutcome::Completed(output) => Ok(output),
-        crate::bounded_command::CommandOutcome::TimedOut => Err(anyhow!(
-            "{label} in {} timed out after {}s and was stopped",
-            repo.display(),
-            crate::duration_text::whole_seconds(timeout)
-        )),
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            logger::warn(&format!(
+                "{label} in {} ran past {}s and was stopped",
+                repo.display(),
+                crate::duration_text::whole_seconds(timeout)
+            ));
+            Err(KnownCause::timed_out(label, timeout).into())
+        }
         crate::bounded_command::CommandOutcome::Failed(err)
         | crate::bounded_command::CommandOutcome::NotFound(err) => Err(anyhow!(
             "failed to run {label} in {}: {err}",
@@ -1158,7 +1163,8 @@ fn tree_move(repo: &Path, kind: TreeMove) -> Command {
     command
 }
 
-/// Fast-forwards `branch` from `origin`: a fetch, the check that the move removes no
+/// Fast-forwards `branch` from `origin`: a fetch, a [`KnownCause`] when the branch and
+/// origin's copy each hold commits the other lacks, the check that the move removes no
 /// folder something lives in ([`crate::checkout_move`]), then a fast-forward merge of
 /// exactly what was fetched. The refspec is fully qualified so an option-looking branch
 /// name cannot be read as a flag (measured on git 2.55 with `git pull`), and the merge
@@ -1171,6 +1177,9 @@ fn pull_origin_branch(
     started_by: StartedBy,
 ) -> Result<()> {
     let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)?;
+    if let Some(divergence) = divergence_from(repo_path, branch, &incoming)? {
+        return Err(KnownCause::diverged(branch, &divergence).into());
+    }
     fast_forward_checkout(repo_path, &incoming, guard).map_err(FastForwardStop::into_error)
 }
 
@@ -1194,7 +1203,7 @@ fn fetch_branch_from_origin(
         started_by,
     )?;
     if !output.status.success() {
-        return Err(git_failure("git fetch", repo_path, &output));
+        return Err(network_failure("git fetch", repo_path, &output));
     }
     crate::checkout_move::commit_id(repo_path, "FETCH_HEAD")?
         .ok_or_else(|| anyhow!("git fetch of {branch} from origin left no commit to merge"))
@@ -1238,7 +1247,6 @@ fn fast_forward_checkout(
     if !output.status.success() {
         return Err(FastForwardStop::Failed(lock.explain(
             git_failure("git merge --ff-only", repo_path, &output),
-            &output,
             Some(repo_path),
         )));
     }
@@ -1445,8 +1453,8 @@ fn create_tracking_branch_from(repo_path: &Path, name: &str, remote: &str) -> Re
 /// the move. With no local branch, dux creates it from the remote
 /// [`tracking_remote`] picks, so `git switch` cannot pick a different one itself.
 ///
-/// Returns git's raw stderr on failure; a switch that fails removes the local
-/// branch it created.
+/// Fails with git's reason, tidied for a status; a switch that fails removes the
+/// local branch it created.
 pub(crate) fn switch_branch(
     repo_path: &Path,
     branch_name: &str,
@@ -1520,7 +1528,7 @@ fn run_switch(repo_path: &Path, branch_name: &str) -> Result<()> {
     if !output.status.success() {
         return Err(anyhow!(
             "git switch {branch_name} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git switch", &output.stderr)
         ));
     }
     Ok(())
@@ -1643,10 +1651,8 @@ fn run_git_capture_bounded(
         }
     };
     if !output.status.success() {
-        return Err(named_error(failed_to(what, path).text(format!(
-            ": {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))));
+        let said = stderr_said(&format!("git {}", args.join(" ")), &output.stderr);
+        return Err(named_error(failed_to(what, path).text(format!(": {said}"))));
     }
     Ok(stdout_without_line_ends(&output.stdout))
 }
@@ -1680,7 +1686,7 @@ pub(crate) fn origin_has_branch(
         _ => anyhow::bail!(
             "git ls-remote origin failed in {}: {}",
             repo_path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git ls-remote origin", &output.stderr)
         ),
     }
 }
@@ -1912,7 +1918,7 @@ pub(crate) fn fetch_origin_bounded(
         return Err(anyhow!(
             "git fetch origin failed in {}: {}",
             repo_path.display(),
-            stderr.trim()
+            crate::command_output::logged("git fetch origin", &stderr)
         ));
     }
     Ok(())
@@ -2011,8 +2017,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
         .map_err(|err| anyhow!("git could not be run: {err}"))?;
     // The caller names the branches; the error says only what git said.
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        return Err(match said.trim() {
+        return Err(match stderr_said("git rev-list", &output.stderr).as_str() {
             "" => anyhow!("git rev-list failed ({})", output.status),
             said => anyhow!("git rev-list failed: {said}"),
         });
@@ -2029,22 +2034,16 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
 }
 
 /// Why [`unpushed_commit_count`] could not answer, short enough to sit inside a
-/// sentence: git's own `fatal:` or `error:` line when it printed one, else the
-/// error's first line without its closing full stop.
+/// sentence: what git said after dux's own "<command> failed ...: ", tidied by
+/// [`crate::command_output::for_status`], else the whole error, tidied the same
+/// way; no closing full stop.
 pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
-    let full = format!("{err:#}");
+    let full = crate::command_output::for_status(&format!("{err:#}"));
     let said = full
-        .lines()
-        .find_map(|line| {
-            ["fatal:", "error:"]
-                .iter()
-                .filter_map(|marker| line.find(marker))
-                .min()
-                .map(|at| &line[at..])
-        })
-        .or_else(|| full.lines().next())
-        .unwrap_or_default();
-    said.trim().trim_end_matches('.').to_string()
+        .find(" failed")
+        .and_then(|at| full[at..].find(": ").map(|colon| at + colon + 2))
+        .map_or(full.as_str(), |start| &full[start..]);
+    said.to_string()
 }
 
 /// How many commits branch `have` has that branch `want` lacks, compared
@@ -2100,7 +2099,7 @@ pub(crate) fn branch_is_ancestor(
         Some(1) => Ok(false),
         _ => Err(named_error(
             ancestor_question(ancestor, descendant, repo_path)
-                .text(format!(": {}", String::from_utf8_lossy(&out.stderr).trim())),
+                .text(format!(": {}", stderr_said("git merge-base", &out.stderr))),
         )),
     }
 }
@@ -2164,7 +2163,7 @@ pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &st
                 .quoted(branch)
                 .text(format!(
                     " contains {commit}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    stderr_said("git merge-base", &out.stderr)
                 )),
         )),
     }
@@ -2261,7 +2260,7 @@ pub(crate) fn branch_behind_commit(
                 .quoted(branch)
                 .text(format!(
                     " is behind {commit}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    stderr_said("git merge-base", &out.stderr)
                 )),
         )),
     }
@@ -2304,7 +2303,7 @@ pub(crate) fn worktree_head_contains(worktree: &Path, commit: &str) -> Result<bo
         _ => Err(anyhow!(
             "git could not tell whether {} holds {commit}: {}",
             worktree.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            stderr_said("git merge-base", &out.stderr)
         )),
     }
 }
@@ -2340,7 +2339,6 @@ pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()>
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --keep", worktree, &out),
-            &out,
             Some(worktree),
         ));
     }
@@ -2376,7 +2374,6 @@ pub(crate) fn rewind_worktree(worktree: &Path, from: &str, to: &str) -> Result<(
     if !out.status.success() {
         return Err(lock.explain(
             git_failure("git reset --hard", worktree, &out),
-            &out,
             Some(worktree),
         ));
     }
@@ -2425,7 +2422,7 @@ pub(crate) fn fast_forward_branch(
                 .quoted(branch)
                 .text(format!(
                     " forward: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    stderr_said("git update-ref", &out.stderr)
                 )),
         ));
     }
@@ -2754,7 +2751,7 @@ pub(crate) fn forget_missing_worktree_registration(
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
-            String::from_utf8_lossy(&listed.stderr).trim()
+            stderr_said("git worktree list", &listed.stderr)
         ));
     }
     let Some(target) = parse_worktree_registrations(&listed.stdout)
@@ -2795,7 +2792,7 @@ pub(crate) fn forget_missing_worktree_registration(
     if !output.status.success() {
         return Err(anyhow!(
             "git worktree remove failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git worktree remove", &output.stderr)
         ));
     }
     Ok(())
@@ -2840,10 +2837,7 @@ pub fn fetch_pull_request_head(
         started_by,
     )?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git fetch failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(network_failure("git fetch", repo_path, &output));
     }
     Ok(())
 }
@@ -2871,10 +2865,9 @@ pub(crate) fn fetch_pull_request_head_commit(
     );
     let commit = match fetched {
         Err(err) => Err(err),
-        Ok(output) if !output.status.success() => Err(anyhow!(
-            "git fetch failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
+        Ok(output) if !output.status.success() => {
+            Err(network_failure("git fetch", repo_path, &output))
+        }
         Ok(_) => run_git_capture(
             repo_path,
             &["rev-parse", "--verify", "--end-of-options", &check_ref],
@@ -3031,7 +3024,7 @@ fn run_ref_update(repo_path: &Path, args: &[&str]) -> Result<()> {
     if !output.status.success() {
         return Err(anyhow!(
             "git update-ref failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git update-ref", &output.stderr)
         ));
     }
     Ok(())
@@ -3060,7 +3053,7 @@ fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_
         Ok(listed) => {
             return kept(format!(
                 "git worktree list failed: {}",
-                String::from_utf8_lossy(&listed.stderr).trim()
+                stderr_said("git worktree list", &listed.stderr)
             ));
         }
         Err(err) => return kept(format!("git worktree list could not run: {err}")),
@@ -3133,7 +3126,8 @@ fn add_worktree_retrying_a_pruned_admin_folder(
         return Ok(());
     }
     let git_error = String::from_utf8_lossy(&first.stderr).trim().to_string();
-    let failed = || anyhow!("git worktree add failed: {git_error}");
+    let said = stderr_said("git worktree add", &first.stderr);
+    let failed = || anyhow!("git worktree add failed: {said}");
     if !admin_roots
         .as_deref()
         .is_some_and(|roots| lost_the_prune_race(roots, &git_error))
@@ -3168,7 +3162,7 @@ fn add_worktree_retrying_a_pruned_admin_folder(
     if !second.status.success() {
         return Err(anyhow!(
             "git worktree add failed: {}",
-            String::from_utf8_lossy(&second.stderr).trim()
+            stderr_said("git worktree add", &second.stderr)
         ));
     }
     Ok(())
@@ -3576,7 +3570,7 @@ fn registration_at(repo_path: &Path, worktree_path: &Path) -> Result<bool> {
     if !listed.status.success() {
         return Err(anyhow!(
             "git worktree list failed: {}",
-            String::from_utf8_lossy(&listed.stderr).trim()
+            stderr_said("git worktree list", &listed.stderr)
         ));
     }
     Ok(parse_worktree_registrations(&listed.stdout)
@@ -3603,7 +3597,7 @@ pub fn head_commit(repo_path: &Path) -> Result<String> {
         return Err(anyhow!(
             "git rev-parse HEAD failed for {}: {}",
             repo_path.display(),
-            String::from_utf8_lossy(&output.stderr)
+            stderr_said("git rev-parse", &output.stderr)
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -3714,7 +3708,7 @@ fn uncommitted_status_stdout(output: &std::process::Output) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr_said("git status", &output.stderr)
         ));
     }
     Ok(output.stdout.clone())
@@ -3935,22 +3929,14 @@ pub(crate) fn branch_delete_command(branch: &str) -> String {
     format!("git branch -D {}", crate::shell_quote::single_quote(branch))
 }
 
-/// git's stderr line, tidied for a status message: the `error:` prefix dropped,
-/// a full stop added when missing, and an empty reason turned into a statement.
+/// git's stderr, tidied for a status message by [`crate::command_output::for_status`]
+/// and closed by one full stop; an empty reason is turned into a statement.
 fn clean_git_reason(reason: &str) -> String {
-    let trimmed = reason.trim();
-    let trimmed = trimmed
-        .strip_prefix("error: ")
-        .or_else(|| trimmed.strip_prefix("fatal: "))
-        .unwrap_or(trimmed);
-    if trimmed.is_empty() {
+    let said = crate::command_output::for_status(reason);
+    if said.is_empty() {
         return "git gave no reason.".to_string();
     }
-    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}.")
-    }
+    crate::command_output::sentence(&said)
 }
 
 impl RemoveResult {
@@ -4019,13 +4005,7 @@ fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDele
     if !branch_still_exists(repo_path, branch_name) {
         return Ok(BranchDeletion::AlreadyGone);
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let reason = stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .to_string();
+    let reason = stderr_said("git branch -D", &output.stderr);
     Ok(BranchDeletion::Refused { reason })
 }
 
@@ -4059,7 +4039,7 @@ pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<
     if !output.status.success() {
         return Err(anyhow!(
             "{}",
-            clean_git_reason(&String::from_utf8_lossy(&output.stderr))
+            clean_git_reason(&stderr_said("git for-each-ref", &output.stderr))
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -4149,7 +4129,7 @@ pub fn delete_kept_branch(repo_path: &Path, kept: &KeptBranch) -> Result<KeptBra
         None => KeptBranchDeletion::AlreadyGone,
         Some(now) if now != recorded => KeptBranchDeletion::Moved,
         Some(_) => KeptBranchDeletion::Refused {
-            reason: clean_git_reason(&String::from_utf8_lossy(&output.stderr)),
+            reason: clean_git_reason(&stderr_said("git update-ref -d", &output.stderr)),
         },
     })
 }
@@ -4279,7 +4259,7 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
     }
     if worktree_path.exists() && worktree_is_registered(repo_path, worktree_path) {
         return Err(anyhow::Error::new(RemovalWorthRetrying {
-            git_error: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            git_error: stderr_said("git worktree remove", &output.stderr),
         }));
     }
     finish_failed_removal(repo_path, worktree_path, &output)
@@ -4347,7 +4327,7 @@ fn finish_failed_removal(
         }
         return Ok(());
     }
-    let git_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let git_error = stderr_said("git worktree remove", &output.stderr);
     if worktree_is_registered(repo_path, worktree_path) {
         return Err(anyhow!("git worktree remove failed: {git_error}"));
     }
@@ -4612,7 +4592,7 @@ fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) 
         return Err(anyhow!(
             "git status failed for {}: {}",
             worktree_path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git status", &output.stderr)
         ));
     }
     Ok(!output.stdout.is_empty())
@@ -4708,8 +4688,7 @@ fn uncommitted_file_count_within(
         }
     };
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        return Err(match said.trim() {
+        return Err(match stderr_said("git status", &output.stderr).as_str() {
             "" => anyhow!("git status failed ({})", output.status),
             said => anyhow!("git status failed: {said}"),
         });
@@ -5287,7 +5266,7 @@ fn status_porcelain(
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr_said("git status", &output.stderr)
         ));
     }
     Ok(output.stdout)
@@ -5818,7 +5797,7 @@ pub(crate) fn file_status(worktree: &Path, rel_path: &str) -> Result<Option<File
         }
         return Err(anyhow!(
             "git status failed for {rel_path}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git status", &output.stderr)
         ));
     }
     let entry = parse_status_porcelain_z(&output.stdout)
@@ -5909,7 +5888,7 @@ pub(crate) fn path_is_ignored(worktree: &Path, rel_path: &str) -> Result<bool> {
         Some(1) => Ok(false),
         _ => Err(anyhow!(
             "git check-ignore failed for {rel_path}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git check-ignore", &output.stderr)
         )),
     }
 }
@@ -6217,7 +6196,7 @@ fn index_holds_anything_in(worktree_path: &Path, path: &str) -> Result<bool> {
     if !output.status.success() {
         return Err(anyhow!(
             "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git ls-files", &output.stderr)
         ));
     }
     Ok(!output.stdout.is_empty())
@@ -6389,9 +6368,9 @@ fn run_pathspecs_output<P: AsRef<[u8]>>(
         .join()
         .unwrap_or_else(|_| Err(io::Error::other("the writer thread panicked")));
     if !output.status.success() {
-        let error = anyhow!("{what} failed: {}", String::from_utf8_lossy(&output.stderr));
+        let error = anyhow!("{what} failed: {}", stderr_said(what, &output.stderr));
         return Err(match lock {
-            Some(lock) => lock.explain(error, &output, None),
+            Some(lock) => lock.explain(error, None),
             None => error,
         });
     }
@@ -6428,9 +6407,8 @@ pub fn unstage_file(worktree_path: &Path, file_path: &str) -> Result<()> {
         return Err(lock.explain(
             anyhow!(
                 "git reset failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                stderr_said("git reset", &output.stderr)
             ),
-            &output,
             None,
         ));
     }
@@ -6485,7 +6463,7 @@ fn clean_untracked_folder(
     if !output.status.success() {
         return Err(anyhow!(
             "git clean failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr_said("git clean", &output.stderr)
         ));
     }
     Ok(())
@@ -6643,10 +6621,10 @@ impl std::fmt::Display for DiscardClassifyError {
 
 impl std::error::Error for DiscardClassifyError {}
 
-/// A git failure whose worktree's `index.lock` was present right after git exited.
+/// A git failure in a worktree whose `index.lock` was there before git ran and is
+/// still there after it exited.
 #[derive(Debug)]
 pub struct IndexLocked {
-    detail: String,
     note: crate::prose::Prose,
 }
 
@@ -6655,11 +6633,18 @@ impl IndexLocked {
     pub fn redacted_note(&self, worktree: &Path, canonical: Option<&Path>) -> crate::prose::Prose {
         redact_prose(&self.note, worktree, canonical)
     }
+
+    /// That the index is locked, then what the person can do about the lock.
+    pub fn sentence(&self) -> crate::prose::Prose {
+        crate::prose::Prose::new()
+            .text("the worktree's index is locked. ")
+            .then(self.note.clone())
+    }
 }
 
 impl std::fmt::Display for IndexLocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.detail, self.note.plain())
+        f.write_str(&self.sentence().plain())
     }
 }
 
@@ -6794,9 +6779,8 @@ pub fn discard_confirmed<'c>(
         return Err(lock.explain(
             anyhow!(
                 "git checkout failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                stderr_said("git checkout", &output.stderr)
             ),
-            &output,
             None,
         ));
     }
@@ -7299,12 +7283,15 @@ fn git_index_lock_path(worktree: &Path) -> Option<PathBuf> {
 /// exactly once, never again after a refusal, because a hook may already have run.
 pub(crate) struct IndexLockWait {
     lock: Option<PathBuf>,
+    /// Whether the lock was still there when the wait ended and git ran.
+    held_before: bool,
 }
 
 impl IndexLockWait {
     /// Wait for `worktree`'s index lock to go, up to [`INDEX_LOCK_WAIT`].
     pub(crate) fn before_change(worktree: &Path) -> Self {
         let lock = index_lock_path(worktree);
+        let mut held_before = false;
         if let Some(path) = &lock
             && path.exists()
         {
@@ -7312,7 +7299,8 @@ impl IndexLockWait {
             while path.exists() && started.elapsed() < INDEX_LOCK_WAIT {
                 std::thread::sleep(INDEX_LOCK_POLL);
             }
-            let outcome = if path.exists() {
+            held_before = path.exists();
+            let outcome = if held_before {
                 "it was still there, so git runs anyway"
             } else {
                 "it cleared"
@@ -7324,7 +7312,7 @@ impl IndexLockWait {
                 worktree.display()
             ));
         }
-        Self { lock }
+        Self { lock, held_before }
     }
 
     /// The lock's location, for a listing stopped at its deadline, which has
@@ -7332,6 +7320,7 @@ impl IndexLockWait {
     fn unwaited(worktree: &Path) -> Self {
         Self {
             lock: index_lock_path(worktree),
+            held_before: false,
         }
     }
 
@@ -7368,15 +7357,12 @@ impl IndexLockWait {
         (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_prose(path).plain())
     }
 
-    /// `error` with the refusal note appended when git exited because `index.lock`
-    /// stopped it and the lock is still on disk; `redact` strips the worktree path.
-    pub(crate) fn explain(
-        &self,
-        error: anyhow::Error,
-        output: &std::process::Output,
-        redact: Option<&Path>,
-    ) -> anyhow::Error {
-        if !stopped_by_index_lock(output) {
+    /// An [`IndexLocked`] in place of `error` when the lock was there as git started
+    /// and is still there after it failed: git takes that lock before it changes
+    /// anything, so a lock held across the whole run is what stopped it. `error`
+    /// itself, whose output is in dux.log, otherwise; `redact` strips the worktree path.
+    pub(crate) fn explain(&self, error: anyhow::Error, redact: Option<&Path>) -> anyhow::Error {
+        if !self.held_before {
             return error;
         }
         let Some(note) = self.refusal_note() else {
@@ -7388,22 +7374,8 @@ impl IndexLockWait {
             }
             None => note,
         };
-        anyhow::Error::new(IndexLocked {
-            detail: format!("{error:#}"),
-            note,
-        })
+        anyhow::Error::new(IndexLocked { note })
     }
-}
-
-/// Git's lockfile refusal calls `die()` (exit 128) and names `index.lock` on
-/// stderr; other failures (hooks, missing identity) never match even when a lock
-/// happens to exist at the same time.
-fn stopped_by_index_lock(output: &std::process::Output) -> bool {
-    output.status.code() == Some(128)
-        && output
-            .stderr
-            .windows(b"index.lock".len())
-            .any(|window| window == b"index.lock")
 }
 
 /// What to do about an index lock over a minute old, which may be a crash's leftover;
@@ -7418,10 +7390,139 @@ fn leftover_lock_prose(path: &Path) -> crate::prose::Prose {
         .text(" and try again.")
 }
 
-/// Build the error for a failed git subprocess, carrying BOTH streams: a hook's
+/// A git failure whose cause dux tells from the repository's state or from a
+/// typed outcome, said in dux's own words with none of git's output.
+#[derive(Debug)]
+pub struct KnownCause {
+    sentence: crate::prose::Prose,
+}
+
+impl KnownCause {
+    /// What happened and what the person can do, as one or more sentences.
+    pub fn sentence(&self) -> &crate::prose::Prose {
+        &self.sentence
+    }
+
+    /// `branch` and origin's copy of it each hold commits the other lacks, so a
+    /// fast-forward cannot bring them together.
+    fn diverged(branch: &str, divergence: &Divergence) -> Self {
+        let commits = |count: u32| {
+            if count == 1 {
+                "1 commit".to_string()
+            } else {
+                format!("{count} commits")
+            }
+        };
+        Self {
+            sentence: crate::prose::Prose::new()
+                .quoted(branch)
+                .text(format!(
+                    " has {} that origin lacks and origin has {} that ",
+                    commits(divergence.local_only),
+                    commits(divergence.origin_only)
+                ))
+                .quoted(branch)
+                .text(
+                    " lacks, so nothing was pulled. To bring in origin's commits, open a \
+                     terminal in this checkout and merge or rebase ",
+                )
+                .quoted(branch)
+                .text("."),
+        }
+    }
+
+    /// `command` ran past the `[git] network_timeout_seconds` bound and was stopped.
+    fn timed_out(command: &str, timeout: std::time::Duration) -> Self {
+        Self {
+            sentence: crate::prose::Prose::new()
+                .name(command)
+                .text(format!(
+                    " did not finish within {}, so dux stopped it. Check the connection to \
+                     origin and try again, or give it longer with ",
+                    crate::duration_text::seconds_phrase(timeout)
+                ))
+                .name("network_timeout_seconds")
+                .text(" under ")
+                .name("[git]")
+                .text(" in ")
+                .name("config.toml")
+                .text("."),
+        }
+    }
+
+    /// origin turned `command` away at sign-in, and nothing could ask the person.
+    fn sign_in_refused(command: &str, refused: &SignInRefused) -> Self {
+        Self {
+            sentence: crate::prose::Prose::new()
+                .text("origin did not let ")
+                .name(command)
+                .text(format!(" sign in. {}", refused.refusal.meaning())),
+        }
+    }
+}
+
+impl std::fmt::Display for KnownCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence.plain())
+    }
+}
+
+impl std::error::Error for KnownCause {}
+
+/// Why a git action failed, for a status: dux's own sentence for a [`KnownCause`]
+/// or an [`IndexLocked`] refusal, an error that names things in its own prose as
+/// that prose, else the error's text, which the shared git helpers have already
+/// tidied, cut like a command's output. Ends in one full stop.
+pub fn failure_reason(error: &anyhow::Error) -> crate::prose::Prose {
+    if let Some(known) = error.downcast_ref::<KnownCause>() {
+        return known.sentence().clone();
+    }
+    if let Some(locked) = error.downcast_ref::<IndexLocked>() {
+        return locked.sentence();
+    }
+    let chain = crate::status_text::StatusText::from_error_chain(error);
+    if let Some(prose) = chain.prose() {
+        return if prose.plain().ends_with(['.', '!', '?']) {
+            prose.clone()
+        } else {
+            prose.clone().text(".")
+        };
+    }
+    crate::prose::Prose::new().text(crate::command_output::sentence(
+        &crate::command_output::for_status(&format!("{error:#}")),
+    ))
+}
+
+/// The status for a git action that failed: `lead` saying which, then
+/// [`failure_reason`].
+pub fn failure_status(
+    lead: impl Into<crate::prose::Prose>,
+    error: &anyhow::Error,
+) -> crate::status_text::StatusText {
+    lead.into().text(": ").then(failure_reason(error)).into()
+}
+
+/// `stderr` of a failed git command as a status carries it, from
+/// [`crate::command_output::logged`], which writes the whole of it to dux.log.
+fn stderr_said(command: &str, stderr: &[u8]) -> String {
+    crate::command_output::logged(command, &String::from_utf8_lossy(stderr))
+}
+
+/// [`git_failure`] for a command that talked to origin, or a [`KnownCause`] when
+/// origin turned it away at sign-in.
+fn network_failure(what: &str, repo: &Path, output: &std::process::Output) -> anyhow::Error {
+    let error = git_failure(what, repo, output);
+    match SignInRefused::read(&String::from_utf8_lossy(&output.stderr)) {
+        Some(refused) => KnownCause::sign_in_refused(what, &refused).into(),
+        None => error,
+    }
+}
+
+/// Build the error for a failed git subprocess from BOTH streams: a hook's
 /// stdout is redirected to git's stderr, but git's own "nothing to commit" and
 /// "no changes added to commit" arrive on STDOUT with stderr empty (measured on
-/// git 2.55), and the unmerged case splits across both.
+/// git 2.55), and the unmerged case splits across both. The error carries them
+/// as [`crate::command_output::logged`] tidies them; dux.log gets them whole.
 fn git_failure(what: &str, worktree_path: &Path, output: &std::process::Output) -> anyhow::Error {
     let mut detail = String::new();
     for stream in [&output.stdout, &output.stderr] {
@@ -7435,13 +7536,15 @@ fn git_failure(what: &str, worktree_path: &Path, output: &std::process::Output) 
         }
         detail.push_str(text);
     }
-    if detail.is_empty() {
-        detail.push_str("no output");
+    let mut said =
+        crate::command_output::logged(&format!("{what} in {}", worktree_path.display()), &detail);
+    if said.is_empty() {
+        said.push_str("no output");
     }
     anyhow!(
         "{what} failed: {}",
         redact_resolved_worktree_path(
-            &detail,
+            &said,
             worktree_path,
             fs::canonicalize(worktree_path).ok().as_deref()
         )
@@ -7462,7 +7565,6 @@ pub fn commit(worktree_path: &Path, message: &str) -> Result<String> {
     if !output.status.success() {
         return Err(lock.explain(
             git_failure("git commit", worktree_path, &output),
-            &output,
             Some(worktree_path),
         ));
     }
@@ -7498,7 +7600,7 @@ pub fn push(
         started_by,
     )?;
     if !output.status.success() {
-        return Err(git_failure("git push", worktree_path, &output));
+        return Err(network_failure("git push", worktree_path, &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
@@ -9908,7 +10010,7 @@ mod tests {
     }
 
     /// A lock still held past the wait: git runs once, refuses, and the
-    /// refusal says why in dux's words after git's own. Nothing runs twice.
+    /// refusal says why in dux's words. Nothing runs twice.
     #[test]
     fn a_commit_refused_by_a_held_index_lock_says_why_and_runs_once() {
         let repo = repo_with_a_counting_hook();
@@ -9917,7 +10019,7 @@ mod tests {
         let err = commit(repo.path(), "under the lock").expect_err("the lock is held");
 
         let text = format!("{err:#}");
-        assert!(text.contains("index.lock"), "git's own text: {text}");
+        assert!(err.downcast_ref::<IndexLocked>().is_some(), "{text}");
         assert!(
             text.ends_with(
                 "Another git program, such as the agent, a terminal or an editor, is using this \
@@ -10000,25 +10102,6 @@ mod tests {
             text.contains("delete ./.git/index.lock and try again."),
             "{text}"
         );
-    }
-
-    /// git's own text names the lock by its resolved path too, so it must read
-    /// as `./` for a worktree reached through a symlink, with no trace of where
-    /// the symlink leads.
-    #[test]
-    fn gits_own_lock_text_reads_as_inside_a_worktree_reached_through_a_symlink() {
-        let repo = repo_with_a_counting_hook();
-        let links = tempfile::tempdir().unwrap();
-        let linked = links.path().join("linked");
-        symlink(repo.path(), &linked).unwrap();
-        fs::write(repo.path().join(".git/index.lock"), "").unwrap();
-
-        let err = commit(&linked, "under a held lock").expect_err("the lock is held");
-
-        let text = format!("{err:#}");
-        let resolved = fs::canonicalize(repo.path()).unwrap();
-        assert!(text.contains("'./.git/index.lock'"), "{text}");
-        assert!(!text.contains(&*resolved.to_string_lossy()), "{text}");
     }
 
     /// A tracked file whose time moved and whose content did not: `git status`
@@ -12150,7 +12233,7 @@ mod tests {
             StartedBy::User,
         )
         .expect_err("the push outlives its bound");
-        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(error.downcast_ref::<KnownCause>().is_some(), "{error}");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "the bound must stop the push, took {:?}",
@@ -13040,18 +13123,14 @@ mod tests {
     // ── unpushed_commit_count ────────────────────────────────
 
     #[test]
-    fn a_count_failure_reason_prefers_gits_fatal_line() {
+    fn a_count_failure_reason_is_what_git_said_after_the_failed_command() {
         let reason = |text: &str| unpushed_count_failure_reason(&anyhow!("{text}"));
         assert_eq!(
-            reason("git rev-list failed: hint: look here\nfatal: bad revision 'x'."),
-            "fatal: bad revision 'x'"
+            reason("git rev-list failed in /some/repo: bad revision 'x'."),
+            "bad revision 'x'"
         );
         assert_eq!(
-            reason("git rev-list failed: error: object file is empty\nmore"),
-            "error: object file is empty"
-        );
-        assert_eq!(
-            reason("git could not be run: No such file or directory.\nsecond"),
+            reason("git could not be run: No such file or directory."),
             "git could not be run: No such file or directory"
         );
     }

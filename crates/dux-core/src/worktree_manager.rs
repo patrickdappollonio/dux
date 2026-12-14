@@ -1120,9 +1120,9 @@ mod tests {
         );
     }
 
-    /// A `git status` that failed with more than one line is reported as one
-    /// line worded the way a failed unpushed count's reason is: git's own
-    /// `fatal:` or `error:` line, never its whole stderr run together.
+    /// A `git status` that failed with more than one line is reported on one
+    /// line worded the way a failed unpushed count's reason is: what git said,
+    /// without its `error:` and `fatal:` prefixes, while dux.log keeps all of it.
     #[test]
     fn a_worktree_git_cannot_check_reports_gits_one_line() {
         let root = tempfile::tempdir().unwrap();
@@ -1142,7 +1142,7 @@ mod tests {
             .find(|row| row.path == worktree.canonicalize().unwrap())
             .expect("the worktree is listed");
         let reason = row.dirty.unchecked_reason().expect("the reason is kept");
-        assert_eq!(reason, "error: bad signature 0x00000000");
+        assert_eq!(reason, "bad signature 0x00000000; index file corrupt");
         assert!(
             logged
                 .iter()

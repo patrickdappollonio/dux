@@ -2098,7 +2098,7 @@ pub(crate) fn look_up_pull_request(
             "Failed to resolve PR #{} from {}: {}",
             lookup.number,
             lookup.owner_repo,
-            String::from_utf8_lossy(&output.stderr).trim()
+            crate::command_output::logged("gh pr view", &String::from_utf8_lossy(&output.stderr))
         )),
         GhCallOutcome::TimedOut => Err(format!(
             "gh pr view timed out after {}s resolving PR #{} from {}.",
@@ -2196,7 +2196,7 @@ pub(crate) fn look_up_default_branch(
         }
         GhCallOutcome::Completed(output) => Err(format!(
             "Failed to look up the default branch of {owner_repo}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            crate::command_output::logged("gh repo view", &String::from_utf8_lossy(&output.stderr))
         )),
         GhCallOutcome::TimedOut => Err(format!(
             "gh repo view timed out after {}s looking up the default branch of {owner_repo}.",

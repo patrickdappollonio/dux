@@ -195,7 +195,7 @@ impl SignInRefusal {
     }
 
     /// What the refusal means and what lets git sign in without asking.
-    fn meaning(self) -> &'static str {
+    pub(crate) fn meaning(self) -> &'static str {
         match self {
             Self::HostKeyChanged => {
                 "The key origin's host presented is not the one ssh has on record for it, \

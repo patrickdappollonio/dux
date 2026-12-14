@@ -426,15 +426,16 @@ fn git_error_response(
             .into();
     }
     dux_core::logger::warn(&format!("[web] could not {action}: {e:#}"));
-    let detail =
-        dux_core::git::redact_resolved_worktree_path(&format!("{e:#}"), worktree, canonical);
-    let detail = detail.trim();
-    let message = if detail.ends_with(['.', '!', '?']) {
-        format!("Could not {action}. {detail} Fix the error and try again.")
-    } else {
-        format!("Could not {action}. {detail}. Fix the error and try again.")
-    };
-    Answer::new(Reason::Failed, message).into_response().into()
+    let reason =
+        dux_core::git::redact_prose(&dux_core::git::failure_reason(e), worktree, canonical);
+    let mut prose = Prose::new()
+        .text(format!("Could not {action}. "))
+        .then(reason);
+    // A known cause already says what to do about it.
+    if e.downcast_ref::<dux_core::git::KnownCause>().is_none() {
+        prose = prose.text(" Fix the error and try again.");
+    }
+    Answer::prose(Reason::Failed, prose).into_response().into()
 }
 
 /// Run a blocking git closure off the reactor, mapping its result to a response error.
@@ -3733,6 +3734,51 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(hdr(&headers, "x-dux-reason"), Some("refused"));
         assert_eq!(headers.get("x-dux-done"), None);
+    }
+
+    /// A hook's refusal reaches the browser as its reason lines on one line, with
+    /// git's advice dropped and the output cut past the limit with a pointer to
+    /// dux.log, closed by one full stop.
+    #[tokio::test]
+    async fn a_commit_a_hook_refuses_answers_its_reason_without_advice_and_cut_short() {
+        let (tmp, app, _state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        std::fs::write(worktree.join("f.txt"), "staged\n").unwrap();
+        run_git(&worktree, &["add", "f.txt"]);
+        let hook = worktree.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let reason = "x".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho 'hint: run the formatter' >&2\necho 'error: lint found {reason}.' >&2\nexit 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+
+        let (status, _headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/commit",
+            r#"{"message":"hook fails"}"#,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("lint found xxx"), "{message}");
+        assert!(!message.contains("hint:"), "{message}");
+        assert!(!message.contains("error:"), "{message}");
+        assert!(!message.contains(".."), "{message}");
+        assert!(
+            message.contains("the full output is in dux.log"),
+            "{message}"
+        );
+        assert!(
+            message.chars().count() < dux_core::command_output::STATUS_OUTPUT_CHARS + 200,
+            "{message}"
+        );
     }
 
     #[tokio::test]
