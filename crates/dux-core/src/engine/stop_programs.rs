@@ -115,6 +115,9 @@ impl Engine {
     /// Tell every surface the questions `settled` names are settled, so none
     /// keeps asking them.
     pub(crate) fn settle_stop_programs(&self, settled: crate::folder_programs::Settled) {
+        self.removal_coordination
+            .settled_programs
+            .record(settled.clone());
         let _ = self
             .worker_tx
             .send(crate::worker::WorkerEvent::StopProgramsSettled(settled));

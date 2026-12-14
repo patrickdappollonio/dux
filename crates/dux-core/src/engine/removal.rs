@@ -28,6 +28,8 @@ use crate::worktree_ops::{HoldOwner, HoldRefused, RemovalClaim, WorktreeOpKind, 
 pub struct RemovalCoordination {
     /// The registry itself, shared by handle with workers and the web routes.
     pub ops: WorktreeOps,
+    /// The questions about programs in a worktree that were settled lately.
+    pub settled_programs: crate::folder_programs::SettledLedger,
     /// A worktree-removing delete announces its removal at once, keyed by session
     /// id, so the folder is "being removed" through the whole grace period.
     pub(crate) claims: HashMap<String, RemovalClaim>,

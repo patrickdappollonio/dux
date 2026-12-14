@@ -438,8 +438,9 @@ const DECISIONS: &[(&str, Decision)] = &[
     (
         "stop_programs_and_delete_worktree",
         Decision::GatedThrough(
-            "each named program's row, by its process session: \
-             dux-core's stopping_a_program_in_a_row_another_device_drives_is_refused_unless_forced",
+            "each named program's row, by its process session: this file's \
+             stopping_a_program_whose_terminal_another_device_drives_is_refused_and_signals_nothing, \
+             and dux-core's stopping_a_program_in_a_row_another_device_drives_is_refused_unless_forced",
         ),
     ),
     (
@@ -2782,13 +2783,19 @@ async fn git_discard_refuses_targets_landing_in_a_driven_nested_agent() {
     assert!(nested.join("draft.txt").exists());
 }
 
-/// A device that dropped off the network while it drove the project terminal
-/// a kept worktree's question names is in the way of stopping that terminal's
-/// program: the stop is refused naming it, as other guarded confirmations
-/// are, and a dialog that sends back the keys of who it showed goes ahead
-/// over exactly them, stopping the program and finishing the delete.
-#[tokio::test]
-async fn stopping_a_program_whose_terminal_a_lost_driver_had_goes_ahead_over_exactly_it() {
+/// A worktree `kept` that a project terminal's shell stands in, and the
+/// question deleting it puts: the terminal's id, the body that answers
+/// "stop them and delete", and the pid of the program that stands there.
+struct KeptWorktree {
+    addr: SocketAddr,
+    _tmp: dux_core::test_scratch::ScratchDir,
+    kept: std::path::PathBuf,
+    terminal: String,
+    answer: serde_json::Value,
+    pid: u32,
+}
+
+async fn a_worktree_a_terminal_stands_in() -> KeptWorktree {
     let (addr, tmp) = boot_with_terminal(
         "sh",
         &[
@@ -2838,6 +2845,47 @@ async fn stopping_a_program_whose_terminal_a_lost_driver_had_goes_ahead_over_exa
         "programs": target["programs"],
     });
 
+    let pid = target["programs"][0]["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("the program's pid");
+    KeptWorktree {
+        addr,
+        _tmp: tmp,
+        kept,
+        terminal,
+        answer,
+        pid,
+    }
+}
+
+/// Whether the process is still running, not a zombie waiting to be reaped.
+fn running(pid: u32) -> bool {
+    let listed = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    let state = String::from_utf8_lossy(&listed.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// A device that dropped off the network while it drove the project terminal
+/// a kept worktree's question names is in the way of stopping that terminal's
+/// program: the stop is refused naming it, as other guarded confirmations
+/// are, and a dialog that sends back the keys of who it showed goes ahead
+/// over exactly them, stopping the program and finishing the delete.
+#[tokio::test]
+async fn stopping_a_program_whose_terminal_a_lost_driver_had_goes_ahead_over_exactly_it() {
+    let KeptWorktree {
+        addr,
+        _tmp,
+        kept,
+        terminal,
+        answer,
+        pid,
+    } = a_worktree_a_terminal_stands_in().await;
+
     let mut driver = Page::open(addr, FIREFOX).await;
     let socket = driver
         .show(addr, &format!("/ws/projects/p1/terminals/{terminal}/pty"))
@@ -2874,7 +2922,8 @@ async fn stopping_a_program_whose_terminal_a_lost_driver_had_goes_ahead_over_exa
         .collect();
     assert_eq!(keys.len(), 1, "the lost driver alone: {}", refused.1);
     assert_eq!(attached["blockers"][0]["driving"], false, "{}", refused.1);
-    assert!(kept.exists(), "nothing was stopped or removed");
+    assert!(kept.exists(), "nothing was removed");
+    assert!(running(pid), "the refused stop signalled nothing");
 
     let over_them = format!("{stop}?force_connected={}", keys.join(","));
     let (status, body) = send(addr, &Method::POST, &over_them, Some(&answer), As::Nobody).await;
@@ -2887,4 +2936,38 @@ async fn stopping_a_program_whose_terminal_a_lost_driver_had_goes_ahead_over_exa
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Stopping a program whose terminal another device drives right now is
+/// refused where the route is served, naming the driver; the program keeps
+/// running and the worktree stays.
+#[tokio::test]
+async fn stopping_a_program_whose_terminal_another_device_drives_is_refused_and_signals_nothing() {
+    let KeptWorktree {
+        addr,
+        _tmp,
+        kept,
+        terminal,
+        answer,
+        pid,
+    } = a_worktree_a_terminal_stands_in().await;
+
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let socket = driver
+        .show(addr, &format!("/ws/projects/p1/terminals/{terminal}/pty"))
+        .await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+
+    let refused = send(
+        addr,
+        &Method::POST,
+        "/api/v1/projects/p1/worktrees/stop-programs",
+        Some(&answer),
+        As::Nobody,
+    )
+    .await;
+    assert_refused("stop the programs under a driven terminal", &refused);
+    assert!(running(pid), "the refused stop signalled nothing");
+    assert!(kept.exists(), "nothing was removed");
 }

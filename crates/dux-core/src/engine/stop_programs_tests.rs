@@ -625,8 +625,8 @@ fn a_stop_that_cannot_tell_what_stands_there_says_so_in_one_sentence() {
     );
     assert_eq!(
         sentence.message(),
-        "Kept the worktree at /w/agent, and nothing was stopped or deleted: dux could not \
-         confirm what its processes left running there: a record of them was still being \
+        "Kept the worktree at /w/agent, and nothing was stopped or deleted, because dux \
+         could not confirm what its processes left running there: a record of them was still being \
          written after 2 seconds; try again in a moment."
     );
 }
@@ -711,4 +711,31 @@ fn removing_a_project_settles_the_questions_about_its_worktrees() {
             break;
         }
     }
+}
+
+/// A project that a configuration reload takes out of dux settles the
+/// questions about its worktrees as removing it does.
+#[test]
+fn a_reload_that_drops_a_project_settles_the_questions_about_its_worktrees() {
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let config = engine.config.clone();
+    engine
+        .apply_reloaded_config_for_drain(config)
+        .expect("reloaded");
+    let mut settled = Vec::new();
+    while let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(200)) {
+        if let crate::engine::EventReaction::StopProgramsSettled(of) =
+            engine.process_worker_event(event)
+        {
+            settled.push(of);
+        }
+    }
+    assert_eq!(
+        settled,
+        vec![crate::folder_programs::Settled::Project("p1".to_string())]
+    );
 }

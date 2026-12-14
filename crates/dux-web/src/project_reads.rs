@@ -47,6 +47,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(stop_programs_and_delete_worktree),
         )
         .route(
+            "/api/v1/projects/{id}/worktrees/stop-programs/standing",
+            get(stop_programs_question_standing),
+        )
+        .route(
             "/api/v1/projects/{id}/worktrees/keep",
             axum::routing::post(keep_worktree_with_programs),
         )
@@ -649,6 +653,35 @@ async fn stop_programs_and_delete_worktree(
         Ok(Err(failure)) => crate::rest_common::refusal(failure),
         Err(refused) => refused.into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct StandingQuery {
+    folder: String,
+    /// How long ago, in milliseconds, the asking page last knew the question
+    /// stood: a settle within that long is one it missed.
+    since_ms: u64,
+}
+
+/// `GET /api/v1/projects/:id/worktrees/stop-programs/standing`: whether the
+/// question about a worktree's programs was settled since the asking page last
+/// knew it stood, which a page that lost its connection asks when it is back.
+/// `{ "standing": false }` when it was answered, its worktree went, or its
+/// project left dux.
+async fn stop_programs_question_standing(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    DuxQuery(query): DuxQuery<StandingQuery>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    let settled = state.engine.settled_programs().settled_within(
+        &id,
+        &query.folder,
+        std::time::Duration::from_millis(query.since_ms),
+    );
+    Json(serde_json::json!({ "standing": !settled })).into_response()
 }
 
 #[derive(Deserialize)]

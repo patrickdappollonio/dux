@@ -359,6 +359,17 @@ mod tests {
         (worktree, terminal_id, ask)
     }
 
+    /// Whether the process is still running, not a zombie waiting to be reaped.
+    fn is_running(pid: u32) -> bool {
+        let listed = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&listed.stdout);
+        let state = state.trim();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
     /// A device that dropped while it drove the terminal a named program runs
     /// under is in the way of the stop: the dialog comes back naming it, and
     /// going ahead over it stops the program and finishes the delete.
@@ -366,6 +377,7 @@ mod tests {
     fn a_refused_stop_names_who_is_attached_and_going_ahead_finishes_the_delete() {
         let mut app = test_app(default_bindings());
         let (worktree, terminal_id, ask) = worktree_with_a_terminal_in_it(&mut app);
+        let pid = ask.target.programs[0].pid;
         app.engine.attachments.register(
             "browser-tab",
             dux_core::attachments::ConnectionFacts {
@@ -397,6 +409,10 @@ mod tests {
         assert_eq!(prompt.focus, ConfirmFocus::Cancel);
         assert!(prompt.stopping.is_none(), "nothing was started");
         assert!(worktree.exists());
+        assert!(
+            is_running(pid),
+            "the refused stop signalled nothing: the program is still running"
+        );
 
         prompt.focus = ConfirmFocus::Confirm;
         app.resolve_stop_programs(ConfirmAnswer::Confirm);

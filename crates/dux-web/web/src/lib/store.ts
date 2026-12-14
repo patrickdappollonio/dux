@@ -572,8 +572,6 @@ export interface DuxState {
   stopProgramsAsk: StopProgramsAsk | null
   // True from the press of "Stop and delete" until the stop's final lands.
   stopProgramsBusy: boolean
-  // Who dux named when it refused the stop; pressing again goes ahead over exactly these.
-  stopProgramsBlockers: AttachedBlocker[] | null
   // Worktree counts per project id for picker labels; null until loaded.
   projectWorktreeCounts: Record<string, number> | null
   createAgentTarget: CreateAgentTarget | null
@@ -932,7 +930,6 @@ let state: DuxState = {
   deleteLeftoverTarget: null,
   stopProgramsAsk: null,
   stopProgramsBusy: false,
-  stopProgramsBlockers: null,
   projectWorktreeCounts: null,
   createAgentTarget: null,
   renameTarget: null,
@@ -1229,6 +1226,7 @@ function handleSessionChangesTick(event: EventsServerMessage): void {
 }
 
 function routeEvent(event: EventsServerMessage): void {
+  lastEventsFrameAt = performance.now()
   switch (event.event) {
     case "connected":
       if (typeof event.id === "string") setConnectionId(event.id)
@@ -1447,6 +1445,10 @@ async function reloadIfServerChanged(owner: number | null = null): Promise<void>
   else if (serverIdentityBaseline !== null) resetIdentityReprobes()
 }
 
+eventsSocket.onReconnecting = () => {
+  eventsHeardUntil = lastEventsFrameAt
+}
+
 eventsSocket.onOpen = () => {
   const skippedBootLoad = skipNextEventsOnOpenLoad
   if (skipNextEventsOnOpenLoad) {
@@ -1461,6 +1463,7 @@ eventsSocket.onOpen = () => {
       loadWorkspace()
       refreshChanges()
       if (worktreeCountsFailed) loadProjectWorktreeCounts()
+      recheckStopPrograms()
     }
     if (openedInstance() !== null) {
       // Hold frames and recovery until the identity probe confirms this is the same dux instance.
@@ -1494,6 +1497,7 @@ function resumeAfterSignIn(): void {
   loadWorkspace()
   refreshChanges()
   if (worktreeCountsFailed) loadProjectWorktreeCounts()
+  recheckStopPrograms()
 }
 
 function isDocumentVisible(): boolean {
@@ -7402,13 +7406,14 @@ const stopProgramsEndedEarly = new Set<string>()
  * one is already open. */
 export function askStopPrograms(ask: StopProgramsAsk): void {
   if (state.stopProgramsAsk !== null) return
-  setState({ stopProgramsAsk: ask, stopProgramsBusy: false, stopProgramsBlockers: null })
+  stopProgramsOpenedAt = performance.now()
+  setState({ stopProgramsAsk: ask, stopProgramsBusy: false })
 }
 
 export function closeStopPrograms(): void {
   stopProgramsKey = null
   stopProgramsEndedEarly.clear()
-  setState({ stopProgramsAsk: null, stopProgramsBusy: false, stopProgramsBlockers: null })
+  setState({ stopProgramsAsk: null, stopProgramsBusy: false })
 }
 
 /** The question was settled on some surface, its worktree is being removed,
@@ -7418,6 +7423,35 @@ function stopProgramsSettled(key: string): void {
   const ask = state.stopProgramsAsk
   if (ask === null || state.stopProgramsBusy) return
   if (settlesStopPrograms(key, ask.target)) closeStopPrograms()
+}
+
+// When the question opened, and the last moment this page heard from dux
+// before the events connection dropped, both on `performance.now()`.
+let stopProgramsOpenedAt = 0
+let lastEventsFrameAt = 0
+let eventsHeardUntil = 0
+// What the answer's travel and the clocks' resolution may cost the window.
+const STANDING_SLACK_MS = 2000
+
+/** After the events connection came back: a settle announced while it was
+ * down was never heard, so ask dux whether the question still stands and
+ * close the dialog when it does not. A question that stands, or a check that
+ * fails, leaves it open; pressing Stop and delete then gets dux's own answer. */
+function recheckStopPrograms(): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null || state.stopProgramsBusy) return
+  const unheardMs =
+    performance.now() - Math.max(eventsHeardUntil, stopProgramsOpenedAt) + STANDING_SLACK_MS
+  projectsApi
+    .stopProgramsStanding(ask.target.project_id, ask.target.folder, Math.ceil(unheardMs))
+    .then(
+      (standing) => {
+        if (!standing && state.stopProgramsAsk === ask && !state.stopProgramsBusy) {
+          closeStopPrograms()
+        }
+      },
+      () => undefined,
+    )
 }
 
 function stopProgramsEnded(key: string): void {
@@ -7436,35 +7470,39 @@ export function keepStopProgramsWorktree(): void {
     .catch((e: unknown) => notifyError(errorNotice(e, "Could not keep the worktree.")))
 }
 
-/** Stops exactly the programs the question named and deletes the worktree;
- * the dialog stays busy until the stop's final lands. A refusal naming who is
- * attached keeps it open naming them, and pressing again goes ahead over
- * exactly those. */
-export function stopProgramsAndDeleteWorktree(): void {
+/** Stops exactly the programs the question named and deletes the worktree.
+ * The answer is dux's to the request: `went` once the stop is under way, when
+ * the dialog stays busy until the stop's final lands. `accepted` goes ahead
+ * over exactly the attached devices an earlier refusal named. */
+export function stopProgramsAndDeleteWorktree(
+  accepted: readonly string[] | null,
+): Promise<ConfirmAnswer> {
   const ask = state.stopProgramsAsk
-  if (ask === null || state.stopProgramsBusy) return
-  const accepted = state.stopProgramsBlockers?.map((blocker) => blocker.key) ?? null
+  if (ask === null) return Promise.resolve({ kind: "gone", message: null })
+  // A stop already under way is the answer to a second press too.
+  if (state.stopProgramsBusy) return Promise.resolve({ kind: "went" })
   setState({ stopProgramsBusy: true })
   const { project_id, folder, delete_branch, programs } = ask.target
-  projectsApi
+  return projectsApi
     .stopProgramsAndDeleteWorktree(project_id, folder, delete_branch, programs, accepted)
     .then(
-      ({ key }) => {
-        if (state.stopProgramsAsk !== ask) return
+      ({ key }): ConfirmAnswer => {
+        if (state.stopProgramsAsk !== ask) return { kind: "went" }
         if (key === null || stopProgramsEndedEarly.has(key)) closeStopPrograms()
         else stopProgramsKey = key
+        return { kind: "went" }
       },
-      (e: unknown) => {
-        if (e instanceof AttachedError) {
-          if (state.stopProgramsAsk === ask) {
-            setState({ stopProgramsBusy: false, stopProgramsBlockers: e.blockers })
-          } else {
-            notifyWarning(confirmSentence(e, "stop the programs in the worktree"))
-          }
-          return
+      (e: unknown): ConfirmAnswer => {
+        const answer = refusedChange(e, "stop the programs in the worktree", {
+          project: projectNamed(project_id),
+        })
+        if (state.stopProgramsAsk === ask) {
+          // A target dux no longer knows closes the question; any other
+          // refusal leaves it open for the dialog to show.
+          if (answer.kind === "gone") closeStopPrograms()
+          else setState({ stopProgramsBusy: false })
         }
-        if (state.stopProgramsAsk === ask) closeStopPrograms()
-        notifyError(errorNotice(e, "Could not stop the programs in the worktree."))
+        return answer
       },
     )
 }

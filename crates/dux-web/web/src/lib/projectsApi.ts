@@ -217,6 +217,14 @@ export const projectsApi = {
       `${projectUrl(id)}/worktrees/stop-programs` + forceConnectedQuery(accepted, true),
       { folder, delete_branch: deleteBranch, programs },
     ),
+  // Whether the question about the worktree's programs still stands, once settles within `sinceMs` milliseconds are counted.
+  stopProgramsStanding: (id: string, folder: string, sinceMs: number) =>
+    request<{ standing: boolean }>(
+      "GET",
+      `${projectUrl(id)}/worktrees/stop-programs/standing?folder=${encodeURIComponent(folder)}&since_ms=${sinceMs}`,
+      undefined,
+      { read: true },
+    ).then((reply) => reply.standing),
   // 200 once the keep is under way; its busy and its final, which says what became of the worktree, ride the status stream.
   keepWorktree: (id: string, folder: string) =>
     request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { folder }),

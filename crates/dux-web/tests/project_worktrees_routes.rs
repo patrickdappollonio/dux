@@ -800,6 +800,54 @@ async fn keeping_a_gone_worktree_tells_the_truth_and_settles_the_question_everyw
     assert!(!message.starts_with("Kept"), "{said}");
 }
 
+/// A page that lost its connection while another screen answered the
+/// question asks, once it is back, whether the question still stands: it does
+/// not for the worktree that was answered, and it does for any other.
+#[tokio::test]
+async fn a_page_back_from_a_lost_connection_learns_a_question_answered_meanwhile_is_settled() {
+    let f = boot().await;
+    let answered = f.tmp.path().join("answered-worktree");
+    let answered = answered.to_string_lossy().into_owned();
+    let other = f.tmp.path().join("other-worktree");
+    let other = other.to_string_lossy().into_owned();
+    let standing = |folder: String| async move {
+        let reply: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "http://{}/api/v1/projects/p1/worktrees/stop-programs/standing",
+                f.addr
+            ))
+            .query(&[("folder", folder.as_str()), ("since_ms", "60000")])
+            .send()
+            .await
+            .expect("ask whether the question stands")
+            .json()
+            .await
+            .expect("a JSON answer");
+        reply["standing"].as_bool().expect("a boolean")
+    };
+    assert!(standing(answered.clone()).await, "nobody answered yet");
+
+    let kept = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/keep",
+            f.addr
+        ))
+        .json(&serde_json::json!({ "folder": answered }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(kept.status().as_u16(), 200);
+
+    assert!(
+        !standing(answered).await,
+        "the answered question still stands"
+    );
+    assert!(
+        standing(other).await,
+        "an unanswered question was reported settled"
+    );
+}
+
 #[tokio::test]
 async fn worktree_counts_reports_every_project() {
     let f = boot().await;

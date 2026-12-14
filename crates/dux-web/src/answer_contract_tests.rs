@@ -877,6 +877,9 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                 "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
                     format!("{path}?path=/tmp/no-such-worktree")
                 }
+                "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
+                    format!("{path}?folder=/tmp/no-such-worktree&since_ms=1000")
+                }
                 "/api/v1/projects/inspect" => {
                     format!("{path}?path=/tmp/dux-no-such-project-0000")
                 }
@@ -905,6 +908,9 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                 "/api/v1/file-drop" => format!("{path}?pty=s1&filename=test.txt"),
                 "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
                     format!("{path}?path=/tmp/wt-1")
+                }
+                "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
+                    format!("{path}?folder=/tmp/wt-1&since_ms=1000")
                 }
                 "/api/v1/projects/inspect" => format!("{path}?path=/tmp"),
                 "/api/v1/sessions/{id}/changes/children" => format!("{path}?side=unstaged&dir=src"),

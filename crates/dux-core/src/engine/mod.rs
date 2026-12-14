@@ -3138,7 +3138,9 @@ impl Engine {
             .and_then(|stored| Ok((stored, self.session_store.load_project_created_ats()?)));
         match derived {
             Ok((stored, created)) => {
-                self.projects = crate::project_browser::load_projects(&stored, &created, &config);
+                self.adopt_reloaded_projects(crate::project_browser::load_projects(
+                    &stored, &created, &config,
+                ));
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3150,11 +3152,11 @@ impl Engine {
                     "the reloaded config's projects could not be matched with the session \
                      database ({error:#}); using the config file's projects until it can be read"
                 ));
-                self.projects = crate::project_browser::load_projects(
+                self.adopt_reloaded_projects(crate::project_browser::load_projects(
                     &config.projects,
                     &std::collections::HashMap::new(),
                     &config,
-                );
+                ));
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3180,6 +3182,19 @@ impl Engine {
         }
     }
 
+    /// Replace the project list with a reload's, settling the questions about
+    /// the worktrees of every project the reload left out, as removing one does.
+    fn adopt_reloaded_projects(&mut self, projects: Vec<Project>) {
+        for gone in self
+            .projects
+            .iter()
+            .filter(|old| !projects.iter().any(|kept| kept.id == old.id))
+        {
+            self.settle_stop_programs(crate::folder_programs::Settled::Project(gone.id.clone()));
+        }
+        self.projects = projects;
+    }
+
     fn apply_reloaded_config_inner(
         &mut self,
         config: Config,
@@ -3190,7 +3205,7 @@ impl Engine {
         if probe == GhReprobe::Now {
             self.probe_gh_after_reload(before);
         }
-        self.projects = match self.take_reloaded_projects() {
+        let projects = match self.take_reloaded_projects() {
             Some(projects) => projects,
             None => crate::project_browser::load_projects(
                 &self.session_store.load_projects()?,
@@ -3198,6 +3213,7 @@ impl Engine {
                 &config,
             ),
         };
+        self.adopt_reloaded_projects(projects);
         let before_config = std::mem::replace(&mut self.config, config);
         self.pin_removed_provider_configs(&before_config, None);
         self.retune_after_config_swap();

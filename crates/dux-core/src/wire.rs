@@ -2714,12 +2714,7 @@ impl Engine {
                 session_id,
                 restart_tabs,
             } => {
-                let tabs = if restart_tabs {
-                    crate::engine::TabsAfterRecreate::Restart
-                } else {
-                    crate::engine::TabsAfterRecreate::Leave
-                };
-                let status = self.recreate_working_copy_wire(&session_id, tabs)?;
+                let status = self.recreate_working_copy_wire(&session_id, restart_tabs.into())?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
                 )))

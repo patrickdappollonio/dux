@@ -945,6 +945,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             reload_surface: engine.surface.start_surface(),
             admission: process_admission(engine),
             worktree_ops: engine.worktree_ops().clone(),
+            settled_programs: engine.removal_coordination.settled_programs.clone(),
             operations: engine.operations.clone(),
             attachments: engine.attachments.clone(),
             #[cfg(test)]
@@ -1295,6 +1296,9 @@ pub struct EngineHandle {
     /// The engine's per-worktree registry of operations in flight, shared so the
     /// editor, upload and git routes can register the worktree they write into.
     worktree_ops: dux_core::worktree_ops::WorktreeOps,
+    /// The engine's recent settles of the questions about programs in a worktree,
+    /// shared by handle so a route answers off the engine thread.
+    settled_programs: dux_core::folder_programs::SettledLedger,
     status_tx: broadcast::Sender<WireStatus>,
     status_clear_tx: broadcast::Sender<Option<String>>,
     status_snapshot_rx: watch::Receiver<Vec<KeyedWireStatus>>,
@@ -2314,6 +2318,11 @@ impl EngineHandle {
     /// `AppState`.
     pub(crate) fn pty_input_owners(&self) -> Arc<PtySizeOwners> {
         Arc::clone(&self.pty_input_owners)
+    }
+
+    /// The recent settles of the questions about programs in a worktree.
+    pub fn settled_programs(&self) -> &dux_core::folder_programs::SettledLedger {
+        &self.settled_programs
     }
 
     /// The engine's per-worktree registry of operations in flight.

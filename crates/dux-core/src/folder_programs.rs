@@ -2,8 +2,10 @@
 //! not start: the question that names them, and stopping exactly those when
 //! the person answers that they should stop.
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -187,9 +189,15 @@ pub enum Settled {
 impl Settled {
     /// Whether this settles the question whose answer acts on `target`.
     pub fn settles(&self, target: &StopProgramsTarget) -> bool {
+        self.settles_question_of(&target.project_id, &target.folder)
+    }
+
+    /// Whether this settles the question about the worktree at `folder` of
+    /// project `project_id`.
+    pub fn settles_question_of(&self, project_id: &str, folder: &str) -> bool {
         match self {
-            Self::Worktree(folder) => target.folder == *folder,
-            Self::Project(project_id) => target.project_id == *project_id,
+            Self::Worktree(settled) => settled == folder,
+            Self::Project(settled) => settled == project_id,
         }
     }
 
@@ -200,6 +208,43 @@ impl Settled {
             Self::Worktree(folder) => format!("stop-programs-settled:{folder}"),
             Self::Project(project_id) => format!("stop-programs-settled-project:{project_id}"),
         }
+    }
+}
+
+/// The most recent settles, shared by handle, so a screen that missed the
+/// announcement of one (its connection was down) can ask whether its question
+/// still stands.
+#[derive(Clone, Debug, Default)]
+pub struct SettledLedger(Arc<Mutex<VecDeque<(Instant, Settled)>>>);
+
+impl SettledLedger {
+    /// How many settles are remembered; the oldest go first.
+    const KEPT: usize = 256;
+
+    /// Remember that `settled` happened now.
+    pub fn record(&self, settled: Settled) {
+        let mut kept = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.len() == Self::KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((Instant::now(), settled));
+    }
+
+    /// Whether a settle that closes the question about the worktree at
+    /// `folder` of project `project_id` happened within the last `window`.
+    pub fn settled_within(&self, project_id: &str, folder: &str, window: Duration) -> bool {
+        let now = Instant::now();
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|(at, settled)| {
+                now.saturating_duration_since(*at) <= window
+                    && settled.settles_question_of(project_id, folder)
+            })
     }
 }
 
@@ -264,11 +309,12 @@ pub fn stop_failed(folder: &str, failure: &StopFailure) -> StatusText {
             )
         ],
         StopFailure::Unsure(reason) => {
-            // The reason ends with what to do, so it ends the sentence.
+            // The reason is a clause that ends with what to do, so it ends the
+            // sentence; joined by "because", its own colon is the only one.
             let mut text = crate::status_text![
                 "Kept the worktree at ",
                 n(shown),
-                ", and nothing was stopped or deleted: "
+                ", and nothing was stopped or deleted, because "
             ];
             text.push(StatusText::from(crate::engine::strip_trailing_period(
                 reason,
