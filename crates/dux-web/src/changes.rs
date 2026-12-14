@@ -195,6 +195,9 @@ pub(crate) struct ChangesService {
     /// What each session's last failed git read said, so one that repeats every
     /// round of the poll reaches dux.log once.
     read_failures: Mutex<dux_core::command_output::RepeatedFailures<String>>,
+    /// The sessions whose working-copy existence check timed out in its last round, kept
+    /// apart from `read_failures` so the two timeouts do not make each other log again.
+    existence_timeouts: Mutex<dux_core::command_output::RepeatedFailures<String>>,
     /// First time each cache entry was seen with zero interest, for grace eviction.
     uninterested_since: Mutex<HashMap<String, Instant>>,
     /// Each session's monotonic invalidation generation, bumped after a change to its files;
@@ -243,6 +246,7 @@ impl ChangesService {
             cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             read_failures: Mutex::new(dux_core::command_output::RepeatedFailures::default()),
+            existence_timeouts: Mutex::new(dux_core::command_output::RepeatedFailures::default()),
             uninterested_since: Mutex::new(HashMap::new()),
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
@@ -362,7 +366,10 @@ impl ChangesService {
                     )
                     .await
                     {
-                        Ok(Ok(status)) => status,
+                        Ok(Ok(status)) => {
+                            lock(&svc.existence_timeouts).recovered(&session_id);
+                            status
+                        }
                         Ok(Err(join_err)) => {
                             dux_core::logger::warn(&format!(
                                 "working-copy existence check task failed for session \
@@ -372,10 +379,7 @@ impl ChangesService {
                         }
                         Err(_) => {
                             if !svc.engine.shutdown_flag().load(Ordering::SeqCst) {
-                                dux_core::logger::warn(&format!(
-                                    "working-copy existence check for session {session_id} \
-                                     timed out after {PER_SESSION_TIMEOUT:?}"
-                                ));
+                                svc.log_existence_timeout(&session_id);
                             }
                             return;
                         }
@@ -412,6 +416,40 @@ impl ChangesService {
             Vec::new(),
         )
         .await;
+    }
+
+    /// A poll round's compute that ran past [`PER_SESSION_TIMEOUT`]: cached as an error,
+    /// so a slow or locked repo escalates the keyed-Warning streak like a git failure.
+    async fn record_poll_timeout(self: &Arc<Self>, session_id: &str) {
+        // A shutdown that began mid-compute leaves the engine unable to answer, so this
+        // timeout is expected and is not a cached error.
+        if self.engine.shutdown_flag().load(Ordering::SeqCst) {
+            dux_core::logger::debug(&format!(
+                "changed-files compute for session {session_id} \
+                 abandoned during shutdown; not recording an error"
+            ));
+            return;
+        }
+        if lock(&self.read_failures).failed(session_id.to_string(), "timed out") {
+            dux_core::logger::error(&format!(
+                "changed-files compute for session {session_id} timed out \
+                 after {PER_SESSION_TIMEOUT:?}; recording an error"
+            ));
+        }
+        let rev = self.engine.next_changes_rev(session_id.to_string()).await;
+        let generation = self.invalidation_of(session_id);
+        // `Failure::Timeout`: this timeout races a freshly elected owner whose
+        // good `Cached::Ok` carries a lower rev, which this error must not overwrite.
+        self.store_err(session_id, rev, generation, Failure::Timeout);
+    }
+
+    fn log_existence_timeout(&self, session_id: &str) {
+        if lock(&self.existence_timeouts).failed(session_id.to_string(), "timed out") {
+            dux_core::logger::warn(&format!(
+                "working-copy existence check for session {session_id} \
+                 timed out after {PER_SESSION_TIMEOUT:?}"
+            ));
+        }
     }
 
     fn has_cached_err(&self, session_id: &str) -> bool {
@@ -469,30 +507,7 @@ impl ChangesService {
                             .await
                             .is_err()
                             {
-                                // A shutdown that began mid-compute leaves the engine unable
-                                // to answer, so this timeout is expected and is not a cached error.
-                                if svc.engine.shutdown_flag().load(Ordering::SeqCst) {
-                                    dux_core::logger::debug(&format!(
-                                        "changed-files compute for session {id_for_err} \
-                                         abandoned during shutdown; not recording an error"
-                                    ));
-                                    return;
-                                }
-                                // Recorded as a cached error, so a slow or locked repo
-                                // escalates the keyed-Warning streak like a git failure.
-                                dux_core::logger::warn(&format!(
-                                    "changed-files compute for session {id_for_err} timed out \
-                                     after {PER_SESSION_TIMEOUT:?}; recording an error"
-                                ));
-                                let rev = svc.engine.next_changes_rev(id_for_err.clone()).await;
-                                let generation = svc.invalidation_of(&id_for_err);
-                                // `Failure::Timeout`: this timeout races a freshly elected owner whose
-                                // good `Cached::Ok` carries a lower rev, which this error must not overwrite.
-                                dux_core::logger::error(&format!(
-                                    "changed-files computation for session {id_for_err} \
-                                     timed out"
-                                ));
-                                svc.store_err(&id_for_err, rev, generation, Failure::Timeout);
+                                svc.record_poll_timeout(&id_for_err).await;
                             }
                         }
                     })
@@ -518,6 +533,7 @@ impl ChangesService {
             let first = *since.entry(key.clone()).or_insert(now);
             if now.duration_since(first) >= EVICT_GRACE {
                 lock(&self.read_failures).recovered(&key);
+                lock(&self.existence_timeouts).recovered(&key);
                 cache.remove(&key);
                 since.remove(&key);
             }
@@ -897,6 +913,7 @@ impl ChangesService {
         .await;
         match listed {
             Ok(Ok(raw)) => {
+                lock(&self.read_failures).recovered(&session_id.to_string());
                 let unstaged = sorted_views(&raw);
                 let emitted = self
                     .store_ok_and_maybe_emit(
@@ -933,9 +950,12 @@ impl ChangesService {
             }
             Ok(Err(err)) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-                dux_core::logger::error(&format!(
-                    "plain-folder read failed for session {session_id}: {err}"
-                ));
+                let message = dux_core::format_whole!("{err}");
+                if lock(&self.read_failures).failed(session_id.to_string(), &message) {
+                    dux_core::logger::error(&format!(
+                        "plain-folder read failed for session {session_id}: {message}"
+                    ));
+                }
                 let _ = self.store_err(session_id, rev, generation, Failure::Real);
             }
             Err(join_err) => {
@@ -2133,6 +2153,121 @@ mod tests {
             1,
             "a failure after a good read is logged again: {lines:#?}"
         );
+    }
+
+    /// A read that times out every round of the poll is written to dux.log once, and
+    /// written again after a read that worked.
+    #[test]
+    fn a_read_timing_out_every_round_is_logged_once_until_a_read_works() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (engine, bus, _tmp, _root) = boot();
+        let svc = ChangesService::new(engine, bus);
+        let timed_out_lines = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|line| line.contains("timed out"))
+                .count()
+        };
+
+        let ((), lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                for _ in 0..3 {
+                    svc.record_poll_timeout("s1").await;
+                }
+            });
+        });
+        assert_eq!(
+            timed_out_lines(&lines),
+            1,
+            "one line for the failure, not one or two per round: {lines:#?}"
+        );
+
+        runtime.block_on(svc.compute_cached("s1".to_string(), Read::Poll));
+        let ((), lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                for _ in 0..2 {
+                    svc.record_poll_timeout("s1").await;
+                }
+            });
+        });
+        assert_eq!(
+            timed_out_lines(&lines),
+            1,
+            "a timeout after a good read is logged again: {lines:#?}"
+        );
+    }
+
+    /// An existence check that times out every round is written to dux.log once.
+    #[test]
+    fn an_existence_check_timing_out_every_round_is_logged_once() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (engine, bus, _tmp, _root) = boot();
+        let svc = ChangesService::new(engine, bus);
+        let ((), lines) = dux_core::logger::capture_for_test(|| {
+            for _ in 0..3 {
+                svc.log_existence_timeout("s1");
+            }
+        });
+        assert_eq!(
+            lines.iter().filter(|l| l.contains("timed out")).count(),
+            1,
+            "{lines:#?}"
+        );
+    }
+
+    /// A plain folder whose read fails every round of the poll is written to dux.log once.
+    #[test]
+    fn a_plain_folder_read_failing_every_round_is_logged_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            seed_plain_folder_session(&store, "made", &folder);
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        runtime.block_on(async {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline
+                && folder_repo_status_wire(&handle, "made").await.as_deref() != Some("no_repo")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let bus = Arc::new(EventBus::new());
+        bus.add_interest(&crate::event_bus::changes_topic("made"));
+        let svc = ChangesService::new(handle, bus);
+        std::fs::set_permissions(&folder.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let ((), lines) = dux_core::logger::capture_for_test(|| {
+            runtime.block_on(async {
+                for _ in 0..3 {
+                    svc.compute_cached("made".to_string(), Read::Poll).await;
+                }
+            });
+        });
+        std::fs::set_permissions(&folder.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let failed = lines
+            .iter()
+            .filter(|l| l.contains("plain-folder read failed"))
+            .count();
+        assert_eq!(failed, 1, "{lines:#?}");
     }
 
     #[tokio::test]
