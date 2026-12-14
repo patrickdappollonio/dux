@@ -198,6 +198,20 @@ function loadedChanges(): ChangesSlice {
   }
 }
 
+// The real store keeps loading and probing auth in the background on its own
+// timers, through the same global fetch. Only requests to dux's git routes
+// reach the returned stub; every other one fails as offline, so a background
+// request cannot take a reply queued for the change under test.
+function stubGitFetch() {
+  const gitFetch = vi.fn()
+  vi.stubGlobal("fetch", (input: unknown, init?: unknown) =>
+    String(input).includes("/git/")
+      ? gitFetch(input, init)
+      : Promise.reject(new Error("offline test")),
+  )
+  return gitFetch
+}
+
 async function openActionsMenu() {
   render(<ChangedFiles />)
   fireEvent.click(screen.getByLabelText("Changes actions"))
@@ -1244,8 +1258,7 @@ describe("the changes pane's multi-select", () => {
     stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
     unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
 
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubGitFetch()
 
     try {
       // 1) Partial batch: 422 refused with x-dux-done: paths -> warning once using dux's sentence with chips + reconcileChanges, never plain reasons or error/success.
@@ -1376,8 +1389,7 @@ describe("the changes pane's multi-select", () => {
     stageMany.mockImplementation((id, paths) => realGit.git.stageMany(id, paths))
     unstageMany.mockImplementation((id, paths) => realGit.git.unstageMany(id, paths))
 
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubGitFetch()
 
     try {
       render(<ChangedFiles />)
@@ -1422,8 +1434,7 @@ describe("the changes pane's multi-select", () => {
     const prevStageOne = stageOne.getMockImplementation()
     stageOne.mockImplementation((id, path) => realGit.git.stage(id, path))
 
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubGitFetch()
 
     try {
       render(<ChangedFiles />)
@@ -2013,8 +2024,7 @@ describe("the multi-file discard confirm", () => {
       realGit.git.discardMany(id, paths, confirmations as never),
     )
 
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubGitFetch()
 
     try {
       render(<ChangedFiles />)
@@ -2096,8 +2106,7 @@ describe("the multi-file discard confirm", () => {
       realGit.git.discardMany(id, paths, confirmations as never),
     )
 
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubGitFetch()
 
     try {
       mockState = withFiles([], [["a.ts", "M"], ["b.ts", "M"], ["c.ts", "M"]])
