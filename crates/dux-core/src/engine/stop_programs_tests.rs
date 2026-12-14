@@ -543,10 +543,10 @@ fn keeping_settles_the_question_and_tells_the_truth_about_a_gone_worktree() {
         {
             break final_text(resolved.outcome.clone());
         }
-        if let crate::engine::EventReaction::StopProgramsSettled { folder: of } =
+        if let crate::engine::EventReaction::StopProgramsSettled(of) =
             engine.process_worker_event(event)
         {
-            settled |= of == folder;
+            settled |= of == crate::folder_programs::Settled::Worktree(folder.clone());
         }
     };
     assert!(settled, "every surface hears the question is settled");
@@ -608,5 +608,107 @@ fn a_device_that_dropped_while_driving_the_programs_terminal_is_in_the_way() {
     drop(held);
     if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
         terminal.client.force_terminate();
+    }
+}
+
+/// When dux cannot tell what stands in the worktree, the final is one
+/// sentence that ends with the reason's own advice.
+#[test]
+fn a_stop_that_cannot_tell_what_stands_there_says_so_in_one_sentence() {
+    let reason = crate::prose::Prose::new().text(
+        "dux could not confirm what its processes left running there: a record of them was \
+         still being written after 2 seconds; try again in a moment",
+    );
+    let sentence = crate::folder_programs::stop_failed(
+        "/w/agent",
+        &crate::folder_programs::StopFailure::Unsure(reason),
+    );
+    assert_eq!(
+        sentence.message(),
+        "Kept the worktree at /w/agent, and nothing was stopped or deleted: dux could not \
+         confirm what its processes left running there: a record of them was still being \
+         written after 2 seconds; try again in a moment."
+    );
+}
+
+/// Keeping a worktree that is still there says it was kept and stops
+/// nothing: the program standing in it keeps running.
+#[test]
+fn keeping_a_worktree_that_is_still_there_says_so_and_stops_nothing() {
+    let (mut engine, _tmp, worktree, terminal_id, pid) =
+        kept_worktree_with_a_terminal("exec sleep 60");
+    let busy = engine.keep_worktree_with_programs(&worktree.to_string_lossy());
+    let ended = final_text(final_of(&mut engine, &busy.key.expect("keyed")));
+    let still_running = alive(pid);
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
+    assert!(ended.starts_with("Kept the worktree at "), "{ended}");
+    assert!(still_running, "nothing was stopped");
+    assert!(worktree.exists());
+}
+
+/// A named program whose process id another process has taken since (same
+/// id, later start time) is a different program, and is not signalled.
+#[test]
+fn a_named_program_whose_pid_was_reused_is_not_signalled() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("spawn a program");
+    let pid = child.id();
+    let table = crate::process_sessions::read_process_table_strict().expect("the table");
+    let start_time = table
+        .iter()
+        .find(|row| row.pid == pid)
+        .expect("listed")
+        .start_time;
+    let now_there = found(pid, start_time, "sleep");
+    let named_earlier = crate::folder_programs::FolderProgram {
+        start_time: start_time - 1,
+        ..now_there.clone()
+    };
+    let target = target_naming(&[&named_earlier]);
+    crate::folder_programs::stop_named_with(
+        &target,
+        Duration::ZERO,
+        &|| Ok(vec![now_there.clone()]),
+        &crate::process_sessions::read_process_table_strict,
+    )
+    .expect("the named program is not there");
+    std::thread::sleep(Duration::from_millis(200));
+    let untouched = matches!(child.try_wait(), Ok(None));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(untouched, "the process that took the pid was signalled");
+}
+
+/// A project leaving dux settles every question about its worktrees, on
+/// every surface.
+#[test]
+fn removing_a_project_settles_the_questions_about_its_worktrees() {
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    engine
+        .apply(crate::engine::Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "p1".to_string(),
+        })
+        .expect("removed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "nothing settled");
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let crate::engine::EventReaction::StopProgramsSettled(settled) =
+            engine.process_worker_event(event)
+            && settled == crate::folder_programs::Settled::Project("p1".to_string())
+        {
+            break;
+        }
     }
 }

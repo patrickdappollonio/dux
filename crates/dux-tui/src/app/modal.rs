@@ -1057,6 +1057,7 @@ pub(super) mod tests {
                     },
                     focus: ConfirmFocus::Cancel,
                     stopping: None,
+                    attached: Vec::new(),
                 })),
             ),
             (

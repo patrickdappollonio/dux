@@ -607,9 +607,12 @@ struct StopProgramsBody {
 /// `POST /api/v1/projects/:id/worktrees/stop-programs`: stop exactly the named
 /// programs, then delete the worktree as the manager does. `200` with the busy's
 /// `key` once it is under way; how it ends rides the status stream under that key.
+/// `409 attached` names who is in the way; `force_connected` goes ahead over them.
 async fn stop_programs_and_delete_worktree(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    DuxQuery(force): DuxQuery<crate::rest_common::ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: axum::http::HeaderMap,
     DuxJson(body): DuxJson<StopProgramsBody>,
 ) -> Response {
@@ -634,19 +637,17 @@ async fn stop_programs_and_delete_worktree(
             programs: body.programs,
         },
     };
-    match state
-        .engine
-        .apply_wire_scoped(
-            command,
-            crate::rest_common::scope_from_headers(&headers, &state.connections),
-        )
-        .await
+    match crate::rest_common::dispatch_guarded_unrecorded(
+        &state, command, &headers, &force, &client,
+    )
+    .await
     {
-        Ok(outcome) => Json(serde_json::json!({
+        Ok(Ok(outcome)) => Json(serde_json::json!({
             "key": outcome.status.and_then(|status| status.key),
         }))
         .into_response(),
-        Err(e) => crate::rest_common::refusal(e),
+        Ok(Err(failure)) => crate::rest_common::refusal(failure),
+        Err(refused) => refused.into_response(),
     }
 }
 

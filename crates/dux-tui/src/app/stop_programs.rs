@@ -17,6 +17,7 @@ use crate::keybindings::BindingScope;
 use crate::theme::FocusState;
 
 const STOP_LABEL: &str = "Stop and delete";
+const STOP_ANYWAY_LABEL: &str = "Stop and delete anyway";
 const STOPPING_LABEL: &str = "Stopping\u{2026}";
 
 impl App {
@@ -30,16 +31,17 @@ impl App {
             ask,
             focus: ConfirmFocus::Cancel,
             stopping: None,
+            attached: Vec::new(),
         }));
     }
 
-    /// The question about `folder` was settled somewhere, or its worktree is
-    /// being removed: the dialog asking it closes, unless it is waiting for
-    /// the stop it started itself.
-    pub(super) fn stop_programs_settled(&mut self, folder: &str) {
+    /// The question was settled somewhere, its worktree is being removed, or
+    /// its project left dux: the dialog asking it closes, unless it is waiting
+    /// for the stop it started itself.
+    pub(super) fn stop_programs_settled(&mut self, settled: &dux_core::folder_programs::Settled) {
         if let PromptState::StopPrograms(prompt) = &self.prompt
             && prompt.stopping.is_none()
-            && prompt.ask.target.folder == folder
+            && settled.settles(&prompt.ask.target)
         {
             self.prompt = PromptState::None;
         }
@@ -82,7 +84,7 @@ impl App {
     /// Keep the worktree, or stop the programs and delete it. While they stop,
     /// Keep only closes the dialog: the stop runs on and its final still lands.
     pub(super) fn resolve_stop_programs(&mut self, answer: ConfirmAnswer) -> bool {
-        let PromptState::StopPrograms(prompt) = &mut self.prompt else {
+        let PromptState::StopPrograms(prompt) = &self.prompt else {
             return false;
         };
         if prompt.stopping.is_some() {
@@ -91,37 +93,35 @@ impl App {
             }
             return false;
         }
-        match answer {
-            ConfirmAnswer::Cancel => {
-                let folder = prompt.ask.target.folder.clone();
-                self.prompt = PromptState::None;
-                let kept = self.engine.keep_worktree_with_programs(&folder);
-                self.apply_reaction(dux_core::engine::EventReaction::Status(kept));
-            }
-            ConfirmAnswer::Confirm => {
-                let target = prompt.ask.target.clone();
-                match self.row_stop_programs_and_delete_worktree(target) {
-                    Ok(outcome) => {
-                        let busy = outcome.status.map(dux_core::wire::WireStatus::into_update);
-                        match busy.as_ref().and_then(|busy| busy.key.clone()) {
-                            Some(key) => {
-                                if let PromptState::StopPrograms(prompt) = &mut self.prompt {
-                                    prompt.stopping = Some(key);
-                                }
-                            }
-                            // Nothing to wait for: the status says how it went.
-                            None => self.prompt = PromptState::None,
-                        }
-                        if let Some(busy) = busy {
-                            self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
-                        }
-                    }
-                    Err(refused) => {
-                        self.prompt = PromptState::None;
-                        self.set_error(dux_core::status_text::StatusText::from_error(&refused));
-                    }
+        let target = prompt.ask.target.clone();
+        let mut asked = std::mem::replace(&mut self.prompt, PromptState::None);
+        if answer == ConfirmAnswer::Cancel {
+            let kept = self.engine.keep_worktree_with_programs(&target.folder);
+            self.apply_reaction(dux_core::engine::EventReaction::Status(kept));
+            return false;
+        }
+        match self.guarded_by(&asked, |app| {
+            app.row_stop_programs_and_delete_worktree(target)
+        }) {
+            Ok(outcome) => {
+                let busy = outcome.status.map(dux_core::wire::WireStatus::into_update);
+                // With no key there is nothing to wait for: the status says how it went.
+                if let Some(key) = busy.as_ref().and_then(|busy| busy.key.clone())
+                    && let PromptState::StopPrograms(prompt) = &mut asked
+                {
+                    prompt.stopping = Some(key);
+                    self.prompt = asked;
+                }
+                if let Some(busy) = busy {
+                    self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
                 }
             }
+            Err(error) => match super::attachment_presence::attached_refusal(error) {
+                Ok(refused) => self.reopen_naming_attached(asked, refused),
+                Err(error) => {
+                    self.set_error(dux_core::status_text::StatusText::from_error(&error));
+                }
+            },
         }
         false
     }
@@ -146,6 +146,11 @@ impl App {
         } else {
             (FocusState::Focused, FocusState::Unfocused)
         };
+        body.extend(self.attached_section(
+            &prompt.attached,
+            super::confirm_dialog::confirm_inner_width(frame.area()),
+        ));
+        let stop_label = super::render::guarded_confirm_label(STOP_LABEL, &prompt.attached);
         let cancel = ConfirmButton::new(
             "Keep",
             ButtonKind::Confirm,
@@ -153,7 +158,11 @@ impl App {
             cancel_focus,
         );
         let act = ConfirmButton::new(
-            if stopping { STOPPING_LABEL } else { STOP_LABEL },
+            if stopping {
+                STOPPING_LABEL
+            } else {
+                stop_label.as_str()
+            },
             ButtonKind::Danger,
             ButtonPressedTarget::StopProgramsStop,
             act_focus,
@@ -171,7 +180,7 @@ impl App {
                 controls_height: 0,
                 cancel,
                 act,
-                reserve_labels: &[STOP_LABEL, STOPPING_LABEL],
+                reserve_labels: &[STOP_LABEL, STOP_ANYWAY_LABEL, STOPPING_LABEL],
             },
         );
         self.overlay_layout.active = OverlayMouseLayout::StopPrograms {
@@ -244,30 +253,174 @@ mod tests {
     fn a_question_settled_elsewhere_closes_the_dialog() {
         let mut app = test_app(default_bindings());
         app.ask_stop_programs(ask());
-        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
-            folder: "/w/other".to_string(),
-        });
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            dux_core::folder_programs::Settled::Worktree("/w/other".to_string()),
+        ));
         assert!(
             matches!(app.prompt, PromptState::StopPrograms(_)),
             "another worktree"
         );
-        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
-            folder: "/w/agent".to_string(),
-        });
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            dux_core::folder_programs::Settled::Worktree("/w/agent".to_string()),
+        ));
         assert!(matches!(app.prompt, PromptState::None));
+
+        app.ask_stop_programs(ask());
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            dux_core::folder_programs::Settled::Project("p-other".to_string()),
+        ));
+        assert!(
+            matches!(app.prompt, PromptState::StopPrograms(_)),
+            "another project"
+        );
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            dux_core::folder_programs::Settled::Project("p-missing".to_string()),
+        ));
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "its project left dux"
+        );
 
         app.prompt = PromptState::StopPrograms(Box::new(StopProgramsPrompt {
             ask: ask(),
             focus: ConfirmFocus::Confirm,
             stopping: Some("op-1".to_string()),
+            attached: Vec::new(),
         }));
-        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled {
-            folder: "/w/agent".to_string(),
-        });
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            dux_core::folder_programs::Settled::Worktree("/w/agent".to_string()),
+        ));
         assert!(
             matches!(app.prompt, PromptState::StopPrograms(_)),
             "its own stop settled it"
         );
+    }
+
+    /// A worktree of `app`'s project with a project terminal standing in it,
+    /// and the question its removal from the worktree manager puts.
+    fn worktree_with_a_terminal_in_it(
+        app: &mut App,
+    ) -> (
+        std::path::PathBuf,
+        String,
+        dux_core::folder_programs::StopProgramsAsk,
+    ) {
+        let project = app.engine.projects[0].clone();
+        let root = std::path::PathBuf::from(&project.path);
+        let worktree = app
+            .engine
+            .paths
+            .worktrees_root
+            .join(&project.name)
+            .join("kept");
+        let added = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["worktree", "add", "-b", "kept", "--"])
+            .arg(&worktree)
+            .output()
+            .expect("run git");
+        assert!(added.status.success(), "{added:?}");
+        let ready = root.join("terminal-ready");
+        app.engine.config.stop_programs_wait_seconds = 1;
+        app.engine.config.terminal.command = "sh".to_string();
+        app.engine.config.terminal.args = vec![
+            "-c".to_string(),
+            format!(
+                "cd '{}' && touch '{}' && exec sleep 60",
+                worktree.display(),
+                ready.display()
+            ),
+        ];
+        let (terminal_id, _) = app
+            .engine
+            .create_project_terminal(&project.id, 24, 80)
+            .expect("a project terminal");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket)) =
+            app.engine.admit_manager_removal(
+                &project.id,
+                &worktree,
+                dux_core::worktree_manager::BranchRemoval::Keep,
+            )
+        else {
+            panic!("the manager admits the removal");
+        };
+        let Err(dux_core::worktree_manager::RemovalError::Programs(question)) = ticket.run() else {
+            panic!("the removal asks about the terminal standing in the worktree");
+        };
+        let ask = dux_core::folder_programs::asked(&question)
+            .expect("a question")
+            .clone();
+        (worktree, terminal_id, ask)
+    }
+
+    /// A device that dropped while it drove the terminal a named program runs
+    /// under is in the way of the stop: the dialog comes back naming it, and
+    /// going ahead over it stops the program and finishes the delete.
+    #[test]
+    fn a_refused_stop_names_who_is_attached_and_going_ahead_finishes_the_delete() {
+        let mut app = test_app(default_bindings());
+        let (worktree, terminal_id, ask) = worktree_with_a_terminal_in_it(&mut app);
+        app.engine.attachments.register(
+            "browser-tab",
+            dux_core::attachments::ConnectionFacts {
+                surface: dux_core::attachments::Surface::Browser,
+                device: Some("Firefox".to_string()),
+                address: Some("10.0.0.7".parse().unwrap()),
+                verified: false,
+                events: true,
+                browser: None,
+            },
+            None,
+        );
+        crate::app::test_support::lose_a_driver(
+            &app,
+            "browser-tab",
+            dux_core::attachments::Target {
+                kind: dux_core::attachments::TargetKind::Terminal,
+                id: terminal_id,
+                agent: None,
+            },
+        );
+        app.ask_stop_programs(ask);
+
+        app.resolve_stop_programs(ConfirmAnswer::Confirm);
+        let PromptState::StopPrograms(prompt) = &mut app.prompt else {
+            panic!("the dialog comes back");
+        };
+        assert_eq!(prompt.attached.len(), 1, "it names who is in the way");
+        assert_eq!(prompt.focus, ConfirmFocus::Cancel);
+        assert!(prompt.stopping.is_none(), "nothing was started");
+        assert!(worktree.exists());
+
+        prompt.focus = ConfirmFocus::Confirm;
+        app.resolve_stop_programs(ConfirmAnswer::Confirm);
+        let PromptState::StopPrograms(prompt) = &app.prompt else {
+            panic!("the dialog waits for the stop");
+        };
+        assert!(prompt.stopping.is_some(), "going ahead started the stop");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !matches!(app.prompt, PromptState::None) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.status.text()
+            );
+            if !app.drain_one_worker_event() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(
+            app.status.text().starts_with("Stopped "),
+            "{}",
+            app.status.text()
+        );
+        assert!(!worktree.exists(), "the delete finished");
     }
 
     /// A stop the engine refuses closes the question and says why.
@@ -293,6 +446,7 @@ mod tests {
             ask: ask(),
             focus: ConfirmFocus::Confirm,
             stopping: Some("op-1".to_string()),
+            attached: Vec::new(),
         }));
         assert!(!app.resolve_stop_programs(ConfirmAnswer::Confirm));
         assert!(

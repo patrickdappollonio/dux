@@ -736,12 +736,9 @@ pub enum WorkerEvent {
         /// when there is no `origin` or its address is not `host/owner/repo`.
         remote: Option<crate::git::GitHubRemote>,
     },
-    /// The question about the programs in this worktree was answered, or the
-    /// worktree is being removed: every surface closes the question.
-    StopProgramsSettled {
-        /// The worktree, as the question names it.
-        folder: String,
-    },
+    /// Questions about the programs in a worktree were answered, the worktree
+    /// is being removed, or its project left dux: every surface closes them.
+    StopProgramsSettled(crate::folder_programs::Settled),
     /// A `spawn_status_op` worker finished and carried back its resolved final
     /// (the success/failure message or a clear, already keyed).
     StatusOpCompleted {

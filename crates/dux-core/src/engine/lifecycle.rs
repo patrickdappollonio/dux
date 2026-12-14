@@ -498,6 +498,17 @@ pub enum TabsAfterRecreate {
     Leave,
 }
 
+impl From<bool> for TabsAfterRecreate {
+    /// A recreate's `restart_tabs`, as the wire and the command line send it.
+    fn from(restart_tabs: bool) -> Self {
+        if restart_tabs {
+            Self::Restart
+        } else {
+            Self::Leave
+        }
+    }
+}
+
 /// Whether the fresh launch a resume fell back to got started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FreshLaunch {

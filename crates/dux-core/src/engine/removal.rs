@@ -988,7 +988,9 @@ impl Engine {
         // A question about the programs in this worktree is settled by its
         // removal: any surface still asking it closes, and the removal asks
         // again if they are still there.
-        self.settle_stop_programs(&requested.to_string_lossy());
+        self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
+            requested.to_string_lossy().into_owned(),
+        ));
         Some(RemovalAdmission::Admitted(Box::new(AdmittedRemoval {
             ops: self.removal_coordination.ops.clone(),
             project,
@@ -1049,6 +1051,11 @@ impl Engine {
                 reason: occupant.reason_for(requested),
             }));
         }
+        // A question about the programs in this folder is settled by its
+        // removal, as the worktree manager's is.
+        self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
+            requested.to_string_lossy().into_owned(),
+        ));
         Some(LeftoverAdmission::Admitted(Box::new(
             AdmittedLeftoverRemoval {
                 ops: self.removal_coordination.ops.clone(),

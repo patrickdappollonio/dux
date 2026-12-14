@@ -3008,8 +3008,8 @@ impl EngineService {
         for status in dux_core::wire::wire_statuses_from_reaction(reaction) {
             let _ = self.status.send(status);
         }
-        for folder in dux_core::wire::settled_stop_programs(reaction) {
-            self.status.announce_stop_programs_settled(folder);
+        for settled in dux_core::wire::settled_stop_programs(reaction) {
+            self.status.announce_stop_programs_settled(settled);
         }
         // `gh_available` and the other GitHub facts ride the bootstrap document, so a flip
         // in any of them rides `config.changed` for clients to refetch it.
@@ -4116,12 +4116,10 @@ impl StatusEmitter {
         false
     }
 
-    /// Tell every browser the question about the programs in `folder` is
-    /// settled, so each closes it; it is no status, so nothing is kept or toasted.
-    fn announce_stop_programs_settled(&self, folder: &str) {
-        let _ = self
-            .clear_tx
-            .send(Some(dux_core::folder_programs::settled_key(folder)));
+    /// Tell every browser the questions `settled` names are settled, so each
+    /// closes them; it is no status, so nothing is kept or toasted.
+    fn announce_stop_programs_settled(&self, settled: &dux_core::folder_programs::Settled) {
+        let _ = self.clear_tx.send(Some(settled.key()));
     }
 
     /// Expire timed-out entries: upgrade a stale Busy to Warning, drop finals past the

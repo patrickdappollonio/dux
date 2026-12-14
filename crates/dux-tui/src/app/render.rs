@@ -1719,7 +1719,10 @@ fn delete_agent_delete_button(focus: DeleteAgentFocus, label: &str) -> ConfirmBu
 
 /// A guarded dialog's confirm label: its own verb, or the override's once the
 /// guard has named somebody attached ("Delete" becomes "Delete anyway").
-fn guarded_confirm_label(verb: &str, attached: &[dux_core::attachments::Blocker]) -> String {
+pub(super) fn guarded_confirm_label(
+    verb: &str,
+    attached: &[dux_core::attachments::Blocker],
+) -> String {
     if attached.is_empty() {
         verb.to_string()
     } else {
@@ -2069,7 +2072,7 @@ impl App {
 
     /// Rows naming who a guarded confirm would cut off, wrapped here so every row
     /// keeps its indent: the frame's own wrap runs continuations to the dialog's edge.
-    fn attached_section(
+    pub(super) fn attached_section(
         &self,
         blockers: &[dux_core::attachments::Blocker],
         inner_width: u16,

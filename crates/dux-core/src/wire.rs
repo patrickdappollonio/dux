@@ -1725,10 +1725,10 @@ pub fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
     }
 }
 
-/// Every worktree whose question about the programs in it `reaction` settles.
-pub fn settled_stop_programs(reaction: &EventReaction) -> Vec<&str> {
+/// Every question about the programs in a worktree that `reaction` settles.
+pub fn settled_stop_programs(reaction: &EventReaction) -> Vec<&crate::folder_programs::Settled> {
     match reaction {
-        EventReaction::StopProgramsSettled { folder } => vec![folder.as_str()],
+        EventReaction::StopProgramsSettled(settled) => vec![settled],
         EventReaction::Multi(items) => items.iter().flat_map(settled_stop_programs).collect(),
         _ => Vec::new(),
     }
@@ -12664,10 +12664,11 @@ mod tests {
         crate::engine::test_support::finish_mount_check(&mut engine);
         // The removal's worker may finish before the reload's: wait for it and
         // queue its event ahead of the reload, the order the drain must survive.
-        let removal = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the worktree removal's event");
+        let removal = crate::engine::test_support::next_worker_event(
+            &engine,
+            std::time::Duration::from_secs(5),
+        )
+        .expect("the worktree removal's event");
         assert!(
             matches!(
                 removal,

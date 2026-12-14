@@ -327,7 +327,7 @@ impl Engine {
     /// What stopping `programs` is judged against, the whole row each runs
     /// under, and what it ends: the tab or terminal whose own process (its
     /// session's leader) is among them.
-    pub(crate) fn stopped_programs_scopes(
+    pub fn stopped_programs_scopes(
         &self,
         programs: &[crate::folder_programs::NamedProgram],
     ) -> (Scope, Scope) {

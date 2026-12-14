@@ -18,6 +18,8 @@ vi.mock("sonner", () => {
 })
 
 const sent: { url: string; method: string; body: unknown }[] = []
+// The stop requests still to be refused as `409 attached`, naming these devices.
+let refuseStopsNaming: unknown[] = []
 
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const u = String(url)
@@ -33,6 +35,18 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       method: init?.method ?? "GET",
       body: init?.body ? JSON.parse(String(init.body)) : null,
     })
+    if (u.includes("stop-programs") && refuseStopsNaming.length > 0) {
+      const blockers = refuseStopsNaming
+      refuseStopsNaming = []
+      return new Response(
+        JSON.stringify({
+          error: "attached",
+          message: "Someone was using this until their connection dropped a moment ago.",
+          blockers,
+        }),
+        { status: 409, headers: { "content-type": "application/json", "x-dux-reason": "attached" } },
+      )
+    }
     const reply = u.includes("stop-programs") ? { key: "op-stop" } : {}
     return new Response(JSON.stringify(reply), {
       status: 200,
@@ -45,6 +59,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 beforeEach(() => {
   vi.clearAllMocks()
   sent.length = 0
+  refuseStopsNaming = []
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   vi.stubGlobal("window", { addEventListener: () => {} })
@@ -144,6 +159,42 @@ describe("the question about programs in a kept worktree", () => {
     mod.stopProgramsAndDeleteWorktree()
     mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/agent" })
     expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+  })
+
+  it("a stop refused for an attached device names it and goes ahead over exactly it", async () => {
+    const mod = await loadStore()
+    const lost = {
+      surface: "browser",
+      device: "Firefox",
+      address: null,
+      verified: false,
+      driving: false,
+      target: { kind: "terminal", id: "t1" },
+      key: "lost-1",
+    }
+    refuseStopsNaming = [lost]
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.stopProgramsAndDeleteWorktree()
+    await vi.waitFor(() => expect(mod.getSnapshot().stopProgramsBlockers).toHaveLength(1))
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+    expect(mod.getSnapshot().stopProgramsBusy).toBe(false)
+    expect(sent[0]?.url).toBe("/api/v1/projects/p1/worktrees/stop-programs")
+
+    mod.stopProgramsAndDeleteWorktree()
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]?.url).toBe(
+      "/api/v1/projects/p1/worktrees/stop-programs?force_connected=lost-1",
+    )
+    expect(mod.getSnapshot().stopProgramsBusy).toBe(true)
+  })
+
+  it("closes when its project is gone from dux", async () => {
+    const mod = await loadStore()
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled-project:p2" })
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled-project:p1" })
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
   })
 
   it("keeping closes it and asks dux to say the worktree was kept", async () => {

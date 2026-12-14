@@ -172,11 +172,35 @@ pub fn question(target: StopProgramsTarget) -> StatusText {
     })))
 }
 
-/// What every browser hears, as a cleared status key, when the question
-/// about the programs in `folder` is settled; `lib/stopPrograms.ts` builds
-/// the same key.
-pub fn settled_key(folder: &str) -> String {
-    format!("stop-programs-settled:{folder}")
+/// Which questions about the programs in a worktree are settled, so no
+/// surface keeps asking them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// The question about this worktree: it was answered, or the worktree is
+    /// being removed.
+    Worktree(String),
+    /// Every question about a worktree of this project: the project is no
+    /// longer in dux, so none of them can be answered by stopping and deleting.
+    Project(String),
+}
+
+impl Settled {
+    /// Whether this settles the question whose answer acts on `target`.
+    pub fn settles(&self, target: &StopProgramsTarget) -> bool {
+        match self {
+            Self::Worktree(folder) => target.folder == *folder,
+            Self::Project(project_id) => target.project_id == *project_id,
+        }
+    }
+
+    /// What every browser hears, as a cleared status key; `lib/stopPrograms.ts`
+    /// builds the same keys.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Worktree(folder) => format!("stop-programs-settled:{folder}"),
+            Self::Project(project_id) => format!("stop-programs-settled-project:{project_id}"),
+        }
+    }
 }
 
 /// The question in `text`, when it carries one.
@@ -240,11 +264,16 @@ pub fn stop_failed(folder: &str, failure: &StopFailure) -> StatusText {
             )
         ],
         StopFailure::Unsure(reason) => {
-            let mut text = crate::status_text!["Kept the worktree at ", n(shown), ": "];
+            // The reason ends with what to do, so it ends the sentence.
+            let mut text = crate::status_text![
+                "Kept the worktree at ",
+                n(shown),
+                ", and nothing was stopped or deleted: "
+            ];
             text.push(StatusText::from(crate::engine::strip_trailing_period(
                 reason,
             )));
-            text.push(", so nothing was stopped or deleted.");
+            text.push(".");
             text
         }
         StopFailure::Survived(left) => {

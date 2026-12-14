@@ -30,7 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { type StopProgramsAsk, readStopProgramsAsk, stopProgramsSettledKey } from "./stopPrograms"
+import { type StopProgramsAsk, readStopProgramsAsk, settlesStopPrograms } from "./stopPrograms"
 import {
   AttachedReplyError,
   RecordFailedError,
@@ -572,6 +572,8 @@ export interface DuxState {
   stopProgramsAsk: StopProgramsAsk | null
   // True from the press of "Stop and delete" until the stop's final lands.
   stopProgramsBusy: boolean
+  // Who dux named when it refused the stop; pressing again goes ahead over exactly these.
+  stopProgramsBlockers: AttachedBlocker[] | null
   // Worktree counts per project id for picker labels; null until loaded.
   projectWorktreeCounts: Record<string, number> | null
   createAgentTarget: CreateAgentTarget | null
@@ -930,6 +932,7 @@ let state: DuxState = {
   deleteLeftoverTarget: null,
   stopProgramsAsk: null,
   stopProgramsBusy: false,
+  stopProgramsBlockers: null,
   projectWorktreeCounts: null,
   createAgentTarget: null,
   renameTarget: null,
@@ -7399,21 +7402,22 @@ const stopProgramsEndedEarly = new Set<string>()
  * one is already open. */
 export function askStopPrograms(ask: StopProgramsAsk): void {
   if (state.stopProgramsAsk !== null) return
-  setState({ stopProgramsAsk: ask, stopProgramsBusy: false })
+  setState({ stopProgramsAsk: ask, stopProgramsBusy: false, stopProgramsBlockers: null })
 }
 
 export function closeStopPrograms(): void {
   stopProgramsKey = null
   stopProgramsEndedEarly.clear()
-  setState({ stopProgramsAsk: null, stopProgramsBusy: false })
+  setState({ stopProgramsAsk: null, stopProgramsBusy: false, stopProgramsBlockers: null })
 }
 
-/** The question was settled on some surface, or its worktree is being
- * removed: close it here, unless this page is waiting for its own stop. */
+/** The question was settled on some surface, its worktree is being removed,
+ * or its project is gone: close it here, unless this page is waiting for its
+ * own stop. */
 function stopProgramsSettled(key: string): void {
   const ask = state.stopProgramsAsk
   if (ask === null || state.stopProgramsBusy) return
-  if (key === stopProgramsSettledKey(ask.target.folder)) closeStopPrograms()
+  if (settlesStopPrograms(key, ask.target)) closeStopPrograms()
 }
 
 function stopProgramsEnded(key: string): void {
@@ -7433,23 +7437,36 @@ export function keepStopProgramsWorktree(): void {
 }
 
 /** Stops exactly the programs the question named and deletes the worktree;
- * the dialog stays busy until the stop's final lands. */
+ * the dialog stays busy until the stop's final lands. A refusal naming who is
+ * attached keeps it open naming them, and pressing again goes ahead over
+ * exactly those. */
 export function stopProgramsAndDeleteWorktree(): void {
   const ask = state.stopProgramsAsk
   if (ask === null || state.stopProgramsBusy) return
+  const accepted = state.stopProgramsBlockers?.map((blocker) => blocker.key) ?? null
   setState({ stopProgramsBusy: true })
   const { project_id, folder, delete_branch, programs } = ask.target
-  projectsApi.stopProgramsAndDeleteWorktree(project_id, folder, delete_branch, programs).then(
-    ({ key }) => {
-      if (state.stopProgramsAsk !== ask) return
-      if (key === null || stopProgramsEndedEarly.has(key)) closeStopPrograms()
-      else stopProgramsKey = key
-    },
-    (e: unknown) => {
-      if (state.stopProgramsAsk === ask) closeStopPrograms()
-      notifyError(errorNotice(e, "Could not stop the programs in the worktree."))
-    },
-  )
+  projectsApi
+    .stopProgramsAndDeleteWorktree(project_id, folder, delete_branch, programs, accepted)
+    .then(
+      ({ key }) => {
+        if (state.stopProgramsAsk !== ask) return
+        if (key === null || stopProgramsEndedEarly.has(key)) closeStopPrograms()
+        else stopProgramsKey = key
+      },
+      (e: unknown) => {
+        if (e instanceof AttachedError) {
+          if (state.stopProgramsAsk === ask) {
+            setState({ stopProgramsBusy: false, stopProgramsBlockers: e.blockers })
+          } else {
+            notifyWarning(confirmSentence(e, "stop the programs in the worktree"))
+          }
+          return
+        }
+        if (state.stopProgramsAsk === ask) closeStopPrograms()
+        notifyError(errorNotice(e, "Could not stop the programs in the worktree."))
+      },
+    )
 }
 
 export function openDeleteLeftover(

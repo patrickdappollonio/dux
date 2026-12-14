@@ -204,17 +204,19 @@ export const projectsApi = {
       `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
     ),
   // 200 with the busy's key once the named programs are being stopped; how it ends rides the status stream.
+  // `accepted` goes ahead over exactly the attached devices a refusal named.
   stopProgramsAndDeleteWorktree: (
     id: string,
     folder: string,
     deleteBranch: boolean,
     programs: NamedProgram[],
+    accepted: readonly string[] | null = null,
   ) =>
-    request<{ key: string | null }>("POST", `${projectUrl(id)}/worktrees/stop-programs`, {
-      folder,
-      delete_branch: deleteBranch,
-      programs,
-    }),
+    request<{ key: string | null }>(
+      "POST",
+      `${projectUrl(id)}/worktrees/stop-programs` + forceConnectedQuery(accepted, true),
+      { folder, delete_branch: deleteBranch, programs },
+    ),
   // 200 once the keep is under way; its busy and its final, which says what became of the worktree, ride the status stream.
   keepWorktree: (id: string, folder: string) =>
     request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { folder }),

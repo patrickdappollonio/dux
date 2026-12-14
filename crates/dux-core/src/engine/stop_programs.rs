@@ -83,7 +83,9 @@ impl Engine {
     /// every surface closes the question, and a keyed busy ends on a final
     /// that says the worktree was kept, or that it is already gone.
     pub fn keep_worktree_with_programs(&mut self, folder: &str) -> StatusUpdate {
-        self.settle_stop_programs(folder);
+        self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
+            folder.to_string(),
+        ));
         let shown = crate::home_path::shorten_home(Path::new(folder));
         let kept_folder = folder.to_string();
         let gone_shown = shown.clone();
@@ -110,14 +112,12 @@ impl Engine {
         }
     }
 
-    /// Tell every surface the question about the programs in `folder` is
-    /// settled, so none keeps asking it.
-    pub(crate) fn settle_stop_programs(&self, folder: &str) {
+    /// Tell every surface the questions `settled` names are settled, so none
+    /// keeps asking them.
+    pub(crate) fn settle_stop_programs(&self, settled: crate::folder_programs::Settled) {
         let _ = self
             .worker_tx
-            .send(crate::worker::WorkerEvent::StopProgramsSettled {
-                folder: folder.to_string(),
-            });
+            .send(crate::worker::WorkerEvent::StopProgramsSettled(settled));
     }
 }
 

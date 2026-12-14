@@ -79,8 +79,12 @@ export function readStopProgramsAsk(ask: unknown): StopProgramsAsk | null {
   }
 }
 
-/** The cleared-status key every browser hears when the question about the
- * programs in `folder` is settled (mirrors `dux_core::folder_programs::settled_key`). */
-export function stopProgramsSettledKey(folder: string): string {
-  return `stop-programs-settled:${folder}`
+/** Whether `key`, a cleared status every browser hears, settles the question
+ * that acts on `target`: answered, its worktree being removed, or its project
+ * gone (mirrors `dux_core::folder_programs::Settled::key`). */
+export function settlesStopPrograms(key: string, target: StopProgramsTarget): boolean {
+  return (
+    key === `stop-programs-settled:${target.folder}` ||
+    key === `stop-programs-settled-project:${target.project_id}`
+  )
 }

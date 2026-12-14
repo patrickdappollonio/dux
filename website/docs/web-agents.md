@@ -631,12 +631,15 @@ When it cannot finish cleanly:
   default, `0` to force them at once), force-stops (SIGKILL) any still running, and then
   removes the worktree, with its branch when your delete asked for that. The button spins
   until it is done. When another device is driving the agent or terminal a named program
-  runs under, or was until its connection dropped a moment ago, the stop is refused and
-  names that device: take the row over first. **Keep the worktree** stops nothing and
-  leaves it for the worktree manager, and says so when the worktree has already gone.
-  Answering on one screen, or removing the worktree from the manager, closes the
-  question on every other screen. A program that survives even the forced stop keeps the
-  worktree, and dux names it so you can stop it yourself.
+  runs under, the stop is refused and names that device: take the row over first. When a
+  device lost its connection while driving it a moment ago, the dialog names it and
+  **Stop and delete anyway** goes ahead over exactly the devices it named. **Keep the
+  worktree** stops nothing and leaves it for the worktree manager, and says so when the
+  worktree has already gone. Answering on one screen, removing the worktree from the
+  manager, or removing or deleting its project closes the question on every other screen
+  that is open, and a screen opened afterwards does not ask it again. A program that
+  survives even the forced stop keeps the worktree, and dux names it so you can stop it
+  yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that
   folder can still write while git deletes it. git then removes the worktree from the
   repository but cannot delete the folder. See below.

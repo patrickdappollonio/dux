@@ -823,7 +823,8 @@ instead: the question names each program and what it runs under, and offers **St
 delete** or **Keep**. Stopping asks the named programs dux still finds there to exit, waits
 up to `stop_programs_wait_seconds` (5 seconds by default), force-stops what is left and
 removes the worktree. It is refused while another device drives the agent or terminal a
-program runs under; the full rules are in
+program runs under, and a device that lost its connection while driving it is named so
+you can stop and delete anyway; the full rules are in
 [What a delete with the worktree waits for](/docs/web-agents#what-a-delete-with-the-worktree-waits-for).
 
 > [!IMPORTANT]

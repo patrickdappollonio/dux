@@ -2064,6 +2064,11 @@ impl Engine {
     }
 
     pub(crate) fn remove_project_from_runtime(&mut self, project_id: &str) {
+        // No question about a worktree of a project dux no longer has can be
+        // answered by stopping and deleting, so every surface stops asking it.
+        self.settle_stop_programs(crate::folder_programs::Settled::Project(
+            project_id.to_string(),
+        ));
         self.begin_close_project_terminals(project_id);
         self.projects.retain(|project| project.id != project_id);
         self.sync_missing_provider_warning();
@@ -3503,10 +3508,11 @@ mod tests {
             "session must be gone from memory"
         );
 
-        let event = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .expect("the removal reports");
+        let event = crate::engine::test_support::next_worker_event(
+            &engine,
+            std::time::Duration::from_secs(20),
+        )
+        .expect("the removal reports");
         let EventReaction::Status(status) = engine.process_worker_event(event) else {
             panic!("expected the cascade's final");
         };

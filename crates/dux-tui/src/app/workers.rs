@@ -723,8 +723,8 @@ impl App {
                 // entry with no replacement message.
                 self.status.clear(&key, None);
             }
-            EventReaction::StopProgramsSettled { folder } => {
-                self.stop_programs_settled(&folder);
+            EventReaction::StopProgramsSettled(settled) => {
+                self.stop_programs_settled(&settled);
             }
 
             EventReaction::Multi(reactions) => {

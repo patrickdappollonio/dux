@@ -215,10 +215,6 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::DeleteSession { session_id, .. }
         | WireCommand::KillSessionPty { session_id }
         | WireCommand::DetachAgent { session_id, .. }
-        | WireCommand::RecreateWorkingCopy {
-            session_id,
-            restart_tabs: false,
-        }
         | WireCommand::RenameSession { session_id, .. }
         | WireCommand::ChangeAgentProvider { session_id, .. }
         // Its tabs.
@@ -229,12 +225,14 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::MakeAgentTabFirst { session_id, .. } => {
             RowChange::Agent(session_id.clone())
         }
-        // Each of these starts the agent, or tabs of it.
-        WireCommand::ReconnectSession { session_id, .. }
-        | WireCommand::RecreateWorkingCopy {
+        // This starts the agent, or tabs of it.
+        WireCommand::ReconnectSession { session_id, .. } => {
+            RowChange::StartAgent(session_id.clone())
+        }
+        WireCommand::RecreateWorkingCopy {
             session_id,
-            restart_tabs: true,
-        } => RowChange::StartAgent(session_id.clone()),
+            restart_tabs,
+        } => recreate_row_change(session_id, (*restart_tabs).into()),
         // Ends the programs it names, each in the agent or terminal it runs under.
         WireCommand::StopProgramsAndDeleteWorktree { target } => programs_row_change(target),
         WireCommand::DeleteTerminal { terminal_id } => RowChange::Pty(terminal_id.clone()),
@@ -245,7 +243,11 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         WireCommand::ReorderTerminals { terminal_ids } => {
             RowChange::TerminalOrder(terminal_ids.clone())
         }
-        WireCommand::ApplySidebarOrder { order } => sidebar_row_change(order),
+        // Changes the rows of agents whose own terminals move; placing a
+        // project or standalone row, like `PlaceTerminalInList`, changes none.
+        WireCommand::ApplySidebarOrder { order } => {
+            RowChange::SidebarOrder(Box::new(order.clone()))
+        }
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
             RowChange::Project(project_id.clone())
@@ -320,11 +322,13 @@ pub fn row_change(command: &WireCommand) -> RowChange {
     }
 }
 
-/// A whole sidebar order changes the rows of agents whose own terminals move.
-/// Placing a project or standalone row, like `PlaceTerminalInList`, changes no
-/// row.
-fn sidebar_row_change(order: &crate::wire::SidebarOrder) -> RowChange {
-    RowChange::SidebarOrder(Box::new(order.clone()))
+/// Recreating a working copy changes its agent's row, and starts the agent
+/// when the tabs that cannot follow the new folder are restarted.
+fn recreate_row_change(session_id: &str, tabs: super::TabsAfterRecreate) -> RowChange {
+    match tabs {
+        super::TabsAfterRecreate::Restart => RowChange::StartAgent(session_id.to_string()),
+        super::TabsAfterRecreate::Leave => RowChange::Agent(session_id.to_string()),
+    }
 }
 
 /// The row each program `target` names runs under, by its process session.

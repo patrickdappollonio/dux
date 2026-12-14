@@ -486,6 +486,22 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
     panic!("the removal never reported");
 }
 
+/// The next worker event within `timeout`, passing over the settling of
+/// questions about programs in a worktree that a project leaving dux sends.
+pub(crate) fn next_worker_event(
+    engine: &Engine,
+    timeout: std::time::Duration,
+) -> Option<crate::worker::WorkerEvent> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        match engine.worker_rx.recv_timeout(left).ok()? {
+            crate::worker::WorkerEvent::StopProgramsSettled(_) => {}
+            event => return Some(event),
+        }
+    }
+}
+
 /// Process worker events until the look for a mount in a delete's worktrees
 /// ends, and answer the reaction that carries the delete on.
 pub(crate) fn finish_mount_check(engine: &mut Engine) -> crate::engine::EventReaction {

@@ -2688,6 +2688,9 @@ pub(crate) struct StopProgramsPrompt {
     /// The key of the stop's busy while the programs stop; its final closes
     /// the dialog.
     pub(crate) stopping: Option<String>,
+    /// Who the guard named when it refused the stop; the confirm then goes
+    /// ahead over exactly these.
+    pub(crate) attached: Vec<dux_core::attachments::Blocker>,
 }
 
 #[derive(Clone, Debug)]
