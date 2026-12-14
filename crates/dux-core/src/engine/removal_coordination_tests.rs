@@ -674,6 +674,9 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
             worktree.to_str().unwrap(),
         ],
     );
+    // git names a worktree by its real path, and the temp folder can sit
+    // behind a symbolic link (`/var` is one on macOS).
+    let listed_as = worktree.canonicalize().unwrap();
     std::fs::create_dir_all(worktree.join("deep/mnt")).unwrap();
     std::fs::write(worktree.join("deep/mnt/theirs.txt"), "keep").unwrap();
     let mut sleeper = spawn_sleeper(&worktree);
@@ -694,7 +697,7 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     };
     let text = refused.to_string();
     assert!(
-        text.contains(&worktree.join("deep/mnt").display().to_string()),
+        text.contains(&listed_as.join("deep/mnt").display().to_string()),
         "{text}"
     );
     assert!(
@@ -711,7 +714,7 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     let _ = sleeper.wait();
     assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
     assert!(
-        registered_worktrees(&repo).contains(&worktree),
+        registered_worktrees(&repo).contains(&listed_as),
         "git still lists the worktree"
     );
 }
