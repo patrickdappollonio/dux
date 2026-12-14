@@ -849,6 +849,17 @@ In the terminal UI:
 In the browser the same cases are three groups: **Already has an agent**, **In use** (each
 row says what is using it) and **Being removed**, plus **Left over after a delete**.
 
+A worktree a program dux started elsewhere is still working in (a terminal you `cd`'d
+there, a helper another agent's CLI left behind) is not deleted on the spot. On both
+surfaces, deleting it from the manager, or deleting its agent with the worktree, asks
+instead: the question names each program and what it runs under, and offers **Stop and
+delete** or **Keep**. Stopping asks the named programs dux still finds there to exit, waits
+up to `stop_programs_wait_seconds` (5 seconds by default), force-stops what is left and
+removes the worktree. It is refused while another device drives the agent or terminal a
+program runs under, and a device that lost its connection while driving it is named so
+you can stop and delete anyway; the full rules are in
+[What a delete with the worktree waits for](/docs/web-agents#what-a-delete-with-the-worktree-waits-for).
+
 > [!IMPORTANT]
 > When a delete leaves its folder behind, dux keeps the branches it was going to delete,
 > because the folder still holds their files. **Delete folder…** confirms first and offers

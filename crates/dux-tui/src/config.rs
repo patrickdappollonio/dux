@@ -423,6 +423,21 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::U16(c.removal_wait_seconds),
         },
         ConfigEntry::Blank,
+        ConfigEntry::Field {
+            key: "stop_programs_wait_seconds",
+            comment: Some(CommentSource::Static(
+                "# Seconds dux gives a program to exit after you ask it to stop them so a\n\
+                 # folder can be deleted. When you delete an agent with its worktree (or\n\
+                 # remove a worktree from the worktree manager) and a program its own tabs\n\
+                 # did not start still has that folder as its current folder, dux names the\n\
+                 # program and asks whether to stop it and delete the folder, or keep the\n\
+                 # folder. Stopping sends SIGTERM, waits this many seconds, then force-stops\n\
+                 # (SIGKILL) whatever is left. Set to 0 to force-stop at once; values above\n\
+                 # 600 are clamped (the unit is SECONDS, not milliseconds).",
+            )),
+            value_fn: |c| FieldValue::U16(c.stop_programs_wait_seconds),
+        },
+        ConfigEntry::Blank,
         ConfigEntry::Section("defaults"),
         ConfigEntry::Field {
             key: "provider",

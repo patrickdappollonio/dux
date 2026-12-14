@@ -182,6 +182,7 @@ const HINTLESS_PROMPTS: &[&str] = &[
     "ConfirmRecreateWorkingCopy",
     "ConfirmRemoveProject",
     "ConfirmUseExistingBranch",
+    "StopPrograms",
     "EditMacros(delete-confirm)",
 ];
 

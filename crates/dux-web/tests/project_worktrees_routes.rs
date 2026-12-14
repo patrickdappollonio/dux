@@ -82,6 +82,20 @@ async fn boot() -> Fixture {
 }
 
 async fn boot_with_wait(removal_wait_seconds: Option<u16>) -> Fixture {
+    boot_with(removal_wait_seconds, ProjectTerminal::Default).await
+}
+
+/// What a project terminal opened on the fixture runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectTerminal {
+    /// The configured default.
+    Default,
+    /// A shell that `cd`s into `free` and stays there; the test opens it.
+    StandingInFree,
+}
+
+/// [`boot_with_wait`], with what a project terminal runs.
+async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal) -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -143,6 +157,14 @@ async fn boot_with_wait(removal_wait_seconds: Option<u16>) -> Fixture {
     dux_core::test_provider::defuse_config(&mut engine.config);
     if let Some(secs) = removal_wait_seconds {
         engine.config.removal_wait_seconds = secs;
+    }
+    if terminal == ProjectTerminal::StandingInFree {
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            format!("cd '{}' && exec sleep 60", free.display()),
+        ];
+        engine.config.stop_programs_wait_seconds = 1;
     }
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let worktree_ops = handle.worktree_ops().clone();
@@ -625,6 +647,461 @@ async fn deleting_a_worktree_held_past_the_wait_answers_409_in_the_way() {
         "expected worktree path chip in segments: {body}"
     );
     assert!(f.free.exists(), "held worktree must survive");
+}
+
+/// Open the project terminal that stands in `free`, then ask the manager to
+/// remove `free` until it answers with the question about that terminal's
+/// program.
+async fn question_about_free(f: &Fixture) -> serde_json::Value {
+    let opened = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/projects/p1/terminals", f.addr))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("open the terminal");
+    assert!(
+        opened.status().is_success(),
+        "{}",
+        opened.text().await.unwrap_or_default()
+    );
+    let want = f.free.canonicalize().expect("the free worktree resolves");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (status, body) = delete(f.addr, "p1", &f.free).await;
+        let parsed = reply(&body);
+        if status == 409 && parsed["ask"]["kind"] == "stop_programs" {
+            return parsed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell never stood in {} ({status}: {body})",
+            want.display()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// A program dux started under a terminal stands in a free worktree: the
+/// manager's delete answers with the question in `ask`, naming the program, and
+/// sending that answer back stops exactly it and removes the worktree.
+#[tokio::test]
+async fn a_program_in_a_worktree_is_asked_about_and_stopping_it_removes_the_worktree() {
+    let f = boot_with(None, ProjectTerminal::StandingInFree).await;
+    let client = reqwest::Client::new();
+    let question = question_about_free(&f).await;
+    assert_eq!(question["error"], "in-the-way", "{question}");
+    let target = &question["ask"]["target"];
+    let programs = target["programs"].as_array().expect("programs");
+    assert_eq!(programs.len(), 1, "{question}");
+    assert_eq!(programs[0]["command"], "sleep", "{question}");
+    assert!(
+        programs[0]["start_time"].is_string(),
+        "a start time a browser can hold: {question}"
+    );
+    assert!(f.free.exists(), "nothing removed before the answer");
+
+    let answered = client
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "asked": target["asked"],
+            "folder": target["folder"],
+            "delete_branch": target["delete_branch"],
+            "programs": target["programs"],
+        }))
+        .send()
+        .await
+        .expect("answer the question");
+    let status = answered.status().as_u16();
+    let body = answered.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    assert!(reply(&body)["key"].is_string(), "the busy's key: {body}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while f.free.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worktree was never removed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+type ClientWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A browser's events socket, once the server said it is connected.
+async fn connect_events(addr: SocketAddr) -> ClientWs {
+    use futures_util::StreamExt;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .expect("open the events socket");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(m))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await
+            && let Ok(t) = m.into_text()
+            && t.contains("\"event\":\"connected\"")
+        {
+            return ws;
+        }
+    }
+    panic!("never received the connected frame");
+}
+
+/// For each of `picks`, the first frame it accepts within the window, parsed,
+/// whatever order they arrive in: status frames and cleared-status frames
+/// travel on separate channels, so neither is promised to come first.
+async fn frames(
+    ws: &mut ClientWs,
+    picks: &[&dyn Fn(&serde_json::Value) -> bool],
+) -> Vec<Option<serde_json::Value>> {
+    use futures_util::StreamExt;
+    let mut found = vec![None; picks.len()];
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while found.iter().any(Option::is_none) && tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(m))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+            && let Ok(t) = m.into_text()
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+        {
+            for (pick, slot) in picks.iter().zip(found.iter_mut()) {
+                if slot.is_none() && pick(&v) {
+                    *slot = Some(v.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The run and turn a settle announced under `key` carries, when `key`
+/// announces a settle of the worktree at `folder`.
+fn settle_of(key: &str, folder: &str) -> Option<(String, u64)> {
+    let rest = key.strip_prefix("stop-programs-settled:")?;
+    let (run, rest) = rest.split_once(':')?;
+    let (turn, settled) = rest.split_once(':')?;
+    if settled != folder {
+        return None;
+    }
+    Some((run.to_string(), turn.parse().ok()?))
+}
+
+/// Whether the process is still running, not a zombie waiting to be reaped.
+fn is_running(pid: u64) -> bool {
+    let listed = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    let state = String::from_utf8_lossy(&listed.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// Keeping a worktree that is already gone says so rather than claiming it
+/// was kept, and every other browser hears the question is settled, so the
+/// dialog it may still show closes.
+#[tokio::test]
+async fn keeping_a_gone_worktree_tells_the_truth_and_settles_the_question_everywhere() {
+    let f = boot().await;
+    let mut other = connect_events(f.addr).await;
+    let gone = f.tmp.path().join("gone-worktree");
+    let folder = gone.to_string_lossy().into_owned();
+    let answered = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/keep",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "asked": { "run": "another-run", "turn": 1 },
+            "folder": folder,
+        }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(answered.status().as_u16(), 200);
+
+    let heard = frames(
+        &mut other,
+        &[
+            &|v| {
+                v["event"] == "status_cleared"
+                    && v["key"]
+                        .as_str()
+                        .is_some_and(|key| settle_of(key, &folder).is_some())
+            },
+            &|v| v["event"] == "status" && v["tone"] != "busy",
+        ],
+    )
+    .await;
+    assert!(
+        heard[0].is_some(),
+        "the other browser never heard the question settled"
+    );
+    let said = heard[1].as_ref().expect("the keep's final");
+    let message = said["message"].as_str().unwrap_or_default();
+    assert!(message.contains("is already gone"), "{said}");
+    assert!(!message.starts_with("Kept"), "{said}");
+}
+
+/// What the server says about the question `asked` names, about `folder` of
+/// project `project`: the status and the JSON answer.
+async fn standing(
+    addr: SocketAddr,
+    project: &str,
+    folder: &str,
+    asked: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let turn = asked["turn"].to_string();
+    let resp = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/api/v1/projects/{project}/worktrees/stop-programs/standing"
+        ))
+        .query(&[
+            ("folder", folder),
+            ("run", asked["run"].as_str().unwrap_or_default()),
+            ("turn", turn.as_str()),
+        ])
+        .send()
+        .await
+        .expect("ask whether the question stands");
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(serde_json::Value::Null))
+}
+
+/// The worktree manager settles the question about a worktree when it admits
+/// its removal and only then asks the new one: a connected page hears that
+/// settle as one from before the question, and a page back from a lost
+/// connection learns the question stands. Keeping it settles it for both, a
+/// stop answering it afterwards is refused and stops nothing, and a question
+/// dux cannot place is said to be unknown.
+#[tokio::test]
+async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
+    let f = boot_with(None, ProjectTerminal::StandingInFree).await;
+    let mut page = connect_events(f.addr).await;
+    let question = question_about_free(&f).await;
+    let target = question["ask"]["target"].clone();
+    let asked = target["asked"].clone();
+    let folder = target["folder"].as_str().expect("the folder").to_string();
+    let turn = asked["turn"].as_u64().expect("a turn");
+
+    let admitted = frames(
+        &mut page,
+        &[&|v| {
+            v["event"] == "status_cleared"
+                && v["key"]
+                    .as_str()
+                    .is_some_and(|key| settle_of(key, &folder).is_some())
+        }],
+    )
+    .await;
+    let key = admitted[0].as_ref().expect("the admission's settle")["key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (run, settled_at) = settle_of(&key, &folder).expect("a settle of the folder");
+    assert_eq!(run, asked["run"].as_str().unwrap_or_default());
+    assert!(
+        settled_at < turn,
+        "the admission's settle ({settled_at}) comes after the question ({turn})"
+    );
+    assert_eq!(
+        standing(f.addr, "p1", &folder, &asked).await,
+        (200, serde_json::json!({ "standing": "stands" })),
+        "the settle from before the question closed it"
+    );
+
+    let kept = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/keep",
+            f.addr
+        ))
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(kept.status().as_u16(), 200);
+    let heard = frames(
+        &mut page,
+        &[&|v| {
+            v["event"] == "status_cleared"
+                && v["key"]
+                    .as_str()
+                    .and_then(|key| settle_of(key, &folder))
+                    .is_some_and(|(_, at)| at > turn)
+        }],
+    )
+    .await;
+    assert!(
+        heard[0].is_some(),
+        "the connected page never heard the keep"
+    );
+    assert_eq!(
+        standing(f.addr, "p1", &folder, &asked).await,
+        (200, serde_json::json!({ "standing": "settled" })),
+    );
+
+    let stopped = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "asked": asked,
+            "folder": target["folder"],
+            "delete_branch": target["delete_branch"],
+            "programs": target["programs"],
+        }))
+        .send()
+        .await
+        .expect("answer the settled question");
+    let status = stopped.status().as_u16();
+    let body = stopped.text().await.unwrap_or_default();
+    assert!(!(200..300).contains(&status), "{status}: {body}");
+    assert!(
+        reply(&body)["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Nothing was stopped or deleted: the question about")),
+        "{body}"
+    );
+    let pid = target["programs"][0]["pid"].as_u64().expect("a pid");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(is_running(pid), "the refused stop signalled the program");
+    assert!(f.free.exists(), "the refused stop deleted the worktree");
+
+    let elsewhere = serde_json::json!({ "run": "another-run", "turn": turn });
+    assert_eq!(
+        standing(f.addr, "p1", &folder, &elsewhere).await,
+        (200, serde_json::json!({ "standing": "unknown" })),
+    );
+}
+
+/// Both answers to a question settled since it was asked, Stop and Keep, are
+/// refused as `changed`; the refused Keep settles nothing, so a question asked
+/// after that settle still stands.
+#[tokio::test]
+async fn answers_to_a_settled_question_are_refused_and_a_refused_keep_settles_nothing() {
+    let f = boot_with(None, ProjectTerminal::StandingInFree).await;
+    let client = reqwest::Client::new();
+    let keep = format!("http://{}/api/v1/projects/p1/worktrees/keep", f.addr);
+    let question = question_about_free(&f).await;
+    let target = question["ask"]["target"].clone();
+    let asked = target["asked"].clone();
+    let folder = target["folder"].as_str().expect("the folder").to_string();
+    let turn = asked["turn"].as_u64().expect("a turn");
+
+    let kept = client
+        .post(&keep)
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(kept.status().as_u16(), 200);
+
+    let newer = question_about_free(&f).await["ask"]["target"]["asked"].clone();
+    assert!(
+        newer["turn"].as_u64().expect("a turn") > turn,
+        "the second question is not newer: {newer}"
+    );
+    let stop = client
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "asked": asked,
+            "folder": folder,
+            "delete_branch": target["delete_branch"],
+            "programs": target["programs"],
+        }))
+        .send()
+        .await
+        .expect("stop");
+    let late_keep = client
+        .post(&keep)
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
+        .send()
+        .await
+        .expect("keep the settled question");
+    for refused in [stop, late_keep] {
+        assert_eq!(refused.status().as_u16(), 409);
+        assert_eq!(
+            refused
+                .headers()
+                .get("x-dux-reason")
+                .and_then(|value| value.to_str().ok()),
+            Some("changed")
+        );
+        assert_eq!(
+            refused
+                .headers()
+                .get("x-dux-subject")
+                .and_then(|value| value.to_str().ok()),
+            Some("worktree")
+        );
+    }
+    assert_eq!(
+        standing(f.addr, "p1", &folder, &newer).await,
+        (200, serde_json::json!({ "standing": "stands" })),
+        "the refused keep settled a newer question"
+    );
+}
+
+/// The standing route answers like its neighbours: an unknown project is a
+/// 404 naming the project, and an overlong folder is refused.
+#[tokio::test]
+async fn the_standing_route_refuses_what_its_neighbours_refuse() {
+    let f = boot().await;
+    let asked = serde_json::json!({ "run": "r", "turn": 1 });
+    let (status, body) = standing(f.addr, "nope", "/w/agent", &asked).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "unknown", "{body}");
+    let long = format!("/{}", "a".repeat(5000));
+    let (status, body) = standing(f.addr, "p1", &long, &asked).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid", "{body}");
+    let (status, body) = standing(f.addr, "p1", "", &asked).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid", "{body}");
+    let long_run = serde_json::json!({ "run": "r".repeat(5000), "turn": 1 });
+    let (status, body) = standing(f.addr, "p1", "/w/agent", &long_run).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid", "{body}");
+}
+
+/// The routes that stop and that keep hold their inputs to the limits the
+/// standing route has: an empty folder and an overlong run are refused.
+#[tokio::test]
+async fn the_stop_and_keep_routes_refuse_an_empty_folder_and_an_overlong_run() {
+    let f = boot().await;
+    let client = reqwest::Client::new();
+    let stop = format!(
+        "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+        f.addr
+    );
+    let keep = format!("http://{}/api/v1/projects/p1/worktrees/keep", f.addr);
+    let fine = serde_json::json!({ "run": "r", "turn": 1 });
+    let long = serde_json::json!({ "run": "r".repeat(5000), "turn": 1 });
+    for (asked, folder, field) in [(&fine, "", "folder"), (&long, "/w/agent", "run")] {
+        for (url, body) in [
+            (
+                &stop,
+                serde_json::json!({
+                    "asked": asked, "folder": folder, "delete_branch": false, "programs": [],
+                }),
+            ),
+            (
+                &keep,
+                serde_json::json!({ "asked": asked, "folder": folder }),
+            ),
+        ] {
+            let response = client.post(url).json(&body).send().await.expect("post");
+            assert_eq!(response.status().as_u16(), 400, "{url} {field}");
+            let body: serde_json::Value = response.json().await.expect("json");
+            assert_eq!(body["error"], "invalid", "{url} {field}: {body}");
+        }
+    }
 }
 
 #[tokio::test]

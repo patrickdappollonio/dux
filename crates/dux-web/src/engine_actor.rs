@@ -948,6 +948,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             reload_surface: engine.surface.start_surface(),
             admission: process_admission(engine),
             worktree_ops: engine.worktree_ops().clone(),
+            settled_programs: engine.removal_coordination.settled_programs.clone(),
             operations: engine.operations.clone(),
             attachments: engine.attachments.clone(),
             #[cfg(test)]
@@ -1298,6 +1299,9 @@ pub struct EngineHandle {
     /// The engine's per-worktree registry of operations in flight, shared so the
     /// editor, upload and git routes can register the worktree they write into.
     worktree_ops: dux_core::worktree_ops::WorktreeOps,
+    /// The engine's recent settles of the questions about programs in a worktree,
+    /// shared by handle so a route answers off the engine thread.
+    settled_programs: dux_core::folder_programs::SettledLedger,
     status_tx: broadcast::Sender<WireStatus>,
     status_clear_tx: broadcast::Sender<Option<String>>,
     status_snapshot_rx: watch::Receiver<Vec<KeyedWireStatus>>,
@@ -2319,6 +2323,11 @@ impl EngineHandle {
         Arc::clone(&self.pty_input_owners)
     }
 
+    /// The recent settles of the questions about programs in a worktree.
+    pub fn settled_programs(&self) -> &dux_core::folder_programs::SettledLedger {
+        &self.settled_programs
+    }
+
     /// The engine's per-worktree registry of operations in flight.
     pub fn worktree_ops(&self) -> &dux_core::worktree_ops::WorktreeOps {
         &self.worktree_ops
@@ -3039,6 +3048,9 @@ impl EngineService {
             engine,
             dux_core::wire::wire_statuses_from_reaction(reaction),
         );
+        for settle in dux_core::wire::settled_stop_programs(reaction) {
+            self.status.announce_stop_programs_settled(settle);
+        }
         // `gh_available` and the other GitHub facts ride the bootstrap document, so a flip
         // in any of them rides `config.changed` for clients to refetch it.
         if peek_gh_availability_changed(reaction).is_some() || peeks_bootstrap_moved(reaction) {
@@ -4139,6 +4151,12 @@ impl StatusEmitter {
             return true;
         }
         false
+    }
+
+    /// Tell every browser the questions `settled` names are settled, so each
+    /// closes them; it is no status, so nothing is kept or toasted.
+    fn announce_stop_programs_settled(&self, settle: &dux_core::folder_programs::Settle) {
+        let _ = self.clear_tx.send(Some(settle.key()));
     }
 
     /// Expire timed-out entries: upgrade a stale Busy to Warning, drop finals past the

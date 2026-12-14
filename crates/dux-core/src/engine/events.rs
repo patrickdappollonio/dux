@@ -182,6 +182,11 @@ pub enum EventReaction {
     /// Dismiss a keyed status with no replacement message: the TUI removes the
     /// keyed entry and the web emits a `StatusCleared` frame for the key.
     ClearStatus(String),
+    /// Questions about the programs in a worktree are settled: answered on
+    /// some surface, the worktree is being removed, or its project left dux.
+    /// Every surface closes them, unless it is the one waiting for its own
+    /// answer to finish. A question asked after the settle stays open.
+    StopProgramsSettled(crate::folder_programs::Settle),
     /// Perform multiple reactions in order.
     Multi(Vec<EventReaction>),
 
@@ -854,11 +859,11 @@ pub(crate) fn perform_deferred_removal_in(
         }
         // Nor is a shell dux started (a project or standalone terminal) ended to
         // make way: while one stands in the worktree, it is kept.
-        if let Some(message) = cwd_keeps_in(&live, &managed.worktree_path, processes, place) {
+        if let Some(reason) = cwd_keeps_reason(&live, &managed.worktree_path, processes, place) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
-            return Err(KeptReason::AlreadyInstructs(message));
+            return Err(reason);
         }
         // git deletes everything under the worktree, so a mount at or inside it
         // is found before anything there is ended.
@@ -933,6 +938,36 @@ pub(crate) fn perform_deferred_removal_in(
         );
     }
     result
+}
+
+/// What a deferred removal reports: programs in a worktree are the question
+/// whether to stop them and delete it, or keep it; a created folder's reason
+/// rides along for the folder removal's own final.
+fn deferred_removal_result(
+    outcome: Result<RemovedBranches, KeptReason>,
+    place: RemovalPlace,
+    managed: &crate::model::ManagedWorkspace,
+    branches: &crate::branch_history::BranchPlan,
+) -> (Result<RemovedBranches, StatusText>, Option<KeptReason>) {
+    match outcome {
+        Ok(branches) => (Ok(branches), None),
+        Err(KeptReason::Programs(kept)) if place == RemovalPlace::Worktree => (
+            Err(crate::folder_programs::question(
+                crate::folder_programs::StopProgramsTarget {
+                    asked: crate::folder_programs::QuestionId::next(),
+                    project_id: managed.project_id.clone(),
+                    folder: managed.worktree_path.clone(),
+                    delete_branch: !branches.delete.is_empty(),
+                    programs: kept.programs.iter().map(Into::into).collect(),
+                },
+            )),
+            None,
+        ),
+        Err(reason) => (
+            Err(StatusText::from(reason.prose().clone())),
+            (place == RemovalPlace::CreatedFolder).then_some(reason),
+        ),
+    }
 }
 
 /// Reason-only prose for a worktree folder git unregistered but could not empty,
@@ -1093,6 +1128,19 @@ pub enum KeptReason {
     NeedsInstruction(crate::prose::Prose),
     /// Reason already tells the user what to do next.
     AlreadyInstructs(crate::prose::Prose),
+    /// Programs dux started under another agent or terminal have the folder as
+    /// their current folder. Its prose already tells the user what to do; a
+    /// removal that can ask turns the programs into a question instead.
+    Programs(Box<ProgramsKept>),
+}
+
+/// The programs that kept a folder, and the sentence for a surface that
+/// cannot ask about them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramsKept {
+    /// The programs, in the order dux found them.
+    pub programs: Vec<crate::folder_programs::FolderProgram>,
+    prose: crate::prose::Prose,
 }
 
 impl KeptReason {
@@ -1100,6 +1148,7 @@ impl KeptReason {
     pub fn prose(&self) -> &crate::prose::Prose {
         match self {
             Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
+            Self::Programs(kept) => &kept.prose,
         }
     }
 
@@ -1107,6 +1156,40 @@ impl KeptReason {
     pub fn into_prose(self) -> crate::prose::Prose {
         match self {
             Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
+            Self::Programs(kept) => kept.prose,
+        }
+    }
+
+    /// What stands in a folder among the processes dux started, as a reason to
+    /// keep it worded by `word`, which wraps the one-occupant sentence.
+    fn from_occupancy(
+        occupancy: crate::process_sessions::CwdOccupancy,
+        word: impl FnOnce(crate::prose::Prose) -> crate::prose::Prose,
+    ) -> Self {
+        match occupancy {
+            crate::process_sessions::CwdOccupancy::Programs(programs) => {
+                let prose = word(
+                    crate::process_sessions::CwdOccupancy::Programs(programs.clone())
+                        .first_reason(),
+                );
+                Self::Programs(Box::new(ProgramsKept { programs, prose }))
+            }
+            crate::process_sessions::CwdOccupancy::Unsure(reason) => {
+                Self::AlreadyInstructs(word(reason))
+            }
+        }
+    }
+
+    /// This reason with its sentence worded again by `word`, keeping the
+    /// programs it names.
+    fn reworded(self, word: impl FnOnce(&Self) -> crate::prose::Prose) -> Self {
+        let prose = word(&self);
+        match self {
+            Self::Programs(mut kept) => {
+                kept.prose = prose;
+                Self::Programs(kept)
+            }
+            Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
         }
     }
 
@@ -1179,8 +1262,8 @@ pub(crate) fn occupant_after_wait(
     }
     // Where every process dux follows is standing NOW: a shell that was
     // `cd`'d into the folder while the removal waited occupies it too.
-    live.cwd_occupant(lease.path(), &processes.sessions)
-        .map(KeptReason::AlreadyInstructs)
+    live.cwd_occupancy(lease.path(), &processes.sessions)
+        .map(|occupancy| KeptReason::from_occupancy(occupancy, |prose| prose))
 }
 
 /// How long a removal waits for the registry's writer to save what it knows
@@ -1228,16 +1311,29 @@ pub(crate) fn cwd_keeps_in(
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
 ) -> Option<crate::prose::Prose> {
-    let reason = live.cwd_occupant(std::path::Path::new(folder), &processes.sessions)?;
-    Some(match place {
-        RemovalPlace::Worktree => crate::prose::Prose::new()
-            .text("the worktree at ")
-            .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
-            .text(" was kept: ")
-            .then(reason)
-            .text(", then remove the worktree from the worktree manager."),
-        RemovalPlace::CreatedFolder => reason,
-    })
+    cwd_keeps_reason(live, folder, processes, place).map(KeptReason::into_prose)
+}
+
+/// [`cwd_keeps_in`], keeping the programs that stand there.
+pub(crate) fn cwd_keeps_reason(
+    live: &crate::process_sessions::AgentProcessRegistry,
+    folder: &str,
+    processes: &crate::engine::RemovalProcesses,
+    place: RemovalPlace,
+) -> Option<KeptReason> {
+    let occupancy = live.cwd_occupancy(std::path::Path::new(folder), &processes.sessions)?;
+    Some(KeptReason::from_occupancy(
+        occupancy,
+        |reason| match place {
+            RemovalPlace::Worktree => crate::prose::Prose::new()
+                .text("the worktree at ")
+                .name(crate::home_path::shorten_home(std::path::Path::new(folder)))
+                .text(" was kept: ")
+                .then(reason)
+                .text(", then remove the worktree from the worktree manager."),
+            RemovalPlace::CreatedFolder => reason,
+        },
+    ))
 }
 
 /// The order every removal keeps before running git: holders finish, overlapping
@@ -1363,7 +1459,7 @@ pub(crate) fn wait_then_last_look_in(
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match place {
         RemovalPlace::Worktree => {
-            KeptReason::AlreadyInstructs(occupied_after_wait_message(folder, &occupant))
+            occupant.reworded(|occupant| occupied_after_wait_message(folder, occupant))
         }
         RemovalPlace::CreatedFolder => occupant,
     }
@@ -1462,7 +1558,7 @@ pub(crate) fn occupied_after_wait_message(
         .text(" was kept: ")
         .then(strip_trailing_period(occupant.prose()));
     match occupant {
-        KeptReason::AlreadyInstructs(_) => prose.text("."),
+        KeptReason::AlreadyInstructs(_) | KeptReason::Programs(_) => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
              gone.",
@@ -3679,13 +3775,8 @@ impl Engine {
                 },
                 place,
             );
-            let (result, kept_reason) = match outcome {
-                Ok(branches) => (Ok(branches), None),
-                Err(reason) => (
-                    Err(StatusText::from(reason.prose().clone())),
-                    (place == RemovalPlace::CreatedFolder).then_some(reason),
-                ),
-            };
+            let (result, kept_reason) =
+                deferred_removal_result(outcome, place, &managed, &branches);
             // Finished either way: a failure has told the user what is left, and
             // running it again at the next start would say it twice.
             forget_pending_removal_in(&db_path, &session_id);
@@ -5707,6 +5798,9 @@ impl Engine {
                 self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
+            WorkerEvent::StopProgramsSettled(settled) => {
+                EventReaction::StopProgramsSettled(settled)
+            }
             WorkerEvent::ConfigSaveStalled { key } => self.stall_late_config_save(&key),
             WorkerEvent::ConfigSaveEnded { key, result } => {
                 self.finish_late_config_save(&key, &result)
@@ -7192,6 +7286,7 @@ mod tests {
             EventReaction::Nothing => "Nothing",
             EventReaction::Status(_) => "Status",
             EventReaction::ClearStatus(_) => "ClearStatus",
+            EventReaction::StopProgramsSettled(_) => "StopProgramsSettled",
             EventReaction::TailscaleModeApplied { .. } => "TailscaleModeApplied",
             EventReaction::GhAvailabilityChanged { .. } => "GhAvailabilityChanged",
             EventReaction::GithubFactsChanged => "GithubFactsChanged",

@@ -845,6 +845,9 @@ impl App {
         if let Some(exit) = self.handle_confirm_kill_running_prompt_key(key) {
             return Some(exit);
         }
+        if let Some(exit) = self.handle_stop_programs_prompt_key(key) {
+            return Some(exit);
+        }
         if let Some(exit) = self.handle_confirm_delete_agent_prompt_key(key) {
             return Some(exit);
         }

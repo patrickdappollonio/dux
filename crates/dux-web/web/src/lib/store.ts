@@ -31,6 +31,13 @@ import {
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
 import {
+  type HeardSettle,
+  type StopProgramsAsk,
+  readSettle,
+  readStopProgramsAsk,
+  settlesStopPrograms,
+} from "./stopPrograms"
+import {
   AttachedReplyError,
   RecordFailedError,
   ReplyError,
@@ -567,6 +574,10 @@ export interface DuxState {
   attachWorktreeFromPicker: boolean
   deleteWorktreeTarget: { projectId: string; entry: ProjectWorktreeEntryView } | null
   deleteLeftoverTarget: { projectId: string; folder: LeftoverFolderView } | null
+  // The question a worktree kept for the programs in it puts, while it is open.
+  stopProgramsAsk: StopProgramsAsk | null
+  // True from the press of "Stop and delete" until the stop's final lands.
+  stopProgramsBusy: boolean
   // Worktree counts per project id for picker labels; null until loaded.
   projectWorktreeCounts: Record<string, number> | null
   createAgentTarget: CreateAgentTarget | null
@@ -926,6 +937,8 @@ let state: DuxState = {
   attachWorktreeFromPicker: false,
   deleteWorktreeTarget: null,
   deleteLeftoverTarget: null,
+  stopProgramsAsk: null,
+  stopProgramsBusy: false,
   projectWorktreeCounts: null,
   createAgentTarget: null,
   renameTarget: null,
@@ -1145,7 +1158,11 @@ registerPageRevisit(refreshChangesOnRevisit)
 
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
+  if (event.key && event.tone !== "busy") stopProgramsEnded(event.key)
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
+  // A worktree kept for the programs in it asks; the toast still says why.
+  const stopPrograms = readStopProgramsAsk(event.ask)
+  if (stopPrograms !== null) askStopPrograms(stopPrograms)
   // A question this page asked dux to raise opens its dialog, or shows as dux's
   // notice, even when the failure it ends was already told here, and takes
   // that notice away.
@@ -1228,6 +1245,7 @@ function routeEvent(event: EventsServerMessage): void {
       return
     case "status_cleared":
       dismissNotification(event.key ?? ANON_TOAST_ID)
+      if (event.key) stopProgramsSettled(event.key)
       return
     case "config.changed":
       loadBootstrap()
@@ -1450,6 +1468,7 @@ eventsSocket.onOpen = () => {
       loadWorkspace()
       refreshChanges()
       if (worktreeCountsFailed) loadProjectWorktreeCounts()
+      recheckStopPrograms()
     }
     if (openedInstance() !== null) {
       // Hold frames and recovery until the identity probe confirms this is the same dux instance.
@@ -1483,6 +1502,7 @@ function resumeAfterSignIn(): void {
   loadWorkspace()
   refreshChanges()
   if (worktreeCountsFailed) loadProjectWorktreeCounts()
+  recheckStopPrograms()
 }
 
 function isDocumentVisible(): boolean {
@@ -7372,9 +7392,152 @@ export function deleteProjectWorktree(
         return { kind: "went" }
       }
       refreshWorktreeManager(projectId)
+      // Programs in the worktree: the question takes the place of the refusal.
+      if (e instanceof ProjectsApiError && e.stopPrograms !== null) {
+        askStopPrograms(e.stopPrograms)
+        return { kind: "went" }
+      }
       return refusedChange(e, "remove the worktree", {})
     },
   )
+}
+
+// The key of the stop "Stop and delete" started, once the server named it,
+// and the finals that landed while the request was still on its way.
+let stopProgramsKey: string | null = null
+const stopProgramsEndedEarly = new Set<string>()
+
+/** Opens the question a worktree kept for the programs in it puts, unless
+ * one is already open or a settle this page heard already closed it. */
+export function askStopPrograms(ask: StopProgramsAsk): void {
+  if (state.stopProgramsAsk !== null) return
+  for (const settle of heardSettles.values()) {
+    if (settlesStopPrograms(settle, ask.target)) return
+  }
+  setState({ stopProgramsAsk: ask, stopProgramsBusy: false })
+}
+
+export function closeStopPrograms(): void {
+  stopProgramsKey = null
+  stopProgramsEndedEarly.clear()
+  setState({ stopProgramsAsk: null, stopProgramsBusy: false })
+}
+
+// The newest settle this page heard for each worktree and each project. A
+// question and the settle that closes it travel on separate channels, so the
+// settle may land first; the question then never opens.
+const heardSettles = new Map<string, HeardSettle>()
+
+/** The question was settled on some surface, its worktree is being removed,
+ * or its project is gone: close it here, unless this page is waiting for its
+ * own stop, or it was asked after that settle. */
+function stopProgramsSettled(key: string): void {
+  const settle = readSettle(key)
+  if (settle === null) return
+  const about = `${settle.of}:${settle.about}`
+  const known = heardSettles.get(about)
+  if (known === undefined || known.run !== settle.run || known.turn < settle.turn) {
+    heardSettles.set(about, settle)
+  }
+  const ask = state.stopProgramsAsk
+  if (ask === null || state.stopProgramsBusy) return
+  if (settlesStopPrograms(settle, ask.target)) closeStopPrograms()
+}
+
+/** After the events connection came back, or the page came back from the
+ * back/forward cache: a settle announced meanwhile was never heard, so ask
+ * dux whether this question still stands. A settled question closes; one dux
+ * can no longer place closes and says so; one that stands, or a check that
+ * fails, stays open, and pressing Stop and delete then gets dux's own answer. */
+function recheckStopPrograms(): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null || state.stopProgramsBusy) return
+  const { project_id, folder, asked } = ask.target
+  const stillAsking = () => state.stopProgramsAsk === ask && !state.stopProgramsBusy
+  projectsApi.stopProgramsStanding(project_id, folder, asked).then(
+    (standing) => {
+      if (!stillAsking() || standing === "stands") return
+      closeStopPrograms()
+      if (standing === "unknown") {
+        notifyInfo(
+          prose`dux can no longer tell whether the question about the programs in the worktree at ${chip(folder)} still stands, so it was closed. Remove the worktree from the worktree manager to be asked again.`,
+        )
+      }
+    },
+    (e: unknown) => {
+      // dux no longer has the project, so nothing can answer the question.
+      const projectGone = e instanceof ReplyError && e.reason === "unknown" && e.subject === "project"
+      if (stillAsking() && projectGone) closeStopPrograms()
+    },
+  )
+}
+
+function stopProgramsEnded(key: string): void {
+  if (!state.stopProgramsBusy) return
+  if (key === stopProgramsKey) closeStopPrograms()
+  else if (stopProgramsKey === null) stopProgramsEndedEarly.add(key)
+}
+
+/** Keeps the worktree: nothing is stopped or deleted, and dux says so. */
+export function keepStopProgramsWorktree(): void {
+  const ask = state.stopProgramsAsk
+  if (ask === null) return
+  closeStopPrograms()
+  const { asked, project_id, folder } = ask.target
+  projectsApi.keepWorktree(project_id, asked, folder).catch((e: unknown) => {
+    // The dialog is already closed; a settled question is news, not a failure.
+    if (answersSettledQuestion(e)) notifyWarning(errorNotice(e, "Could not keep the worktree."))
+    else notifyError(errorNotice(e, "Could not keep the worktree."))
+  })
+}
+
+/** Whether dux refused an answer because the question it answers was settled
+ * since it was asked. */
+function answersSettledQuestion(e: unknown): boolean {
+  return e instanceof ReplyError && e.reason === "changed" && e.subject === "worktree"
+}
+
+/** Stops exactly the programs the question named and deletes the worktree.
+ * The answer is dux's to the request: `went` once the stop is under way, when
+ * the dialog stays busy until the stop's final lands. `accepted` goes ahead
+ * over exactly the attached devices an earlier refusal named. */
+export function stopProgramsAndDeleteWorktree(
+  accepted: readonly string[] | null,
+): Promise<ConfirmAnswer> {
+  const ask = state.stopProgramsAsk
+  if (ask === null) return Promise.resolve({ kind: "gone", message: null })
+  // A stop already under way is the answer to a second press too.
+  if (state.stopProgramsBusy) return Promise.resolve({ kind: "went" })
+  setState({ stopProgramsBusy: true })
+  const { asked, project_id, folder, delete_branch, programs } = ask.target
+  return projectsApi
+    .stopProgramsAndDeleteWorktree(project_id, asked, folder, delete_branch, programs, accepted)
+    .then(
+      ({ key }): ConfirmAnswer => {
+        if (state.stopProgramsAsk !== ask) return { kind: "went" }
+        if (key === null || stopProgramsEndedEarly.has(key)) closeStopPrograms()
+        else stopProgramsKey = key
+        return { kind: "went" }
+      },
+      (e: unknown): ConfirmAnswer => {
+        const answer = refusedChange(e, "stop the programs in the worktree", {
+          project: projectNamed(project_id),
+        })
+        // A question settled since it was asked has nothing left to answer:
+        // the dialog closes and the sentence is raised as a status.
+        if (answersSettledQuestion(e)) {
+          if (state.stopProgramsAsk === ask) closeStopPrograms()
+          return { kind: "gone", message: confirmSentence(e, "stop the programs in the worktree") }
+        }
+        if (state.stopProgramsAsk === ask) {
+          // A target dux no longer knows closes the question; any other
+          // refusal leaves it open for the dialog to show.
+          if (answer.kind === "gone") closeStopPrograms()
+          else setState({ stopProgramsBusy: false })
+        }
+        return answer
+      },
+    )
 }
 
 export function openDeleteLeftover(

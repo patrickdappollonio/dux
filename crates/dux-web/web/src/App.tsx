@@ -21,6 +21,7 @@ import {
   ConfirmDeleteTerminalDialog,
   ConfirmDeleteTerminalRowDialog,
 } from "@/components/ConfirmDeleteTerminalDialog"
+import { StopProgramsDialog } from "@/components/StopProgramsDialog"
 import { ConfirmCloseTabDialog } from "@/components/ConfirmCloseTabDialog"
 import { ConfirmStopTabDialog } from "@/components/ConfirmStopTabDialog"
 import { ConfirmDetachAgentDialog } from "@/components/ConfirmDetachAgentDialog"
@@ -110,6 +111,7 @@ function GlobalOverlays() {
       <DeleteSessionDialog />
       <ConfirmDeleteTerminalDialog />
       <ConfirmDeleteTerminalRowDialog />
+      <StopProgramsDialog />
       <ConfirmCloseTabDialog />
       <ConfirmStopTabDialog />
       {/* Mounted here rather than inside TaskManagerDialog because the agent row

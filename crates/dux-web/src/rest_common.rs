@@ -494,6 +494,20 @@ pub(crate) async fn dispatch_guarded(
     .await
 }
 
+/// Dispatch a change that would end terminals and keeps no operation record;
+/// the attached refusal is the finished `Err`, and anything else is the route's.
+pub(crate) async fn dispatch_guarded_unrecorded(
+    state: &crate::server::AppState,
+    command: dux_core::wire::WireCommand,
+    headers: &HeaderMap,
+    force: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
+) -> Result<Result<WireCommandOutcome, crate::engine_actor::WireFailure>, RouteRejection> {
+    dispatch_under_guard(state, command, headers, None, force, client)
+        .await
+        .map(|dispatched| dispatched.map(|guarded| guarded.outcome))
+}
+
 /// A change the client asked to follow (`?operation=1`) whose work outlives the
 /// request: `202` with the record its final ends, or the refusal.
 pub(crate) async fn followed_change(

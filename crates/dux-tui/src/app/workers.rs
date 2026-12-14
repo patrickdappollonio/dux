@@ -723,6 +723,9 @@ impl App {
                 // entry with no replacement message.
                 self.status.clear(&key, None);
             }
+            EventReaction::StopProgramsSettled(settle) => {
+                self.stop_programs_settled(&settle);
+            }
 
             EventReaction::Multi(reactions) => {
                 // The same verdict source for every leaf: re-deriving it here
@@ -984,12 +987,23 @@ impl App {
             && let Some(key) = &key
         {
             self.engine.attachments.finish_key(key);
+            self.stop_programs_ended(key);
         }
         // A status minted for one web connection is that browser's news, not
         // this surface's: the terminal's line never shows what only a browser
         // asked to be told.
         if matches!(scope, dux_core::statusline::StatusScope::Connection(_)) {
             return;
+        }
+        // A worktree kept for the programs in it asks whether to stop them.
+        if let Some(dux_core::status_text::StatusAsk::StopPrograms(question)) = &ask {
+            // A question a heard settle closes is not worth showing: nothing answers it.
+            if self.ask_stop_programs((**question).clone()) {
+                if let Some(key) = &key {
+                    self.status.clear(key, None);
+                }
+                return;
+            }
         }
         // A clone or add this surface started that stopped short of the agent for
         // want of the review-copy agreement leaves its project behind.

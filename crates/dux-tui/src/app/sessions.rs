@@ -3030,12 +3030,12 @@ impl App {
                         dux_core::engine::Final::clear()
                     }
                 }
-                TuiDeleteOutcome::FailedNamed { message } => dux_core::engine::Final::error(
+                TuiDeleteOutcome::FailedNamed { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(Some(&facts), message),
                 ),
                 // The session was already gone when the failure landed, so there
                 // is nothing to name and the formatter says the bare line.
-                TuiDeleteOutcome::FailedBare { message } => dux_core::engine::Final::error(
+                TuiDeleteOutcome::FailedBare { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(None, message),
                 ),
             }
@@ -7244,6 +7244,7 @@ mod tests {
             )
             .with_live_keys(app_live_status_keys),
             prompt: PromptState::None,
+            heard_stop_programs_settles: std::collections::HashMap::new(),
             input_target: InputTarget::None,
             session_surface: crate::model::SessionSurface::Agent,
             clipboard: Clipboard::new(),
@@ -7421,6 +7422,47 @@ mod tests {
                 },
             ),
         }
+    }
+
+    /// A delete whose worktree is kept for programs standing in it deleted the
+    /// agent: the status line says so before the question, and the question
+    /// opens its dialog. Dropping either would leave the person guessing.
+    #[test]
+    fn a_delete_kept_for_programs_says_the_agent_went_and_asks() {
+        let mut app = test_app(default_bindings());
+        app.engine
+            .sessions
+            .push(make_session("s1", "claude", "/w/feat"));
+        let question =
+            dux_core::folder_programs::question(dux_core::folder_programs::StopProgramsTarget {
+                asked: dux_core::folder_programs::QuestionId::next(),
+                project_id: "project-1".to_string(),
+                folder: "/w/feat".to_string(),
+                delete_branch: false,
+                programs: vec![dux_core::folder_programs::NamedProgram {
+                    pid: 12,
+                    start_time: 7,
+                    command: "helper".to_string(),
+                    session: 12,
+                    session_start: 7,
+                    under: None,
+                }],
+            });
+        let op = app.build_delete_status_op("s1", "Removing\u{2026}".to_string());
+        app.apply_reaction(
+            op.resolve(&TuiDeleteOutcome::FailedNamed {
+                message: question.clone(),
+            })
+            .into_reaction(),
+        );
+        assert_eq!(
+            app.status.text(),
+            format!("Deleted claude agent \"branch-s1\". {}", question.message())
+        );
+        assert!(
+            matches!(app.prompt, crate::app::PromptState::StopPrograms(_)),
+            "the question opens its dialog"
+        );
     }
 
     /// A guarded worker that panics still answers: the panic's message reaches

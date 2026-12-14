@@ -185,6 +185,11 @@ impl App {
             PromptState::ConfirmRecreateWorkingCopy { session_id, .. } => {
                 self.engine.recreate_restart_scope(session_id)
             }
+            PromptState::StopPrograms(prompt) => {
+                self.engine
+                    .stopped_programs_scopes(&prompt.ask.target.programs)
+                    .0
+            }
             PromptState::ConfirmQuit { .. } => return Some(self.engine.attached_elsewhere()),
             _ => return None,
         };
@@ -245,6 +250,7 @@ impl PromptState {
             | PromptState::ConfirmRecreateWorkingCopy { attached, .. }
             | PromptState::ConfirmQuit { attached, .. } => attached,
             PromptState::ConfirmKillRunning(confirm) => &confirm.attached,
+            PromptState::StopPrograms(prompt) => &prompt.attached,
             _ => &[],
         }
     }
@@ -261,6 +267,10 @@ impl PromptState {
             PromptState::ConfirmKillRunning(confirm) => {
                 confirm.attached = blockers;
                 confirm.focus = ConfirmFocus::Cancel;
+            }
+            PromptState::StopPrograms(prompt) => {
+                prompt.attached = blockers;
+                prompt.focus = ConfirmFocus::Cancel;
             }
             PromptState::ConfirmRecreateWorkingCopy {
                 attached, focus, ..

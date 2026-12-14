@@ -28,6 +28,8 @@ use crate::worktree_ops::{HoldOwner, HoldRefused, RemovalClaim, WorktreeOpKind, 
 pub struct RemovalCoordination {
     /// The registry itself, shared by handle with workers and the web routes.
     pub ops: WorktreeOps,
+    /// The questions about programs in a worktree that were settled lately.
+    pub settled_programs: crate::folder_programs::SettledLedger,
     /// A worktree-removing delete announces its removal at once, keyed by session
     /// id, so the folder is "being removed" through the whole grace period.
     pub(crate) claims: HashMap<String, RemovalClaim>,
@@ -985,6 +987,12 @@ impl Engine {
             };
             return Some(RemovalAdmission::Refused(outcome));
         }
+        // A question about the programs in this worktree is settled by its
+        // removal: any surface still asking it closes, and the removal asks
+        // again if they are still there.
+        self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
+            requested.to_string_lossy().into_owned(),
+        ));
         Some(RemovalAdmission::Admitted(Box::new(AdmittedRemoval {
             ops: self.removal_coordination.ops.clone(),
             project,
@@ -1045,6 +1053,11 @@ impl Engine {
                 reason: occupant.reason_for(requested),
             }));
         }
+        // A question about the programs in this folder is settled by its
+        // removal, as the worktree manager's is.
+        self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
+            requested.to_string_lossy().into_owned(),
+        ));
         Some(LeftoverAdmission::Admitted(Box::new(
             AdmittedLeftoverRemoval {
                 ops: self.removal_coordination.ops.clone(),

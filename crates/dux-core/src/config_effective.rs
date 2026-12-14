@@ -699,6 +699,19 @@ fn logging_corrections(found: &mut Corrections, config: &Config) {
             },
         );
     }
+    let stop_wait = config.stop_programs_wait_seconds;
+    found.note(
+        &["stop_programs_wait_seconds"],
+        &json(&stop_wait),
+        json(&effective_shutdown_timeout_seconds(stop_wait)),
+        &|| {
+            format!(
+                "dux waits at most {MAX_SHUTDOWN_TIMEOUT_SECONDS} seconds for programs you asked it \
+                 to stop to exit before it force-stops them (the value is in seconds, not \
+                 milliseconds)"
+            )
+        },
+    );
 }
 
 /// `[ui]`'s pull-request polls and how much each one asks.
@@ -1302,6 +1315,24 @@ mod tests {
                 &["server", "shutdown_timeout_seconds"]
             ),
             Some(serde_json::json!(600))
+        );
+    }
+
+    #[test]
+    fn a_clamped_stop_programs_wait_is_explained_as_that_wait() {
+        let found = corrections_of("stop_programs_wait_seconds = 9999\n");
+        let correction = found
+            .iter()
+            .find(|correction| correction.path == ["stop_programs_wait_seconds"])
+            .expect("clamped");
+        assert_eq!(correction.used, serde_json::json!(600));
+        assert!(
+            correction.reason.contains("programs you asked it to stop"),
+            "{correction:?}"
+        );
+        assert!(
+            !correction.reason.contains("agents and terminals"),
+            "{correction:?}"
         );
     }
 

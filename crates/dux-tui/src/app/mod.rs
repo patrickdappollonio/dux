@@ -646,6 +646,10 @@ pub(crate) struct App {
     /// What was on the status line when the palette last opened.
     pub(crate) palette_opened_over: PaletteOpenedOver,
     pub(crate) prompt: PromptState,
+    /// The newest settle heard for each worktree and project, so a question
+    /// that reaches this surface after the settle that closes it never opens.
+    pub(crate) heard_stop_programs_settles:
+        HashMap<dux_core::folder_programs::Settled, dux_core::folder_programs::Settle>,
     pub(crate) input_target: InputTarget,
     pub(crate) session_surface: SessionSurface,
     pub(crate) clipboard: Clipboard,
@@ -2678,6 +2682,21 @@ pub(crate) enum DeleteWorktreeFocus {
     Checkbox,
 }
 
+/// The question a worktree kept for the programs in it puts.
+#[derive(Clone, Debug)]
+pub(crate) struct StopProgramsPrompt {
+    /// What the engine asked, sent back with the answer.
+    pub(crate) ask: dux_core::folder_programs::StopProgramsAsk,
+    /// Keep (the safe default) or Stop and delete.
+    pub(crate) focus: ConfirmFocus,
+    /// The key of the stop's busy while the programs stop; its final closes
+    /// the dialog.
+    pub(crate) stopping: Option<String>,
+    /// Who the guard named when it refused the stop; the confirm then goes
+    /// ahead over exactly these.
+    pub(crate) attached: Vec<dux_core::attachments::Blocker>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmKillRunningPrompt {
     pub(crate) previous: KillRunningPrompt,
@@ -3300,6 +3319,8 @@ pub(crate) enum PromptState {
     ConfirmDeleteLeftoverFolder(Box<ConfirmDeleteLeftoverFolderPrompt>),
     KillRunning(KillRunningPrompt),
     ConfirmKillRunning(ConfirmKillRunningPrompt),
+    /// A worktree kept for the programs in it: stop them and delete it, or keep it.
+    StopPrograms(Box<StopProgramsPrompt>),
     ConfigReloadFailed {
         error: String,
         recover_old_config: bool,
@@ -4353,6 +4374,10 @@ pub(crate) enum OverlayMouseLayout {
         cancel_button: Rect,
         kill_button: Rect,
     },
+    StopPrograms {
+        keep_button: Rect,
+        stop_button: Rect,
+    },
     ConfirmDeleteAgent {
         cancel_button: Rect,
         delete_button: Rect,
@@ -4586,6 +4611,8 @@ enum PromptMouseTarget {
     RuntimeKillSelected,
     RuntimeKillVisible,
     ConfirmKillCancel,
+    StopProgramsKeep,
+    StopProgramsStop,
     ConfirmKillConfirm,
     ConfirmDeleteCancel,
     ConfirmDeleteConfirm,
@@ -5002,6 +5029,7 @@ mod settings;
 mod sidebar;
 mod standalone_chooser;
 mod startup_log;
+mod stop_programs;
 mod tab_reorder;
 mod terminal_links;
 mod terminal_row_tabs;
@@ -5358,6 +5386,7 @@ impl App {
             palette_hint_gen: None,
             palette_opened_over: PaletteOpenedOver::NotRecorded,
             prompt: PromptState::None,
+            heard_stop_programs_settles: HashMap::new(),
             input_target: InputTarget::None,
             session_surface: SessionSurface::Agent,
             clipboard: Clipboard::new(),

@@ -1910,6 +1910,11 @@ fn apply_section_patches(doc: &mut DocumentMut, config: &Config) {
         config.shutdown_timeout_seconds,
     );
     patch_root_u16(doc, "removal_wait_seconds", config.removal_wait_seconds);
+    patch_root_u16(
+        doc,
+        "stop_programs_wait_seconds",
+        config.stop_programs_wait_seconds,
+    );
 
     patch_defaults_env_and_logging(doc, config);
     patch_ui_layout(doc, config);

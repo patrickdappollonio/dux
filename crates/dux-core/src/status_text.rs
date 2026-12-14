@@ -30,6 +30,10 @@ pub enum StatusAsk {
     ///
     /// Boxed so the question costs a pointer on every status that never asks.
     ReviewCopy(Box<ReviewCopyAsk>),
+    /// A worktree being deleted is kept because programs the delete did not
+    /// start still have it as their current folder. The answers are to stop
+    /// exactly those programs and delete the worktree, or to keep it.
+    StopPrograms(Box<crate::folder_programs::StopProgramsAsk>),
 }
 
 /// What a refusal for want of agreement to a review copy asks; see

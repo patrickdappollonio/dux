@@ -739,6 +739,10 @@ fn worktree_removal_error_final(
         RemovalError::Mounted(prose) | RemovalError::InTheWay(prose) => {
             dux_core::engine::Final::error(prose.clone())
         }
+        // The question about the programs in it, which opens its dialog.
+        RemovalError::Programs(question) => {
+            dux_core::wire::delete_failure_final((**question).clone())
+        }
         RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
                 "worktree removal left folder behind at {failure_path}: {leftover} ({})",

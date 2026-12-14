@@ -235,6 +235,9 @@ The manager checks again at the moment you confirm, and a few rules keep it safe
   rather than removed.
 - A removal that finds work still running in the worktree waits for it the same way an agent
   delete does.
+- A removal that finds a program dux started elsewhere working in the worktree (a terminal
+  you `cd`'d there, a helper of another agent's CLI) asks whether to stop it and delete the
+  worktree, or keep the worktree, exactly as an agent delete does.
 - A standalone agent inside a worktree keeps that worktree for as long as the agent exists,
   because dux never removes a folder you chose for a standalone agent. Delete that agent, or
   move its folder out, first. The same holds when you delete the worktree's own agent with the worktree box
@@ -617,10 +620,35 @@ When it cannot finish cleanly:
   worktree manager.
 - **Something refuses to stop even when killed.** dux keeps the worktree untouched and names
   the processes, so you can stop them and remove the worktree from the worktree manager.
-- **A terminal is standing in it.** A project or standalone terminal whose shell you `cd`'d
-  into the worktree, or anything else dux started elsewhere that is standing in it, is never
-  ended to make way. The worktree is kept and dux names the terminal: `cd` out of the folder
-  or close the terminal, then remove the worktree from the worktree manager.
+- **A program dux started somewhere else is working in it.** A project or standalone
+  terminal whose shell you `cd`'d into the worktree, or a helper another agent's CLI started
+  there (OpenCode's shared background service does this), is never ended without asking.
+  The agent is deleted, the worktree stays for now, and dux asks: it names each program,
+  its process id, and the agent or terminal it runs under; a shell you `cd`'d there and
+  the program it is running are named as two. **Stop and delete** looks again at what
+  stands in the worktree and asks only the named programs it still finds there to exit
+  (SIGTERM), waits up to `stop_programs_wait_seconds` in your `config.toml` (5 seconds by
+  default, `0` to force them at once), force-stops (SIGKILL) any still running, and then
+  removes the worktree, with its branch when your delete asked for that. The button spins
+  until it is done. When another device is driving the agent or terminal a named program
+  runs under, the stop is refused and names that device: take the row over first. When a
+  device lost its connection while driving it a moment ago, the dialog names it and
+  **Stop and delete anyway** goes ahead over exactly the devices it named. **Keep the
+  worktree** stops nothing and leaves it for the worktree manager, and says so when the
+  worktree has already gone. Answering on one screen, removing the worktree from the
+  manager, or its project leaving dux (removed, deleted, or dropped by a configuration
+  reload) closes the question on every other screen that is open; a question asked after
+  that, such as the one the manager asks when it finds programs while removing the
+  worktree, stays open. A browser whose connection was down meanwhile, however long, asks
+  dux about its own question when it reconnects or comes back from the back/forward cache:
+  a question settled meanwhile closes, and when dux can no longer tell (it restarted, or
+  too many questions were settled since), the dialog closes and says so, and removing the
+  worktree from the manager asks again. **Stop and delete** or **Keep the worktree**
+  from a dialog whose question was already settled is refused: nothing is stopped, deleted
+  or settled, a question asked since stays open, and the dialog closes with a status that
+  says so. A screen that hears the settle before the question never opens it. A program that
+  survives even the forced stop keeps the worktree, and dux names it so you can stop it
+  yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that
   folder can still write while git deletes it. git then removes the worktree from the
   repository but cannot delete the folder. See below.

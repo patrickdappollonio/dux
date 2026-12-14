@@ -477,6 +477,10 @@ pub(crate) const MAX_SHUTDOWN_TIMEOUT_SECONDS: u16 = 600;
 /// waits for an agent still being created in it.
 pub(crate) const DEFAULT_REMOVAL_WAIT_SECONDS: u16 = 120;
 
+/// Default seconds dux waits for the programs a person asked it to stop, so a
+/// folder can be deleted, to exit after SIGTERM before it force-stops them.
+pub(crate) const DEFAULT_STOP_PROGRAMS_WAIT_SECONDS: u16 = 5;
+
 /// Default seconds between blind GitHub PR-status safety polls. Slow on purpose:
 /// the other PR checks run on events, and this poll notices a push or a change
 /// made on GitHub itself.
@@ -616,6 +620,13 @@ pub fn shutdown_grace(seconds: u16) -> std::time::Duration {
     std::time::Duration::from_secs(u64::from(
         crate::config_effective::effective_shutdown_timeout_seconds(seconds),
     ))
+}
+
+/// Convert a configured `stop_programs_wait_seconds` into how long the
+/// programs a person asked dux to stop get to exit before they are
+/// force-stopped, clamped as every shutdown wait is.
+pub fn stop_programs_grace(seconds: u16) -> std::time::Duration {
+    shutdown_grace(seconds)
 }
 
 /// Whether the server binds this machine's Tailscale address alongside the
@@ -2780,6 +2791,11 @@ pub struct Config {
     /// running in that worktree to finish, and a project deletion waits for an
     /// agent still being created in it, before giving up out loud.
     pub removal_wait_seconds: u16,
+    /// Seconds dux waits, when a person asks it to stop the programs still
+    /// working in a folder it is deleting, for them to exit after SIGTERM
+    /// before force-stopping (SIGKILL) any left. `0` force-stops at once;
+    /// clamped like [`Self::shutdown_timeout_seconds`].
+    pub stop_programs_wait_seconds: u16,
     /// The `[defaults]` table.
     pub defaults: Defaults,
     /// The global `[env]` variables passed to every agent, terminal and startup command.
@@ -2941,6 +2957,7 @@ impl Default for Config {
         Self {
             shutdown_timeout_seconds: DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
             removal_wait_seconds: DEFAULT_REMOVAL_WAIT_SECONDS,
+            stop_programs_wait_seconds: DEFAULT_STOP_PROGRAMS_WAIT_SECONDS,
             defaults: Defaults::default(),
             env: BTreeMap::new(),
             providers: ProvidersConfig::default(),

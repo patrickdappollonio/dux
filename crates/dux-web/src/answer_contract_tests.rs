@@ -472,6 +472,18 @@ const ROUTE_BODIES: &[RouteBody] = &[
         "/api/v1/projects/{id}/leftover-folders/delete",
         BodySpec::json(r#"{"path":"/tmp/wt-1","delete_branches":[]}"#),
     ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/worktrees/stop-programs",
+        BodySpec::json(
+            r#"{"asked":{"run":"r","turn":1},"folder":"/tmp/wt-1","delete_branch":false,"programs":[]}"#,
+        ),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/worktrees/keep",
+        BodySpec::json(r#"{"asked":{"run":"r","turn":1},"folder":"/tmp/wt-1"}"#),
+    ),
     ("POST", "/api/v1/projects/{id}/pull", BodySpec::Empty),
     ("POST", "/api/v1/projects/{id}/terminals", BodySpec::Empty),
     // Project terminal files
@@ -867,6 +879,9 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                 "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
                     format!("{path}?path=/tmp/no-such-worktree")
                 }
+                "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
+                    format!("{path}?folder=/tmp/no-such-worktree&run=r&turn=1")
+                }
                 "/api/v1/projects/inspect" => {
                     format!("{path}?path=/tmp/dux-no-such-project-0000")
                 }
@@ -895,6 +910,9 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                 "/api/v1/file-drop" => format!("{path}?pty=s1&filename=test.txt"),
                 "/api/v1/projects/{id}/worktrees" if method == Method::DELETE => {
                     format!("{path}?path=/tmp/wt-1")
+                }
+                "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
+                    format!("{path}?folder=/tmp/wt-1&run=r&turn=1")
                 }
                 "/api/v1/projects/inspect" => format!("{path}?path=/tmp"),
                 "/api/v1/sessions/{id}/changes/children" => format!("{path}?side=unstaged&dir=src"),

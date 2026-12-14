@@ -25,6 +25,8 @@ use crate::server::AppState;
 /// Upper bound on the `?path=` query value before any filesystem touch (matches
 /// the bound used by the directory browser).
 const MAX_PATH_LEN: usize = 4096;
+/// The longest `run` the standing route takes; dux's own run names are far shorter.
+const MAX_RUN_LEN: usize = 128;
 
 /// The project read routes.
 pub fn routes() -> Router<AppState> {
@@ -41,6 +43,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/projects/{id}/leftover-folders/delete",
             axum::routing::post(delete_leftover_folder),
+        )
+        .route(
+            "/api/v1/projects/{id}/worktrees/stop-programs",
+            axum::routing::post(stop_programs_and_delete_worktree),
+        )
+        .route(
+            "/api/v1/projects/{id}/worktrees/stop-programs/standing",
+            get(stop_programs_question_standing),
+        )
+        .route(
+            "/api/v1/projects/{id}/worktrees/keep",
+            axum::routing::post(keep_worktree_with_programs),
         )
         .route("/api/v1/projects/{id}/branches", get(list_branches))
         .route(
@@ -618,6 +632,13 @@ fn worktree_error_response(
     match error {
         RemovalError::Mounted(prose) => Answer::prose(Reason::Refused, prose).into_response(),
         RemovalError::InTheWay(prose) => Answer::prose(Reason::InTheWay, prose).into_response(),
+        // The question the browser opens its dialog for, its target in `ask`.
+        RemovalError::Programs(question) => {
+            let ask = question.ask().cloned();
+            Answer::status_text(Reason::InTheWay, *question)
+                .data("ask", ask)
+                .into_response()
+        }
         RemovalError::LeftoverFolder(leftover) => {
             dux_core::logger::warn(&format!(
                 "worktree removal left folder behind at {requested_path}: {leftover} ({})",
@@ -643,6 +664,206 @@ fn worktree_error_response(
             )
             .into_response()
         }
+    }
+}
+
+/// Refuse what the routes about a worktree's programs hold to one limit: a
+/// folder that is empty and a run that is too long, as the standing route does.
+fn refuse_bad_question_inputs(folder: &str, run: &str) -> Option<Response> {
+    if folder.is_empty() {
+        return Some(
+            Answer::new(Reason::Invalid, "Specify the worktree folder.")
+                .field("folder")
+                .into_response(),
+        );
+    }
+    if run.chars().count() > MAX_RUN_LEN {
+        return Some(
+            Answer::new(
+                Reason::Invalid,
+                format!(
+                    "That run is longer than {MAX_RUN_LEN} characters. Check the run and try again."
+                ),
+            )
+            .field("run")
+            .into_response(),
+        );
+    }
+    None
+}
+
+/// The answer "stop them and delete" to a worktree kept for the programs in it:
+/// the target the question's `ask` named, without the project, which is the path's.
+#[derive(Deserialize)]
+struct StopProgramsBody {
+    asked: dux_core::folder_programs::QuestionId,
+    folder: String,
+    delete_branch: bool,
+    programs: Vec<dux_core::folder_programs::NamedProgram>,
+}
+
+/// `POST /api/v1/projects/:id/worktrees/stop-programs`: stop exactly the named
+/// programs, then delete the worktree as the manager does. `200` with the busy's
+/// `key` once it is under way; how it ends rides the status stream under that key.
+/// `409 attached` names who is in the way; `force_connected` goes ahead over them.
+async fn stop_programs_and_delete_worktree(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    DuxQuery(force): DuxQuery<crate::rest_common::ForceConnectedQuery>,
+    client: crate::server::SocketClient,
+    headers: axum::http::HeaderMap,
+    DuxJson(body): DuxJson<StopProgramsBody>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if let Some(refused) = refuse_bad_question_inputs(&body.folder, &body.asked.run) {
+        return refused;
+    }
+    if body.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    let command = dux_core::wire::WireCommand::StopProgramsAndDeleteWorktree {
+        target: dux_core::folder_programs::StopProgramsTarget {
+            asked: body.asked,
+            project_id: id,
+            folder: body.folder,
+            delete_branch: body.delete_branch,
+            programs: body.programs,
+        },
+    };
+    match crate::rest_common::dispatch_guarded_unrecorded(
+        &state, command, &headers, &force, &client,
+    )
+    .await
+    {
+        Ok(Ok(outcome)) => Json(serde_json::json!({
+            "key": outcome.status.and_then(|status| status.key),
+        }))
+        .into_response(),
+        Ok(Err(failure)) => crate::rest_common::refusal(failure),
+        Err(refused) => refused.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StandingQuery {
+    folder: String,
+    /// The run of dux that asked the question, as its `asked` names it.
+    run: String,
+    /// The question's place in that run's order, as its `asked` names it.
+    turn: u64,
+}
+
+/// `GET /api/v1/projects/:id/worktrees/stop-programs/standing`: whether the
+/// question named by `run` and `turn` about a worktree's programs still
+/// stands, which a page that lost its connection asks when it is back.
+/// `{ "standing": "stands" | "settled" | "unknown" }`: `settled` when a settle
+/// after it was asked closed it, `unknown` when dux cannot tell (another run
+/// asked it, or the settles since were forgotten).
+async fn stop_programs_question_standing(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    DuxQuery(query): DuxQuery<StandingQuery>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if query.folder.is_empty() {
+        return Answer::new(Reason::Invalid, "Specify the worktree folder.")
+            .field("folder")
+            .into_response();
+    }
+    if query.run.chars().count() > MAX_RUN_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That run is longer than {MAX_RUN_LEN} characters. Check the run and try again."
+            ),
+        )
+        .field("run")
+        .into_response();
+    }
+    if query.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    match state.engine.project_path(id.clone()).await {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(_)) => {}
+    }
+    let asked = dux_core::folder_programs::QuestionId {
+        run: query.run,
+        turn: query.turn,
+    };
+    let standing = state
+        .engine
+        .settled_programs()
+        .standing(&asked, &id, &query.folder);
+    Json(serde_json::json!({ "standing": standing })).into_response()
+}
+
+#[derive(Deserialize)]
+struct KeepWorktreeBody {
+    /// The question being answered, as its `asked` names it.
+    asked: dux_core::folder_programs::QuestionId,
+    folder: String,
+}
+
+/// `POST /api/v1/projects/:id/worktrees/keep`: keep a worktree kept for the
+/// programs in it, naming the question by `asked`. Nothing is stopped or
+/// deleted; the status says so. A question settled since it was asked is
+/// refused as `changed` and settles nothing.
+async fn keep_worktree_with_programs(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    DuxJson(body): DuxJson<KeepWorktreeBody>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    if let Some(refused) = refuse_bad_question_inputs(&body.folder, &body.asked.run) {
+        return refused;
+    }
+    if body.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    match state
+        .engine
+        .apply_wire_scoped(
+            dux_core::wire::WireCommand::KeepWorktreeWithPrograms {
+                asked: body.asked,
+                project_id: id,
+                folder: body.folder,
+            },
+            crate::rest_common::scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(_) => axum::http::StatusCode::OK.into_response(),
+        Err(e) => crate::rest_common::refusal(e),
     }
 }
 
