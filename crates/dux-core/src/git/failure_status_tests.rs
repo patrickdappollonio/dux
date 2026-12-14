@@ -51,10 +51,19 @@ fn assert_tidy(text: &str) {
     );
 }
 
-/// A path whose name alone is past the limit, which git prints back when it
-/// cannot change into it.
-fn missing_long_path(root: &Path) -> PathBuf {
-    root.join("y".repeat(STATUS_OUTPUT_CHARS * 2))
+/// A repository at a short path that asks for an extension git does not know,
+/// so every git command run there fails naming `extension` in git's own words.
+fn repo_needing_extension(extension: &str) -> tempfile::TempDir {
+    let repo = repo();
+    git(
+        repo.path(),
+        &["config", "core.repositoryformatversion", "1"],
+    );
+    git(
+        repo.path(),
+        &["config", &format!("extensions.{extension}"), "true"],
+    );
+    repo
 }
 
 #[test]
@@ -131,60 +140,142 @@ fn a_captured_git_failure_carries_no_advice_and_is_cut_short() {
     assert_tidy(failure_status("Could not read it", &bounded).message());
 }
 
-/// Every helper that turns a failed git command into an error, asked about a
-/// folder git prints back whole: each error comes out cut and with no prefix.
-#[test]
-fn each_git_helper_cuts_what_git_printed() {
-    let root = tempfile::tempdir().unwrap();
-    let missing = missing_long_path(root.path());
-    let errors: Vec<(&str, anyhow::Error)> = vec![
-        ("current_branch", current_branch(&missing).unwrap_err()),
+/// What every shared helper answers for a folder git cannot read.
+fn each_helper_s_error(missing: &Path) -> Vec<(&'static str, anyhow::Error)> {
+    vec![
+        ("current_branch", current_branch(missing).unwrap_err()),
         (
             "current_branch_opt",
-            current_branch_opt(&missing).unwrap_err(),
+            current_branch_opt(missing).unwrap_err(),
         ),
         (
             "remote_default_branch_checked",
-            remote_default_branch_checked(&missing).unwrap_err(),
+            remote_default_branch_checked(missing).unwrap_err(),
         ),
-        ("list_worktrees", list_worktrees(&missing).unwrap_err()),
-        ("head_commit", head_commit(&missing).unwrap_err()),
+        ("list_worktrees", list_worktrees(missing).unwrap_err()),
+        ("head_commit", head_commit(missing).unwrap_err()),
         (
             "origin_has_branch",
-            origin_has_branch(&missing, "main", None, StartedBy::User).unwrap_err(),
+            origin_has_branch(missing, "main", None, StartedBy::User).unwrap_err(),
         ),
         (
             "fetch_branch_from_origin",
-            fetch_branch_from_origin(&missing, "main", None, StartedBy::User).unwrap_err(),
+            fetch_branch_from_origin(missing, "main", None, StartedBy::User).unwrap_err(),
         ),
         (
             "uncommitted_status",
-            uncommitted_status(&missing).unwrap_err(),
+            uncommitted_status(missing).unwrap_err(),
         ),
-        (
-            "worktree_is_dirty",
-            worktree_is_dirty(&missing).unwrap_err(),
-        ),
+        ("worktree_is_dirty", worktree_is_dirty(missing).unwrap_err()),
         (
             "unpushed_commit_count",
-            unpushed_commit_count(&missing, &["main"]).unwrap_err(),
+            unpushed_commit_count(missing, &["main"]).unwrap_err(),
         ),
-    ];
-    for (helper, error) in errors {
-        let text = failure_status("It failed", &error).message().to_string();
-        assert!(
-            text.contains("the full output is in dux.log"),
-            "{helper} was not cut: {text}"
+    ]
+}
+
+/// Every helper that turns a failed git command into an error, in a
+/// repository at a short path where git's own words run past the limit: each status is cut once,
+/// with no prefix, while the error itself keeps every word for the record.
+#[test]
+fn each_git_helper_s_status_cuts_what_git_printed_and_its_error_keeps_it() {
+    let extension = "y".repeat(STATUS_OUTPUT_CHARS * 2);
+    let repo = repo_needing_extension(&extension);
+    for (helper, error) in each_helper_s_error(repo.path()) {
+        let status = failure_status("It failed", &error);
+        let text = status.message();
+        assert_eq!(
+            text.matches("the full output is in dux.log").count(),
+            1,
+            "{helper} was not cut once: {text}"
         );
         assert!(
             !text.contains("fatal:"),
             "{helper} kept git's prefix: {text}"
         );
         assert!(
-            !text.ends_with(".."),
-            "{helper} doubled its full stop: {text}"
+            format!("{error:#}").contains(&extension),
+            "{helper}'s error lost what git said: {error:#}"
+        );
+        let kept = status.uncut().expect("the record keeps the whole").plain();
+        assert!(
+            kept.contains(&extension),
+            "{helper}'s record was cut: {kept}"
         );
     }
+}
+
+/// The same helpers where git's words fit: one full stop at the end of the
+/// status, and no prefix.
+#[test]
+fn each_git_helper_s_short_status_ends_in_one_full_stop() {
+    let repo = repo_needing_extension("shortone");
+    for (helper, error) in each_helper_s_error(repo.path()) {
+        let text = failure_status("It failed", &error).message().to_string();
+        assert!(
+            text.contains("shortone") && text.ends_with('.') && !text.ends_with(".."),
+            "{helper} did not end in one full stop: {text}"
+        );
+        assert!(
+            !text.contains("fatal:"),
+            "{helper} kept git's prefix: {text}"
+        );
+    }
+}
+
+/// A worktree path in git's words that crosses the cut is redacted whole
+/// before anything is cut, so no piece of it reaches the answer.
+#[test]
+fn a_path_crossing_the_cut_is_redacted_before_the_cut() {
+    let worktree = PathBuf::from(format!("/somewhere/{}", "p".repeat(80)));
+    let said = format!(
+        "fatal: {} {}/f.txt is wrong {}",
+        "w".repeat(STATUS_OUTPUT_CHARS - 20),
+        worktree.display(),
+        "t".repeat(STATUS_OUTPUT_CHARS)
+    );
+    let error: anyhow::Error =
+        crate::command_output::CommandFailed::new("git add failed", &worktree, &said).into();
+
+    let shown = failure_reason_redacted(&error, &worktree, None).plain();
+
+    assert!(!shown.contains("/somewhere"), "{shown}");
+    assert!(shown.contains("the full output is in dux.log"), "{shown}");
+}
+
+/// A hook that prints where it runs, in a worktree reached through a
+/// symlink: git's words name the resolved folder, and neither the error nor
+/// its status shows where the symlink leads.
+#[test]
+fn gits_own_text_reads_as_inside_a_worktree_reached_through_a_symlink() {
+    let repo = repo();
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho \"error: $(pwd)/f.txt is not formatted\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(repo.path().join("f.txt"), "x\n").unwrap();
+    git(repo.path(), &["add", "f.txt"]);
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("linked");
+    std::os::unix::fs::symlink(repo.path(), &linked).unwrap();
+
+    let error = commit(&linked, "m").expect_err("the hook refuses");
+
+    let resolved = fs::canonicalize(repo.path()).unwrap();
+    let resolved = resolved.to_string_lossy();
+    let text = format!("{error:#}");
+    assert!(text.contains("./f.txt is not formatted"), "{text}");
+    assert!(!text.contains(&*resolved), "{text}");
+    let status = failure_status("Commit failed", &error);
+    assert!(
+        !status.message().contains(&*resolved),
+        "{}",
+        status.message()
+    );
 }
 
 #[test]
@@ -207,8 +298,13 @@ fn a_gh_failure_carries_no_advice_and_is_cut_short() {
     let repository =
         crate::gh::look_up_default_branch(gh.as_os_str(), "github.com", "acme/widget").unwrap_err();
 
-    assert_tidy(&crate::command_output::sentence(&pr));
-    assert_tidy(&crate::command_output::sentence(&repository));
+    assert_tidy(pr.message());
+    assert!(
+        pr.uncut()
+            .is_some_and(|whole| whole.plain().contains(&long_reason()[..40])),
+        "the record keeps the whole: {pr:?}"
+    );
+    assert!(!repository.contains("hint:"), "{repository}");
 }
 
 /// A local `main` and origin's `main` that have each moved on: one commit here,
@@ -255,7 +351,8 @@ fn a_pull_of_a_diverged_branch_says_so_in_dux_s_words() {
         status.message(),
         "Pull from remote failed: \"main\" has 1 commit that origin lacks and origin has 2 \
          commits that \"main\" lacks, so nothing was pulled. To bring in origin's commits, \
-         open a terminal in this checkout and merge or rebase \"main\"."
+         open a terminal in this checkout and merge origin/main into \"main\", or rebase \
+         \"main\" onto origin/main."
     );
     assert_eq!(head_commit(repo.path()).unwrap(), before);
 }
@@ -274,6 +371,51 @@ fn a_commit_under_a_held_index_lock_says_so_in_dux_s_words() {
         "Commit failed: the worktree's index is locked. Another git program, such as the \
          agent, a terminal or an editor, is using this worktree right now. Wait for it to \
          finish, then try again."
+    );
+}
+
+/// Another git takes the lock after dux's wait found none, so git itself
+/// stops on it: that is the lock, said in dux's words.
+#[test]
+fn a_lock_taken_while_git_runs_is_told_as_the_lock() {
+    let repo = repo();
+    fs::write(repo.path().join("f.txt"), "x\n").unwrap();
+    git(repo.path(), &["add", "f.txt"]);
+    let wait = IndexLockWait::before_change(repo.path());
+    fs::write(repo.path().join(".git/index.lock"), "").unwrap();
+    let output = git_without_auto_maintenance()
+        .args(["-C", repo.path().to_str().unwrap(), "commit", "-m", "m"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "git stops on the lock");
+
+    let error = wait.explain(
+        git_failure("git commit", repo.path(), &output),
+        &output,
+        Some(repo.path()),
+    );
+
+    assert!(error.downcast_ref::<IndexLocked>().is_some(), "{error:#}");
+}
+
+/// A lock that is there the whole time does not make every failure a lock:
+/// git stops on an invalid cleanup mode before it reaches for the lock.
+#[test]
+fn a_failure_with_another_cause_under_a_lock_keeps_its_own_reason() {
+    let repo = repo();
+    fs::write(repo.path().join("f.txt"), "x\n").unwrap();
+    git(repo.path(), &["add", "f.txt"]);
+    git(repo.path(), &["config", "commit.cleanup", "no-such-mode"]);
+    fs::write(repo.path().join(".git/index.lock"), "").unwrap();
+
+    let error = commit(repo.path(), "m").expect_err("the cleanup mode is invalid");
+
+    assert!(error.downcast_ref::<IndexLocked>().is_none(), "{error:#}");
+    assert!(
+        failure_status("Commit failed", &error)
+            .message()
+            .contains("no-such-mode"),
+        "{error:#}"
     );
 }
 
@@ -369,13 +511,23 @@ fn a_push_origin_refused_to_sign_in_says_so_in_dux_s_words() {
         &["remote", "set-url", "origin", &origin_wanting_a_password()],
     );
     git(repo.path(), &["config", "credential.helper", ""]);
-    // Nothing on the desktop may be asked for the password either.
     git(repo.path(), &["config", "core.askPass", "false"]);
 
-    let error = push(
+    // Nothing on the desktop may be asked for the password, whatever the
+    // environment or the developer's own git configuration names.
+    let error = push_in(
         repo.path(),
         Some(std::time::Duration::from_secs(30)),
         StartedBy::User,
+        &[
+            ("GIT_ASKPASS", ""),
+            ("SSH_ASKPASS", ""),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_COUNT", "0"),
+            ("GIT_CONFIG_PARAMETERS", ""),
+        ],
     )
     .expect_err("origin wants a password");
 

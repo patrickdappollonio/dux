@@ -81,6 +81,8 @@ pub struct StatusUpdate {
     /// Which surfaces withhold this message. See [`QuietSurfaces`]: a
     /// confirmation is owed wherever the screen cannot vouch for the outcome.
     pub quiet_on: QuietSurfaces,
+    /// See [`StatusText::uncut`]; read by operation records, never shown.
+    pub uncut: Option<Box<crate::prose::Prose>>,
 }
 
 impl StatusUpdate {
@@ -89,6 +91,7 @@ impl StatusUpdate {
     fn with_tone(tone: StatusTone, key: Option<String>, message: impl Into<StatusText>) -> Self {
         let message = message.into();
         let ask = message.ask().cloned();
+        let uncut = message.uncut().cloned().map(Box::new);
         let (message, segments) = message.into_parts();
         Self {
             tone,
@@ -99,6 +102,7 @@ impl StatusUpdate {
             scope: StatusScope::All,
             sticky: false,
             quiet_on: QuietSurfaces::LOUD,
+            uncut,
         }
     }
     /// An info-toned status saying `message`.

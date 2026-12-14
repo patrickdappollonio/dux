@@ -853,13 +853,12 @@ fn settle_pull_request(
     };
     let metadata =
         crate::gh::look_up_pull_request(&pull_request.gh_program, &lookup).map_err(|said| {
-            let said = said.trim_end();
-            let stop = if said.ends_with(['.', '!', '?']) {
+            let stop = if said.trim_end().ends_with(['.', '!', '?']) {
                 ""
             } else {
                 "."
             };
-            CloneOutcome::Refused(crate::status_text![format!("{said}{stop}"), nothing_was])
+            CloneOutcome::Refused(crate::status_text![said, stop, nothing_was])
         })?;
     let agent_name =
         pull_request_agent_name(&job.agent_name, target, &metadata, parent, nothing_was)?;

@@ -51,53 +51,40 @@ pub enum Final {
         /// Which surfaces withhold this outcome; a quieted keyed final still
         /// retires its spinner and only the sentence is withheld.
         quiet_on: QuietSurfaces,
+        /// See [`StatusText::uncut`].
+        uncut: Option<Box<crate::prose::Prose>>,
     },
     /// Deliberately dismiss the pending status with no replacement message.
     Clear,
 }
 
 impl Final {
-    /// An info-toned final saying `text`.
-    pub fn info(text: impl Into<StatusText>) -> Self {
+    fn message(tone: StatusTone, text: impl Into<StatusText>) -> Self {
         let text = text.into();
         let ask = text.ask().cloned();
+        let uncut = text.uncut().cloned().map(Box::new);
         let (text, segments) = text.into_parts();
         Final::Message {
-            tone: StatusTone::Info,
+            tone,
             text,
             segments,
             ask,
             sticky: false,
             quiet_on: QuietSurfaces::LOUD,
+            uncut,
         }
+    }
+    /// An info-toned final saying `text`.
+    pub fn info(text: impl Into<StatusText>) -> Self {
+        Self::message(StatusTone::Info, text)
     }
     /// A warning-toned final saying `text`.
     pub fn warning(text: impl Into<StatusText>) -> Self {
-        let text = text.into();
-        let ask = text.ask().cloned();
-        let (text, segments) = text.into_parts();
-        Final::Message {
-            tone: StatusTone::Warning,
-            text,
-            segments,
-            ask,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::message(StatusTone::Warning, text)
     }
     /// An error-toned final saying `text`.
     pub fn error(text: impl Into<StatusText>) -> Self {
-        let text = text.into();
-        let ask = text.ask().cloned();
-        let (text, segments) = text.into_parts();
-        Final::Message {
-            tone: StatusTone::Error,
-            text,
-            segments,
-            ask,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::message(StatusTone::Error, text)
     }
     /// A final that retires the busy with no message.
     pub fn clear() -> Self {
@@ -107,49 +94,21 @@ impl Final {
     /// Mark this outcome as one that waits for the user; a [`Final::Clear`] is
     /// unchanged. Reserve it for outcomes the user must act on outside the toast.
     #[must_use]
-    pub fn sticky(self) -> Self {
-        match self {
-            Final::Message {
-                tone,
-                text,
-                segments,
-                ask,
-                quiet_on,
-                ..
-            } => Final::Message {
-                tone,
-                text,
-                segments,
-                ask,
-                sticky: true,
-                quiet_on,
-            },
-            Final::Clear => Final::Clear,
+    pub fn sticky(mut self) -> Self {
+        if let Final::Message { sticky, .. } = &mut self {
+            *sticky = true;
         }
+        self
     }
 
     /// Withhold this outcome from the named surfaces (builder form). A
     /// [`Final::Clear`] has no message to withhold and is returned unchanged.
     #[must_use]
-    pub fn quiet_on(self, quiet_on: QuietSurfaces) -> Self {
-        match self {
-            Final::Message {
-                tone,
-                text,
-                segments,
-                ask,
-                sticky,
-                ..
-            } => Final::Message {
-                tone,
-                text,
-                segments,
-                ask,
-                sticky,
-                quiet_on,
-            },
-            Final::Clear => Final::Clear,
+    pub fn quiet_on(mut self, surfaces: QuietSurfaces) -> Self {
+        if let Final::Message { quiet_on, .. } = &mut self {
+            *quiet_on = surfaces;
         }
+        self
     }
 }
 
@@ -200,6 +159,7 @@ impl ResolvedFinal {
                 ask,
                 sticky,
                 quiet_on,
+                uncut,
             } => EventReaction::Status(StatusUpdate {
                 tone,
                 message: text,
@@ -209,6 +169,7 @@ impl ResolvedFinal {
                 scope: self.scope,
                 sticky,
                 quiet_on,
+                uncut,
             }),
             Final::Clear => EventReaction::ClearStatus(self.key),
         }
@@ -464,6 +425,7 @@ mod tests {
                 ask: None,
                 sticky: false,
                 quiet_on: QuietSurfaces::LOUD,
+                uncut: None,
             }
         );
         assert_eq!(
@@ -475,6 +437,7 @@ mod tests {
                 ask: None,
                 sticky: false,
                 quiet_on: QuietSurfaces::LOUD,
+                uncut: None,
             }
         );
         assert_eq!(
@@ -486,6 +449,7 @@ mod tests {
                 ask: None,
                 sticky: false,
                 quiet_on: QuietSurfaces::LOUD,
+                uncut: None,
             }
         );
         assert_eq!(Final::clear(), Final::Clear);

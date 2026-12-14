@@ -16,6 +16,9 @@ pub struct StatusText {
     /// parts always spell the message.
     prose: Option<Prose>,
     ask: Option<StatusAsk>,
+    /// The sentence with every command output it cut kept whole, when it cut
+    /// one; what an operation record keeps.
+    uncut: Option<Box<Prose>>,
 }
 
 /// A question a refusal puts to the surface that shows it, so the surface can
@@ -105,6 +108,7 @@ impl StatusText {
             message: message.into(),
             prose: None,
             ask: None,
+            uncut: None,
         }
     }
 
@@ -128,6 +132,7 @@ impl StatusText {
             message,
             prose,
             ask: None,
+            uncut: None,
         }
     }
 
@@ -156,6 +161,26 @@ impl StatusText {
     pub fn with_ask(mut self, ask: StatusAsk) -> Self {
         self.ask = Some(ask);
         self
+    }
+
+    /// This sentence as shown, with `uncut` as the same sentence carrying the
+    /// command output it cut whole; kept only when the two differ.
+    #[must_use]
+    pub fn with_uncut(mut self, uncut: Prose) -> Self {
+        self.uncut = (uncut.plain() != self.message).then(|| Box::new(uncut));
+        self
+    }
+
+    /// The sentence with every command output it cut kept whole, when it cut one.
+    pub fn uncut(&self) -> Option<&Prose> {
+        self.uncut.as_deref()
+    }
+
+    /// This sentence as prose, its plain spelling as words when it has no parts.
+    fn as_prose(&self) -> Prose {
+        self.prose
+            .clone()
+            .unwrap_or_else(|| Prose::new().text(&self.message))
     }
 
     /// The question this sentence puts, if it is one.
@@ -194,6 +219,18 @@ impl StatusText {
         let part = part.into();
         if part.message.is_empty() {
             return;
+        }
+        if self.uncut.is_some() || part.uncut.is_some() {
+            let own = self
+                .uncut
+                .take()
+                .map_or_else(|| self.as_prose(), |own| *own);
+            let added = part
+                .uncut
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| part.as_prose());
+            self.uncut = Some(Box::new(own.then(added)));
         }
         let own = self
             .prose
@@ -288,6 +325,7 @@ impl From<Prose> for StatusText {
             message: prose.plain(),
             prose: Some(prose),
             ask: None,
+            uncut: None,
         }
     }
 }

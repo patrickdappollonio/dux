@@ -375,7 +375,7 @@ impl Engine {
             .on_failure(|error: &GitOpError| match error {
                 GitOpError::Prose(prose) => crate::engine::Final::error(prose.clone()),
                 GitOpError::Plain(error) => {
-                    crate::engine::Final::error(crate::git::failure_reason(error))
+                    crate::engine::Final::error(crate::git::failure_reason_chain(error))
                 }
             });
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
@@ -2801,14 +2801,13 @@ fn project_refresh_status_op(
             }
         })
         .on_failure(move |error: &anyhow::Error| {
-            crate::engine::Final::warning(
-                crate::prose::Prose::new()
-                    .text("Could not refresh ")
-                    .quoted(pn_err.clone())
-                    .text(" from origin: ")
-                    .then(crate::git::failure_reason(error))
-                    .text(" Continuing from the local branch state."),
-            )
+            crate::engine::Final::warning(crate::status_text![
+                "Could not refresh ",
+                q(pn_err),
+                " from origin: ",
+                crate::git::failure_reason_chain(error),
+                " Continuing from the local branch state."
+            ])
         })
 }
 

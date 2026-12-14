@@ -62,10 +62,12 @@ fn read_reflog(dir: &Path, reference: &str, limit: Option<usize>) -> Result<Vec<
         .output()
         .map_err(|err| anyhow!("git could not be run: {err}"))?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git log --walk-reflogs failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            "git log --walk-reflogs failed",
+            dir,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     Ok(parse_reflog(&output.stdout))
 }
@@ -113,10 +115,12 @@ fn local_branches(repo: &Path) -> Result<std::collections::HashSet<String>> {
         .output()
         .map_err(|err| anyhow!("git could not be run: {err}"))?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git for-each-ref failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            "git for-each-ref failed",
+            repo,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     Ok(output
         .stdout

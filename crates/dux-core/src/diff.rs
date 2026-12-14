@@ -183,10 +183,12 @@ pub fn diff_head_via_git_as(
     // branch it is a failure like any other.
     let acceptable = code == Some(0) || (no_index && code == Some(1));
     if !acceptable && !total_is_at_least {
-        anyhow::bail!(
-            "git diff failed for {rel_path}: {}",
-            crate::command_output::logged("git diff", &stderr)
-        );
+        return Err(crate::command_output::CommandFailed::new(
+            format!("git diff failed for {rel_path}"),
+            worktree,
+            &stderr,
+        )
+        .into());
     }
 
     // A file marked `-diff` in .gitattributes prints git's binary summary

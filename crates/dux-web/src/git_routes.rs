@@ -426,8 +426,7 @@ fn git_error_response(
             .into();
     }
     dux_core::logger::warn(&format!("[web] could not {action}: {e:#}"));
-    let reason =
-        dux_core::git::redact_prose(&dux_core::git::failure_reason(e), worktree, canonical);
+    let reason = dux_core::git::failure_reason_redacted(e, worktree, canonical);
     let mut prose = Prose::new()
         .text(format!("Could not {action}. "))
         .then(reason);
@@ -1142,11 +1141,8 @@ async fn commit(
             .into_response();
         }
         dux_core::git::CommitPreflight::NothingStaged => {
-            return Answer::new(
-                Reason::Refused,
-                "There are no staged changes to commit. Stage at least one file and try again.",
-            )
-            .into_response();
+            return Answer::new(Reason::Refused, dux_core::engine::COMMIT_NOTHING_STAGED)
+                .into_response();
         }
         dux_core::git::CommitPreflight::Ready => {}
     }
@@ -1620,6 +1616,66 @@ mod tests {
                 "{uri}"
             );
         }
+    }
+
+    /// A push origin refuses with a long reason: the toast's sentence is cut,
+    /// and the record the command line reads keeps every word of it.
+    #[tokio::test]
+    async fn a_long_push_refusal_is_cut_in_the_status_and_whole_in_the_record() {
+        let (tmp, app, state) = router_with_session_and_state().await;
+        let origin = tmp.path().join("origin.git");
+        run_git(tmp.path(), &["init", "-q", "--bare", "origin.git"]);
+        let reason = "r".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        let hook = origin.join("hooks/pre-receive");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho 'policy refused: {reason}' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run_git(
+            &tmp.path().join("wt"),
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/sessions/s1/git/push?operation=1",
+                "",
+            ))
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
+        let id = record["id"].as_str().unwrap().to_string();
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "GET",
+                &format!("/api/v1/operations/{id}?wait_seconds=20"),
+                "",
+            ))
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
+
+        assert_eq!(record["state"], "failed", "{record}");
+        let kept = record["message"].as_str().unwrap();
+        assert!(kept.contains(&reason), "the record was cut: {kept}");
+        assert!(!kept.contains("dux.log"), "{kept}");
+        let shown = state
+            .engine
+            .status_snapshot()
+            .into_iter()
+            .find(|status| status.key.as_deref() == Some(id.as_str()))
+            .expect("the push's final is showing")
+            .message;
+        assert!(shown.starts_with("Push to remote failed: "), "{shown}");
+        assert!(!shown.contains(&reason), "the status was not cut: {shown}");
+        assert!(shown.contains("the full output is in dux.log"), "{shown}");
     }
 
     /// An over-long id is refused before any lookup, exactly like stage/unstage.
@@ -3778,6 +3834,25 @@ mod tests {
         assert!(
             message.chars().count() < dux_core::command_output::STATUS_OUTPUT_CHARS + 200,
             "{message}"
+        );
+    }
+
+    /// The web and the terminal UI refuse an empty commit with the same sentence.
+    #[tokio::test]
+    async fn a_commit_with_nothing_staged_is_refused_in_the_shared_sentence() {
+        let (_tmp, app, _state) = router_with_session_and_state().await;
+
+        let (status, _headers, body) = post_answer(
+            &app,
+            "/api/v1/sessions/s1/git/commit",
+            r#"{"message":"nothing here"}"#,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["message"].as_str(),
+            Some(dux_core::engine::COMMIT_NOTHING_STAGED)
         );
     }
 
