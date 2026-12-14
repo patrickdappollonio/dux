@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -99,10 +100,53 @@ mod start_time_text {
     }
 }
 
+/// This dux process among every run of dux: a question or settle from
+/// another run cannot be placed in this run's order.
+fn this_run() -> &'static str {
+    static RUN: OnceLock<String> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("{}-{started}", std::process::id())
+    })
+}
+
+/// The next place in the one order this process gives every question and
+/// every settle, so a settle closes only the questions asked before it.
+fn next_turn() -> u64 {
+    static TURNS: AtomicU64 = AtomicU64::new(0);
+    TURNS.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Which question this is: the run of dux that asked it, and its place in
+/// that run's order of questions and settles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionId {
+    /// The dux run that asked it.
+    pub run: String,
+    /// Its place in that run's order.
+    pub turn: u64,
+}
+
+impl QuestionId {
+    /// The identity of a question asked now.
+    pub fn next() -> Self {
+        Self {
+            run: this_run().to_string(),
+            turn: next_turn(),
+        }
+    }
+}
+
 /// What answering "stop them and delete" acts on: the worktree, how its branch
 /// goes, and the programs the question named.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopProgramsTarget {
+    /// The question this answers, sent back with the answer so a question
+    /// settled since it was asked is refused.
+    pub asked: QuestionId,
     /// The project the worktree belongs to.
     pub project_id: String,
     /// The worktree, as an absolute path.
@@ -200,51 +244,118 @@ impl Settled {
             Self::Project(settled) => settled == project_id,
         }
     }
+}
 
-    /// What every browser hears, as a cleared status key; `lib/stopPrograms.ts`
-    /// builds the same keys.
+/// A [`Settled`] at its place in this run's order: it closes only the
+/// questions asked before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settle {
+    /// What it settles.
+    pub settled: Settled,
+    /// Its place in this run's order of questions and settles.
+    pub turn: u64,
+}
+
+impl Settle {
+    /// Whether this closes the question whose answer acts on `target`: one
+    /// about the same worktree or project, asked earlier in this run.
+    pub fn closes(&self, target: &StopProgramsTarget) -> bool {
+        self.closes_question(&target.asked, &target.project_id, &target.folder)
+    }
+
+    /// Whether this closes question `asked` about the worktree at `folder`
+    /// of project `project_id`.
+    pub fn closes_question(&self, asked: &QuestionId, project_id: &str, folder: &str) -> bool {
+        asked.run == this_run()
+            && asked.turn < self.turn
+            && self.settled.settles_question_of(project_id, folder)
+    }
+
+    /// What every browser hears, as a cleared status key: the run, the turn,
+    /// then the folder or project. `lib/stopPrograms.ts` reads the same keys.
     pub fn key(&self) -> String {
-        match self {
-            Self::Worktree(folder) => format!("stop-programs-settled:{folder}"),
-            Self::Project(project_id) => format!("stop-programs-settled-project:{project_id}"),
+        let run = this_run();
+        let turn = self.turn;
+        match &self.settled {
+            Settled::Worktree(folder) => format!("stop-programs-settled:{run}:{turn}:{folder}"),
+            Settled::Project(project_id) => {
+                format!("stop-programs-settled-project:{run}:{turn}:{project_id}")
+            }
         }
     }
 }
 
+/// Whether a question still stands, as far as this run of dux can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// Nothing settled it since it was asked.
+    Stands,
+    /// A settle after it closed it.
+    Settled,
+    /// dux cannot tell: another run asked it, or settles after it were
+    /// forgotten.
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+struct Settles {
+    kept: VecDeque<Settle>,
+    /// The turn of the newest settle no longer kept.
+    forgotten_through: u64,
+}
+
 /// The most recent settles, shared by handle, so a screen that missed the
 /// announcement of one (its connection was down) can ask whether its question
-/// still stands.
+/// still stands, and a stop answering a settled question is refused.
 #[derive(Clone, Debug, Default)]
-pub struct SettledLedger(Arc<Mutex<VecDeque<(Instant, Settled)>>>);
+pub struct SettledLedger(Arc<Mutex<Settles>>);
 
 impl SettledLedger {
     /// How many settles are remembered; the oldest go first.
     const KEPT: usize = 256;
 
-    /// Remember that `settled` happened now.
-    pub fn record(&self, settled: Settled) {
-        let mut kept = self
+    /// Remember that `settled` happened now, at the next place in the order.
+    pub fn record(&self, settled: Settled) -> Settle {
+        let mut settles = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if kept.len() == Self::KEPT {
-            kept.pop_front();
+        if settles.kept.len() == Self::KEPT
+            && let Some(oldest) = settles.kept.pop_front()
+        {
+            settles.forgotten_through = oldest.turn;
         }
-        kept.push_back((Instant::now(), settled));
+        // Drawn under the lock, so the kept settles stay in turn order.
+        let settle = Settle {
+            settled,
+            turn: next_turn(),
+        };
+        settles.kept.push_back(settle.clone());
+        settle
     }
 
-    /// Whether a settle that closes the question about the worktree at
-    /// `folder` of project `project_id` happened within the last `window`.
-    pub fn settled_within(&self, project_id: &str, folder: &str, window: Duration) -> bool {
-        let now = Instant::now();
-        self.0
+    /// Whether question `asked`, about the worktree at `folder` of project
+    /// `project_id`, still stands.
+    pub fn standing(&self, asked: &QuestionId, project_id: &str, folder: &str) -> Standing {
+        if asked.run != this_run() {
+            return Standing::Unknown;
+        }
+        let settles = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if settles
+            .kept
             .iter()
-            .any(|(at, settled)| {
-                now.saturating_duration_since(*at) <= window
-                    && settled.settles_question_of(project_id, folder)
-            })
+            .any(|settle| settle.closes_question(asked, project_id, folder))
+        {
+            Standing::Settled
+        } else if settles.forgotten_through > asked.turn {
+            Standing::Unknown
+        } else {
+            Standing::Stands
+        }
     }
 }
 

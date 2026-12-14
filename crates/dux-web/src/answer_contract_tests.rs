@@ -475,7 +475,9 @@ const ROUTE_BODIES: &[RouteBody] = &[
     (
         "POST",
         "/api/v1/projects/{id}/worktrees/stop-programs",
-        BodySpec::json(r#"{"folder":"/tmp/wt-1","delete_branch":false,"programs":[]}"#),
+        BodySpec::json(
+            r#"{"asked":{"run":"r","turn":1},"folder":"/tmp/wt-1","delete_branch":false,"programs":[]}"#,
+        ),
     ),
     (
         "POST",
@@ -878,7 +880,7 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                     format!("{path}?path=/tmp/no-such-worktree")
                 }
                 "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
-                    format!("{path}?folder=/tmp/no-such-worktree&since_ms=1000")
+                    format!("{path}?folder=/tmp/no-such-worktree&run=r&turn=1")
                 }
                 "/api/v1/projects/inspect" => {
                     format!("{path}?path=/tmp/dux-no-such-project-0000")
@@ -910,7 +912,7 @@ fn request_uri(method: &Method, template: &str, shape: RequestShape) -> String {
                     format!("{path}?path=/tmp/wt-1")
                 }
                 "/api/v1/projects/{id}/worktrees/stop-programs/standing" => {
-                    format!("{path}?folder=/tmp/wt-1&since_ms=1000")
+                    format!("{path}?folder=/tmp/wt-1&run=r&turn=1")
                 }
                 "/api/v1/projects/inspect" => format!("{path}?path=/tmp"),
                 "/api/v1/sessions/{id}/changes/children" => format!("{path}?side=unstaged&dir=src"),

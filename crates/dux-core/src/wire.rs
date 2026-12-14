@@ -1726,7 +1726,7 @@ pub fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
 }
 
 /// Every question about the programs in a worktree that `reaction` settles.
-pub fn settled_stop_programs(reaction: &EventReaction) -> Vec<&crate::folder_programs::Settled> {
+pub fn settled_stop_programs(reaction: &EventReaction) -> Vec<&crate::folder_programs::Settle> {
     match reaction {
         EventReaction::StopProgramsSettled(settled) => vec![settled],
         EventReaction::Multi(items) => items.iter().flat_map(settled_stop_programs).collect(),
@@ -16183,6 +16183,7 @@ mod tests {
         let _ = engine.drive_delete_followup(&begin);
         let question =
             crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+                asked: crate::folder_programs::QuestionId::next(),
                 project_id: "p1".to_string(),
                 folder: "/w/feat".to_string(),
                 delete_branch: false,

@@ -37,11 +37,11 @@ impl App {
 
     /// The question was settled somewhere, its worktree is being removed, or
     /// its project left dux: the dialog asking it closes, unless it is waiting
-    /// for the stop it started itself.
-    pub(super) fn stop_programs_settled(&mut self, settled: &dux_core::folder_programs::Settled) {
+    /// for the stop it started itself or was asked after that settle.
+    pub(super) fn stop_programs_settled(&mut self, settle: &dux_core::folder_programs::Settle) {
         if let PromptState::StopPrograms(prompt) = &self.prompt
             && prompt.stopping.is_none()
-            && settled.settles(&prompt.ask.target)
+            && settle.closes(&prompt.ask.target)
         {
             self.prompt = PromptState::None;
         }
@@ -198,6 +198,7 @@ mod tests {
     fn ask() -> dux_core::folder_programs::StopProgramsAsk {
         dux_core::folder_programs::StopProgramsAsk {
             target: dux_core::folder_programs::StopProgramsTarget {
+                asked: dux_core::folder_programs::QuestionId::next(),
                 project_id: "p-missing".to_string(),
                 folder: "/w/agent".to_string(),
                 delete_branch: false,
@@ -246,6 +247,27 @@ mod tests {
         );
     }
 
+    /// `settled`, as it happens now.
+    fn settle(settled: dux_core::folder_programs::Settled) -> dux_core::folder_programs::Settle {
+        dux_core::folder_programs::SettledLedger::default().record(settled)
+    }
+
+    /// A settle from before the question was asked, such as the one the
+    /// worktree manager makes when it admits the removal that then asks,
+    /// leaves the question open.
+    #[test]
+    fn a_settle_from_before_the_question_leaves_it_open() {
+        let mut app = test_app(default_bindings());
+        let earlier = settle(dux_core::folder_programs::Settled::Worktree(
+            "/w/agent".to_string(),
+        ));
+        app.ask_stop_programs(ask());
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            earlier,
+        ));
+        assert!(matches!(app.prompt, PromptState::StopPrograms(_)));
+    }
+
     /// The question settled on another surface, or its worktree being
     /// removed, closes the dialog here; a dialog waiting for the stop it
     /// started itself stays until that stop's final.
@@ -254,27 +276,35 @@ mod tests {
         let mut app = test_app(default_bindings());
         app.ask_stop_programs(ask());
         app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
-            dux_core::folder_programs::Settled::Worktree("/w/other".to_string()),
+            settle(dux_core::folder_programs::Settled::Worktree(
+                "/w/other".to_string(),
+            )),
         ));
         assert!(
             matches!(app.prompt, PromptState::StopPrograms(_)),
             "another worktree"
         );
         app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
-            dux_core::folder_programs::Settled::Worktree("/w/agent".to_string()),
+            settle(dux_core::folder_programs::Settled::Worktree(
+                "/w/agent".to_string(),
+            )),
         ));
         assert!(matches!(app.prompt, PromptState::None));
 
         app.ask_stop_programs(ask());
         app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
-            dux_core::folder_programs::Settled::Project("p-other".to_string()),
+            settle(dux_core::folder_programs::Settled::Project(
+                "p-other".to_string(),
+            )),
         ));
         assert!(
             matches!(app.prompt, PromptState::StopPrograms(_)),
             "another project"
         );
         app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
-            dux_core::folder_programs::Settled::Project("p-missing".to_string()),
+            settle(dux_core::folder_programs::Settled::Project(
+                "p-missing".to_string(),
+            )),
         ));
         assert!(
             matches!(app.prompt, PromptState::None),
@@ -288,7 +318,9 @@ mod tests {
             attached: Vec::new(),
         }));
         app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
-            dux_core::folder_programs::Settled::Worktree("/w/agent".to_string()),
+            settle(dux_core::folder_programs::Settled::Worktree(
+                "/w/agent".to_string(),
+            )),
         ));
         assert!(
             matches!(app.prompt, PromptState::StopPrograms(_)),

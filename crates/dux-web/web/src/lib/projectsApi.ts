@@ -1,7 +1,12 @@
 import { forceConnectedQuery } from "./attached"
 import { type AnswerRead, ReplyError, createJsonRequest, refusalAs } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { type NamedProgram, type StopProgramsAsk, readStopProgramsAsk } from "./stopPrograms"
+import {
+  type NamedProgram,
+  type QuestionId,
+  type StopProgramsAsk,
+  readStopProgramsAsk,
+} from "./stopPrograms"
 import { type Accepted, acceptedOr, send, statedMessage } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
@@ -207,6 +212,7 @@ export const projectsApi = {
   // `accepted` goes ahead over exactly the attached devices a refusal named.
   stopProgramsAndDeleteWorktree: (
     id: string,
+    asked: QuestionId,
     folder: string,
     deleteBranch: boolean,
     programs: NamedProgram[],
@@ -215,13 +221,13 @@ export const projectsApi = {
     request<{ key: string | null }>(
       "POST",
       `${projectUrl(id)}/worktrees/stop-programs` + forceConnectedQuery(accepted, true),
-      { folder, delete_branch: deleteBranch, programs },
+      { asked, folder, delete_branch: deleteBranch, programs },
     ),
-  // Whether the question about the worktree's programs still stands, once settles within `sinceMs` milliseconds are counted.
-  stopProgramsStanding: (id: string, folder: string, sinceMs: number) =>
-    request<{ standing: boolean }>(
+  // Whether question `asked` about the worktree's programs still stands; `unknown` when dux cannot tell.
+  stopProgramsStanding: (id: string, folder: string, asked: QuestionId) =>
+    request<{ standing: "stands" | "settled" | "unknown" }>(
       "GET",
-      `${projectUrl(id)}/worktrees/stop-programs/standing?folder=${encodeURIComponent(folder)}&since_ms=${sinceMs}`,
+      `${projectUrl(id)}/worktrees/stop-programs/standing?folder=${encodeURIComponent(folder)}&run=${encodeURIComponent(asked.run)}&turn=${asked.turn}`,
       undefined,
       { read: true },
     ).then((reply) => reply.standing),

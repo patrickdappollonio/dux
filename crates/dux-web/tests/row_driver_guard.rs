@@ -2840,6 +2840,7 @@ async fn a_worktree_a_terminal_stands_in() -> KeptWorktree {
     };
     let target = &question["ask"]["target"];
     let answer = json!({
+        "asked": target["asked"],
         "folder": target["folder"],
         "delete_branch": target["delete_branch"],
         "programs": target["programs"],

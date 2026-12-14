@@ -7415,6 +7415,7 @@ mod tests {
             .push(make_session("s1", "claude", "/w/feat"));
         let question =
             dux_core::folder_programs::question(dux_core::folder_programs::StopProgramsTarget {
+                asked: dux_core::folder_programs::QuestionId::next(),
                 project_id: "project-1".to_string(),
                 folder: "/w/feat".to_string(),
                 delete_branch: false,

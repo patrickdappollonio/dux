@@ -637,10 +637,15 @@ When it cannot finish cleanly:
   worktree** stops nothing and leaves it for the worktree manager, and says so when the
   worktree has already gone. Answering on one screen, removing the worktree from the
   manager, or its project leaving dux (removed, deleted, or dropped by a configuration
-  reload) closes the question on every other screen that is open. A browser whose
-  connection was down meanwhile asks dux when it reconnects whether the question still
-  stands and closes it when it does not; a question that still stands stays open. A
-  screen opened afterwards does not ask it again. A program that
+  reload) closes the question on every other screen that is open; a question asked after
+  that, such as the one the manager asks when it finds programs while removing the
+  worktree, stays open. A browser whose connection was down meanwhile, however long, asks
+  dux about its own question when it reconnects or comes back from the back/forward cache:
+  a question settled meanwhile closes, and when dux can no longer tell (it restarted, or
+  too many questions were settled since), the dialog closes and says so, and removing the
+  worktree from the manager asks again. **Stop and delete** from a dialog whose question
+  was already settled is refused and stops nothing. A screen opened afterwards does not ask
+  it again. A program that
   survives even the forced stop keeps the worktree, and dux names it so you can stop it
   yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that

@@ -31,6 +31,7 @@ beforeEach(() => {
   mockState = {
     stopProgramsAsk: {
       target: {
+        asked: { run: "r1", turn: 5 },
         project_id: "p1",
         folder: "/w/agent",
         delete_branch: false,

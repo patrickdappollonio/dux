@@ -603,6 +603,7 @@ fn worktree_error_response(
 /// the target the question's `ask` named, without the project, which is the path's.
 #[derive(Deserialize)]
 struct StopProgramsBody {
+    asked: dux_core::folder_programs::QuestionId,
     folder: String,
     delete_branch: bool,
     programs: Vec<dux_core::folder_programs::NamedProgram>,
@@ -635,6 +636,7 @@ async fn stop_programs_and_delete_worktree(
     }
     let command = dux_core::wire::WireCommand::StopProgramsAndDeleteWorktree {
         target: dux_core::folder_programs::StopProgramsTarget {
+            asked: body.asked,
             project_id: id,
             folder: body.folder,
             delete_branch: body.delete_branch,
@@ -658,16 +660,18 @@ async fn stop_programs_and_delete_worktree(
 #[derive(Deserialize)]
 struct StandingQuery {
     folder: String,
-    /// How long ago, in milliseconds, the asking page last knew the question
-    /// stood: a settle within that long is one it missed.
-    since_ms: u64,
+    /// The run of dux that asked the question, as its `asked` names it.
+    run: String,
+    /// The question's place in that run's order, as its `asked` names it.
+    turn: u64,
 }
 
 /// `GET /api/v1/projects/:id/worktrees/stop-programs/standing`: whether the
-/// question about a worktree's programs was settled since the asking page last
-/// knew it stood, which a page that lost its connection asks when it is back.
-/// `{ "standing": false }` when it was answered, its worktree went, or its
-/// project left dux.
+/// question named by `run` and `turn` about a worktree's programs still
+/// stands, which a page that lost its connection asks when it is back.
+/// `{ "standing": "stands" | "settled" | "unknown" }`: `settled` when a settle
+/// after it was asked closed it, `unknown` when dux cannot tell (another run
+/// asked it, or the settles since were forgotten).
 async fn stop_programs_question_standing(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -676,12 +680,30 @@ async fn stop_programs_question_standing(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    let settled = state.engine.settled_programs().settled_within(
-        &id,
-        &query.folder,
-        std::time::Duration::from_millis(query.since_ms),
-    );
-    Json(serde_json::json!({ "standing": !settled })).into_response()
+    if query.folder.chars().count() > MAX_PATH_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That path is longer than {MAX_PATH_LEN} characters. Check the path and try again."
+            ),
+        )
+        .field("folder")
+        .into_response();
+    }
+    match state.engine.project_path(id.clone()).await {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(_)) => {}
+    }
+    let asked = dux_core::folder_programs::QuestionId {
+        run: query.run,
+        turn: query.turn,
+    };
+    let standing = state
+        .engine
+        .settled_programs()
+        .standing(&asked, &id, &query.folder);
+    Json(serde_json::json!({ "standing": standing })).into_response()
 }
 
 #[derive(Deserialize)]

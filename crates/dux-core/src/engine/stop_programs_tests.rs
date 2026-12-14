@@ -208,6 +208,7 @@ fn target_naming(
     programs: &[&crate::folder_programs::FolderProgram],
 ) -> crate::folder_programs::StopProgramsTarget {
     crate::folder_programs::StopProgramsTarget {
+        asked: crate::folder_programs::QuestionId::next(),
         project_id: "p1".to_string(),
         folder: "/w/agent".to_string(),
         delete_branch: false,
@@ -370,6 +371,7 @@ fn a_shell_and_its_child_in_the_worktree_are_both_named_and_both_stopped() {
         .expect("the child")
         .pid;
     let question = crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+        asked: crate::folder_programs::QuestionId::next(),
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
@@ -414,6 +416,7 @@ fn stopping_a_program_in_a_row_another_device_drives_is_refused_unless_forced() 
         std::thread::sleep(Duration::from_millis(20));
     }
     let target = crate::folder_programs::StopProgramsTarget {
+        asked: crate::folder_programs::QuestionId::next(),
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
@@ -488,6 +491,7 @@ fn a_stop_asked_from_a_browser_reports_to_that_browser() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let target = crate::folder_programs::StopProgramsTarget {
+        asked: crate::folder_programs::QuestionId::next(),
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
@@ -546,7 +550,7 @@ fn keeping_settles_the_question_and_tells_the_truth_about_a_gone_worktree() {
         if let crate::engine::EventReaction::StopProgramsSettled(of) =
             engine.process_worker_event(event)
         {
-            settled |= of == crate::folder_programs::Settled::Worktree(folder.clone());
+            settled |= of.settled == crate::folder_programs::Settled::Worktree(folder.clone());
         }
     };
     assert!(settled, "every surface hears the question is settled");
@@ -568,6 +572,7 @@ fn a_device_that_dropped_while_driving_the_programs_terminal_is_in_the_way() {
     }
     let command = crate::wire::WireCommand::StopProgramsAndDeleteWorktree {
         target: crate::folder_programs::StopProgramsTarget {
+            asked: crate::folder_programs::QuestionId::next(),
             project_id: "p1".to_string(),
             folder: worktree.to_string_lossy().into_owned(),
             delete_branch: false,
@@ -706,7 +711,7 @@ fn removing_a_project_settles_the_questions_about_its_worktrees() {
         };
         if let crate::engine::EventReaction::StopProgramsSettled(settled) =
             engine.process_worker_event(event)
-            && settled == crate::folder_programs::Settled::Project("p1".to_string())
+            && settled.settled == crate::folder_programs::Settled::Project("p1".to_string())
         {
             break;
         }
@@ -731,11 +736,105 @@ fn a_reload_that_drops_a_project_settles_the_questions_about_its_worktrees() {
         if let crate::engine::EventReaction::StopProgramsSettled(of) =
             engine.process_worker_event(event)
         {
-            settled.push(of);
+            settled.push(of.settled);
         }
     }
     assert_eq!(
         settled,
         vec![crate::folder_programs::Settled::Project("p1".to_string())]
     );
+}
+
+/// A settle closes the questions about its worktree or project asked before
+/// it, and never one asked after it: the manager settles a worktree's
+/// question when it admits the removal, and only then asks the new one.
+#[test]
+fn a_settle_closes_only_the_questions_asked_before_it() {
+    use crate::folder_programs::{QuestionId, Settled, SettledLedger, Standing};
+    let ledger = SettledLedger::default();
+    let older = QuestionId::next();
+    ledger.record(Settled::Worktree("/w/agent".to_string()));
+    let newer = QuestionId::next();
+    assert_eq!(ledger.standing(&older, "p1", "/w/agent"), Standing::Settled);
+    assert_eq!(
+        ledger.standing(&newer, "p1", "/w/agent"),
+        Standing::Stands,
+        "a settle from before the question was asked closed it"
+    );
+    assert_eq!(ledger.standing(&older, "p1", "/w/other"), Standing::Stands);
+
+    ledger.record(Settled::Project("p1".to_string()));
+    assert_eq!(ledger.standing(&newer, "p1", "/w/agent"), Standing::Settled);
+    assert_eq!(ledger.standing(&newer, "p2", "/w/agent"), Standing::Stands);
+}
+
+/// When dux can no longer say whether a question stands, it says so instead
+/// of claiming it does: settles after it were forgotten, or another run of
+/// dux asked it.
+#[test]
+fn a_question_dux_cannot_answer_for_is_unknown() {
+    use crate::folder_programs::{QuestionId, Settled, SettledLedger, Standing};
+    let ledger = SettledLedger::default();
+    let asked = QuestionId::next();
+    let mut settles = 0;
+    while ledger.standing(&asked, "p1", "/w/agent") == Standing::Stands {
+        assert!(settles < 10_000, "the ledger never forgot a settle");
+        ledger.record(Settled::Worktree(format!("/w/other-{settles}")));
+        settles += 1;
+    }
+    assert_eq!(ledger.standing(&asked, "p1", "/w/agent"), Standing::Unknown);
+    assert!(settles > 1, "forgot after {settles} settles");
+    assert_eq!(
+        ledger.standing(&QuestionId::next(), "p1", "/w/agent"),
+        Standing::Stands,
+        "a question asked after the forgotten settles still stands"
+    );
+
+    let elsewhere = QuestionId {
+        run: "another-run".to_string(),
+        ..QuestionId::next()
+    };
+    assert_eq!(
+        SettledLedger::default().standing(&elsewhere, "p1", "/w/agent"),
+        Standing::Unknown
+    );
+}
+
+/// Stopping the programs from a dialog whose question was settled after it
+/// was asked (here kept from another screen) is refused with a sentence, and
+/// nothing is stopped or deleted.
+#[test]
+fn a_stop_answering_a_settled_question_is_refused_and_stops_nothing() {
+    let (mut engine, _tmp, worktree, terminal_id, pid) =
+        kept_worktree_with_a_terminal("exec sleep 60");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while named_in_or_none(&engine, &worktree).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the shell never cd'd");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let folder = worktree.to_string_lossy().into_owned();
+    let target = crate::folder_programs::StopProgramsTarget {
+        asked: crate::folder_programs::QuestionId::next(),
+        project_id: "p1".to_string(),
+        folder: folder.clone(),
+        delete_branch: false,
+        programs: named_in(&engine, &worktree),
+    };
+    engine.keep_worktree_with_programs(&folder);
+
+    let refused = engine.stop_programs_and_delete_worktree(target);
+    std::thread::sleep(Duration::from_millis(200));
+    let still_running = alive(pid);
+    if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
+        terminal.client.force_terminate();
+    }
+    let refused = refused.expect_err("refused");
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Nothing was stopped or deleted: the question about the worktree at "),
+        "{refused}"
+    );
+    assert!(still_running, "the refused stop signalled the program");
+    assert!(worktree.exists(), "the refused stop deleted the worktree");
 }

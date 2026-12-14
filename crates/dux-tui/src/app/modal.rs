@@ -1048,6 +1048,7 @@ pub(super) mod tests {
                 PromptState::StopPrograms(Box::new(crate::app::StopProgramsPrompt {
                     ask: dux_core::folder_programs::StopProgramsAsk {
                         target: dux_core::folder_programs::StopProgramsTarget {
+                            asked: dux_core::folder_programs::QuestionId::next(),
                             project_id: "p1".to_string(),
                             folder: "/w/agent".to_string(),
                             delete_branch: false,

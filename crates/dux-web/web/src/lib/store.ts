@@ -30,7 +30,13 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { type StopProgramsAsk, readStopProgramsAsk, settlesStopPrograms } from "./stopPrograms"
+import {
+  type HeardSettle,
+  type StopProgramsAsk,
+  readSettle,
+  readStopProgramsAsk,
+  settlesStopPrograms,
+} from "./stopPrograms"
 import {
   AttachedReplyError,
   RecordFailedError,
@@ -1226,7 +1232,6 @@ function handleSessionChangesTick(event: EventsServerMessage): void {
 }
 
 function routeEvent(event: EventsServerMessage): void {
-  lastEventsFrameAt = performance.now()
   switch (event.event) {
     case "connected":
       if (typeof event.id === "string") setConnectionId(event.id)
@@ -1443,10 +1448,6 @@ async function reloadIfServerChanged(owner: number | null = null): Promise<void>
   // Unknown opens the gate without latching sameness; reprobe so a transient failure cannot hide a restart.
   if (current === null) scheduleIdentityReprobe()
   else if (serverIdentityBaseline !== null) resetIdentityReprobes()
-}
-
-eventsSocket.onReconnecting = () => {
-  eventsHeardUntil = lastEventsFrameAt
 }
 
 eventsSocket.onOpen = () => {
@@ -7403,10 +7404,12 @@ let stopProgramsKey: string | null = null
 const stopProgramsEndedEarly = new Set<string>()
 
 /** Opens the question a worktree kept for the programs in it puts, unless
- * one is already open. */
+ * one is already open or a settle this page heard already closed it. */
 export function askStopPrograms(ask: StopProgramsAsk): void {
   if (state.stopProgramsAsk !== null) return
-  stopProgramsOpenedAt = performance.now()
+  for (const settle of heardSettles.values()) {
+    if (settlesStopPrograms(settle, ask.target)) return
+  }
   setState({ stopProgramsAsk: ask, stopProgramsBusy: false })
 }
 
@@ -7416,42 +7419,53 @@ export function closeStopPrograms(): void {
   setState({ stopProgramsAsk: null, stopProgramsBusy: false })
 }
 
+// The newest settle this page heard for each worktree and each project. A
+// question and the settle that closes it travel on separate channels, so the
+// settle may land first; the question then never opens.
+const heardSettles = new Map<string, HeardSettle>()
+
 /** The question was settled on some surface, its worktree is being removed,
  * or its project is gone: close it here, unless this page is waiting for its
- * own stop. */
+ * own stop, or it was asked after that settle. */
 function stopProgramsSettled(key: string): void {
+  const settle = readSettle(key)
+  if (settle === null) return
+  const about = `${settle.of}:${settle.about}`
+  const known = heardSettles.get(about)
+  if (known === undefined || known.run !== settle.run || known.turn < settle.turn) {
+    heardSettles.set(about, settle)
+  }
   const ask = state.stopProgramsAsk
   if (ask === null || state.stopProgramsBusy) return
-  if (settlesStopPrograms(key, ask.target)) closeStopPrograms()
+  if (settlesStopPrograms(settle, ask.target)) closeStopPrograms()
 }
 
-// When the question opened, and the last moment this page heard from dux
-// before the events connection dropped, both on `performance.now()`.
-let stopProgramsOpenedAt = 0
-let lastEventsFrameAt = 0
-let eventsHeardUntil = 0
-// What the answer's travel and the clocks' resolution may cost the window.
-const STANDING_SLACK_MS = 2000
-
-/** After the events connection came back: a settle announced while it was
- * down was never heard, so ask dux whether the question still stands and
- * close the dialog when it does not. A question that stands, or a check that
- * fails, leaves it open; pressing Stop and delete then gets dux's own answer. */
+/** After the events connection came back, or the page came back from the
+ * back/forward cache: a settle announced meanwhile was never heard, so ask
+ * dux whether this question still stands. A settled question closes; one dux
+ * can no longer place closes and says so; one that stands, or a check that
+ * fails, stays open, and pressing Stop and delete then gets dux's own answer. */
 function recheckStopPrograms(): void {
   const ask = state.stopProgramsAsk
   if (ask === null || state.stopProgramsBusy) return
-  const unheardMs =
-    performance.now() - Math.max(eventsHeardUntil, stopProgramsOpenedAt) + STANDING_SLACK_MS
-  projectsApi
-    .stopProgramsStanding(ask.target.project_id, ask.target.folder, Math.ceil(unheardMs))
-    .then(
-      (standing) => {
-        if (!standing && state.stopProgramsAsk === ask && !state.stopProgramsBusy) {
-          closeStopPrograms()
-        }
-      },
-      () => undefined,
-    )
+  const { project_id, folder, asked } = ask.target
+  const stillAsking = () => state.stopProgramsAsk === ask && !state.stopProgramsBusy
+  projectsApi.stopProgramsStanding(project_id, folder, asked).then(
+    (standing) => {
+      if (!stillAsking() || standing === "stands") return
+      closeStopPrograms()
+      if (standing === "unknown") {
+        notifyInfo(
+          prose`dux can no longer tell whether the question about the programs in the worktree at ${chip(folder)} still stands, so it was closed. Remove the worktree from the worktree manager to be asked again.`,
+        )
+      }
+    },
+    (e: unknown) => {
+      // dux no longer has the project, so nothing can answer the question.
+      const projectGone = e instanceof ReplyError && e.reason === "unknown" && e.subject === "project"
+      if (stillAsking() && projectGone) closeStopPrograms()
+    },
+  )
 }
 
 function stopProgramsEnded(key: string): void {
@@ -7482,9 +7496,9 @@ export function stopProgramsAndDeleteWorktree(
   // A stop already under way is the answer to a second press too.
   if (state.stopProgramsBusy) return Promise.resolve({ kind: "went" })
   setState({ stopProgramsBusy: true })
-  const { project_id, folder, delete_branch, programs } = ask.target
+  const { asked, project_id, folder, delete_branch, programs } = ask.target
   return projectsApi
-    .stopProgramsAndDeleteWorktree(project_id, folder, delete_branch, programs, accepted)
+    .stopProgramsAndDeleteWorktree(project_id, asked, folder, delete_branch, programs, accepted)
     .then(
       ({ key }): ConfirmAnswer => {
         if (state.stopProgramsAsk !== ask) return { kind: "went" }

@@ -23,8 +23,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses, before anything is stopped, a project dux no longer has and a
-    /// worktree the manager would refuse to remove.
+    /// Refuses, before anything is stopped, a question settled after it was
+    /// asked, a project dux no longer has and a worktree the manager would
+    /// refuse to remove.
     pub fn stop_programs_and_delete_worktree(
         &mut self,
         target: StopProgramsTarget,
@@ -36,6 +37,21 @@ impl Engine {
         } else {
             BranchRemoval::Keep
         };
+        // Before the admission, which settles the question itself.
+        if self.removal_coordination.settled_programs.standing(
+            &target.asked,
+            &target.project_id,
+            &target.folder,
+        ) == crate::folder_programs::Standing::Settled
+        {
+            return Err(refusal(crate::status_text![
+                "Nothing was stopped or deleted: the question about the worktree at ",
+                n(shown.clone()),
+                " was settled after it was asked, by an answer on another screen or by the \
+                 worktree or its project leaving dux. Open the worktree manager to see what is \
+                 there now."
+            ]));
+        }
         let ticket = match self.admit_manager_removal(&target.project_id, &folder, branch) {
             None => {
                 return Err(refusal(crate::status_text![
@@ -115,12 +131,10 @@ impl Engine {
     /// Tell every surface the questions `settled` names are settled, so none
     /// keeps asking them.
     pub(crate) fn settle_stop_programs(&self, settled: crate::folder_programs::Settled) {
-        self.removal_coordination
-            .settled_programs
-            .record(settled.clone());
+        let settle = self.removal_coordination.settled_programs.record(settled);
         let _ = self
             .worker_tx
-            .send(crate::worker::WorkerEvent::StopProgramsSettled(settled));
+            .send(crate::worker::WorkerEvent::StopProgramsSettled(settle));
     }
 }
 

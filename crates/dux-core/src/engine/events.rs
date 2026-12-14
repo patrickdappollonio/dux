@@ -185,8 +185,8 @@ pub enum EventReaction {
     /// Questions about the programs in a worktree are settled: answered on
     /// some surface, the worktree is being removed, or its project left dux.
     /// Every surface closes them, unless it is the one waiting for its own
-    /// answer to finish.
-    StopProgramsSettled(crate::folder_programs::Settled),
+    /// answer to finish. A question asked after the settle stays open.
+    StopProgramsSettled(crate::folder_programs::Settle),
     /// Perform multiple reactions in order.
     Multi(Vec<EventReaction>),
 
@@ -954,6 +954,7 @@ fn deferred_removal_result(
         Err(KeptReason::Programs(kept)) if place == RemovalPlace::Worktree => (
             Err(crate::folder_programs::question(
                 crate::folder_programs::StopProgramsTarget {
+                    asked: crate::folder_programs::QuestionId::next(),
                     project_id: managed.project_id.clone(),
                     folder: managed.worktree_path.clone(),
                     delete_branch: !branches.delete.is_empty(),

@@ -746,6 +746,7 @@ fn kept_error(
     match reason {
         crate::engine::KeptReason::Programs(programs) => RemovalError::Programs(Box::new(
             crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
+                asked: crate::folder_programs::QuestionId::next(),
                 project_id: project_id.to_string(),
                 folder: worktree.to_string_lossy().into_owned(),
                 delete_branch: branch == BranchRemoval::Delete,

@@ -4,8 +4,9 @@ import "./store"
 
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
-vi.mock("sonner", () => {
-  const toast = Object.assign(vi.fn(), {
+// The toasts the store raises, read through the mock rather than an import.
+const toast = vi.hoisted(() =>
+  Object.assign(vi.fn(), {
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
@@ -13,17 +14,18 @@ vi.mock("sonner", () => {
     loading: vi.fn(),
     dismiss: vi.fn(),
     getToasts: vi.fn(() => []),
-  })
-  return { toast }
-})
+  }),
+)
+vi.mock("sonner", () => ({ toast }))
 
 const sent: { url: string; method: string; body: unknown }[] = []
 // The stop requests still to be refused as `409 attached`, naming these devices.
 let refuseStopsNaming: unknown[] = []
 // The stop requests still to be refused as `423 driven`, with this sentence.
 let refuseStopsDriven: string | null = null
-// What the server answers when asked whether the question still stands.
-let standing = true
+// What the server answers when asked whether the question still stands;
+// `no-project` answers that dux does not know the project.
+let standing: "stands" | "settled" | "unknown" | "no-project" = "stands"
 
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const u = String(url)
@@ -40,6 +42,19 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       body: init?.body ? JSON.parse(String(init.body)) : null,
     })
     if (u.includes("stop-programs/standing")) {
+      if (standing === "no-project") {
+        return new Response(
+          JSON.stringify({ error: "unknown", message: "dux has no such project." }),
+          {
+            status: 404,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "unknown",
+              "x-dux-subject": "project",
+            },
+          },
+        )
+      }
       return new Response(JSON.stringify({ standing }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -79,7 +94,7 @@ beforeEach(() => {
   sent.length = 0
   refuseStopsNaming = []
   refuseStopsDriven = null
-  standing = true
+  standing = "stands"
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   vi.stubGlobal("window", { addEventListener: () => {} })
@@ -107,6 +122,7 @@ const question = ["The worktree at ", { name: "/w/agent", quoted: false }, " is 
 const ask = {
   kind: "stop_programs",
   target: {
+    asked: { run: "r1", turn: 5 },
     project_id: "p1",
     folder: "/w/agent",
     delete_branch: true,
@@ -142,6 +158,7 @@ describe("the question about programs in a kept worktree", () => {
       url: "/api/v1/projects/p1/worktrees/stop-programs",
       method: "POST",
       body: {
+        asked: { run: "r1", turn: 5 },
         folder: "/w/agent",
         delete_branch: true,
         // The start times go back exactly as dux sent them.
@@ -170,14 +187,35 @@ describe("the question about programs in a kept worktree", () => {
   it("closes when another surface settles it, unless this page waits for its own stop", async () => {
     const mod = await loadStore()
     mod.askStopPrograms({ target: ask.target, question })
-    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/other" })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:r1:6:/w/other" })
     expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
-    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/agent" })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:r1:6:/w/agent" })
     expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
 
-    mod.askStopPrograms({ target: ask.target, question })
+    mod.askStopPrograms({ target: { ...ask.target, asked: { run: "r1", turn: 7 } }, question })
     void mod.stopProgramsAndDeleteWorktree(null)
-    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:/w/agent" })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:r1:8:/w/agent" })
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+  })
+
+  it("stays open over a settle from before it was asked, whichever arrives first", async () => {
+    const mod = await loadStore()
+    // The worktree manager settles the question when it admits the removal,
+    // then asks the new one; the settle's frame may land after the question.
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:r1:4:/w/agent" })
+    mod.eventsSocket.onEvent({
+      event: "status_cleared",
+      key: "stop-programs-settled-project:r1:4:p1",
+    })
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+    mod.closeStopPrograms()
+
+    // A settle heard before the question it settles keeps that question shut.
+    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled:r1:9:/w/agent" })
+    mod.askStopPrograms({ target: { ...ask.target, asked: { run: "r1", turn: 8 } }, question })
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
+    mod.askStopPrograms({ target: { ...ask.target, asked: { run: "r1", turn: 10 } }, question })
     expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
   })
 
@@ -221,19 +259,19 @@ describe("the question about programs in a kept worktree", () => {
   it("closes when its project is gone from dux", async () => {
     const mod = await loadStore()
     mod.askStopPrograms({ target: ask.target, question })
-    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled-project:p2" })
+    mod.eventsSocket.onEvent({
+      event: "status_cleared",
+      key: "stop-programs-settled-project:r1:6:p2",
+    })
     expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
-    mod.eventsSocket.onEvent({ event: "status_cleared", key: "stop-programs-settled-project:p1" })
+    mod.eventsSocket.onEvent({
+      event: "status_cleared",
+      key: "stop-programs-settled-project:r1:6:p1",
+    })
     expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
   })
 
-  it("a page back from a lost connection closes a question settled meanwhile and keeps one that stands", async () => {
-    const mod = await loadStore()
-    mod.askStopPrograms({ target: ask.target, question })
-    standing = true
-    // The first open after boot is the page's own and recovers nothing.
-    mod.eventsSocket.onOpen?.()
-    mod.eventsSocket.onReconnecting?.()
+  async function reopen(mod: Awaited<ReturnType<typeof loadStore>>): Promise<string> {
     fetchMock.mockClear()
     mod.eventsSocket.onOpen?.()
     await vi.waitFor(() =>
@@ -241,16 +279,54 @@ describe("the question about programs in a kept worktree", () => {
         true,
       ),
     )
-    const asked = String(
+    return String(
       fetchMock.mock.calls.find(([u]) => String(u).includes("stop-programs/standing"))?.[0],
     )
-    expect(asked).toContain("/api/v1/projects/p1/worktrees/stop-programs/standing?")
-    expect(asked).toContain("folder=%2Fw%2Fagent")
-    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+  }
 
-    fetchMock.mockClear()
-    standing = false
+  it("a page back from a lost connection asks about its own question by its identity", async () => {
+    const mod = await loadStore()
+    // The first open after boot is the page's own and recovers nothing.
     mod.eventsSocket.onOpen?.()
+    mod.askStopPrograms({ target: ask.target, question })
+    // A page restored from the back/forward cache reopens without ever
+    // reconnecting; it asks all the same.
+    const asked = await reopen(mod)
+    const query = new URL(asked, "http://localhost").searchParams
+    expect(asked).toContain("/api/v1/projects/p1/worktrees/stop-programs/standing?")
+    expect(query.get("folder")).toBe("/w/agent")
+    expect(query.get("run")).toBe("r1")
+    expect(query.get("turn")).toBe("5")
+    expect(query.has("since_ms")).toBe(false)
+    await Promise.resolve()
+    expect(mod.getSnapshot().stopProgramsAsk).not.toBeNull()
+  })
+
+  it("closes on reconnect when its question was settled meanwhile", async () => {
+    const mod = await loadStore()
+    mod.eventsSocket.onOpen?.()
+    mod.askStopPrograms({ target: ask.target, question })
+    standing = "settled"
+    await reopen(mod)
+    await vi.waitFor(() => expect(mod.getSnapshot().stopProgramsAsk).toBeNull())
+  })
+
+  it("closes on reconnect and says so when dux cannot tell whether it stands", async () => {
+    const mod = await loadStore()
+    mod.eventsSocket.onOpen?.()
+    mod.askStopPrograms({ target: ask.target, question })
+    standing = "unknown"
+    await reopen(mod)
+    await vi.waitFor(() => expect(mod.getSnapshot().stopProgramsAsk).toBeNull())
+    expect(toast.info).toHaveBeenCalled()
+  })
+
+  it("closes on reconnect when its project is gone from dux", async () => {
+    const mod = await loadStore()
+    mod.eventsSocket.onOpen?.()
+    mod.askStopPrograms({ target: ask.target, question })
+    standing = "no-project"
+    await reopen(mod)
     await vi.waitFor(() => expect(mod.getSnapshot().stopProgramsAsk).toBeNull())
   })
 

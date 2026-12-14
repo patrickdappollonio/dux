@@ -723,8 +723,8 @@ impl App {
                 // entry with no replacement message.
                 self.status.clear(&key, None);
             }
-            EventReaction::StopProgramsSettled(settled) => {
-                self.stop_programs_settled(&settled);
+            EventReaction::StopProgramsSettled(settle) => {
+                self.stop_programs_settled(&settle);
             }
 
             EventReaction::Multi(reactions) => {
