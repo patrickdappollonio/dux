@@ -1598,9 +1598,9 @@ mod tests {
         use std::os::unix::process::CommandExt;
 
         let tmp = tempfile::tempdir().unwrap();
-        // A process reports the folder it runs in as the filesystem resolves
-        // it, so the worktree is spelled that way when the temporary folder
-        // sits behind a symbolic link (macOS).
+        // The kernel reports a process's folder resolved, so the worktree is
+        // spelled resolved when the temporary folder sits behind a symbolic
+        // link.
         let wt = tmp.path().canonicalize().unwrap().join("wt");
         let sub = wt.join("sub");
         std::fs::create_dir_all(&sub).unwrap();

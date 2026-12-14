@@ -3454,6 +3454,17 @@ mod tree_drop_dir {
         tempfile::tempdir().expect("worktree")
     }
 
+    /// The folder as `DropDir::path` spells it after `open_tree_dir(folder, ..)`
+    /// with an empty relative path: read back through `/proc/self/fd`, so
+    /// resolved, on Linux; as passed in on every other platform.
+    fn reported_as(folder: &Path) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        let reported = folder.canonicalize().unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let reported = folder.to_path_buf();
+        reported
+    }
+
     #[test]
     fn an_empty_relative_path_pins_the_worktree_root() {
         // Dropping on empty tree space targets the root, and the root is
@@ -3534,13 +3545,7 @@ mod tree_drop_dir {
             "20260809-120000",
         )
         .expect("save");
-        // The saved path is the folder as the filesystem resolves it, which
-        // differs from the spelling the test built when the temporary folder
-        // sits behind a symbolic link (macOS).
-        assert_eq!(
-            saved.path,
-            wt.path().canonicalize().unwrap().join("we\nird/logo.png")
-        );
+        assert_eq!(saved.path, reported_as(wt.path()).join("we\nird/logo.png"));
         assert_eq!(std::fs::read(&saved.path).unwrap(), b"png");
     }
 
@@ -3610,13 +3615,7 @@ mod tree_drop_dir {
 
         assert_eq!(saved.saved_name, "logo.png");
         assert!(!saved.renamed);
-        // The saved path is the folder as the filesystem resolves it, which
-        // differs from the spelling the test built when the temporary folder
-        // sits behind a symbolic link (macOS).
-        assert_eq!(
-            saved.path,
-            wt.path().canonicalize().unwrap().join("assets/logo.png")
-        );
+        assert_eq!(saved.path, reported_as(wt.path()).join("assets/logo.png"));
         assert!(
             !wt.path().join("assets/.gitignore").exists(),
             "a durable drop must not hide itself from git"
