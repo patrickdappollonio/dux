@@ -686,8 +686,8 @@ impl Occupant {
             | Occupant::Project { .. } => Blocker::Nested,
             Occupant::Agent {
                 standalone: true, ..
-            }
-            | Occupant::Process(_) => Blocker::Occupied,
+            } => Blocker::Standalone,
+            Occupant::Process(_) => Blocker::Occupied,
             Occupant::BeingCreated => Blocker::Starting,
         }
     }

@@ -245,7 +245,7 @@ impl CheckoutMoveGuard {
         if !sessions.is_empty() {
             let running = match self.registry.running_members(&sessions, &[]) {
                 Ok(running) => running,
-                Err(reason) => return Ok(Some((Blocker::Occupied, reason))),
+                Err(reason) => return Ok(Some((Blocker::Unreadable, reason))),
             };
             if !running.is_empty() {
                 return Ok(Some((

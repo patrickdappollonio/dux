@@ -4158,9 +4158,23 @@ fn refused_pull_note(
         Blocker::Starting => crate::status_text![
             "Warning: dux did not pull ",
             q(leading_branch),
-            " from origin, because something dux is still starting in ",
+            " from origin, because dux was still starting something in ",
             n(checkout),
-            " had not finished starting, so the agent starts from the local branch as it is. Try again in a moment and pull the project yourself; the details are in dux.log."
+            " that the update would remove or replace, so the agent was created from the local branch as it is. Pull the project yourself in a moment; the details are in dux.log."
+        ],
+        Blocker::Standalone => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because a standalone agent's folder stands in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Delete that agent or move its folder out of the checkout, then pull the project yourself; the path in the way is in dux.log."
+        ],
+        Blocker::Unreadable => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because it could not tell what is in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Pull the project yourself once that is settled; the details are in dux.log."
         ],
     }
 }
@@ -8253,7 +8267,15 @@ mod tests {
             ),
             (
                 Blocker::Starting,
-                "Warning: dux did not pull \"main\" from origin, because something dux is still starting in /srv/work/app had not finished starting, so the agent starts from the local branch as it is. Try again in a moment and pull the project yourself; the details are in dux.log.",
+                "Warning: dux did not pull \"main\" from origin, because dux was still starting something in /srv/work/app that the update would remove or replace, so the agent was created from the local branch as it is. Pull the project yourself in a moment; the details are in dux.log.",
+            ),
+            (
+                Blocker::Standalone,
+                "Warning: dux did not pull \"main\" from origin, because a standalone agent's folder stands in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Delete that agent or move its folder out of the checkout, then pull the project yourself; the path in the way is in dux.log.",
+            ),
+            (
+                Blocker::Unreadable,
+                "Warning: dux did not pull \"main\" from origin, because it could not tell what is in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Pull the project yourself once that is settled; the details are in dux.log.",
             ),
         ];
         for (blocker, sentence) in cases {

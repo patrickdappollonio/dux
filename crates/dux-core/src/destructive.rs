@@ -18,6 +18,10 @@ pub(crate) enum Blocker {
     Claimed,
     /// Something dux is still starting there.
     Starting,
+    /// A standalone agent's folder stands there, whether or not anything runs in it.
+    Standalone,
+    /// What stands there could not be read, so nobody can say what it is.
+    Unreadable,
 }
 
 /// What stands in the way of deleting or moving one path and everything under
@@ -226,7 +230,7 @@ impl DestructiveCheck {
                             )
                         }),
                         Err(reason) => {
-                            Some((Blocker::Occupied, crate::prose::Prose::new().text(reason)))
+                            Some((Blocker::Unreadable, crate::prose::Prose::new().text(reason)))
                         }
                     }
                 })
