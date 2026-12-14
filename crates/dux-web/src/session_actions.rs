@@ -2527,7 +2527,28 @@ mod tests {
             }
             store.create_session(&agent).unwrap();
         }
-        let engine = crate::test_support::unstarted_test_engine(&root);
+        let mut engine = crate::test_support::unstarted_test_engine(&root);
+        // The boot probe runs on its own thread: the folder is made only once the
+        // engine has recorded the probe's verdict that it is missing.
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the boot probe answers");
+            let probed = matches!(
+                &event,
+                dux_core::worker::WorkerEvent::FolderRepoStatusReady { session_id, .. }
+                    if session_id == "s1"
+            );
+            let _ = engine.process_worker_event(event);
+            if probed {
+                break;
+            }
+        }
+        assert_eq!(
+            engine.folder_repo_status("s1"),
+            dux_core::git::FolderRepoStatus::Missing
+        );
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         // The engine looked at a missing folder at boot, so a folder it now finds
         // is a verdict it has not recorded yet.
