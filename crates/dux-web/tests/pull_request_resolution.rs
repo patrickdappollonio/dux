@@ -266,7 +266,7 @@ async fn a_repository_dux_does_not_have_answers_with_its_name_and_no_projects() 
     assert!(value.get("clone").is_none(), "{body}");
     assert_eq!(
         value["clone_unavailable"],
-        "Failed to resolve PR #3 from acme/unknown: no pull request answers here"
+        "Failed to resolve PR #3 from acme/unknown: no pull request answers here."
     );
 
     // A reference with no number has nothing to look up, so neither key exists.

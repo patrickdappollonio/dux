@@ -2704,7 +2704,7 @@ impl Engine {
                 status_message,
             } => {
                 let project_id = project.id.clone();
-                self.projects.push(project.clone());
+                self.projects.push(Project::clone(project));
                 ProjectPersistenceView::Added {
                     project_id,
                     status_message: status_message.clone(),
@@ -5341,11 +5341,11 @@ impl Engine {
         project_path: &str,
         project_name: &str,
         action: crate::engine::ProjectFolderAction,
-    ) -> Result<(), StatusUpdate> {
+    ) -> Result<(), Box<StatusUpdate>> {
         if let Some(running) = self.project_folder_action(project_path) {
-            return Err(StatusUpdate::warning(
+            return Err(Box::new(StatusUpdate::warning(
                 crate::engine::project_folder_busy_message(project_name, running),
-            ));
+            )));
         }
         self.mark_in_flight(InFlightKey::ProjectFolder {
             path: project_path.to_string(),
@@ -11163,7 +11163,7 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         let project = sample_project("p1", "/tmp/p1");
         let action = ProjectPersistenceAction::Add {
-            project: project.clone(),
+            project: Box::new(project.clone()),
             status_message: "Added project \"p1\" to workspace.".to_string().into(),
         };
         let outcome = engine.process_project_persistence_completed(action, Ok(()), None);
@@ -11807,7 +11807,7 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         let project = sample_project("p1", "/tmp/p1");
         let action = ProjectPersistenceAction::Add {
-            project: project.clone(),
+            project: Box::new(project.clone()),
             status_message: "added".to_string().into(),
         };
         let reaction = engine

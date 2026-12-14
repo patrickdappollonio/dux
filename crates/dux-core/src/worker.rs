@@ -1339,7 +1339,7 @@ pub enum ProjectPersistenceAction {
     /// Register a project.
     Add {
         /// The project registered.
-        project: Project,
+        project: Box<Project>,
         /// The line reported once it is saved.
         status_message: crate::status_text::StatusText,
     },

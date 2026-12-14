@@ -54,7 +54,7 @@ impl Engine {
             &project.name,
             ProjectFolderAction::ChangeBaseBranch,
         ) {
-            return Ok(refusal);
+            return Ok(*refusal);
         }
 
         let project_name = project.name.clone();

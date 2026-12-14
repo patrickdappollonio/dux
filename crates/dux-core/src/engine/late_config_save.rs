@@ -1239,7 +1239,7 @@ mod tests {
         let reaction = engine
             .apply(Command::PersistProject {
                 action: Box::new(crate::worker::ProjectPersistenceAction::Add {
-                    project,
+                    project: Box::new(project),
                     status_message: "Added.".to_string().into(),
                 }),
                 status_op_id: None,
@@ -1581,7 +1581,7 @@ mod tests {
             engine
                 .apply(Command::PersistProject {
                     action: Box::new(crate::worker::ProjectPersistenceAction::Add {
-                        project,
+                        project: Box::new(project),
                         status_message: "Added.".to_string().into(),
                     }),
                     status_op_id: None,

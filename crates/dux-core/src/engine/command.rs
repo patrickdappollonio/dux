@@ -2086,7 +2086,7 @@ impl Engine {
             ProjectPersistenceAction::Add {
                 project,
                 status_message,
-            } => self.add_project_inline(project, status_message),
+            } => self.add_project_inline(*project, status_message),
             action => {
                 let project_id = super::late_config_save::action_project_id(&action).to_string();
                 if self.late_config_saves.project_saving(&project_id) {
@@ -2521,7 +2521,7 @@ fn project_added_reaction(
 ) -> EventReaction {
     EventReaction::ProjectPersistenceOutcome(Box::new(ProjectPersistenceOutcome {
         action: ProjectPersistenceAction::Add {
-            project,
+            project: Box::new(project),
             status_message: status_message.clone(),
         },
         view: ProjectPersistenceView::Added {
@@ -3295,7 +3295,7 @@ mod tests {
         let reaction = engine
             .apply(Command::PersistProject {
                 action: Box::new(ProjectPersistenceAction::Add {
-                    project: duplicate,
+                    project: Box::new(duplicate),
                     status_message: "Added losing request".to_string().into(),
                 }),
                 status_op_id: Some("ignored-for-inline-add".to_string()),

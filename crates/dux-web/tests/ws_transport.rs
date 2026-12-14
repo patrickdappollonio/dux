@@ -146,7 +146,7 @@ async fn boot_with_repo() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(root.join("f.txt"), "line1\nline2\nline3\n").expect("write file");
@@ -419,7 +419,7 @@ async fn boot_for_create_agent_with(
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(root.join("f.txt"), "line1\n").expect("write file");

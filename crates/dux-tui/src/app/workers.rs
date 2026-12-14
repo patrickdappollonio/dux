@@ -6592,7 +6592,7 @@ mod tests {
         let name = project.name.clone();
         let actions = [
             Action::Add {
-                project,
+                project: Box::new(project),
                 status_message: "added".into(),
             },
             Action::Remove {

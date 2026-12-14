@@ -11806,7 +11806,7 @@ mod tests {
         let project = test_support::sample_project("p1", "/tmp/p1");
         let _ = engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project,
+                project: Box::new(project),
                 status_message: "added".into(),
             }),
             status_op_id: None,
@@ -11831,7 +11831,7 @@ mod tests {
         let project = test_support::sample_project("ghost", "/tmp/ghost");
         let _ = engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project,
+                project: Box::new(project),
                 status_message: "added".into(),
             }),
             status_op_id: None,
@@ -12197,7 +12197,7 @@ mod tests {
         engine
             .apply(Command::PersistProject {
                 action: Box::new(crate::worker::ProjectPersistenceAction::Add {
-                    project: crate::engine::test_support::sample_project("p9", "/tmp/p9"),
+                    project: Box::new(crate::engine::test_support::sample_project("p9", "/tmp/p9")),
                     status_message: "added".to_string().into(),
                 }),
                 status_op_id: None,
@@ -12238,7 +12238,9 @@ mod tests {
         engine
             .apply(Command::PersistProject {
                 action: Box::new(crate::worker::ProjectPersistenceAction::Add {
-                    project: crate::engine::test_support::sample_project("p10", "/tmp/p10"),
+                    project: Box::new(crate::engine::test_support::sample_project(
+                        "p10", "/tmp/p10",
+                    )),
                     status_message: "added".to_string().into(),
                 }),
                 status_op_id: None,

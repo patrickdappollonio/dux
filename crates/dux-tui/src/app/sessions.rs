@@ -772,7 +772,7 @@ impl App {
         logger::info(&format!("registered project {}", path_buf.display()));
         let reaction = self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project,
+                project: Box::new(project),
                 status_message: status_message.into(),
             }),
             // Add is inline (returns its final immediately); no handler-resolved op.
@@ -1985,7 +1985,7 @@ impl App {
             &project.name,
             dux_core::engine::ProjectFolderAction::CheckoutDefaultBranch,
         ) {
-            self.apply_reaction(dux_core::engine::EventReaction::Status(refusal));
+            self.apply_reaction(dux_core::engine::EventReaction::Status(*refusal));
             return;
         }
         // One op spans the whole chain: short-circuit terminals clear it, and the
@@ -9316,7 +9316,7 @@ mod tests {
         app.engine.projects.push(new_project);
         app.apply_project_persistence_outcome(ProjectPersistenceOutcome {
             action: ProjectPersistenceAction::Add {
-                project: make_project("project-2", "claude"),
+                project: Box::new(make_project("project-2", "claude")),
                 status_message: "Added project".to_string().into(),
             },
             view: ProjectPersistenceView::Added {

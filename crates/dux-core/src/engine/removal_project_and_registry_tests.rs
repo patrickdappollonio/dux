@@ -77,7 +77,7 @@ fn a_project_added_inside_a_worktree_being_removed_is_not_deleted() {
     let _ = engine
         .apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project,
+                project: Box::new(project),
                 status_message: "Added".to_string().into(),
             }),
             status_op_id: None,
@@ -212,7 +212,7 @@ fn adding_a_project_inside_a_folder_being_removed_is_refused() {
     let reaction = engine
         .apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project: sample_project("p9", repo.to_str().unwrap()),
+                project: Box::new(sample_project("p9", repo.to_str().unwrap())),
                 status_message: "Added".to_string().into(),
             }),
             status_op_id: None,

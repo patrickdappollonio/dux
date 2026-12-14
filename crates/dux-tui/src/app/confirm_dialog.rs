@@ -1978,6 +1978,10 @@ mod tests {
                 apply_button,
                 ..
             } => [close_button, apply_button],
+            L::StopPrograms {
+                keep_button,
+                stop_button,
+            } => [keep_button, stop_button],
             _ => return None,
         })
     }
@@ -1987,10 +1991,12 @@ mod tests {
     ///
     /// The non-default-branch dialog swaps its act label with its checkbox, and
     /// sizes the row for both so a toggle never moves the buttons under the
-    /// pointer.
+    /// pointer. The stop-programs dialog sizes its row for its longest act
+    /// label, which it shows once other devices are attached.
     const RESERVED_LABELS: &[(&str, &str)] = &[
         ("ConfirmNonDefaultBranch", "Check Out & Add"),
         ("ConfirmNonDefaultBranch(heuristic)", "Check Out & Add"),
+        ("StopPrograms", "Stop and delete anyway"),
     ];
 
     /// Every Confirm-family dialog: the registry's own fixtures, so a new one is

@@ -11649,17 +11649,10 @@ leading_branch = "main"
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         dux_core::test_git::fixture_git()
-            .arg("init")
+            .args(["init", "-b", "main"])
             .arg(&repo)
             .output()
             .expect("git init");
-        dux_core::test_git::fixture_git()
-            .arg("checkout")
-            .arg("-b")
-            .arg("main")
-            .current_dir(&repo)
-            .output()
-            .expect("git checkout main");
         std::fs::write(
             &paths.config_path,
             format!(

@@ -53,7 +53,7 @@ fn a_project_added_between_the_discard_check_and_the_delete_is_not_deleted() {
     let _ = engine
         .apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
-                project,
+                project: Box::new(project),
                 status_message: "Added".to_string().into(),
             }),
             status_op_id: None,
