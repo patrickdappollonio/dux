@@ -144,7 +144,36 @@ pub fn list_manageable_worktrees_with_busy(
     ops: &WorktreeOps,
     busy: &[BusyFolder],
 ) -> Result<Vec<ManagedWorktree>, String> {
-    let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| format!("{e:#}"))?;
+    list_manageable_worktrees_told(project, paths, sessions, ops, busy, |e| format!("{e:#}"))
+}
+
+/// [`list_manageable_worktrees_with_busy`] for a caller that only logs the
+/// failure: it carries git's whole output, and nothing else is logged for it.
+///
+/// # Errors
+///
+/// Fails with git's whole reason when the project's worktrees cannot be listed.
+pub fn list_manageable_worktrees_whole_error(
+    project: &Project,
+    paths: &DuxPaths,
+    sessions: &[AgentSession],
+    ops: &WorktreeOps,
+    busy: &[BusyFolder],
+) -> Result<Vec<ManagedWorktree>, String> {
+    list_manageable_worktrees_told(project, paths, sessions, ops, busy, |e| {
+        crate::format_whole!("{e:#}")
+    })
+}
+
+fn list_manageable_worktrees_told(
+    project: &Project,
+    paths: &DuxPaths,
+    sessions: &[AgentSession],
+    ops: &WorktreeOps,
+    busy: &[BusyFolder],
+    tell: impl FnOnce(&anyhow::Error) -> String,
+) -> Result<Vec<ManagedWorktree>, String> {
+    let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| tell(&e))?;
     let classified =
         crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees);
     Ok(manageable_worktrees(classified)
@@ -1129,6 +1158,29 @@ mod tests {
                 .any(|line| line.contains(reason) && line.contains("free")),
             "the failure names the worktree in dux.log: {logged:?}"
         );
+    }
+
+    /// A listing git cannot make, asked for by a caller that only logs the
+    /// failure, carries git's whole output and writes nothing else to the log.
+    #[test]
+    fn a_listing_failure_for_the_log_carries_git_output_whole_and_logs_nothing_else() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths) = project(root.path(), repo.path());
+        let ops = WorktreeOps::new();
+
+        let (listed, lines) = crate::logger::capture_for_test(|| {
+            list_manageable_worktrees_whole_error(&project, &paths, &[], &ops, &[])
+        });
+
+        let error = listed.expect_err("git cannot list the worktrees");
+        assert!(
+            error.contains(&"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2)),
+            "{error}"
+        );
+        assert!(lines.is_empty(), "{lines:#?}");
     }
 
     /// A worktree git keeps failing to check is listed unchecked every round but

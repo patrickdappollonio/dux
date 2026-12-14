@@ -192,6 +192,9 @@ pub(crate) struct ChangesService {
     /// Single-flight registry: a session id maps to a receiver that flips `true`
     /// when the owning compute finishes (success or cancellation).
     inflight: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    /// What each session's last failed git read said, so one that repeats every
+    /// round of the poll reaches dux.log once.
+    read_failures: Mutex<dux_core::command_output::RepeatedFailures<String>>,
     /// First time each cache entry was seen with zero interest, for grace eviction.
     uninterested_since: Mutex<HashMap<String, Instant>>,
     /// Each session's monotonic invalidation generation, bumped after a change to its files;
@@ -239,6 +242,7 @@ impl ChangesService {
             bus,
             cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
+            read_failures: Mutex::new(dux_core::command_output::RepeatedFailures::default()),
             uninterested_since: Mutex::new(HashMap::new()),
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
@@ -513,6 +517,7 @@ impl ChangesService {
             }
             let first = *since.entry(key.clone()).or_insert(now);
             if now.duration_since(first) >= EVICT_GRACE {
+                lock(&self.read_failures).recovered(&key);
                 cache.remove(&key);
                 since.remove(&key);
             }
@@ -834,6 +839,7 @@ impl ChangesService {
         match computed {
             Ok(None) => {}
             Ok(Some(Ok((staged_raw, unstaged_raw)))) => {
+                lock(&self.read_failures).recovered(&session_id.to_string());
                 let staged = sorted_views(&staged_raw);
                 let unstaged = sorted_views(&unstaged_raw);
                 self.store_ok_and_maybe_emit(
@@ -847,12 +853,14 @@ impl ChangesService {
             }
             Ok(Some(Err(e))) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-                let message = format!("{e:#}");
-                dux_core::logger::error(&format!(
-                    "changed-files compute failed for session {session_id}: {message}"
-                ));
-                // The warning both surfaces show carries no git text; the whole chain went
-                // to dux.log just above. A genuine failure must replace a now-stale success.
+                let message = dux_core::format_whole!("{e:#}");
+                if lock(&self.read_failures).failed(session_id.to_string(), &message) {
+                    dux_core::logger::error(&format!(
+                        "changed-files compute failed for session {session_id}: {message}"
+                    ));
+                }
+                // The warning both surfaces show carries no git text; the whole chain is in
+                // dux.log. A genuine failure must replace a now-stale success.
                 let _ = self.store_err(session_id, rev, generation, Failure::Real);
             }
             Err(join_err) => {
@@ -2075,6 +2083,55 @@ mod tests {
         assert!(
             svc.read_fresh("s1").is_some(),
             "served within the error window"
+        );
+    }
+
+    /// A worktree whose read fails every round of the poll is written to dux.log
+    /// once, whole, in one line, and written again after a read that worked.
+    #[test]
+    fn a_read_failing_every_round_is_logged_once_until_a_read_works() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (engine, bus, _tmp, root) = boot();
+        let svc = ChangesService::new(engine, bus);
+        let rounds = |sessions: &[&str], count: usize| {
+            dux_core::logger::capture_for_test(|| {
+                runtime.block_on(async {
+                    for _ in 0..count {
+                        for session in sessions {
+                            svc.compute_cached((*session).to_string(), Read::Poll).await;
+                        }
+                    }
+                });
+            })
+            .1
+        };
+        let failed_lines = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|line| line.contains("not a git repository"))
+                .count()
+        };
+
+        std::fs::rename(root.join(".git"), root.join("git-away")).unwrap();
+        let lines = rounds(&["s1", "s_err"], 3);
+        assert_eq!(
+            failed_lines(&lines),
+            2,
+            "one line for each failing worktree, not one per round: {lines:#?}"
+        );
+
+        std::fs::rename(root.join("git-away"), root.join(".git")).unwrap();
+        assert_eq!(failed_lines(&rounds(&["s1"], 1)), 0);
+        std::fs::rename(root.join(".git"), root.join("git-away")).unwrap();
+        let lines = rounds(&["s1"], 2);
+        assert_eq!(
+            failed_lines(&lines),
+            1,
+            "a failure after a good read is logged again: {lines:#?}"
         );
     }
 

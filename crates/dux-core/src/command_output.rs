@@ -123,6 +123,50 @@ macro_rules! format_whole {
     };
 }
 
+/// What each subject's last failure said, so a failure that repeats every
+/// round of a poller is written to dux.log once: again only when what it says
+/// changes, or when it comes back after the subject was read well.
+#[derive(Debug)]
+pub struct RepeatedFailures<K> {
+    last: std::collections::HashMap<K, String>,
+}
+
+impl<K> Default for RepeatedFailures<K> {
+    fn default() -> Self {
+        Self {
+            last: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> RepeatedFailures<K> {
+    /// Record that `subject` failed saying `said`; `true` unless that is what its last failure said.
+    pub fn failed(&mut self, subject: K, said: &str) -> bool {
+        match self.last.get_mut(&subject) {
+            Some(last) if last == said => false,
+            Some(last) => {
+                said.clone_into(last);
+                true
+            }
+            None => {
+                self.last.insert(subject, said.to_string());
+                true
+            }
+        }
+    }
+
+    /// Record that `subject` was read well.
+    pub fn recovered(&mut self, subject: &K) {
+        self.last.remove(subject);
+    }
+
+    /// Forget every subject but `keep` for which `gone` holds.
+    pub fn forget_gone_except(&mut self, keep: &K, gone: impl Fn(&K) -> bool) {
+        self.last
+            .retain(|subject, _| subject == keep || !gone(subject));
+    }
+}
+
 /// `prose` closed by a full stop, unless it already ends a sentence.
 pub(crate) fn closed(prose: Prose) -> Prose {
     if prose.plain().ends_with(['.', '!', '?']) {

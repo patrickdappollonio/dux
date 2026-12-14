@@ -354,7 +354,7 @@ fn classify_managed_worktrees(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
     ops: &dux_core::worktree_ops::WorktreeOps,
 ) -> Result<Vec<ProjectWorktreeEntryView>, String> {
-    let entries = dux_core::worktree_manager::list_manageable_worktrees_with_busy(
+    let entries = dux_core::worktree_manager::list_manageable_worktrees_whole_error(
         &inputs.project,
         &inputs.paths,
         &inputs.sessions,
@@ -470,7 +470,15 @@ async fn list_worktree_counts(State(state): State<AppState>) -> Response {
     match tokio::task::spawn_blocking(move || {
         let mut counts = BTreeMap::new();
         for (id, found) in inputs {
-            let n = classify_managed_worktrees(&found, &ops).map_or(0, |entries| entries.len());
+            let n = match classify_managed_worktrees(&found, &ops) {
+                Ok(entries) => entries.len(),
+                Err(error) => {
+                    dux_core::logger::warn(&format!(
+                        "could not count worktrees for project {id}: {error}"
+                    ));
+                    0
+                }
+            };
             counts.insert(id, n);
         }
         counts

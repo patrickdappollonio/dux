@@ -1123,12 +1123,17 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
         crate::git::StartedBy::User,
         &env,
     ) {
-        crate::logger::error(&format!(
-            "clone of {address} into {} failed: {error:?}",
-            dest.display()
-        ));
         claim.release_unused();
         let mut said = clone_failure(&address, dest, &error);
+        // Git's own output is in the line `clone_failure` wrote, whole and with its line breaks.
+        let why = match &error {
+            crate::git::CloneError::Failed(_) => String::new(),
+            other => format!(": {other:?}"),
+        };
+        crate::logger::error(&format!(
+            "clone of {address} into {} failed{why}",
+            dest.display()
+        ));
         if let (Some(request), crate::git::CloneError::Failed(_)) = (&job.pull_request, &error)
             && job.url.starts_with("git@")
         {
@@ -1499,6 +1504,7 @@ fn clone_failure(address: &str, dest: &Path, error: &crate::git::CloneError) -> 
                 dest,
                 said,
             );
+            failed.log_whole();
             StatusText::keeping_output(|| {
                 failed
                     .status(&str::to_string)
@@ -1926,6 +1932,37 @@ mod tests {
         let claim = claim_destination(&users).expect("an empty folder is used as is");
         claim.release_unused();
         assert!(users.is_dir(), "a folder dux did not make was removed");
+    }
+
+    /// A clone git refuses writes git's output to dux.log once, with its line
+    /// breaks as line breaks and not as escapes.
+    #[test]
+    fn a_failed_clone_job_writes_git_output_to_the_log_once_and_readably() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let job = CloneJob {
+            status_op_id: "op".to_string(),
+            url: root.join("no-such-remote").to_string_lossy().into_owned(),
+            destination: root.join("dest"),
+            agent_name: "agent".to_string(),
+            stall: std::time::Duration::from_secs(60),
+            processes: crate::git::CloneProcesses::default(),
+            pull_request: None,
+            repository_key: None,
+            mode: CloneMode::Clone,
+            git_env: Vec::new(),
+        };
+
+        let (outcome, lines) = crate::logger::capture_for_test(|| clone_and_inspect(&job));
+
+        assert!(matches!(outcome, Err(CloneOutcome::Failed(_))));
+        let with_output: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("no-such-remote"))
+            .filter(|line| line.contains("does not exist"))
+            .collect();
+        assert_eq!(with_output.len(), 1, "{lines:#?}");
+        assert!(!with_output[0].contains("\\n"), "{}", with_output[0]);
     }
 
     /// A clone of a repository git cannot read the history of (its default
