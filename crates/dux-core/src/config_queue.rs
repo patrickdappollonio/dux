@@ -1,6 +1,7 @@
 //! One ordered, off-thread, atomic config writer per process.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -182,6 +183,10 @@ impl StalledConfigSave {
     }
 }
 
+fn nanos(wait: Duration) -> u64 {
+    u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX)
+}
+
 const WRITER_DIED: &str = "the config writer thread ended before it answered";
 
 /// Why a followed save behind a newer write is not written: its older snapshot would undo it.
@@ -196,7 +201,8 @@ pub struct ConfigWriteQueue {
     writer: Option<JoinHandle<()>>,
     lazy: Arc<LazySlot>,
     last_written: LastWritten,
-    eager_wait: Duration,
+    /// How long an eager save waits for the writer, in nanoseconds.
+    eager_wait: AtomicU64,
     late_limit: Duration,
 }
 
@@ -400,7 +406,7 @@ impl ConfigWriteQueue {
             writer: Some(writer),
             lazy,
             last_written,
-            eager_wait: EAGER_TIMEOUT,
+            eager_wait: AtomicU64::new(nanos(EAGER_TIMEOUT)),
             late_limit: LATE_SAVE_LIMIT,
         }
     }
@@ -457,7 +463,9 @@ impl ConfigWriteQueue {
         }
         let died =
             || EagerSaveError::NotSaved("config writer thread died; config was not saved".into());
-        match rx.recv_timeout(self.eager_wait) {
+        match rx.recv_timeout(Duration::from_nanos(
+            self.eager_wait.load(Ordering::Relaxed),
+        )) {
             Ok(res) => res.map_err(EagerSaveError::NotSaved),
             Err(RecvTimeoutError::Disconnected) => Err(died()),
             Err(RecvTimeoutError::Timeout) => {
@@ -569,15 +577,15 @@ impl ConfigWriteQueue {
             writer: None,
             lazy: Arc::default(),
             last_written: Arc::default(),
-            eager_wait: EAGER_TIMEOUT,
+            eager_wait: AtomicU64::new(nanos(EAGER_TIMEOUT)),
             late_limit: LATE_SAVE_LIMIT,
         }
     }
 
     /// Test-only: how long an eager save waits before it is followed.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_eager_wait(&mut self, wait: Duration) {
-        self.eager_wait = wait;
+    pub fn set_eager_wait(&self, wait: Duration) {
+        self.eager_wait.store(nanos(wait), Ordering::Relaxed);
     }
 
     /// Test-only: how long a followed save may wait before it is withdrawn or stalled.
@@ -1900,7 +1908,7 @@ mod tests {
             writer: None,
             lazy: Arc::default(),
             last_written: Arc::default(),
-            eager_wait: EAGER_TIMEOUT,
+            eager_wait: AtomicU64::new(nanos(EAGER_TIMEOUT)),
             late_limit: LATE_SAVE_LIMIT,
         };
         let state = WriterState {
@@ -2217,7 +2225,7 @@ mod tests {
 
     fn stalled_queue(path: &std::path::Path) -> ConfigWriteQueue {
         std::fs::write(path, "[env]\n").unwrap();
-        let mut q = ConfigWriteQueue::with_base(path.to_path_buf(), &loaded(path));
+        let q = ConfigWriteQueue::with_base(path.to_path_buf(), &loaded(path));
         q.set_eager_wait(Duration::from_millis(50));
         q
     }

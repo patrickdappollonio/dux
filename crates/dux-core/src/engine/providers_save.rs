@@ -1505,9 +1505,6 @@ mod tests {
         use crate::operations::OperationState;
 
         let (mut engine, _tmp) = engine_with_mytool_in_use();
-        engine
-            .config_writer
-            .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
         let holds =
             super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
@@ -1516,6 +1513,11 @@ mod tests {
         let written = engine
             .persist_provider_save_with(&plan, Utc::now(), |_| {
                 held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                // The save itself was given all the time it needs; the put-back,
+                // stuck behind the held lock, is followed at once.
+                engine
+                    .config_writer
+                    .set_eager_wait(std::time::Duration::ZERO);
                 Err(rusqlite::Error::InvalidQuery)
             })
             .expect("the put-back can still be writing");
@@ -1641,9 +1643,6 @@ mod tests {
         use crate::statusline::StatusTone;
 
         let (mut engine, _tmp) = engine_with_mytool_in_use();
-        engine
-            .config_writer
-            .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
         let holds =
             super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
@@ -1652,6 +1651,11 @@ mod tests {
         let written = engine
             .persist_provider_save_with(&plan, Utc::now(), |_| {
                 held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                // The save itself was given all the time it needs; the put-back,
+                // stuck behind the held lock, is followed at once.
+                engine
+                    .config_writer
+                    .set_eager_wait(std::time::Duration::ZERO);
                 Err(rusqlite::Error::InvalidQuery)
             })
             .expect("the put-back can still be writing");
@@ -1768,9 +1772,6 @@ mod tests {
         use crate::operations::OperationState;
 
         let (mut engine, tmp) = engine_with_mytool_in_use();
-        engine
-            .config_writer
-            .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
         let holds =
             super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
@@ -1779,6 +1780,11 @@ mod tests {
         let written = engine
             .persist_provider_save_with(&plan, Utc::now(), |_| {
                 held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                // The save itself was given all the time it needs; the put-back,
+                // stuck behind the held lock, is followed at once.
+                engine
+                    .config_writer
+                    .set_eager_wait(std::time::Duration::ZERO);
                 Err(rusqlite::Error::InvalidQuery)
             })
             .expect("the put-back can still be writing");
@@ -1827,9 +1833,6 @@ mod tests {
     #[test]
     fn a_double_failure_at_once_reads_like_the_late_one() {
         let (mut engine, tmp) = engine_with_mytool_in_use();
-        engine
-            .config_writer
-            .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
         let holds =
             super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
@@ -1918,9 +1921,6 @@ mod tests {
         use crate::operations::OperationState;
 
         let (mut engine, tmp) = engine_with_mytool_in_use();
-        engine
-            .config_writer
-            .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
         let holds =
             super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
@@ -1929,6 +1929,11 @@ mod tests {
         let written = engine
             .persist_provider_save_with(&plan, Utc::now(), |_| {
                 held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                // The save itself was given all the time it needs; the put-back,
+                // stuck behind the held lock, is followed at once.
+                engine
+                    .config_writer
+                    .set_eager_wait(std::time::Duration::ZERO);
                 Err(rusqlite::Error::InvalidQuery)
             })
             .expect("the put-back can still be writing");

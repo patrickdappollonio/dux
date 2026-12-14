@@ -4323,7 +4323,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_still_being_written_states_what_it_left_and_is_then_written() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut engine = seeded_engine(tmp.path());
+        let engine = seeded_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
@@ -4405,7 +4405,7 @@ mod tests {
     #[tokio::test]
     async fn project_removal_still_being_written_is_accepted_not_done() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut engine = seeded_engine(tmp.path());
+        let engine = seeded_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
@@ -4431,7 +4431,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_while_one_is_still_being_written_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut engine = seeded_engine(tmp.path());
+        let engine = seeded_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));

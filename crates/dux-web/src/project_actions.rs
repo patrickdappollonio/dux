@@ -1485,7 +1485,7 @@ mod tests {
         init_repo_with_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));

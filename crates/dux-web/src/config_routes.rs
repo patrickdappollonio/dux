@@ -1709,7 +1709,7 @@ mod tests {
     #[tokio::test]
     async fn a_macro_change_still_being_written_ends_its_record_with_the_write() {
         let tmp = ScratchDir::new();
-        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
@@ -2764,7 +2764,7 @@ mod tests {
     #[tokio::test]
     async fn set_settings_still_being_written_is_accepted_and_then_written() {
         let tmp = ScratchDir::new();
-        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
