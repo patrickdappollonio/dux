@@ -23,9 +23,14 @@ const STOPPING_LABEL: &str = "Stopping\u{2026}";
 impl App {
     /// Put the question to the person, unless another dialog is open: then the
     /// status line holds the sentence, and the worktree manager asks again.
-    pub(super) fn ask_stop_programs(&mut self, ask: dux_core::folder_programs::StopProgramsAsk) {
+    /// Returns whether a settle already heard closes the question, so it is
+    /// neither opened nor worth showing.
+    pub(super) fn ask_stop_programs(
+        &mut self,
+        ask: dux_core::folder_programs::StopProgramsAsk,
+    ) -> bool {
         if !matches!(self.prompt, PromptState::None) {
-            return;
+            return false;
         }
         // The settle that closes it may have been heard first.
         if self
@@ -33,7 +38,7 @@ impl App {
             .values()
             .any(|settle| settle.closes(&ask.target))
         {
-            return;
+            return true;
         }
         self.prompt = PromptState::StopPrograms(Box::new(StopProgramsPrompt {
             ask,
@@ -41,6 +46,22 @@ impl App {
             stopping: None,
             attached: Vec::new(),
         }));
+        false
+    }
+
+    /// Show an answer the engine refused: one that found its question already
+    /// settled is news, in the warning tone as the browser shows it; any other
+    /// refusal is an error.
+    fn show_refused_answer(&mut self, error: &anyhow::Error) {
+        let reasoned = dux_core::answer::reason_of(error);
+        let text = dux_core::status_text::StatusText::from_error(error);
+        if reasoned.reason == dux_core::answer::Reason::Changed
+            && reasoned.subject == Some(dux_core::answer::Subject::Worktree)
+        {
+            self.set_warning(text);
+        } else {
+            self.set_error(text);
+        }
     }
 
     /// The question was settled somewhere, its worktree is being removed, or
@@ -120,9 +141,7 @@ impl App {
                 Ok(kept) => {
                     self.apply_reaction(dux_core::engine::EventReaction::Status(kept));
                 }
-                Err(error) => {
-                    self.set_error(dux_core::status_text::StatusText::from_error(&error));
-                }
+                Err(error) => self.show_refused_answer(&error),
             }
             return false;
         }
@@ -144,9 +163,7 @@ impl App {
             }
             Err(error) => match super::attachment_presence::attached_refusal(error) {
                 Ok(refused) => self.reopen_naming_attached(asked, refused),
-                Err(error) => {
-                    self.set_error(dux_core::status_text::StatusText::from_error(&error));
-                }
+                Err(error) => self.show_refused_answer(&error),
             },
         }
         false
@@ -337,7 +354,41 @@ mod tests {
                 "{answer:?}: {}",
                 app.status.text()
             );
+            assert_eq!(
+                app.status.tone(),
+                crate::statusline::StatusTone::Warning,
+                "{answer:?}: a settled question is news, not a failure"
+            );
         }
+    }
+
+    /// A question a heard settle closes is not opened, and the status line
+    /// that carried it does not go on showing a sentence nothing answers.
+    #[test]
+    fn a_question_a_heard_settle_closes_leaves_no_sentence_on_the_status_line() {
+        let mut app = test_app(default_bindings());
+        let question = ask();
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            settle(dux_core::folder_programs::Settled::Worktree(
+                "/w/agent".to_string(),
+            )),
+        ));
+        let mut update = dux_core::engine::StatusUpdate::info(
+            dux_core::status_text::StatusText::plain(
+                "The worktree at /w/agent has programs running in it.",
+            )
+            .with_ask(dux_core::status_text::StatusAsk::StopPrograms(Box::new(
+                question,
+            ))),
+        );
+        update.key = Some("remove-worktree-1".to_string());
+        app.apply_reaction(dux_core::engine::EventReaction::Status(update));
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            !app.status.text().contains("programs running"),
+            "{}",
+            app.status.text()
+        );
     }
 
     /// The question settled on another surface, or its worktree being

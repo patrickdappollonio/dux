@@ -999,7 +999,11 @@ async fn answers_to_a_settled_question_are_refused_and_a_refused_keep_settles_no
         .expect("keep");
     assert_eq!(kept.status().as_u16(), 200);
 
-    let newer = serde_json::json!({ "run": asked["run"], "turn": turn + 1_000_000 });
+    let newer = question_about_free(&f).await["ask"]["target"]["asked"].clone();
+    assert!(
+        newer["turn"].as_u64().expect("a turn") > turn,
+        "the second question is not newer: {newer}"
+    );
     let stop = client
         .post(format!(
             "http://{}/api/v1/projects/p1/worktrees/stop-programs",
@@ -1064,6 +1068,40 @@ async fn the_standing_route_refuses_what_its_neighbours_refuse() {
     let (status, body) = standing(f.addr, "p1", "/w/agent", &long_run).await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], "invalid", "{body}");
+}
+
+/// The routes that stop and that keep hold their inputs to the limits the
+/// standing route has: an empty folder and an overlong run are refused.
+#[tokio::test]
+async fn the_stop_and_keep_routes_refuse_an_empty_folder_and_an_overlong_run() {
+    let f = boot().await;
+    let client = reqwest::Client::new();
+    let stop = format!(
+        "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+        f.addr
+    );
+    let keep = format!("http://{}/api/v1/projects/p1/worktrees/keep", f.addr);
+    let fine = serde_json::json!({ "run": "r", "turn": 1 });
+    let long = serde_json::json!({ "run": "r".repeat(5000), "turn": 1 });
+    for (asked, folder, field) in [(&fine, "", "folder"), (&long, "/w/agent", "run")] {
+        for (url, body) in [
+            (
+                &stop,
+                serde_json::json!({
+                    "asked": asked, "folder": folder, "delete_branch": false, "programs": [],
+                }),
+            ),
+            (
+                &keep,
+                serde_json::json!({ "asked": asked, "folder": folder }),
+            ),
+        ] {
+            let response = client.post(url).json(&body).send().await.expect("post");
+            assert_eq!(response.status().as_u16(), 400, "{url} {field}");
+            let body: serde_json::Value = response.json().await.expect("json");
+            assert_eq!(body["error"], "invalid", "{url} {field}: {body}");
+        }
+    }
 }
 
 #[tokio::test]

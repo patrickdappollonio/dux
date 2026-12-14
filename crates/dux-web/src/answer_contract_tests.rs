@@ -482,7 +482,7 @@ const ROUTE_BODIES: &[RouteBody] = &[
     (
         "POST",
         "/api/v1/projects/{id}/worktrees/keep",
-        BodySpec::json(r#"{"folder":"/tmp/wt-1"}"#),
+        BodySpec::json(r#"{"asked":{"run":"r","turn":1},"folder":"/tmp/wt-1"}"#),
     ),
     ("POST", "/api/v1/projects/{id}/pull", BodySpec::Empty),
     ("POST", "/api/v1/projects/{id}/terminals", BodySpec::Empty),

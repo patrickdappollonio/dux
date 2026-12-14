@@ -601,6 +601,31 @@ fn worktree_error_response(
     }
 }
 
+/// Refuse what the routes about a worktree's programs hold to one limit: a
+/// folder that is empty and a run that is too long, as the standing route does.
+fn refuse_bad_question_inputs(folder: &str, run: &str) -> Option<Response> {
+    if folder.is_empty() {
+        return Some(
+            Answer::new(Reason::Invalid, "Specify the worktree folder.")
+                .field("folder")
+                .into_response(),
+        );
+    }
+    if run.chars().count() > MAX_RUN_LEN {
+        return Some(
+            Answer::new(
+                Reason::Invalid,
+                format!(
+                    "That run is longer than {MAX_RUN_LEN} characters. Check the run and try again."
+                ),
+            )
+            .field("run")
+            .into_response(),
+        );
+    }
+    None
+}
+
 /// The answer "stop them and delete" to a worktree kept for the programs in it:
 /// the target the question's `ask` named, without the project, which is the path's.
 #[derive(Deserialize)]
@@ -625,6 +650,9 @@ async fn stop_programs_and_delete_worktree(
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
+    }
+    if let Some(refused) = refuse_bad_question_inputs(&body.folder, &body.asked.run) {
+        return refused;
     }
     if body.folder.chars().count() > MAX_PATH_LEN {
         return Answer::new(
@@ -742,6 +770,9 @@ async fn keep_worktree_with_programs(
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
+    }
+    if let Some(refused) = refuse_bad_question_inputs(&body.folder, &body.asked.run) {
+        return refused;
     }
     if body.folder.chars().count() > MAX_PATH_LEN {
         return Answer::new(

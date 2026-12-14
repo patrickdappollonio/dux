@@ -997,7 +997,13 @@ impl App {
         }
         // A worktree kept for the programs in it asks whether to stop them.
         if let Some(dux_core::status_text::StatusAsk::StopPrograms(question)) = &ask {
-            self.ask_stop_programs((**question).clone());
+            // A question a heard settle closes is not worth showing: nothing answers it.
+            if self.ask_stop_programs((**question).clone()) {
+                if let Some(key) = &key {
+                    self.status.clear(key, None);
+                }
+                return;
+            }
         }
         // A clone or add this surface started that stopped short of the agent for
         // want of the review-copy agreement leaves its project behind.
