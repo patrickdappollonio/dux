@@ -17772,22 +17772,6 @@ mod tests {
             *copy_changes = false;
         }
         assert!(!frame(&mut app).contains("The agent will start from the local"));
-
-        // A create that attaches to an existing branch never starts from origin.
-        if let PromptState::NameNewAgent {
-            copy_changes,
-            request:
-                CreateAgentRequest::NewProject {
-                    use_existing_branch,
-                    ..
-                },
-            ..
-        } = &mut app.prompt
-        {
-            *copy_changes = true;
-            *use_existing_branch = true;
-        }
-        assert!(!frame(&mut app).contains("The agent will start from the local"));
     }
 
     #[test]

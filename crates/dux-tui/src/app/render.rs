@@ -13606,13 +13606,8 @@ impl App {
             Checkbox::indent(),
             width,
         );
-        // An attach starts at the branch it names, never from origin.
         if let PromptState::NameNewAgent {
-            request:
-                CreateAgentRequest::NewProject {
-                    use_existing_branch: false,
-                    ..
-                },
+            request: CreateAgentRequest::NewProject { .. },
             copy_changes: true,
             copy_start_warning: Some(warning),
             ..

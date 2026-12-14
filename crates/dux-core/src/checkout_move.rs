@@ -7,6 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::destructive::Blocker;
 use crate::process_sessions::AgentProcessRegistry;
 use crate::worktree_ops::{DestructiveClaim, WorktreeOps};
 
@@ -109,7 +110,15 @@ impl CheckoutMoveGuard {
                     crate::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
                     CLAIMED_BY,
                 )
-                .map_err(|reason| refusal(checkout, location, what, &reason.to_string()))?;
+                .map_err(|reason| {
+                    refusal(
+                        checkout,
+                        location,
+                        what,
+                        Blocker::Claimed,
+                        &reason.to_string(),
+                    )
+                })?;
             claims.push(claim);
         }
         // Wait for in-flight spawns started before the claims to register before checking.
@@ -118,11 +127,14 @@ impl CheckoutMoveGuard {
                 .registry
                 .wait_for_spawns(checkout, crate::process_sessions::SPAWN_WAIT)
         {
-            return Err(anyhow::Error::new(Refusal(format!(
-                "dux did not {what}: something dux is starting in {} has not finished starting; \
-                 try again in a moment",
-                crate::home_path::shorten_home(checkout)
-            ))));
+            return Err(anyhow::Error::new(Refusal {
+                text: format!(
+                    "dux did not {what}: something dux is starting in {} has not finished \
+                     starting; try again in a moment",
+                    crate::home_path::shorten_home(checkout)
+                ),
+                blocker: Blocker::Starting,
+            }));
         }
         for (location, claim) in locations.iter().zip(&claims) {
             // Symlinks are judged at their own path only; removing a link spares its target.
@@ -132,12 +144,16 @@ impl CheckoutMoveGuard {
                 LocationShape::Folder
             };
             // What lives in it (a folder or a link removed whole) ...
-            if let Err((_, reason)) = self.check(&location.path, shape).clear_or_say_why(&[claim]) {
-                return Err(refusal(checkout, location, what, &reason));
+            if let Err((_, blocker, reason)) =
+                self.check(&location.path, shape).clear_or_say_why(&[claim])
+            {
+                return Err(refusal(checkout, location, what, blocker, &reason));
             }
             // ... and what it lives in.
-            if let Some(reason) = self.occupant_around(checkout, &location.path, shape)? {
-                return Err(refusal(checkout, location, what, &reason));
+            if let Some((blocker, reason)) =
+                self.occupant_around(checkout, &location.path, shape)?
+            {
+                return Err(refusal(checkout, location, what, blocker, &reason));
             }
         }
         Ok(MoveClearance { _claims: claims })
@@ -150,7 +166,7 @@ impl CheckoutMoveGuard {
         checkout: &Path,
         location: &Path,
         shape: LocationShape,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(Blocker, String)>> {
         let link = shape == LocationShape::Link;
         let lexical = crate::worktree_ops::lexical_key(location);
         let contains_location = |dir: &Path| {
@@ -181,16 +197,14 @@ impl CheckoutMoveGuard {
             .chain(&stored_agents)
             .find(|agent| around(Path::new(agent.directory())))
         {
-            return Ok(Some(
-                crate::engine::Occupant::Agent {
-                    id: agent.id.clone(),
-                    label: agent.display_label(),
-                    directory: agent.directory().to_string(),
-                    standalone: agent.workspace.as_managed().is_none(),
-                    exact: false,
-                }
-                .reason(),
-            ));
+            let occupant = crate::engine::Occupant::Agent {
+                id: agent.id.clone(),
+                label: agent.display_label(),
+                directory: agent.directory().to_string(),
+                standalone: agent.workspace.as_managed().is_none(),
+                exact: false,
+            };
+            return Ok(Some((occupant.blocker(), occupant.reason())));
         }
         let stored_projects: Vec<(String, String)> = stored_projects
             .into_iter()
@@ -207,21 +221,22 @@ impl CheckoutMoveGuard {
             .chain(&stored_projects)
             .find(|(_, path)| around(Path::new(path)))
         {
-            return Ok(Some(
-                crate::engine::Occupant::Project {
-                    name: name.clone(),
-                    path: path.clone(),
-                }
-                .reason(),
-            ));
+            let occupant = crate::engine::Occupant::Project {
+                name: name.clone(),
+                path: path.clone(),
+            };
+            return Ok(Some((occupant.blocker(), occupant.reason())));
         }
         if let Some((_, _, what, _)) = self.ptys.iter().find(|(dir, ..)| around(dir)) {
-            return Ok(Some((*what).to_string()));
+            return Ok(Some((Blocker::Occupied, (*what).to_string())));
         }
         if let Some((_, kinds)) = self.ops.holders_where(&|held| around(held)).first() {
-            return Ok(Some(format!(
-                "{} is running there",
-                crate::worktree_ops::describe_holders(kinds)
+            return Ok(Some((
+                Blocker::Claimed,
+                format!(
+                    "{} is running there",
+                    crate::worktree_ops::describe_holders(kinds)
+                ),
             )));
         }
         let sessions = self
@@ -230,19 +245,22 @@ impl CheckoutMoveGuard {
         if !sessions.is_empty() {
             let running = match self.registry.running_members(&sessions, &[]) {
                 Ok(running) => running,
-                Err(reason) => return Ok(Some(reason)),
+                Err(reason) => return Ok(Some((Blocker::Occupied, reason))),
             };
             if !running.is_empty() {
-                return Ok(Some(format!(
-                    "something dux started there is still running ({})",
-                    crate::process_sessions::describe(&running)
+                return Ok(Some((
+                    Blocker::Occupied,
+                    format!(
+                        "something dux started there is still running ({})",
+                        crate::process_sessions::describe(&running)
+                    ),
                 )));
             }
         }
         Ok(self
             .registry
             .cwd_occupant_where(&around, &[])
-            .map(|reason| reason.plain()))
+            .map(|reason| (Blocker::Occupied, reason.plain())))
     }
 
     fn check(&self, folder: &Path, shape: LocationShape) -> crate::destructive::DestructiveCheck {
@@ -264,7 +282,11 @@ impl CheckoutMoveGuard {
                 &facts,
             )
         }
-        .map(|occupant| occupant.prose_for(Some(folder)));
+        .map(|occupant| (occupant.blocker(), occupant.prose_for(Some(folder))));
+        let blocker = occupant
+            .as_ref()
+            .map_or(Blocker::Occupied, |(blocker, _)| *blocker);
+        let occupant = occupant.map(|(_, prose)| prose);
         let sessions = if link {
             self.registry.sessions_matching(|recorded| {
                 crate::engine::recorded_at_or_through_link(folder, recorded)
@@ -284,23 +306,40 @@ impl CheckoutMoveGuard {
             self.db_path.clone(),
             self.ops.clone(),
         )
+        .occupied_by(blocker)
     }
 }
 
 /// dux declined to move the checkout because of what lives where git would write. The text
-/// is for the log and the command line; a status says it in a sentence of its own.
+/// is for the log and the command line; a status says it in a sentence of its own, chosen by
+/// the [`Blocker`].
 #[derive(Debug)]
-pub(crate) struct Refusal(String);
+pub(crate) struct Refusal {
+    text: String,
+    blocker: Blocker,
+}
+
+impl Refusal {
+    pub(crate) fn blocker(&self) -> Blocker {
+        self.blocker
+    }
+}
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl std::error::Error for Refusal {}
 
-fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> anyhow::Error {
+fn refusal(
+    checkout: &Path,
+    location: &Location,
+    what: &str,
+    blocker: Blocker,
+    reason: &str,
+) -> anyhow::Error {
     let relative = location
         .path
         .strip_prefix(checkout)
@@ -326,11 +365,14 @@ fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> an
              empty"
         ),
     };
-    anyhow::Error::new(Refusal(format!(
-        "dux did not {what}: the commit it would check out {change}, and {reason}. Nothing in {} \
-         changed",
-        crate::home_path::shorten_home(checkout)
-    )))
+    anyhow::Error::new(Refusal {
+        text: format!(
+            "dux did not {what}: the commit it would check out {change}, and {reason}. Nothing in \
+             {} changed",
+            crate::home_path::shorten_home(checkout)
+        ),
+        blocker,
+    })
 }
 
 // `gitlink` is true for submodules (mode 160000), where git keeps a real directory.

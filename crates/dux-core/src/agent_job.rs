@@ -1266,18 +1266,16 @@ impl CreatePlanContext<'_> {
                             " from origin, so the agent starts from the local branch as it is. Check that origin can be reached and that you are signed in to it, then pull the project yourself; the details are in dux.log."
                         ]);
                     }
-                    Err(git::PullFailure::Refused(err)) => {
+                    Err(git::PullFailure::Refused(blocker, err)) => {
                         logger::error(&format!(
                             "pre-create pull refused for {}: {err:#}",
                             project.path
                         ));
-                        self.creation_notes.push(crate::status_text![
-                            "Warning: dux did not pull ",
-                            q(leading_branch),
-                            " from origin, because the update would remove or replace a path in ",
-                            n(crate::home_path::shorten_home(repo_path)),
-                            " that a running agent, a terminal or a nested worktree occupies, so the agent starts from the local branch as it is. Stop or move what runs there, then pull the project yourself; the path in the way is in dux.log."
-                        ]);
+                        self.creation_notes.push(refused_pull_note(
+                            blocker,
+                            leading_branch,
+                            repo_path,
+                        ));
                     }
                     Err(git::PullFailure::FastForward(err)) => {
                         logger::error(&format!(
@@ -4124,6 +4122,47 @@ fn run_agent_launch_job_with(
             spawn_ticket: Some(spawn_ticket),
         },
     )));
+}
+
+/// The status for a pull before a create that dux's own guard refused, worded for what
+/// stood in the way; the details are in `dux.log`.
+fn refused_pull_note(
+    blocker: crate::destructive::Blocker,
+    leading_branch: &str,
+    repo_path: &Path,
+) -> crate::status_text::StatusText {
+    use crate::destructive::Blocker;
+    let checkout = crate::home_path::shorten_home(repo_path);
+    match blocker {
+        Blocker::Occupied => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because a running agent, terminal or other program works in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Stop what runs there, then pull the project yourself; the path in the way is in dux.log."
+        ],
+        Blocker::Nested => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because a nested worktree or another project's repository stands in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Delete that agent or remove that project from dux, or move the folder out of the checkout, then pull the project yourself; the path in the way is in dux.log."
+        ],
+        Blocker::Claimed => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because another dux operation is working in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Wait for that operation to finish, then pull the project yourself; the path in the way is in dux.log."
+        ],
+        Blocker::Starting => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because something dux is still starting in ",
+            n(checkout),
+            " had not finished starting, so the agent starts from the local branch as it is. Try again in a moment and pull the project yourself; the details are in dux.log."
+        ],
+    }
 }
 
 #[cfg(test)]
@@ -8193,6 +8232,46 @@ mod tests {
         assert_eq!(chips, ["main", "main", "main"]);
     }
 
+    /// Each kind of refusal gets the sentence that is true for it, with the branch and the
+    /// checkout as names.
+    #[test]
+    fn a_refused_pull_note_says_what_is_true_for_each_kind_of_refusal() {
+        use crate::destructive::Blocker;
+        let repo = Path::new("/srv/work/app");
+        let cases = [
+            (
+                Blocker::Occupied,
+                "Warning: dux did not pull \"main\" from origin, because a running agent, terminal or other program works in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Stop what runs there, then pull the project yourself; the path in the way is in dux.log.",
+            ),
+            (
+                Blocker::Nested,
+                "Warning: dux did not pull \"main\" from origin, because a nested worktree or another project's repository stands in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Delete that agent or remove that project from dux, or move the folder out of the checkout, then pull the project yourself; the path in the way is in dux.log.",
+            ),
+            (
+                Blocker::Claimed,
+                "Warning: dux did not pull \"main\" from origin, because another dux operation is working in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Wait for that operation to finish, then pull the project yourself; the path in the way is in dux.log.",
+            ),
+            (
+                Blocker::Starting,
+                "Warning: dux did not pull \"main\" from origin, because something dux is still starting in /srv/work/app had not finished starting, so the agent starts from the local branch as it is. Try again in a moment and pull the project yourself; the details are in dux.log.",
+            ),
+        ];
+        for (blocker, sentence) in cases {
+            let note = refused_pull_note(blocker, "main", repo);
+            assert_eq!(note.message(), sentence, "{blocker:?}");
+            let chips: Vec<&str> = note
+                .segments()
+                .expect("the note is built from segments")
+                .iter()
+                .filter_map(|segment| match segment {
+                    crate::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                    crate::prose::ProseSegment::Text(_) => None,
+                })
+                .collect();
+            assert_eq!(chips, ["main", "/srv/work/app"], "{blocker:?}");
+        }
+    }
+
     /// The pull before a create refuses to let git delete another project's repository
     /// standing where the incoming commit tracks a file; the create still goes ahead and says so.
     #[test]
@@ -8284,7 +8363,7 @@ mod tests {
         let status = run.status_message.unwrap();
         let checkout = crate::home_path::shorten_home(repo.path());
         let sentence = format!(
-            "Warning: dux did not pull \"main\" from origin, because the update would remove or replace a path in {checkout} that a running agent, a terminal or a nested worktree occupies, so the agent starts from the local branch as it is. Stop or move what runs there, then pull the project yourself; the path in the way is in dux.log."
+            "Warning: dux did not pull \"main\" from origin, because a nested worktree or another project's repository stands in a path in {checkout} that the update would remove or replace, so the agent starts from the local branch as it is. Delete that agent or remove that project from dux, or move the folder out of the checkout, then pull the project yourself; the path in the way is in dux.log."
         );
         assert!(
             status.contains(&sentence),

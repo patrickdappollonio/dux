@@ -271,8 +271,8 @@ copied in. The status message says so, with both counts; merge or rebase the age
 from a terminal on the agent when you want `origin`'s commits. The naming prompt warns you
 before you create: with the copy box ticked, a warning under it (a pill in the browser)
 says the agent will start from the local branch and how far the two sides have moved
-apart. Untick the box and the warning goes (it is not shown when the name you typed is an existing branch to attach to, which starts at that branch), and the agent starts from `origin`'s latest
-with the changes left in the checkout. The warning compares the branch with `origin`'s copy
+apart. Untick the box and the warning goes, and the agent starts from `origin`'s latest
+with the changes left in the checkout. In the browser the warning also goes once dux has asked whether to attach to an existing branch of the name you typed, because an attach starts at that branch. The warning compares the branch with `origin`'s copy
 as dux last fetched it, without contacting `origin`, so it can miss commits pushed since;
 the fetch when you press create decides, and the status message says where the agent
 really started.

@@ -1219,10 +1219,9 @@ fn fast_forward_checkout(
     };
     let _clearance = if moves {
         Some(guard.clear(repo_path, incoming, "pull").map_err(|error| {
-            if error.is::<crate::checkout_move::Refusal>() {
-                FastForwardStop::Refused(error)
-            } else {
-                FastForwardStop::Failed(error)
+            match error.downcast_ref::<crate::checkout_move::Refusal>() {
+                Some(refusal) => FastForwardStop::Refused(refusal.blocker(), error),
+                None => FastForwardStop::Failed(error),
             }
         })?)
     } else {
@@ -1249,7 +1248,7 @@ fn fast_forward_checkout(
 /// Why [`fast_forward_checkout`] did not move the checkout.
 enum FastForwardStop {
     /// dux declined the move: a [`crate::checkout_move::Refusal`].
-    Refused(anyhow::Error),
+    Refused(crate::destructive::Blocker, anyhow::Error),
     /// Git or a check on the way failed; the text is git's.
     Failed(anyhow::Error),
 }
@@ -1257,7 +1256,7 @@ enum FastForwardStop {
 impl FastForwardStop {
     fn into_error(self) -> anyhow::Error {
         match self {
-            Self::Refused(error) | Self::Failed(error) => error,
+            Self::Refused(_, error) | Self::Failed(error) => error,
         }
     }
 }
@@ -1290,7 +1289,7 @@ pub(crate) enum PullFailure {
     /// origin could not be asked, or the fetch failed.
     Fetch(anyhow::Error),
     /// dux declined to move the checkout; the error says why, for the log.
-    Refused(anyhow::Error),
+    Refused(crate::destructive::Blocker, anyhow::Error),
     /// The fetch worked and the fast-forward did not; the error carries git's own text.
     FastForward(anyhow::Error),
 }
@@ -1313,7 +1312,7 @@ pub(crate) fn pull_for_new_agent(
         return Ok(PulledBase::Diverged(divergence));
     }
     fast_forward_checkout(repo_path, &incoming, guard).map_err(|stop| match stop {
-        FastForwardStop::Refused(error) => PullFailure::Refused(error),
+        FastForwardStop::Refused(blocker, error) => PullFailure::Refused(blocker, error),
         FastForwardStop::Failed(error) => PullFailure::FastForward(error),
     })?;
     Ok(PulledBase::Local)
@@ -3666,32 +3665,59 @@ pub fn copy_uncommitted_changes(
 }
 
 fn uncommitted_status(source: &Path) -> Result<Vec<u8>> {
+    let output = uncommitted_status_command(source).output()?;
+    uncommitted_status_stdout(&output)
+}
+
+/// [`uncommitted_status`], stopped when git does not answer within `timeout`.
+fn uncommitted_status_within(source: &Path, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    let output = match crate::bounded_command::run_command_with_timeout(
+        uncommitted_status_command(source),
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => return Err(anyhow!("git timed out")),
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!("git could not be run: {err}"));
+        }
+    };
+    uncommitted_status_stdout(&output)
+}
+
+fn uncommitted_status_command(source: &Path) -> Command {
     // Read only, so it never takes the source's index lock.
-    let output = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "-C",
-            source.to_string_lossy().as_ref(),
-            // Pin rename/copy detection off so every record carries exactly
-            // one path (rename records are two-path and config-dependent).
-            "-c",
-            "status.renames=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            // Every submodule change, whatever `.gitmodules` or the config
-            // says to ignore.
-            "--ignore-submodules=none",
-        ])
-        .output()?;
+    let mut command = Command::new("git");
+    command.args([
+        "--no-optional-locks",
+        "-C",
+        source.to_string_lossy().as_ref(),
+        // Pin rename/copy detection off so every record carries exactly
+        // one path (rename records are two-path and config-dependent).
+        "-c",
+        "status.renames=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        // Every submodule change, whatever `.gitmodules` or the config
+        // says to ignore.
+        "--ignore-submodules=none",
+    ]);
+    command
+}
+
+fn uncommitted_status_stdout(output: &std::process::Output) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    Ok(output.stdout)
+    Ok(output.stdout.clone())
 }
 
 fn classify_uncommitted_records(status: &[u8]) -> Result<UncommittedCopyPlan> {
@@ -4613,14 +4639,17 @@ pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
 ///
 /// # Errors
 ///
-/// Fails when [`uncommitted_file_count`] does, or the changes cannot be read.
+/// Fails when the changes cannot be read, or `git status` does not answer within
+/// [`UNCOMMITTED_COUNT_TIMEOUT`].
 pub fn uncommitted_changes_to_copy(source: &Path) -> Result<bool> {
-    // The bounded count answers a clean checkout, and a wedged one, without the
-    // unbounded read below.
-    if uncommitted_file_count(source)? == 0 {
+    uncommitted_changes_to_copy_within(source, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+fn uncommitted_changes_to_copy_within(source: &Path, timeout: std::time::Duration) -> Result<bool> {
+    if !source.is_dir() {
         return Ok(false);
     }
-    let plan = classify_uncommitted_records(&uncommitted_status(source)?)?;
+    let plan = classify_uncommitted_records(&uncommitted_status_within(source, timeout)?)?;
     Ok(!plan.deletions.is_empty()
         || plan.copies.iter().any(
             |relative| match fs::symlink_metadata(source.join(relative)) {
@@ -12873,6 +12902,60 @@ mod tests {
         }
     }
 
+    /// The fsmonitor hook is run by every `git status`, twice when it fails the first
+    /// protocol and git tries the older one; this one logs each run and lets the first two
+    /// through at once, so one status is two log lines, and the later runs sleep, so a
+    /// second status shows as more lines and as a wait.
+    fn status_counting_hook(repo: &Path, later_runs_sleep: u32) -> PathBuf {
+        let hook = repo.join("counting-fsmonitor");
+        let runs = repo.join("fsmonitor-runs");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif [ \"$(wc -l < '{runs}' 2>/dev/null || echo 0)\" -ge 2 ]; then echo run >> '{runs}'; exec sleep {later_runs_sleep}; fi\necho run >> '{runs}'\nexit 1\n",
+                runs = runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run_git(repo, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        runs
+    }
+
+    /// The answer to "would the copy carry anything" runs one `git status`, and that one
+    /// has a time limit.
+    #[test]
+    fn the_copy_question_runs_one_bounded_git_status() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("new.txt"), "x").unwrap();
+        let runs = status_counting_hook(repo.path(), 4);
+        let started = std::time::Instant::now();
+        assert!(uncommitted_changes_to_copy(repo.path()).unwrap());
+        assert!(
+            std::fs::read_to_string(&runs).unwrap().lines().count() <= 2,
+            "one status answers it"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let wedged = init_test_repo();
+        std::fs::write(wedged.path().join("new.txt"), "x").unwrap();
+        let hook = wedged.path().join("wedged-fsmonitor");
+        std::fs::write(&hook, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run_git(
+            wedged.path(),
+            &["config", "core.fsmonitor", hook.to_str().unwrap()],
+        );
+        let cap = std::time::Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let err = uncommitted_changes_to_copy_within(wedged.path(), cap)
+            .expect_err("a git that does not answer is a failed look");
+        assert_eq!(unpushed_count_failure_reason(&err), "git timed out");
+        assert!(started.elapsed() < cap + std::time::Duration::from_millis(1500));
+    }
+
     /// A folder that is no repository is a failure to check, never a clean
     /// answer.
     #[test]
@@ -14421,6 +14504,104 @@ mod tests {
             pull_for_new_agent_in(repo.path()),
             Err(PullFailure::Fetch(_))
         ));
+    }
+
+    /// Origin tracks a file called `vendor` where this checkout holds an ignored
+    /// folder `vendor/lib`: the update would delete the folder. Returns that folder.
+    fn origin_tracks_a_file_over_an_ignored_folder(repo: &Path) -> PathBuf {
+        std::fs::write(repo.join(".gitignore"), "vendor/\n").unwrap();
+        run_git(repo, &["add", ".gitignore"]);
+        run_git(repo, &["commit", "-m", "ignore vendor"]);
+        let behind = head_commit(repo).unwrap();
+        bare_origin(repo);
+        std::fs::write(repo.join("vendor"), "a file now\n").unwrap();
+        run_git(repo, &["add", "-f", "vendor"]);
+        run_git(repo, &["commit", "-m", "vendor is a file"]);
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        run_git(repo, &["reset", "--hard", "--quiet", &behind]);
+        let inside = repo.join("vendor").join("lib");
+        std::fs::create_dir_all(&inside).unwrap();
+        inside
+    }
+
+    fn refused_blocker(
+        repo: &Path,
+        guard: &crate::checkout_move::CheckoutMoveGuard,
+    ) -> crate::destructive::Blocker {
+        let result = pull_for_new_agent(repo, "main", guard, TEST_NETWORK_TIMEOUT, StartedBy::User);
+        match result {
+            Err(PullFailure::Refused(blocker, _)) => blocker,
+            other => panic!("expected a refused pull, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_pull_says_what_kind_of_thing_was_in_the_way() {
+        use crate::destructive::Blocker;
+        let repo = init_test_repo();
+        let inside = origin_tracks_a_file_over_an_ignored_folder(repo.path());
+        let db = tempfile::tempdir().unwrap();
+        let guard_with = |ops: crate::worktree_ops::WorktreeOps,
+                          projects: Vec<(String, String)>,
+                          ptys: Vec<crate::checkout_move::Pty>| {
+            crate::checkout_move::CheckoutMoveGuard::new(
+                crate::process_sessions::AgentProcessRegistry::default(),
+                db.path().join("sessions.sqlite3"),
+                ops,
+                Vec::new(),
+                projects,
+                ptys,
+            )
+        };
+
+        let terminal = guard_with(
+            crate::worktree_ops::WorktreeOps::default(),
+            Vec::new(),
+            vec![(inside.clone(), None, "a terminal runs there", false)],
+        );
+        assert_eq!(refused_blocker(repo.path(), &terminal), Blocker::Occupied);
+
+        let other_project = guard_with(
+            crate::worktree_ops::WorktreeOps::default(),
+            vec![("other".into(), inside.to_string_lossy().into_owned())],
+            Vec::new(),
+        );
+        assert_eq!(
+            refused_blocker(repo.path(), &other_project),
+            Blocker::Nested
+        );
+
+        let ops = crate::worktree_ops::WorktreeOps::default();
+        let _push = ops
+            .hold(&inside, crate::worktree_ops::WorktreeOpKind::Push)
+            .unwrap();
+        let held = guard_with(ops, Vec::new(), Vec::new());
+        assert_eq!(refused_blocker(repo.path(), &held), Blocker::Claimed);
+    }
+
+    /// An error from the guard that is not one of its refusals is a failure of the pull,
+    /// whatever its text says: here the commit to check out does not exist, and its name
+    /// reads like a refusal.
+    #[test]
+    fn a_guard_error_that_is_not_a_refusal_is_a_failed_pull() {
+        let repo = tempfile::tempdir().unwrap();
+        run_git(repo.path(), &["init", "-q", "-b", "main"]);
+        let lookalike = "dux did not pull: Nothing in the checkout changed";
+        let stop = fast_forward_checkout(
+            repo.path(),
+            lookalike,
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+        )
+        .expect_err("the commit does not exist");
+        let FastForwardStop::Failed(error) = stop else {
+            panic!("a guard error that is not a refusal must be a failure");
+        };
+        assert!(
+            error
+                .downcast_ref::<crate::checkout_move::Refusal>()
+                .is_none(),
+            "{error:#}"
+        );
     }
 
     #[test]
