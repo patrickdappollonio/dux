@@ -360,16 +360,17 @@ fn a_shell_and_its_child_in_the_worktree_are_both_named_and_both_stopped() {
         );
         std::thread::sleep(Duration::from_millis(20));
     };
-    let commands: Vec<&str> = programs.iter().map(|p| p.command.as_str()).collect();
+    // `sh` is bash on macOS, so the shell is told apart by its pid, not its name.
     assert!(
-        commands.contains(&"sh") && commands.contains(&"sleep"),
-        "{commands:?}"
+        programs.iter().any(|program| program.pid == shell),
+        "the shell {shell} is named: {programs:?}"
     );
     let child = programs
         .iter()
         .find(|program| program.command == "sleep")
         .expect("the child")
         .pid;
+    assert_ne!(child, shell, "{programs:?}");
     let question = crate::folder_programs::question(crate::folder_programs::StopProgramsTarget {
         asked: crate::folder_programs::QuestionId::next(),
         project_id: "p1".to_string(),
