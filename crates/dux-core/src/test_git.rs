@@ -16,9 +16,13 @@
 //! (which would also reach `cargo run`).
 //!
 //! [`fixture_git`] is the git command a test uses to build and drive a fixture.
-//! It differs from a plain `git` only by `GIT_TEMPLATE_DIR`, which git reads
-//! solely when it creates a repository (`init`, and `clone` for the copy), so
-//! it is safe to use for every fixture command, not just the creating one.
+//! It differs from a plain `git` by `GIT_TEMPLATE_DIR`, which git reads solely
+//! when it creates a repository (`init`, and `clone` for the copy), so it is
+//! safe to use for every fixture command, not just the creating one, and by
+//! cutting the command off from the developer's global and system git
+//! configuration (hooks path, default branch name, signing, aliases), so a
+//! fixture is the same on every machine. A test that needs an identity or a
+//! setting sets it in the fixture itself.
 //!
 //! Compiled only for dux-core's own tests and for the `test-support` feature, so
 //! none of it ships.
@@ -30,12 +34,28 @@ use std::process::Command;
 pub(crate) const FIXTURE_TEMPLATE_DIR: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/git-template");
 
-/// A `git` command for building or driving a test fixture repository. Any
-/// repository it creates never signs, whatever the global config says.
+/// A `git` command for building or driving a test fixture repository. It reads
+/// no global or system git configuration, and any repository it creates never
+/// signs.
 pub fn fixture_git() -> Command {
     let mut command = Command::new("git");
     keep_fixture_unsigned(&mut command);
+    ignore_developer_git_config(&mut command);
     command
+}
+
+/// Cuts a `git` command off from the global and system configuration, both the
+/// files and the environment channels (`GIT_CONFIG_COUNT` and
+/// `GIT_CONFIG_PARAMETERS` can install settings such as `url.*.insteadOf`).
+/// The explicit paths (git 2.32 and later) also cover the `$HOME` and
+/// `$XDG_CONFIG_HOME` lookups.
+fn ignore_developer_git_config(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
 }
 
 /// Applies the fixture template to an already-built `git` command, for helpers
@@ -104,6 +124,34 @@ mod tests {
             .arg(repo)
             .args(["commit", "-q", "--allow-empty", "-m", "c"]);
         with_global(&mut command, global).output().unwrap()
+    }
+
+    /// A global config that names a default branch, found through `$HOME`, which
+    /// `fixture_git` must not read.
+    #[test]
+    fn a_fixture_command_ignores_the_developers_global_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".gitconfig"),
+            "[init]\n\tdefaultBranch = from-the-developer\n",
+        )
+        .unwrap();
+        let repo = tmp.path().join("repo");
+        run(fixture_git()
+            .env("HOME", tmp.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .args(["init", "-q"])
+            .arg(&repo));
+
+        let head =
+            run(fixture_git()
+                .arg("-C")
+                .arg(&repo)
+                .args(["symbolic-ref", "--short", "HEAD"]));
+        assert_ne!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "from-the-developer"
+        );
     }
 
     #[test]

@@ -3417,6 +3417,38 @@ mod tests {
         (tmp, crate::server::router(handle), "p1".to_string())
     }
 
+    /// Waits until the create `response` answered has finished its work, so no
+    /// worker writes into the test's scratch folder after the folder is gone.
+    /// A create answered `202 Accepted` is still running; the operation record
+    /// it names settles when the worker's result is taken.
+    async fn wait_for_create_to_finish(app: &axum::Router, response: axum::response::Response) {
+        if response.status() != StatusCode::ACCEPTED {
+            return;
+        }
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let accepted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let id = accepted["id"]
+            .as_str()
+            .expect("the accepted create's operation");
+        for _ in 0..10 {
+            let record = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/operations/{id}?wait_seconds=2"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let record = to_bytes(record.into_body(), usize::MAX).await.unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+            if record["state"] != "running" {
+                return;
+            }
+        }
+        panic!("the create {id} was still running after 20 seconds");
+    }
+
     async fn post_create(app: &axum::Router, body: serde_json::Value) -> axum::response::Response {
         post_create_at(app, "/api/v1/sessions", body).await
     }
@@ -4000,6 +4032,7 @@ mod tests {
             StatusCode::CONFLICT,
             "a fresh name must not hit the existing-branch refusal"
         );
+        wait_for_create_to_finish(&app, resp).await;
     }
 
     /// Boot a router whose engine has ONE session seeded straight into the
@@ -5163,6 +5196,7 @@ mod tests {
             StatusCode::CONFLICT,
             "a confirmed attach must pass the preflight"
         );
+        wait_for_create_to_finish(&app, resp).await;
     }
 
     async fn send_json_read(

@@ -26,10 +26,12 @@ if [ ! -d "$dir" ]; then
     exit 2
 fi
 
-leftovers=$(find "$dir" -mindepth 1 -maxdepth 1 -print 2>&1 | sort)
+# -H follows the directory argument itself when it is a symlink.
+leftovers=$(find -H "$dir" -mindepth 1 -maxdepth 1 -print 2>&1 | sort)
 if [ -n "$leftovers" ]; then
     count=$(printf '%s\n' "$leftovers" | wc -l | tr -d ' ')
-    echo "The test run left $count in $dir:" >&2
+    if [ "$count" -eq 1 ]; then noun=entry; else noun=entries; fi
+    echo "The test run left $count $noun in $dir:" >&2
     printf '%s\n' "$leftovers" | sed 's/^/  /' >&2
     exit 1
 fi
